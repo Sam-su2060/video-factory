@@ -1,0 +1,456 @@
+import importlib.util
+from contextlib import contextmanager
+from pathlib import Path
+import sys
+import types
+import unittest
+from types import SimpleNamespace
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SERVER_PATH = ROOT / "video-factory" / "overrides" / "server.py"
+BUILD_SERVER_PATH = ROOT / "video-factory" / "build" / "server.py"
+STUBBED_MODULES = ("fastapi", "fastapi.responses", "openai", "pydantic")
+
+
+def install_server_dependency_stubs():
+    fastapi = types.ModuleType("fastapi")
+
+    class FastAPI:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def post(self, *args, **kwargs):
+            return lambda func: func
+
+        def get(self, *args, **kwargs):
+            return lambda func: func
+
+        def on_event(self, *args, **kwargs):
+            return lambda func: func
+
+    class HTTPException(Exception):
+        def __init__(self, status_code=None, detail=None):
+            self.status_code = status_code
+            self.detail = detail
+            super().__init__(detail)
+
+    fastapi.FastAPI = FastAPI
+    fastapi.HTTPException = HTTPException
+    sys.modules["fastapi"] = fastapi
+
+    responses = types.ModuleType("fastapi.responses")
+
+    class FileResponse:
+        pass
+
+    responses.FileResponse = FileResponse
+    sys.modules["fastapi.responses"] = responses
+
+    openai = types.ModuleType("openai")
+
+    class OpenAI:
+        pass
+
+    openai.OpenAI = OpenAI
+    sys.modules["openai"] = openai
+
+    pydantic = types.ModuleType("pydantic")
+
+    class BaseModel:
+        pass
+
+    pydantic.BaseModel = BaseModel
+    sys.modules["pydantic"] = pydantic
+
+
+@contextmanager
+def server_dependency_stubs():
+    previous_modules = {name: sys.modules.get(name) for name in STUBBED_MODULES}
+    install_server_dependency_stubs()
+    try:
+        yield
+    finally:
+        for name, module in previous_modules.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+
+
+def load_server_module():
+    spec = importlib.util.spec_from_file_location("video_factory_server_under_test", SERVER_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    original_mkdir = Path.mkdir
+
+    def mkdir_for_host_import(self, *args, **kwargs):
+        if str(self) == "/app/data":
+            return None
+        return original_mkdir(self, *args, **kwargs)
+
+    Path.mkdir = mkdir_for_host_import
+    try:
+        with server_dependency_stubs():
+            spec.loader.exec_module(module)
+    finally:
+        Path.mkdir = original_mkdir
+    return module
+
+
+class VideoStyleServerTest(unittest.TestCase):
+    def test_validate_request_accepts_long_descriptive_prompts(self):
+        server = load_server_module()
+        prompt = (
+            "Create a professional 2-minute YouTube explainer for infrastructure engineering leaders. "
+            "Audience: senior DevOps, SRE, platform engineering, and infrastructure managers. "
+            "Every terminal command, config snippet, table, and diagram must directly match the narration. "
+            "Use concrete Kubernetes, Linux systemd, logs, metrics, rollback, and incident triage examples."
+        )
+
+        topic, duration = server.validate_request(SimpleNamespace(topic=prompt, duration_minutes=2))
+
+        self.assertEqual(prompt, topic)
+        self.assertEqual(2, duration)
+
+    def test_validate_request_rejects_excessive_prompt_lengths(self):
+        server = load_server_module()
+        prompt = "x" * (server.MAX_TOPIC_CHARS + 1)
+
+        with self.assertRaises(Exception):
+            server.validate_request(SimpleNamespace(topic=prompt, duration_minutes=2))
+
+    def test_tts_text_summarizes_plain_shell_commands_without_changing_display_commands(self):
+        server = load_server_module()
+        text = (
+            "Run kubectl get events --sort-by=.lastTimestamp, then use "
+            "journalctl -u app.service --since 15m and systemctl status app.service."
+        )
+
+        spoken = server._prepare_tts_text(text)
+
+        self.assertIn("run the kubernetes events command", spoken.lower())
+        self.assertIn("use the systemd journal command for recent app service logs", spoken)
+        self.assertIn("the system control status command", spoken)
+        self.assertNotIn("--sort-by", spoken)
+        self.assertNotIn("--since", spoken)
+        self.assertIn("kubectl get events", text)
+        self.assertIn("journalctl -u app.service", text)
+
+    def test_tts_text_summarizes_inline_shell_commands(self):
+        server = load_server_module()
+        text = (
+            "Executing the command `kubectl get events --sort-by=.lastTimestamp` shows recent Kubernetes events. "
+            "The command `journalctl -u app.service --since 15m` highlights recent service logs."
+        )
+
+        spoken = server._prepare_tts_text(text)
+
+        self.assertIn("executing the kubernetes events command", spoken.lower())
+        self.assertIn("the systemd journal command for recent app service logs", spoken.lower())
+        self.assertNotIn("--sort-by", spoken)
+        self.assertNotIn(".lastTimestamp", spoken)
+        self.assertNotIn("--since", spoken)
+
+    def test_tts_text_summarizes_prompt_prefixed_inline_shell_commands(self):
+        server = load_server_module()
+        text = "Run `$ kubectl get events --sort-by=.lastTimestamp` during triage."
+
+        spoken = server._prepare_tts_text(text)
+
+        self.assertIn("the Kubernetes events command", spoken)
+        self.assertNotIn("$", spoken)
+        self.assertNotIn("--sort-by", spoken)
+
+    def test_build_server_contains_tts_inline_command_summarizer(self):
+        source = BUILD_SERVER_PATH.read_text(encoding="utf-8")
+
+        self.assertIn("_summarize_inline_shell_commands_for_tts", source)
+        self.assertIn("Kubernetes events command", source)
+
+    def test_prompt_requires_professional_visual_variety(self):
+        server = load_server_module()
+        prompt = server.build_prompt("AI use benefits in infrastructure", 2)
+        self.assertIn("table_headers", prompt)
+        self.assertIn("table_rows", prompt)
+        self.assertIn("comparison_items", prompt)
+        self.assertIn("at least 3 different visual_hint values", prompt)
+        self.assertIn("No more than 40%", prompt)
+        self.assertIn("Never use only 2 nodes", prompt)
+
+    def test_table_sections_preserve_sanitized_table_data(self):
+        server = load_server_module()
+        sections = server.normalize_sections(
+            [
+                {
+                    "id": "s1",
+                    "text": "AI changes infrastructure planning by making cost and reliability tradeoffs visible.",
+                    "duration_seconds": 15,
+                    "section_title": "Impact Table",
+                    "visual_hint": "table",
+                    "visual_icon": "table",
+                    "key_points": ["Cost", "Reliability"],
+                    "table_headers": [
+                        "Operational area name that is too long",
+                        "Before automation state that is too long",
+                        "After AI assistance state that is too long",
+                        "Extra ignored column",
+                    ],
+                    "table_rows": [
+                        [
+                            "Incident triage workflow with an excessively long label",
+                            "Manual review across every alert with too much detail",
+                            "Ranked signals with likely root causes and owners",
+                            "Extra ignored cell",
+                        ],
+                        ["Capacity planning", "Static buffers", "Predictive scaling", "Ignored"],
+                        ["Reliability review", "Monthly reports", "Continuous risk scoring", "Ignored"],
+                        ["Cost governance", "Delayed finance review", "Near-real-time anomaly flags", "Ignored"],
+                        ["Change safety", "Manual approval chains", "Policy-backed recommendations", "Ignored"],
+                        ["Extra row", "Should be removed", "Should be removed", "Ignored"],
+                    ],
+                }
+            ],
+            2,
+            topic="AI benefits in infrastructure",
+        )
+        self.assertEqual("table", sections[0]["visual_hint"])
+        self.assertEqual(4, len(sections[0]["table_headers"]))
+        self.assertTrue(all(len(header) <= 28 for header in sections[0]["table_headers"]))
+        self.assertEqual(5, len(sections[0]["table_rows"]))
+        self.assertTrue(all(len(row) == 4 for row in sections[0]["table_rows"]))
+        self.assertTrue(all(len(cell) <= 40 for row in sections[0]["table_rows"] for cell in row))
+
+    def test_repetitive_two_node_diagrams_are_rebalanced_for_technical_topic(self):
+        server = load_server_module()
+        raw_sections = []
+        for index in range(1, 7):
+            raw_sections.append(
+                {
+                    "id": f"s{index}",
+                    "text": f"Section {index} explains AI infrastructure operations with concrete engineering implications.",
+                    "duration_seconds": 15,
+                    "section_title": f"Part {index}",
+                    "visual_hint": "diagram",
+                    "visual_icon": "network",
+                    "diagram_nodes": [
+                        {"id": "n1", "label": "AI", "tone": "control"},
+                        {"id": "n2", "label": "Infra", "tone": "infra"},
+                    ],
+                    "diagram_edges": [{"from": "n1", "to": "n2", "label": "helps"}],
+                }
+            )
+        sections = server.normalize_sections(raw_sections, 2, topic="AI use in infrastructure ops")
+        hints = [section["visual_hint"] for section in sections]
+        self.assertGreaterEqual(len(set(hints)), 3)
+        self.assertLessEqual(hints.count("diagram"), 2)
+        self.assertTrue(any(hint in {"terminal", "config", "code"} for hint in hints))
+
+    def test_prompt_requested_visual_modes_are_enforced(self):
+        server = load_server_module()
+        raw_sections = []
+        for index in range(1, 9):
+            raw_sections.append(
+                {
+                    "id": f"s{index}",
+                    "text": f"Section {index} explains AI infrastructure operations with practical examples.",
+                    "duration_seconds": 15,
+                    "section_title": f"Part {index}",
+                    "visual_hint": "concept",
+                    "visual_icon": "server",
+                    "key_points": ["Incident response", "Capacity planning", "Security signals"],
+                }
+            )
+        topic = (
+            "Create a professional explainer for infrastructure leaders. Include one architecture or workflow "
+            "diagram, one config/code scene, and one before/after comparison."
+        )
+
+        sections = server.normalize_sections(raw_sections, 2, topic=topic)
+        hints = [section["visual_hint"] for section in sections]
+
+        self.assertTrue(any(hint in {"diagram", "architecture", "workflow"} for hint in hints))
+        self.assertTrue(any(hint in {"config", "code"} for hint in hints))
+        self.assertIn("comparison", hints)
+        diagram_section = next(section for section in sections if section["visual_hint"] in {"diagram", "architecture", "workflow"})
+        self.assertGreaterEqual(len(diagram_section.get("diagram_nodes", [])), 3)
+        comparison_section = next(section for section in sections if section["visual_hint"] == "comparison")
+        self.assertGreaterEqual(len(comparison_section.get("comparison_items", [])), 2)
+
+    def test_requested_visual_modes_replace_non_concept_sections_when_needed(self):
+        server = load_server_module()
+        topic = "Include an architecture diagram, one config/code scene, and one before/after comparison."
+
+        for visual_hint in ("terminal", "config", "comparison"):
+            raw_sections = []
+            for index in range(1, 5):
+                section = {
+                    "id": f"s{index}",
+                    "text": f"Section {index} explains infrastructure operations with practical evidence.",
+                    "duration_seconds": 15,
+                    "section_title": f"Part {index}",
+                    "visual_hint": visual_hint,
+                    "visual_icon": visual_hint,
+                    "key_points": ["Incident response", "Capacity planning"],
+                }
+                if visual_hint == "terminal":
+                    section["command_list"] = ["kubectl get events --sort-by=.lastTimestamp"]
+                if visual_hint == "config":
+                    section["config_snippet"] = "policy:\n  human_approval: required"
+                if visual_hint == "comparison":
+                    section["comparison_items"] = [
+                        {"label": "Before", "value": "Manual", "detail": "Raw signal review"},
+                        {"label": "After", "value": "AI-assisted", "detail": "Ranked signal review"},
+                    ]
+                raw_sections.append(section)
+
+            sections = server.normalize_sections(raw_sections, 2, topic=topic)
+            hints = [section["visual_hint"] for section in sections]
+
+            self.assertTrue(any(hint in {"diagram", "architecture", "workflow"} for hint in hints), visual_hint)
+            self.assertTrue(any(hint in {"config", "code"} for hint in hints), visual_hint)
+            self.assertIn("comparison", hints, visual_hint)
+
+    def test_comparison_items_are_sanitized_and_preserved(self):
+        server = load_server_module()
+        sections = server.normalize_sections(
+            [
+                {
+                    "id": "s1",
+                    "text": "A comparison makes the operational change easier to evaluate.",
+                    "duration_seconds": 15,
+                    "section_title": "Before And After",
+                    "visual_hint": "comparison",
+                    "visual_icon": "git-compare",
+                    "comparison_items": [
+                        {
+                            "label": "Before AI-assisted operations label is too long",
+                            "value": "Reactive manual investigation across every alert queue",
+                            "detail": "Humans inspect every alert and manually correlate logs, metrics, traces, tickets, and deployment history.",
+                        },
+                        {
+                            "label": "After AI-assisted operations label is too long",
+                            "value": "Assisted triage with ranked likely causes and owners",
+                            "detail": "AI ranks likely causes, links supporting signals, and leaves engineers with a shorter validation path.",
+                        },
+                        {
+                            "label": "Risk posture label is too long",
+                            "value": "Policy-aware recommendations with context",
+                            "detail": "The workflow highlights risky changes before production impact while preserving operator control.",
+                        },
+                        {
+                            "label": "Cost posture label is too long",
+                            "value": "Anomaly detection before monthly reviews",
+                            "detail": "Teams see capacity and spend drift while there is still time to adjust infrastructure safely.",
+                        },
+                        {
+                            "label": "Extra item",
+                            "value": "Should be removed",
+                            "detail": "This fifth comparison item should not survive normalization.",
+                        },
+                    ],
+                }
+            ],
+            2,
+            topic="AI ops workflow",
+        )
+        self.assertEqual("comparison", sections[0]["visual_hint"])
+        self.assertEqual(4, len(sections[0]["comparison_items"]))
+        self.assertTrue(all(len(item["label"]) <= 28 for item in sections[0]["comparison_items"]))
+        self.assertTrue(all(len(item["value"]) <= 36 for item in sections[0]["comparison_items"]))
+        self.assertTrue(all(len(item["detail"]) <= 80 for item in sections[0]["comparison_items"]))
+
+    def test_duration_budget_trims_verbose_sections(self):
+        server = load_server_module()
+        long_text = " ".join(f"word{i}" for i in range(90)) + "."
+        raw_sections = [
+            {
+                "id": f"s{index}",
+                "text": long_text,
+                "duration_seconds": 45,
+                "section_title": f"Part {index}",
+                "visual_hint": "concept",
+                "visual_icon": "server",
+                "key_points": ["One", "Two"],
+            }
+            for index in range(1, 11)
+        ]
+
+        sections = server.normalize_sections(raw_sections, 3, topic="Developer environment mastery guide")
+
+        self.assertLessEqual(len(sections), 6)
+        self.assertLessEqual(sum(section["duration_seconds"] for section in sections), 170)
+        self.assertTrue(all(len(section["text"].split()) <= 58 for section in sections))
+
+    def test_build_prompt_contains_hard_duration_budget(self):
+        server = load_server_module()
+
+        prompt = server.build_prompt("AI SRE automation", 3)
+
+        self.assertIn("Hard duration budget", prompt)
+        self.assertIn("Target narration words", prompt)
+        self.assertIn("5-6 sections", prompt)
+
+    def test_command_list_fixes_common_generated_command_errors(self):
+        server = load_server_module()
+
+        sections = server.normalize_sections(
+            [
+                {
+                    "id": "s1",
+                    "text": "Command examples should be executable and relevant.",
+                    "duration_seconds": 15,
+                    "section_title": "Commands",
+                    "visual_hint": "terminal",
+                    "visual_icon": "terminal",
+                    "command_list": [
+                        "alias config='/usr/bin/git --git-dir=$HOME/.cfg/--work-tree=$HOME'",
+                        "git add.",
+                        "rg 'search term'.",
+                        "git commit -m 'feat:add new feature'",
+                        "git clone GitHub-Copilot",
+                        "ollama run model --input 'Write a function'",
+                        "obsidian sync",
+                    ],
+                }
+            ],
+            2,
+            topic="developer tooling",
+        )
+
+        commands = sections[0]["command_list"]
+        self.assertIn("alias config='/usr/bin/git --git-dir=$HOME/.cfg --work-tree=$HOME'", commands)
+        self.assertIn("git add .", commands)
+        self.assertIn("rg 'search term'", commands)
+        self.assertIn("git commit -m 'feat: add new feature'", commands)
+        self.assertNotIn("git clone GitHub-Copilot", commands)
+        self.assertNotIn("ollama run model --input 'Write a function'", commands)
+        self.assertNotIn("obsidian sync", commands)
+
+    def test_diagram_generation_auto_enables_when_topic_requests_visuals(self):
+        server = load_server_module()
+        job_dir = ROOT / ".tmp_test_job_diagram_request"
+        job_dir.mkdir(exist_ok=True)
+        try:
+            (job_dir / "request.json").write_text(
+                '{"render_drawio_diagrams": false, "topic": "Show architecture diagrams and before/after workflow comparisons"}',
+                encoding="utf-8",
+            )
+
+            self.assertTrue(server.should_render_drawio_diagrams(job_dir))
+        finally:
+            request_file = job_dir / "request.json"
+            if request_file.exists():
+                request_file.unlink()
+            job_dir.rmdir()
+
+    def test_audio_normalization_and_delivery_bitrate_are_configured(self):
+        source = SERVER_PATH.read_text(encoding="utf-8")
+
+        self.assertIn("loudnorm=I=-14:TP=-1:LRA=11", source)
+        self.assertIn("normalize_audio_loudness(audio_path)", source)
+        self.assertIn('"128k"', source)
+
+
+if __name__ == "__main__":
+    unittest.main()

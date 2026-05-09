@@ -1,0 +1,2033 @@
+import asyncio
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from openai import OpenAI
+from pydantic import BaseModel
+
+app = FastAPI(title="Video Factory API")
+
+DATA_DIR = Path("/app/data")
+DATA_DIR.mkdir(exist_ok=True)
+REMOTION_DIR = Path("/app/remotion")
+REQUEST_TIMEOUT = 90.0
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
+OPENROUTER_SCRIPT_MODEL = os.environ.get("VIDEO_FACTORY_OPENROUTER_MODEL", "openai/gpt-4o-mini")
+OPENAI_TTS_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
+OPENAI_TTS_MODEL = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_MODEL", "tts-1")
+OPENAI_TTS_VOICE = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_VOICE", "alloy")
+EDGE_TTS_VOICE = "en-US-GuyNeural"
+MAX_TOPIC_CHARS = 4000
+
+FPS = 30
+MAX_RENDER_SECONDS = 660
+TELEGRAM_MAX_SIZE = 15 * 1024 * 1024
+SECTION_AUDIO_LEAD_IN_SECONDS = 0.35
+SECTION_VISUAL_TAIL_SECONDS = 0.55
+OUTRO_SECONDS = 7.0
+N8N_BRIDGE_TOKEN = os.environ.get("N8N_BRIDGE_TOKEN", "").strip()
+VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS = [
+    url.strip().rstrip("/")
+    for url in os.environ.get("VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS", "http://host.containers.internal:50092,http://10.0.2.2:50092").split(",")
+    if url.strip()
+]
+HOST_VIDEO_FACTORY_DATA_DIR = Path(os.environ.get("HOST_VIDEO_FACTORY_DATA_DIR", "/var/lib/video-factory/data"))
+CONTAINER_VIDEO_FACTORY_DATA_DIR = Path("/app/data")
+NARRATION_WORDS_PER_SECOND = 2.0
+
+VALID_VISUAL_HINTS = {
+    "code",
+    "diagram",
+    "architecture",
+    "terminal",
+    "concept",
+    "comparison",
+    "list",
+    "demo",
+    "workflow",
+    "config",
+    "timeline",
+    "table",
+}
+
+VISUAL_HINT_ALIASES = {
+    "flow": "workflow",
+    "flowchart": "workflow",
+    "system": "architecture",
+    "topology": "architecture",
+    "cli": "terminal",
+    "commands": "terminal",
+    "yaml": "config",
+    "json": "config",
+    "manifest": "config",
+}
+
+
+class VideoRequest(BaseModel):
+    topic: str
+    duration_minutes: int
+    openai_api_key: Optional[str] = None
+    telegram_chat_id: Optional[str] = None
+    request_channel: Optional[str] = None
+    requested_by: Optional[str] = None
+    delivery_targets: Optional[list[str]] = None
+    render_drawio_diagrams: Optional[bool] = False
+
+
+JOB_ID_RE = re.compile(r"^job_[0-9a-f]{8}$")
+PIPELINE_LOCK = threading.Lock()
+WORKER_WAKE_EVENT = threading.Event()
+WORKER_STOP_EVENT = threading.Event()
+WORKER_STATE_LOCK = threading.Lock()
+WORKER_THREAD: Optional[threading.Thread] = None
+JOB_API_KEYS: dict[str, str] = {}
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    tmp = path.with_suffix(f"{path.suffix}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=True), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _read_json(path: Path, default: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    if not path.exists():
+        return {} if default is None else default
+    raw = path.read_text().strip()
+    if not raw:
+        return {} if default is None else default
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return {} if default is None else default
+    if isinstance(data, dict):
+        return data
+    return {} if default is None else default
+
+
+def update_status(
+    job_dir: Path,
+    status: Optional[str] = None,
+    stage: Optional[str] = None,
+    error: Optional[str] = None,
+    extra: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    status_file = job_dir / "status.json"
+    data = _read_json(status_file, default={})
+    now = _utc_now()
+
+    if "created_at" not in data:
+        data["created_at"] = now
+    data["updated_at"] = now
+
+    if status is not None:
+        data["status"] = status
+        if status == "running" and not data.get("started_at"):
+            data["started_at"] = now
+        if status in {"completed", "failed"}:
+            data["completed_at"] = now
+
+    if stage is not None:
+        data["stage"] = stage
+
+    if error:
+        data["error"] = error
+    elif status == "completed":
+        data.pop("error", None)
+
+    if extra:
+        data.update(extra)
+
+    _atomic_write_json(status_file, data)
+    return data
+
+
+def write_request_metadata(job_dir: Path, job_id: str, req: VideoRequest, topic: str, duration_minutes: int) -> None:
+    targets = [str(t).strip().lower() for t in (req.delivery_targets or []) if str(t).strip()]
+    chat_id = (req.telegram_chat_id or "").strip()
+    if chat_id and "telegram" not in targets:
+        targets.append("telegram")
+    if not targets:
+        targets = ["telegram"]
+
+    payload = {
+        "job_id": job_id,
+        "topic": topic,
+        "duration_minutes": int(duration_minutes),
+        "created_at": _utc_now(),
+        "request_channel": (req.request_channel or "api").strip() or "api",
+        "requested_by": (req.requested_by or "unknown").strip() or "unknown",
+        "telegram_chat_id": chat_id,
+        "delivery_targets": targets,
+        "render_drawio_diagrams": bool(req.render_drawio_diagrams),
+    }
+    _atomic_write_json(job_dir / "request.json", payload)
+
+
+def initialize_delivery_metadata(job_dir: Path, req: VideoRequest) -> None:
+    chat_id = (req.telegram_chat_id or "").strip()
+    enabled = bool(chat_id)
+    payload = {
+        "telegram": {
+            "enabled": enabled,
+            "chat_id": chat_id,
+            "status": "pending" if enabled else "disabled",
+            "attempt_count": 0,
+            "last_attempt_at": None,
+            "last_error": None,
+            "sent_at": None,
+            "message_id": None,
+        },
+        "youtube": {
+            "enabled": False,
+            "status": "disabled",
+            "video_id": None,
+            "url": None,
+            "last_error": None,
+        },
+    }
+    _atomic_write_json(job_dir / "delivery.json", payload)
+
+
+def validate_job_id(job_id: str) -> str:
+    if not JOB_ID_RE.match(job_id):
+        raise HTTPException(status_code=400, detail="Invalid job_id")
+    return job_id
+
+
+def iter_job_dirs() -> list[Path]:
+    if not DATA_DIR.exists():
+        return []
+    jobs = [p for p in DATA_DIR.iterdir() if p.is_dir() and JOB_ID_RE.match(p.name)]
+    jobs.sort(key=lambda p: p.stat().st_mtime)
+    return jobs
+
+
+def pick_selected_output(job_dir: Path, status: Optional[dict[str, Any]] = None) -> Optional[Path]:
+    status_data = status if status is not None else _read_json(job_dir / "status.json", default={})
+    selected_path = str(status_data.get("selected_output_path", "")).strip()
+    if selected_path:
+        candidate = Path(selected_path)
+        if not candidate.is_absolute():
+            candidate = job_dir / candidate
+        if candidate.exists():
+            return candidate
+
+    compressed_path = job_dir / "output_compressed.mp4"
+    if compressed_path.exists():
+        return compressed_path
+
+    output_path = job_dir / "output.mp4"
+    if output_path.exists():
+        return output_path
+
+    return None
+
+
+def reconcile_incomplete_jobs() -> None:
+    reconciled_at = _utc_now()
+    for job_dir in iter_job_dirs():
+        try:
+            status = _read_json(job_dir / "status.json", default={})
+            lifecycle = str(status.get("status", "")).strip().lower()
+            if lifecycle != "running":
+                continue
+
+            stage = str(status.get("stage", "queue")).strip() or "queue"
+            if stage == "queue":
+                reason = "Job was left queued when video-factory restarted before work began"
+            else:
+                reason = f"Job was interrupted during {stage} when video-factory restarted"
+
+            update_status(
+                job_dir,
+                status="failed",
+                stage=stage,
+                error=reason,
+                extra={
+                    "reconciled_at": reconciled_at,
+                    "reconciled_from_status": lifecycle,
+                },
+            )
+        except Exception:
+            continue
+
+
+def remember_job_api_key(job_id: str, api_key: str, req: VideoRequest) -> None:
+    if not api_key:
+        return
+    with WORKER_STATE_LOCK:
+        JOB_API_KEYS[job_id] = api_key
+
+
+def forget_job_api_key(job_id: str) -> None:
+    with WORKER_STATE_LOCK:
+        JOB_API_KEYS.pop(job_id, None)
+
+
+def resolve_worker_api_key(job_id: str) -> str:
+    with WORKER_STATE_LOCK:
+        return JOB_API_KEYS.get(job_id, "")
+
+
+def next_queued_job() -> Optional[Path]:
+    for job_dir in iter_job_dirs():
+        status = _read_json(job_dir / "status.json", default={})
+        if str(status.get("status", "")).strip().lower() == "queued":
+            return job_dir
+    return None
+
+
+def load_queued_job_request(job_dir: Path) -> tuple[str, int]:
+    request = _read_json(job_dir / "request.json", default={})
+    topic = str(request.get("topic", "")).strip()
+    if not topic:
+        raise RuntimeError("queued job is missing topic metadata")
+    try:
+        duration = int(request.get("duration_minutes", 0))
+    except Exception as exc:
+        raise RuntimeError("queued job has invalid duration metadata") from exc
+    if duration < 1 or duration > 10:
+        raise RuntimeError("queued job duration is out of range")
+    return topic, duration
+
+
+def should_render_drawio_diagrams(job_dir: Path) -> bool:
+    request = _read_json(job_dir / "request.json", default={})
+    return bool(request.get("render_drawio_diagrams", False)) or _topic_requests_diagrams(str(request.get("topic", "")))
+
+
+def _topic_requests_diagrams(topic: str) -> bool:
+    text = topic.lower()
+    patterns = (
+        r"\bdiagram(?:s|ming)?\b",
+        r"\barchitecture\b",
+        r"\bworkflow(?:s)?\b",
+        r"\bflowchart(?:s)?\b",
+        r"\bbefore\s*/\s*after\b",
+        r"\bbefore\s+and\s+after\b",
+        r"\bbefore-after\b",
+    )
+    return any(re.search(pattern, text) for pattern in patterns)
+
+
+def _slugify_fragment(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", value.strip().lower())
+    return slug.strip("-") or "section"
+
+
+def request_bridge_json(
+    method: str, path: str, body: Optional[dict[str, object]] = None, timeout: int = 120
+) -> dict[str, Any]:
+    data = None
+    headers: dict[str, str] = {}
+    if N8N_BRIDGE_TOKEN:
+        headers["X-N8N-Bridge-Token"] = N8N_BRIDGE_TOKEN
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+
+    last_error = "diagram bridge is unavailable"
+    for base_url in VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS:
+        req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            last_error = f"{base_url}{path} returned HTTP {exc.code}: {detail[:240]}"
+        except Exception as exc:
+            last_error = f"{base_url}{path} failed: {exc}"
+
+    raise RuntimeError(last_error)
+
+
+def translate_host_path_to_container(path_text: str) -> Optional[Path]:
+    value = str(path_text or "").strip()
+    if not value:
+        return None
+    if value.startswith(str(CONTAINER_VIDEO_FACTORY_DATA_DIR) + "/"):
+        return Path(value)
+
+    host_prefix = str(HOST_VIDEO_FACTORY_DATA_DIR).rstrip("/")
+    if value == host_prefix:
+        return CONTAINER_VIDEO_FACTORY_DATA_DIR
+    if value.startswith(host_prefix + "/"):
+        rel = value[len(host_prefix) + 1 :]
+        return CONTAINER_VIDEO_FACTORY_DATA_DIR / rel
+    return None
+
+
+def _shape_for_tone(tone: str) -> str:
+    if tone == "control":
+        return "rounded"
+    if tone == "infra":
+        return "process"
+    return "rectangle"
+
+
+def build_drawio_spec_for_section(section: dict[str, Any]) -> Optional[dict[str, Any]]:
+    raw_nodes = section.get("diagram_nodes")
+    if not isinstance(raw_nodes, list):
+        return None
+    nodes = []
+    for idx, node in enumerate(raw_nodes):
+        if not isinstance(node, dict):
+            continue
+        label = str(node.get("label", "")).strip()
+        node_id = str(node.get("id", f"n{idx+1}")).strip() or f"n{idx+1}"
+        if not label:
+            continue
+        nodes.append(
+            {
+                "id": node_id,
+                "label": label[:32],
+                "shape": _shape_for_tone(str(node.get("tone", "")).strip().lower()),
+            }
+        )
+    if len(nodes) < 2:
+        return None
+
+    valid_ids = {node["id"] for node in nodes}
+    raw_edges = section.get("diagram_edges")
+    edges = []
+    if isinstance(raw_edges, list):
+        for edge in raw_edges:
+            if not isinstance(edge, dict):
+                continue
+            src = str(edge.get("from", "")).strip()
+            dst = str(edge.get("to", "")).strip()
+            if not src or not dst or src not in valid_ids or dst not in valid_ids:
+                continue
+            data = {"from": src, "to": dst, "style": "orthogonal"}
+            label = str(edge.get("label", "")).strip()
+            if label:
+                data["label"] = label[:28]
+            edges.append(data)
+
+    return {
+        "title": str(section.get("section_title", "Diagram")).strip() or "Diagram",
+        "preset": "16:9",
+        "nodes": nodes,
+        "edges": edges,
+    }
+
+
+def generate_drawio_assets(
+    job_id: str,
+    job_dir: Path,
+    script_sections: list[dict[str, Any]],
+    public_diagram_dir: Path,
+) -> tuple[dict[str, str], list[str]]:
+    candidates: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    for index, section in enumerate(script_sections):
+        visual_hint = str(section.get("visual_hint", "")).strip().lower()
+        if visual_hint not in {"diagram", "architecture", "workflow"}:
+            continue
+        spec = build_drawio_spec_for_section(section)
+        if spec is None:
+            continue
+        candidates.append((index, section, spec))
+
+    if not candidates:
+        return {}, []
+
+    public_diagram_dir.mkdir(parents=True, exist_ok=True)
+    asset_map: dict[str, str] = {}
+    warnings: list[str] = []
+    update_status(
+        job_dir,
+        status="running",
+        stage="diagram",
+        extra={"diagram_total": len(candidates), "diagram_completed": 0, "diagram_warning_count": 0},
+    )
+
+    for completed, (index, section, spec) in enumerate(candidates, start=1):
+        section_id = str(section.get("id", f"section_{index+1}")).strip() or f"section_{index+1}"
+        section_title = str(section.get("section_title", section_id)).strip() or section_id
+        base_name = f"section-{index+1:02d}-{_slugify_fragment(section_title)}"
+        try:
+            response = request_bridge_json(
+                "POST",
+                "/diagram/render",
+                {
+                    "job_id": job_id,
+                    "base_name": base_name,
+                    "export_formats": ["png", "svg"],
+                    "output_scope": "video_factory_job",
+                    "diagram_spec": spec,
+                },
+                timeout=180,
+            )
+            if not bool(response.get("ok", False)):
+                raise RuntimeError(str(response.get("error", "diagram render failed")))
+
+            exports = response.get("exports", {})
+            if not isinstance(exports, dict):
+                raise RuntimeError("diagram render returned invalid exports")
+
+            svg_path = translate_host_path_to_container(str(exports.get("svg", "")))
+            if svg_path is not None and svg_path.exists():
+                public_name = f"{base_name}.svg"
+                public_target = public_diagram_dir / public_name
+                shutil.copy2(svg_path, public_target)
+                asset_map[section_id] = f"generated/{job_id}/diagrams/{public_name}"
+            else:
+                png_path = translate_host_path_to_container(str(exports.get("png", "")))
+                if png_path is None or not png_path.exists():
+                    raise RuntimeError("diagram render did not produce a readable SVG or PNG export")
+                public_name = f"{base_name}.png"
+                public_target = public_diagram_dir / public_name
+                shutil.copy2(png_path, public_target)
+                asset_map[section_id] = f"generated/{job_id}/diagrams/{public_name}"
+        except Exception as exc:
+            warnings.append(f"{section_title}: {exc}")
+
+        update_status(
+            job_dir,
+            status="running",
+            stage="diagram",
+            extra={
+                "diagram_total": len(candidates),
+                "diagram_completed": completed,
+                "diagram_warning_count": len(warnings),
+            },
+        )
+
+    if asset_map or warnings:
+        _atomic_write_json(
+            job_dir / "diagram_assets.json",
+            {
+                "job_id": job_id,
+                "generated_at": _utc_now(),
+                "assets": asset_map,
+                "warnings": warnings,
+            },
+        )
+
+    return asset_map, warnings
+
+
+def wake_worker() -> None:
+    WORKER_WAKE_EVENT.set()
+
+
+def worker_loop() -> None:
+    while not WORKER_STOP_EVENT.is_set():
+        job_dir = next_queued_job()
+        if job_dir is None:
+            WORKER_WAKE_EVENT.wait(timeout=2.0)
+            WORKER_WAKE_EVENT.clear()
+            continue
+
+        job_id = job_dir.name
+        try:
+            topic, duration = load_queued_job_request(job_dir)
+            api_key = resolve_worker_api_key(job_id)
+            run_pipeline(job_id, job_dir, topic, duration, api_key)
+        except Exception as exc:
+            status = _read_json(job_dir / "status.json", default={})
+            stage = str(status.get("stage", "queue")).strip() or "queue"
+            update_status(job_dir, status="failed", stage=stage, error=str(exc))
+        finally:
+            forget_job_api_key(job_id)
+
+
+def ensure_worker_thread() -> None:
+    global WORKER_THREAD
+    if WORKER_THREAD is not None and WORKER_THREAD.is_alive():
+        wake_worker()
+        return
+
+    WORKER_STOP_EVENT.clear()
+    WORKER_WAKE_EVENT.clear()
+    WORKER_THREAD = threading.Thread(target=worker_loop, name="video-factory-worker", daemon=True)
+    WORKER_THREAD.start()
+    wake_worker()
+
+
+def stop_worker_thread() -> None:
+    WORKER_STOP_EVENT.set()
+    wake_worker()
+    thread = WORKER_THREAD
+    if thread is not None and thread.is_alive():
+        thread.join(timeout=5.0)
+
+
+def resolve_api_key(req: VideoRequest) -> str:
+    return (req.openai_api_key or "").strip() or OPENROUTER_API_KEY
+
+
+def ensure_generation_credentials(req: VideoRequest) -> None:
+    if OPENROUTER_API_KEY or (req.openai_api_key or "").strip():
+        return
+    raise HTTPException(status_code=422, detail="OPENROUTER_API_KEY or openai_api_key is required")
+
+
+def make_openrouter_client(api_key: str) -> OpenAI:
+    return OpenAI(
+        api_key=api_key,
+        base_url=OPENROUTER_BASE_URL,
+        timeout=REQUEST_TIMEOUT,
+        default_headers={
+            "HTTP-Referer": "https://github.com/sam2060/video-factory",
+            "X-Title": "Video Factory",
+        },
+    )
+
+def get_script_candidates(openai_api_key: str) -> list[tuple[OpenAI, str, str]]:
+    """Return AI clients to try for script generation.
+
+    OpenRouter is the sole provider for video scripts.
+    """
+    candidates: list[tuple[OpenAI, str, str]] = []
+    api_key = (openai_api_key or "").strip() or OPENROUTER_API_KEY
+    if api_key:
+        candidates.append((make_openrouter_client(api_key), OPENROUTER_SCRIPT_MODEL, "openrouter"))
+    if not candidates:
+        raise RuntimeError("No AI provider configured for script generation (need OPENROUTER_API_KEY or openai_api_key)")
+    return candidates
+
+
+async def _edge_tts_async(text: str, output_path: Path, voice: str) -> None:
+    import edge_tts
+    communicate = edge_tts.Communicate(text, voice)
+    await communicate.save(str(output_path))
+
+
+def synthesize_edge_tts(text: str, output_path: Path) -> tuple[str, str]:
+    voice = os.environ.get("VIDEO_FACTORY_TTS_VOICE", "en-US-GuyNeural")
+    asyncio.run(_edge_tts_async(text, output_path, voice))
+    return "edge-tts", voice
+
+
+def synthesize_speech(text: str, output_path: Path, openai_api_key: str) -> tuple[str, str]:
+    """Try OpenAI TTS first, fall back to edge-tts."""
+    api_key = (openai_api_key or "").strip() or OPENAI_TTS_API_KEY
+    if api_key and api_key.startswith("sk-"):
+        try:
+            client = OpenAI(api_key=api_key, timeout=60.0)
+            response = client.audio.speech.create(
+                model=OPENAI_TTS_MODEL,
+                voice=OPENAI_TTS_VOICE,  # type: ignore[arg-type]
+                input=text,
+                response_format="mp3",
+            )
+            with open(output_path, "wb") as f:
+                for chunk in response.iter_bytes(chunk_size=8192):
+                    f.write(chunk)
+            return "openai", OPENAI_TTS_MODEL
+        except Exception:
+            pass
+    return synthesize_edge_tts(text, output_path)
+
+
+def validate_request(req: VideoRequest) -> tuple[str, int]:
+    topic = req.topic.strip()
+    if not topic:
+        raise HTTPException(status_code=422, detail="topic must be non-empty")
+    if len(topic) > MAX_TOPIC_CHARS:
+        raise HTTPException(status_code=422, detail=f"topic is too long (max {MAX_TOPIC_CHARS} chars)")
+
+    duration = int(req.duration_minutes)
+    if duration < 1 or duration > 10:
+        raise HTTPException(status_code=422, detail="duration_minutes must be between 1 and 10")
+
+    return topic, duration
+
+
+def audio_duration_seconds(path: Path) -> float:
+    probe_cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        str(path),
+    ]
+    result = subprocess.run(probe_cmd, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        return 5.0
+    try:
+        return max(1.0, float(result.stdout.strip()))
+    except Exception:
+        return 5.0
+
+
+def normalize_audio_loudness(path: Path) -> None:
+    normalized_path = path.with_suffix(f".normalized{path.suffix}")
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(path),
+        "-af",
+        "loudnorm=I=-14:TP=-1:LRA=11",
+        "-ar",
+        "48000",
+        str(normalized_path),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if result.returncode == 0 and normalized_path.exists() and normalized_path.stat().st_size > 0:
+        normalized_path.replace(path)
+    elif normalized_path.exists():
+        normalized_path.unlink()
+
+
+def compress_video(input_path: Path, output_path: Path, target_size: int) -> bool:
+    probe_cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        str(input_path),
+    ]
+    result = subprocess.run(probe_cmd, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        return False
+    try:
+        duration = float(result.stdout.strip())
+    except Exception:
+        return False
+
+    target_bitrate = int((target_size * 8 * 0.90) / max(1.0, duration))
+
+    cmd_pass1 = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(input_path),
+        "-c:v",
+        "libx264",
+        "-b:v",
+        str(target_bitrate),
+        "-preset",
+        "slow",
+        "-pass",
+        "1",
+        "-f",
+        "mp4",
+        "/dev/null",
+    ]
+    pass1 = subprocess.run(cmd_pass1, capture_output=True, text=True, check=False)
+    if pass1.returncode != 0:
+        return False
+
+    cmd_pass2 = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(input_path),
+        "-c:v",
+        "libx264",
+        "-b:v",
+        str(target_bitrate),
+        "-preset",
+        "slow",
+        "-pass",
+        "2",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        str(output_path),
+    ]
+    pass2 = subprocess.run(cmd_pass2, capture_output=True, text=True, check=False)
+    if pass2.returncode != 0:
+        return False
+
+    for f in ["ffmpeg2pass-0.log", "ffmpeg2pass-0.log.mbtree"]:
+        if Path(f).exists():
+            Path(f).unlink()
+
+    return output_path.exists() and output_path.stat().st_size <= target_size
+
+
+def run_command(
+    cmd: list[str],
+    stage: str,
+    cwd: Optional[Path] = None,
+    timeout: Optional[int] = None,
+) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=timeout,
+    )
+    if result.returncode != 0:
+        stderr_tail = (result.stderr or "").strip()[-4000:]
+        raise RuntimeError(f"{stage} command failed (rc={result.returncode}): {stderr_tail}")
+    return result
+
+
+def build_prompt(topic: str, duration_minutes: int) -> str:
+    section_count = _target_section_count(duration_minutes)
+    target_seconds = _target_narration_seconds(duration_minutes)
+    target_words = int(target_seconds * NARRATION_WORDS_PER_SECOND)
+    section_range = f"{max(4, section_count - 1)}-{section_count} sections"
+    return (
+        f"Write a polished, authoritative technical YouTube script for a {duration_minutes}-minute video about '{topic}'. "
+        "Write like a senior engineer briefing an informed audience: confident, precise, and high-signal. "
+        "Sound natural and engaging, but never hyped, salesy, or theatrical. Avoid rhetorical padding, exaggerated reactions, and empty enthusiasm. "
+        "Do NOT sound academic, robotic, or dry. Keep the narration smooth, grounded, and professional so the 'onyx' TTS voice sounds clear and credible. "
+        "TONE (ZERO TOLERANCE): NEVER start any section with conversational filler or affirmation words. "
+        "Banned openers include: 'Exactly', 'Absolutely', 'Sure', 'Alright', 'Well', 'Great', 'Right', 'So', 'Now', 'OK', 'Okay', 'Indeed', 'Certainly', 'Of course', 'Definitely'. "
+        "Every section MUST begin with a direct, declarative statement about the topic. Imagine you are a narrator describing what is happening on screen — go straight into the substance. "
+        "SECTION OPENER VARIETY (MANDATORY): No two sections may start with the same word or phrase. Vary your openers across the entire script. Do NOT start multiple sections with the topic keyword (e.g. if the topic is 'AI', do NOT start sections with 'AI' repeatedly). Use diverse entry points: action, observation, contrast, question, statistic, scenario, mechanism, consequence. "
+        "TRANSITIONS: Each section should flow naturally into the next. Use subtle connective tissue (adversatives like 'but', 'however', 'yet'; additions like 'beyond that', 'additionally'; progressions like 'once X is in place', 'with that handled') — but NEVER start with banned filler words. "
+        "WHOLE-SCRIPT COHERENCE: Write as one continuous narrative, not isolated paragraphs. The reader should feel a single voice guiding them through a coherent story. "
+        "TEXT FIELD RULES: The 'text' field is narration read aloud by TTS. Write it in natural, readable English prose. "
+        "Do NOT phoneticize or space-separate acronyms. Write 'HTTP', 'HTTPS', 'IP', 'TCP', 'UDP', 'DNS', 'TLS', 'SSL', 'SSH', 'API', 'CPU', 'GPU', 'SQL', 'CLI', 'VPN', 'URL', 'VIP' as normal uppercase acronyms — the TTS engine handles them correctly. "
+        "Do NOT write 'soo doo' for sudo, 'w get' for wget, 'ch mod' for chmod, or 'slash etsy' for /etc. Write command names normally (sudo, wget, chmod, /etc) — the TTS voice pronounces them fine. "
+        "Do NOT use raw code symbols (!, -, --, /, :, =) in the text field. Instead, describe them in words if needed: 'the dash r f flag', 'the /etc directory'. "
+        "FIELD SEPARATION: For 'command_list', 'code', and 'config_snippet', always use real executable syntax with literal symbols. These are displayed on screen, not spoken. "
+        f"CRITICAL: Even if the topic is just a short headline, you must deeply enrich it. Add fascinating context, advanced tips, underlying architecture, or practical deep-dives to make the content truly rich and captivating. Do not just summarize the headline. "
+        f"Return ONLY valid JSON with schema: "
+        "{\"title\":\"...\",\"subtitle\":\"...\",\"sections\":[{\"id\":\"s1\",\"text\":\"...\",\"code\":\"...\",\"config_snippet\":\"...\",\"command_list\":[\"...\"],\"key_points\":[\"...\"],\"table_headers\":[\"Area\",\"Before\",\"After\"],\"table_rows\":[[\"Triage\",\"Manual\",\"AI-assisted\"]],\"comparison_items\":[{\"label\":\"Before\",\"value\":\"Manual\",\"detail\":\"Raw alert review\"}],\"diagram_nodes\":[{\"id\":\"n1\",\"label\":\"...\",\"tone\":\"control\"}],\"diagram_edges\":[{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"...\"}],\"visual_hint\":\"code\",\"visual_icon\":\"terminal\",\"section_title\":\"Short Title\",\"duration_seconds\":15}]}. "
+        f"Use approximately {section_range}. Hard duration budget: total narration must fit within {target_seconds} seconds, leaving room for transitions and outro. "
+        f"Target narration words: about {target_words} words total, with concise sections instead of exhaustive coverage. "
+        f"The 'code' field is optional. If the topic involves programming, scripts, or technical tutorials, include a 'code' field with the relevant code snippet to display alongside the narration text. "
+        f"If the topic is non-technical, omit the 'code' field. Do not force code snippets if they aren't relevant. "
+        f"VISUAL FIELDS (REQUIRED for every section): "
+        f"- 'section_title': A short 2-5 word title for this section (displayed on screen while narrator speaks). "
+        f"- 'visual_hint': One of: 'code', 'diagram', 'architecture', 'terminal', 'concept', 'comparison', 'list', 'demo', 'workflow', 'config', 'timeline', 'table'. "
+        f"  Choose the most fitting hint for each section and vary hints across sections instead of repeating one style. "
+        f"  Use 'architecture' or 'diagram' when explaining systems/components, 'workflow' for step-by-step flows, 'terminal' for commands, 'config' for YAML/JSON/TOML snippets. "
+        f"PROFESSIONAL VISUAL MIX (MANDATORY): Use at least 3 different visual_hint values across the video. "
+        f"No more than 40% of sections may use the same visual_hint. "
+        f"For technical topics, at least 2 sections must use 'terminal', 'config', or 'code' with realistic examples. "
+        f"Never make every section a diagram. "
+        f"If visual_hint is 'table', provide table_headers with 2-4 headers and table_rows with 2-5 rows. "
+        f"If visual_hint is 'comparison', provide comparison_items with 2-4 objects containing label, value, and detail. "
+        f"DIAGRAM QUALITY: Never use only 2 nodes. Diagram, architecture, and workflow sections must have 3-5 concrete nodes. "
+        f"- 'visual_icon': A single keyword for the section's icon (e.g. 'server', 'database', 'lock', 'code', 'terminal', 'cloud', 'cpu', 'network', 'file', 'shield', 'rocket', 'settings', 'layers', 'zap', 'globe', 'git-branch'). Must be a valid lucide icon name. "
+        f"- 'key_points': 2-4 short on-screen bullets (2-6 words each) that make the scene clearer and more concrete. "
+        f"TOPIC ALIGNMENT (MANDATORY): every section's visuals must match that exact section's topic and narrative. "
+        f"Do NOT use Kubernetes, Docker, SQL, or any other domain defaults unless the section explicitly discusses them. "
+        f"If visual_hint is 'terminal', provide 'command_list' with 2-6 realistic copy-paste executable commands specifically for that section topic. "
+        f"If visual_hint is 'config' or 'code', provide 'config_snippet' (or 'code') tailored to the section topic. "
+        f"If visual_hint is 'diagram'/'architecture'/'workflow', provide 'diagram_nodes' (2-5 items) and 'diagram_edges' (1-8 items). Keep diagrams simple, readable, and concrete. "
+        f"Each diagram node must include id, label, and optional tone ('control'|'infra'|'workload'). "
+        f"Each diagram edge must include from, to, and optional label. Node ids in edges must exist in diagram_nodes. "
+        f"DIAGRAM LABELS: Write diagram node labels and edge labels using normal acronyms (HTTP, API, DNS, etc.), not spaced-out letters. Labels must be short (max 3-4 words). "
+        f"For technical topics, include at least one genuinely concrete section using real examples: commands, config, code, or architecture details that practitioners would recognize. "
+        f"Sections should be 10-45 seconds, and shorter videos must prefer fewer, denser sections over long lists."
+    )
+
+
+_FILLER_OPENERS_RE = re.compile(
+    r"^(?:Exactly|Absolutely|Sure|Alright|Well|Great|Right|So|Now|OK|Okay|Indeed|Certainly|Of course|Definitely)"
+    r"[,\.!\s]*",
+    re.IGNORECASE,
+)
+
+_SPACED_CAPS_RE = re.compile(
+    r"\b([A-Z])(?:\s([A-Z])){1,7}\b",
+)
+
+COMMAND_PRONUNCIATIONS = {
+    "kubectl": "Kube control",
+    "journalctl": "journal control",
+    "systemctl": "system control",
+    "etcdctl": "E T C D control",
+    "iptables": "I P tables",
+    "ufw": "U F W",
+    "ssh": "S S H",
+    "scp": "S C P",
+    "rsync": "R sync",
+    "npm": "N P M",
+    "npx": "N P X",
+    "yaml": "YAML",
+}
+
+
+def _rejoin_spaced_acronyms(text: str) -> str:
+    """Rejoin space-separated capital letters (H T T P -> HTTP)."""
+    def _rejoin_match(m: re.Match) -> str:
+        return m.group(0).replace(" ", "")
+    return _SPACED_CAPS_RE.sub(_rejoin_match, text)
+
+
+def _sanitize_tts_text(text: str) -> str:
+    """Post-process LLM narration text to remove filler openers and fix phoneticizations."""
+    if not text:
+        return text
+
+    # Strip filler word openers (Exactly, Absolutely, Sure, ...)
+    text = _FILLER_OPENERS_RE.sub("", text).strip()
+    # Capitalize the first letter after stripping
+    if text and text[0].islower():
+        text = text[0].upper() + text[1:]
+
+    # Rejoin space-separated capital letters (H T T P -> HTTP, T L S -> TLS)
+    text = _rejoin_spaced_acronyms(text)
+
+    # Fix common phoneticizations that the LLM may still produce
+    text = re.sub(r"\bsoo\s+doo\b", "sudo", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bw\s+get\b", "wget", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bch\s+mod\b", "chmod", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bslash\s+etsy\b", "/etc", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bslash\s+etc\b", "/etc", text, flags=re.IGNORECASE)
+
+    return text
+
+
+def _describe_inline_shell_command(command: str) -> Optional[str]:
+    command = " ".join(command.strip().split())
+    command = re.sub(r"^(?:[$#>]\s*)+", "", command).strip()
+    lower = command.lower()
+    if lower.startswith("kubectl get events"):
+        return "Kubernetes events command"
+    if lower.startswith("kubectl "):
+        return "Kubernetes command"
+    if lower.startswith("journalctl "):
+        if "app.service" in lower and "--since" in lower:
+            return "systemd journal command for recent app service logs"
+        return "systemd journal command"
+    if lower.startswith("systemctl "):
+        return "system control command"
+    if lower.startswith("curl "):
+        return "HTTP request command"
+    return None
+
+
+def _summarize_inline_shell_commands_for_tts(text: str) -> str:
+    """Replace backtick shell commands with spoken summaries while preserving visual text elsewhere."""
+    def _replace_action(m: re.Match) -> str:
+        label = _describe_inline_shell_command(m.group(2))
+        if not label:
+            return m.group(0)
+        return f"{m.group(1)} the {label}"
+
+    def _replace_command_noun(m: re.Match) -> str:
+        label = _describe_inline_shell_command(m.group(2))
+        if not label:
+            return m.group(0)
+        return f"{m.group(1)} {label}"
+
+    def _replace_remaining(m: re.Match) -> str:
+        label = _describe_inline_shell_command(m.group(1))
+        return f"the {label}" if label else m.group(0)
+
+    text = re.sub(r"\b([Rr]unning|[Uu]sing|[Ee]xecuting) the command\s+`([^`]+)`", _replace_action, text)
+    text = re.sub(r"\b([Tt]he) command\s+`([^`]+)`", _replace_command_noun, text)
+    return re.sub(r"`([^`]+)`", _replace_remaining, text)
+
+
+def _summarize_plain_shell_commands_for_tts(text: str) -> str:
+    text = re.sub(
+        r"\bkubectl\s+get\s+events(?:\s+--sort-by[=\s][^\s,;]+)?",
+        "the Kubernetes events command",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"\bjournalctl\s+-u\s+app\.service\s+--since\s+[^\s,;]+",
+        "the systemd journal command for recent app service logs",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"\bsystemctl\s+status\s+[^\s,;]+",
+        "the system control status command",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return text
+
+
+def _prepare_tts_text(text: str) -> str:
+    """Convert CLI spellings to speech-friendly forms without changing visual text."""
+    text = _sanitize_tts_text(text)
+    text = _summarize_inline_shell_commands_for_tts(text)
+    text = _summarize_plain_shell_commands_for_tts(text)
+
+    def _replace_command(m: re.Match) -> str:
+        token = m.group(0)
+        replacement = COMMAND_PRONUNCIATIONS.get(token.lower())
+        if replacement:
+            return replacement
+        if token.lower().endswith("ctl") and len(token) > 3:
+            return f"{token[:-3]} control"
+        return token
+
+    command_pattern = r"\b(?:" + "|".join(re.escape(cmd) for cmd in COMMAND_PRONUNCIATIONS) + r"|[A-Za-z][A-Za-z0-9_-]*ctl)\b"
+    return re.sub(command_pattern, _replace_command, text, flags=re.IGNORECASE)
+
+
+def _sanitize_label_text(text: str) -> str:
+    """Clean up diagram labels: rejoin spaced acronyms and fix phoneticizations."""
+    if not text:
+        return text
+    text = _rejoin_spaced_acronyms(text)
+    text = re.sub(r"\bsoo\s+doo\b", "sudo", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bw\s+get\b", "wget", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bch\s+mod\b", "chmod", text, flags=re.IGNORECASE)
+    return text
+
+
+def _sanitize_command_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    cleaned: list[str] = []
+    for item in value:
+        text = _normalize_command(str(item).strip())
+        if text:
+            cleaned.append(text)
+        if len(cleaned) >= 6:
+            break
+    return cleaned
+
+
+def _normalize_command(command: str) -> str:
+    value = _normalize_command_text(command)
+    if not value:
+        return ""
+
+    lower = value.lower()
+    if lower in {"obsidian sync", "markdown readme.md"}:
+        return ""
+    if re.search(r"\bgit\s+clone\s+github-copilot\b", value, flags=re.IGNORECASE):
+        return ""
+    if re.search(r"\bollama\s+run\s+\S+\s+--input\b", value, flags=re.IGNORECASE):
+        return ""
+
+    value = value.replace("$HOME/.cfg/--work-tree", "$HOME/.cfg --work-tree")
+    value = re.sub(r"\bgit\s+add\.$", "git add .", value, flags=re.IGNORECASE)
+    if re.match(r"^rg\s+", value) and value.endswith("."):
+        value = value[:-1].rstrip()
+    value = re.sub(r"\b(feat|fix|docs|chore|refactor|test|perf):(?=\S)", r"\1: ", value)
+    return value
+
+
+def _normalize_command_text(command: str) -> str:
+    value = " ".join(command.strip().split())
+    if not value:
+        return ""
+
+    value = re.sub(r"\bsoo\s+doo\b", "sudo", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bw\s+get\b", "wget", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bch\s+mod\b", "chmod", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bexclamation\s+mark\b", "bang", value, flags=re.IGNORECASE)
+
+    tools = {
+        "kubectl",
+        "docker",
+        "podman",
+        "git",
+        "npm",
+        "pnpm",
+        "yarn",
+        "python",
+        "pip",
+        "pip3",
+        "psql",
+        "mysql",
+        "sqlite3",
+        "curl",
+        "terraform",
+        "ansible",
+        "aws",
+        "gcloud",
+        "az",
+        "make",
+        "go",
+        "cargo",
+        "mvn",
+        "gradle",
+        "node",
+        "deno",
+        "helm",
+    }
+    stop_words = {
+        "to",
+        "and",
+        "or",
+        "with",
+        "for",
+        "from",
+        "into",
+        "on",
+        "in",
+        "the",
+        "a",
+        "an",
+        "then",
+        "while",
+    }
+
+    tokens = value.split()
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        low = tok.lower()
+
+        if low in {"dash", "minus"}:
+            long_opt = False
+            if i + 1 < len(tokens) and tokens[i + 1].lower() in {"dash", "minus"}:
+                long_opt = True
+                i += 1
+            i += 1
+
+            opt_parts: list[str] = []
+            while i < len(tokens):
+                nxt = tokens[i].strip().strip(",.;:!?")
+                nl = nxt.lower()
+                if not nxt:
+                    i += 1
+                    continue
+                if nl in stop_words or nl in {"dash", "minus", "slash", "bang", "dot", "colon", "equals", "underscore"}:
+                    break
+                if nl in tools and opt_parts:
+                    break
+
+                cleaned = re.sub(r"[^A-Za-z0-9_-]", "", nxt)
+                if not cleaned:
+                    break
+
+                if len(cleaned) == 1 and cleaned.isalnum():
+                    opt_parts.append(cleaned.lower())
+                    i += 1
+                    continue
+
+                if not opt_parts:
+                    opt_parts.append(cleaned)
+                    i += 1
+                break
+
+            prefix = "--" if long_opt else "-"
+            out.append(prefix + ("".join(opt_parts) if opt_parts else ""))
+            continue
+
+        if low == "slash":
+            out.append("/")
+            i += 1
+            continue
+        if low in {"bang", "exclamation"}:
+            out.append("!")
+            i += 1
+            continue
+        if low == "dot":
+            out.append(".")
+            i += 1
+            continue
+        if low == "colon":
+            out.append(":")
+            i += 1
+            continue
+        if low in {"equals", "equal"}:
+            out.append("=")
+            i += 1
+            continue
+        if low == "underscore":
+            out.append("_")
+            i += 1
+            continue
+
+        out.append(tok)
+        i += 1
+
+    result = " ".join(out)
+    result = re.sub(r"\s*:\s*", ":", result)
+    result = re.sub(r"\s*=\s*", "=", result)
+    result = re.sub(r"\s*\.\s*", ".", result)
+    result = re.sub(r"/\s+([A-Za-z0-9._-])", r"/\1", result)
+    prev = None
+    while prev != result:
+        prev = result
+        result = re.sub(r"/([A-Za-z0-9._-]+)\s*/\s*([A-Za-z0-9._-]+)", r"/\1/\2", result)
+    result = result.replace("/ /", "//")
+    result = re.sub(r"\s{2,}", " ", result).strip()
+    return result
+
+
+def _extract_inline_commands(text: str) -> list[str]:
+    tools = {
+        "kubectl",
+        "docker",
+        "podman",
+        "git",
+        "npm",
+        "pnpm",
+        "yarn",
+        "python",
+        "pip",
+        "pip3",
+        "psql",
+        "mysql",
+        "sqlite3",
+        "curl",
+        "terraform",
+        "ansible",
+        "aws",
+        "gcloud",
+        "az",
+        "make",
+        "go",
+        "cargo",
+        "mvn",
+        "gradle",
+        "node",
+        "deno",
+        "helm",
+    }
+    stop_words = {
+        "to",
+        "and",
+        "or",
+        "with",
+        "for",
+        "from",
+        "into",
+        "on",
+        "in",
+        "the",
+        "a",
+        "an",
+        "then",
+        "while",
+    }
+
+    def _normalize_candidate(candidate: str) -> str:
+        parts = candidate.strip().split()
+        if len(parts) < 2:
+            return ""
+        out = [parts[0]]
+        for token in parts[1:]:
+            t = token.strip().strip(",.;:!?")
+            low = t.lower()
+            if not t:
+                continue
+            if low in stop_words:
+                break
+            if low in tools and len(out) > 1:
+                break
+            out.append(t)
+            if len(out) >= 6:
+                break
+        return " ".join(out) if len(out) >= 2 else ""
+
+    pattern = re.compile(
+        r"\b(kubectl|docker|podman|git|npm|pnpm|yarn|python|pip|pip3|psql|mysql|sqlite3|curl|terraform|ansible|aws|gcloud|az|make|go|cargo|mvn|gradle|node|deno|helm)\b(?:\s+[a-zA-Z0-9_./:=@%+\-]+){1,7}",
+        re.IGNORECASE,
+    )
+    normalized = text.replace('"', " ").replace("'", " ")
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in pattern.finditer(normalized):
+        cmd = _normalize_candidate(m.group(0))
+        cmd = _normalize_command_text(cmd)
+        if cmd and cmd not in seen:
+            seen.add(cmd)
+            out.append(cmd)
+        if len(out) >= 6:
+            break
+    return out
+
+
+def _sanitize_diagram_nodes(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    cleaned: list[dict[str, str]] = []
+    for idx, node in enumerate(value):
+        if not isinstance(node, dict):
+            continue
+        node_id = str(node.get("id", f"n{idx+1}")).strip() or f"n{idx+1}"
+        label = _sanitize_label_text(str(node.get("label", "")).strip())
+        tone = str(node.get("tone", "")).strip().lower()
+        if not label:
+            continue
+        data: dict[str, str] = {"id": node_id, "label": label}
+        if tone in {"control", "infra", "workload"}:
+            data["tone"] = tone
+        cleaned.append(data)
+        if len(cleaned) >= 5:
+            break
+    return cleaned
+
+
+def _sanitize_diagram_edges(value: Any, valid_node_ids: set[str]) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    cleaned: list[dict[str, str]] = []
+    for edge in value:
+        if not isinstance(edge, dict):
+            continue
+        src = str(edge.get("from", "")).strip()
+        dst = str(edge.get("to", "")).strip()
+        label = _sanitize_label_text(str(edge.get("label", "")).strip())
+        if not src or not dst:
+            continue
+        if valid_node_ids and (src not in valid_node_ids or dst not in valid_node_ids):
+            continue
+        data: dict[str, str] = {"from": src, "to": dst}
+        if label:
+            data["label"] = label
+        cleaned.append(data)
+        if len(cleaned) >= 8:
+            break
+    return cleaned
+
+
+def _sanitize_key_points(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    cleaned: list[str] = []
+    for item in value:
+        text = str(item).strip()
+        if not text:
+            continue
+        cleaned.append(text[:48])
+        if len(cleaned) >= 4:
+            break
+    return cleaned
+
+
+def _sanitize_table_headers(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    headers: list[str] = []
+    for item in value:
+        text = str(item).strip()
+        if text:
+            headers.append(text[:28])
+        if len(headers) >= 4:
+            break
+    return headers
+
+
+def _sanitize_table_rows(value: Any, column_count: int) -> list[list[str]]:
+    if not isinstance(value, list) or column_count <= 0:
+        return []
+    rows: list[list[str]] = []
+    for raw_row in value:
+        if not isinstance(raw_row, list):
+            continue
+        row = [str(cell).strip()[:40] for cell in raw_row[:column_count]]
+        if len(row) < column_count:
+            row.extend([""] * (column_count - len(row)))
+        if any(cell for cell in row):
+            rows.append(row)
+        if len(rows) >= 5:
+            break
+    return rows
+
+
+def _sanitize_comparison_items(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    items: list[dict[str, str]] = []
+    for raw_item in value:
+        if not isinstance(raw_item, dict):
+            continue
+        label = str(raw_item.get("label", "")).strip()[:28]
+        item_value = str(raw_item.get("value", "")).strip()[:36]
+        detail = str(raw_item.get("detail", "")).strip()[:80]
+        if label and (item_value or detail):
+            items.append({"label": label, "value": item_value, "detail": detail})
+        if len(items) >= 4:
+            break
+    return items
+
+
+TECHNICAL_TOPIC_RE = re.compile(
+    r"\b(ai|infra|infrastructure|ops|devops|sre|cloud|kubernetes|docker|api|database|security|"
+    r"terraform|ansible|server|network|linux|python|javascript|typescript|ci/cd|pipeline)\b",
+    re.IGNORECASE,
+)
+
+BUSINESS_TOPIC_RE = re.compile(
+    r"\b(benefit|benefits|roi|cost|saving|savings|metric|metrics|business|leadership|impact|efficiency)\b",
+    re.IGNORECASE,
+)
+
+REQUESTS_DIAGRAM_RE = re.compile(r"\b(architecture|workflow|diagram|flow)\b", re.IGNORECASE)
+REQUESTS_CONFIG_RE = re.compile(r"\b(config|configuration|policy|yaml|manifest|code snippet|code scene)\b", re.IGNORECASE)
+REQUESTS_COMPARISON_RE = re.compile(r"\b(before\s*/\s*after|before and after|comparison|compare)\b", re.IGNORECASE)
+
+
+def _is_technical_topic(topic: str) -> bool:
+    return bool(TECHNICAL_TOPIC_RE.search(topic or ""))
+
+
+def _is_business_topic(topic: str) -> bool:
+    return bool(BUSINESS_TOPIC_RE.search(topic or ""))
+
+
+def _next_concept_section(sections: list[dict], used: set[int]) -> tuple[Optional[int], Optional[dict]]:
+    for index, section in enumerate(sections):
+        if index not in used and section.get("visual_hint") == "concept":
+            used.add(index)
+            return index, section
+    return None, None
+
+
+def _next_visual_replacement(sections: list[dict], used: set[int], protected_hints: set[str]) -> tuple[Optional[int], Optional[dict]]:
+    index, section = _next_concept_section(sections, used)
+    if section:
+        return index, section
+    for index, section in enumerate(sections):
+        if index not in used and str(section.get("visual_hint", "concept")) not in protected_hints:
+            used.add(index)
+            return index, section
+    for index, section in enumerate(sections):
+        if index not in used:
+            used.add(index)
+            return index, section
+    return None, None
+
+
+def _clear_visual_payload(section: dict) -> None:
+    for key in (
+        "command_list",
+        "code",
+        "config_snippet",
+        "diagram_nodes",
+        "diagram_edges",
+        "table_headers",
+        "table_rows",
+        "comparison_items",
+    ):
+        section.pop(key, None)
+
+
+def _apply_professional_visual_balance(sections: list[dict], topic: str) -> list[dict]:
+    if len(sections) < 3:
+        return sections
+
+    for section in sections:
+        hint = str(section.get("visual_hint", "concept"))
+        if hint in {"diagram", "architecture", "workflow"} and len(section.get("diagram_nodes", [])) < 3:
+            section.pop("diagram_nodes", None)
+            section.pop("diagram_edges", None)
+            section["visual_hint"] = "concept"
+        if hint == "table" and (not section.get("table_headers") or not section.get("table_rows")):
+            section["visual_hint"] = "concept"
+        if hint == "comparison" and len(section.get("comparison_items", [])) < 2:
+            section["visual_hint"] = "concept"
+
+    technical = _is_technical_topic(topic)
+    business = _is_business_topic(topic)
+    used_replacements: set[int] = set()
+    concrete_hints = {"terminal", "config", "code"}
+    existing_concrete = [s for s in sections if s.get("visual_hint") in concrete_hints]
+    if technical and len(existing_concrete) < 2:
+        replacements = [s for index, s in enumerate(sections) if index not in used_replacements and s.get("visual_hint") == "concept"]
+        if replacements:
+            used_replacements.add(sections.index(replacements[0]))
+            replacements[0]["visual_hint"] = "terminal"
+            replacements[0]["visual_icon"] = "terminal"
+            replacements[0]["command_list"] = ["journalctl -u app.service --since 15m", "kubectl get events --sort-by=.lastTimestamp"]
+        if len(replacements) > 1:
+            used_replacements.add(sections.index(replacements[1]))
+            replacements[1]["visual_hint"] = "config"
+            replacements[1]["visual_icon"] = "settings"
+            replacements[1]["config_snippet"] = "policy:\n  review_required: true\n  rollback_window: 15m"
+
+    if business and not any(s.get("visual_hint") == "table" for s in sections):
+        target = next((s for s in sections if s.get("visual_hint") == "concept"), None)
+        if target:
+            used_replacements.add(sections.index(target))
+            target["visual_hint"] = "table"
+            target["visual_icon"] = "table"
+            target["table_headers"] = ["Area", "Before", "After"]
+            target["table_rows"] = [
+                ["Triage", "Manual", "Ranked signals"],
+                ["Capacity", "Static", "Predictive"],
+                ["Review", "Reactive", "Proactive"],
+            ]
+
+    if REQUESTS_DIAGRAM_RE.search(topic or "") and not any(s.get("visual_hint") in {"diagram", "architecture", "workflow"} for s in sections):
+        _, target = _next_visual_replacement(sections, used_replacements, {"config", "code", "comparison", "table"})
+        if target:
+            _clear_visual_payload(target)
+            target["visual_hint"] = "architecture"
+            target["visual_icon"] = "network"
+            target["diagram_nodes"] = [
+                {"id": "signals", "label": "Signals", "tone": "infra"},
+                {"id": "ai", "label": "AI Correlation", "tone": "control"},
+                {"id": "action", "label": "Operator Action", "tone": "workload"},
+            ]
+            target["diagram_edges"] = [
+                {"from": "signals", "to": "ai", "label": "ranked"},
+                {"from": "ai", "to": "action", "label": "guided"},
+            ]
+
+    if REQUESTS_CONFIG_RE.search(topic or "") and not any(s.get("visual_hint") in {"config", "code"} for s in sections):
+        _, target = _next_visual_replacement(sections, used_replacements, {"diagram", "architecture", "workflow", "comparison", "table"})
+        if target:
+            _clear_visual_payload(target)
+            target["visual_hint"] = "config"
+            target["visual_icon"] = "settings"
+            target["config_snippet"] = "policy:\n  signal_correlation: enabled\n  rollback_window: 15m\n  human_approval: required"
+
+    if REQUESTS_COMPARISON_RE.search(topic or "") and not any(s.get("visual_hint") == "comparison" for s in sections):
+        _, target = _next_visual_replacement(sections, used_replacements, {"diagram", "architecture", "workflow", "config", "code", "table"})
+        if target:
+            _clear_visual_payload(target)
+            target["visual_hint"] = "comparison"
+            target["visual_icon"] = "git-compare"
+            target["comparison_items"] = [
+                {"label": "Before", "value": "Manual", "detail": "Engineers inspect raw alerts and logs"},
+                {"label": "After", "value": "AI-assisted", "detail": "Signals are clustered and ranked"},
+            ]
+
+    target_unique_count = min(3, len(sections))
+    if len({str(s.get("visual_hint", "concept")) for s in sections}) < target_unique_count:
+        fallback_cycle = ["concept", "comparison", "terminal", "config"]
+        for index, section in enumerate(sections):
+            if index < len(fallback_cycle):
+                section["visual_hint"] = fallback_cycle[index]
+                if section["visual_hint"] == "comparison":
+                    section["comparison_items"] = [
+                        {"label": "Before", "value": "Manual", "detail": "Humans inspect raw signals"},
+                        {"label": "After", "value": "Assisted", "detail": "AI ranks likely causes"},
+                    ]
+
+    return sections
+
+
+def _target_section_count(target_minutes: int) -> int:
+    return max(4, min(12, int(target_minutes) * 2))
+
+
+def _target_narration_seconds(target_minutes: int) -> int:
+    return max(45, int(target_minutes) * 60 - 10)
+
+
+def _max_words_for_section(section_seconds: float) -> int:
+    return max(24, int(section_seconds * NARRATION_WORDS_PER_SECOND))
+
+
+def _trim_text_to_word_budget(text: str, max_words: int) -> str:
+    words = text.split()
+    if len(words) <= max_words:
+        return text
+    trimmed = " ".join(words[:max_words]).rstrip(" ,;:")
+    if not trimmed.endswith(('.', '!', '?')):
+        trimmed += "."
+    return trimmed
+
+
+def _fit_sections_to_duration_budget(sections: list[dict], target_minutes: int) -> list[dict]:
+    if not sections:
+        return sections
+
+    max_sections = _target_section_count(target_minutes)
+    fitted = sections[:max_sections]
+    target_seconds = _target_narration_seconds(target_minutes)
+    section_budget = target_seconds / max(1, len(fitted))
+
+    for section in fitted:
+        duration = float(section.get("duration_seconds", section_budget))
+        duration = max(8.0, min(duration, section_budget))
+        section["duration_seconds"] = duration
+        section["text"] = _trim_text_to_word_budget(str(section.get("text", "")), _max_words_for_section(duration))
+
+    return fitted
+
+
+def normalize_sections(raw_sections: list[dict], target_minutes: int, topic: str = "") -> list[dict]:
+    sections = []
+    for idx, section in enumerate(raw_sections):
+        text = str(section.get("text", "")).strip()
+        if not text:
+            continue
+        duration = section.get("duration_seconds", 12)
+        try:
+            duration = float(duration)
+        except Exception:
+            duration = 12.0
+        duration = max(3.0, min(120.0, duration))
+        raw_hint = str(section.get("visual_hint", "concept")).strip().lower()
+        visual_hint = VISUAL_HINT_ALIASES.get(raw_hint, raw_hint)
+        if visual_hint not in VALID_VISUAL_HINTS:
+            visual_hint = "concept"
+        text = _sanitize_tts_text(text)
+        sec_data = {
+            "id": str(section.get("id", f"section_{idx+1}")),
+            "text": text,
+            "duration_seconds": duration,
+            "section_title": str(section.get("section_title", "")).strip() or f"Part {idx+1}",
+            "visual_hint": visual_hint,
+            "visual_icon": str(section.get("visual_icon", "zap")).strip(),
+        }
+        key_points = _sanitize_key_points(section.get("key_points"))
+        if key_points:
+            sec_data["key_points"] = key_points
+        if "code" in section and section["code"]:
+            sec_data["code"] = str(section["code"])
+        if "config_snippet" in section and section["config_snippet"]:
+            sec_data["config_snippet"] = str(section["config_snippet"])
+
+        table_headers = _sanitize_table_headers(section.get("table_headers"))
+        table_rows = _sanitize_table_rows(section.get("table_rows"), len(table_headers))
+        if table_headers and table_rows:
+            sec_data["table_headers"] = table_headers
+            sec_data["table_rows"] = table_rows
+
+        comparison_items = _sanitize_comparison_items(section.get("comparison_items"))
+        if comparison_items:
+            sec_data["comparison_items"] = comparison_items
+
+        command_list = _sanitize_command_list(section.get("command_list"))
+        if not command_list and visual_hint == "terminal":
+            source_text = f"{text}\n{str(section.get('code', ''))}"
+            command_list = _extract_inline_commands(source_text)
+        if command_list:
+            sec_data["command_list"] = command_list
+        elif visual_hint == "terminal" and not sec_data.get("code"):
+            sec_data["visual_hint"] = "concept"
+
+        diagram_nodes = _sanitize_diagram_nodes(section.get("diagram_nodes"))
+        if diagram_nodes:
+            sec_data["diagram_nodes"] = diagram_nodes
+            node_ids = {n["id"] for n in diagram_nodes}
+            diagram_edges = _sanitize_diagram_edges(section.get("diagram_edges"), node_ids)
+            if diagram_edges:
+                sec_data["diagram_edges"] = diagram_edges
+        elif visual_hint in {"diagram", "architecture", "workflow", "comparison", "list", "timeline"} and not command_list and not sec_data.get("config_snippet") and not sec_data.get("code") and not sec_data.get("comparison_items"):
+            sec_data["visual_hint"] = "concept"
+
+        sections.append(sec_data)
+    if not sections:
+        sections = [
+            {
+                "id": "intro",
+                "text": f"Welcome! Today we explore {target_minutes} minutes of insights on the requested topic.",
+                "duration_seconds": 8.0,
+                "section_title": "Introduction",
+                "visual_hint": "concept",
+                "visual_icon": "rocket",
+            }
+        ]
+
+    sections = _fit_sections_to_duration_budget(sections, target_minutes)
+    return _apply_professional_visual_balance(sections, topic)
+
+
+def _polish_narration(sections: list[dict], topic: str, api_key: str) -> list[dict]:
+    if not sections:
+        return sections
+
+    script_payload = []
+    for sec in sections:
+        script_payload.append({
+            "id": sec["id"],
+            "text": sec["text"],
+        })
+    script_json = json.dumps({"sections": script_payload}, indent=2)
+    count = len(sections)
+
+    polish_prompt = (
+        f"You are a senior script editor polishing a technical explainer video narration.\n"
+        f"The topic is: {topic}\n\n"
+        f"Below is the full script with {count} sections. Each section has an id, text (narration), and other metadata.\n\n"
+        f'YOUR TASK: Polish ONLY the "text" fields for flow, variety, and professional delivery. Do NOT change any other fields.\n\n'
+        f"RULES:\n"
+        f'1. VARIETY: No two sections may start with the same word or phrase. If multiple sections start with the topic keyword "{topic}", rewrite their openers to use different entry points (action, observation, contrast, mechanism, scenario, consequence).\n'
+        f'2. TRANSITIONS: Add subtle connective tissue between sections so the script reads as one continuous narrative. Use adversatives, progressions, or additions — but NEVER use filler openers like "So", "Now", "Well", "Right", "OK".\n'
+        f"3. TONE: Keep it confident, precise, and professional. Sound like a senior engineer briefing an informed audience.\n"
+        f"4. PRESERVE: Keep all technical content, examples, and facts accurate. Do NOT add or remove sections. Do NOT change section IDs.\n"
+        f"5. LENGTH: Keep each section's text approximately the same length (within 20%) so TTS timing stays valid.\n\n"
+        f"Return ONLY valid JSON with this exact schema:\n"
+        f'{{"sections": [{{"id": "...", "text": "polished narration text"}}]}}\n\n'
+        f"Here is the current script:\n"
+        f"{script_json}"
+    )
+
+    try:
+        client = make_openrouter_client(api_key)
+        response = client.chat.completions.create(
+            model=OPENROUTER_SCRIPT_MODEL,
+            response_format={"type": "json_object"},
+            messages=[{"role": "user", "content": polish_prompt}],
+            timeout=REQUEST_TIMEOUT,
+        )
+        raw_content = (response.choices[0].message.content or "").strip()
+        polished_data = json.loads(raw_content)
+        if isinstance(polished_data, str):
+            polished_data = json.loads(polished_data)
+        if not isinstance(polished_data, dict):
+            print(f"Warning: polish response root is not a dict, skipping polish")
+            return sections
+        polished_sections = polished_data.get("sections", [])
+        if not isinstance(polished_sections, list) or len(polished_sections) != count:
+            print(f"Warning: polish response section count mismatch ({len(polished_sections) if isinstance(polished_sections, list) else 'none'} vs {count}), skipping polish")
+            return sections
+
+        id_to_text = {}
+        for ps in polished_sections:
+            if isinstance(ps, dict) and "id" in ps and "text" in ps:
+                id_to_text[str(ps["id"])] = str(ps["text"]).strip()
+
+        updated = []
+        for sec in sections:
+            sec_copy = dict(sec)
+            sid = str(sec_copy.get("id", ""))
+            if sid in id_to_text:
+                sec_copy["text"] = _sanitize_tts_text(id_to_text[sid])
+            updated.append(sec_copy)
+        return updated
+    except Exception as exc:
+        print(f"Warning: narration polish failed: {exc}")
+        return sections
+
+
+def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, openai_api_key: str):
+    stage = "queue"
+    public_audio_dir: Optional[Path] = None
+    public_diagram_dir: Optional[Path] = None
+    try:
+        with PIPELINE_LOCK:
+            stage = "script"
+            prompt = build_prompt(topic, duration_minutes)
+
+            script_response = None
+            script_provider = ""
+            script_model = ""
+            script_errors: list[str] = []
+            for script_client, candidate_model, candidate_provider in get_script_candidates(openai_api_key):
+                update_status(
+                    job_dir,
+                    status="running",
+                    stage=stage,
+                    extra={
+                        "topic": topic,
+                        "script_provider": candidate_provider,
+                        "script_model": candidate_model,
+                    },
+                )
+                try:
+                    script_response = script_client.chat.completions.create(
+                        model=candidate_model,
+                        response_format={"type": "json_object"},
+                        messages=[{"role": "user", "content": prompt}],
+                        timeout=REQUEST_TIMEOUT,
+                    )
+                    script_provider = candidate_provider
+                    script_model = candidate_model
+                    break
+                except Exception as exc:
+                    script_errors.append(f"{candidate_provider} script failed: {exc}")
+
+            if script_response is None:
+                raise RuntimeError("; ".join(script_errors) or "script generation failed")
+
+            raw_content = (script_response.choices[0].message.content or "").strip()
+            try:
+                script_data = json.loads(raw_content)
+            except Exception as exc:
+                raise RuntimeError(f"script JSON parse failed: {exc}") from exc
+
+            if isinstance(script_data, str):
+                try:
+                    script_data = json.loads(script_data)
+                except Exception as exc:
+                    raise RuntimeError(f"script JSON wrapped string parse failed: {exc}") from exc
+            if not isinstance(script_data, dict):
+                raise RuntimeError("script JSON root must be an object")
+
+            script_sections = normalize_sections(script_data.get("sections", []), duration_minutes, topic=topic)
+            script_data["sections"] = script_sections
+
+            stage = "polish"
+            update_status(
+                job_dir,
+                status="running",
+                stage=stage,
+                extra={"section_total": len(script_sections)},
+            )
+            script_sections = _polish_narration(script_sections, topic, openai_api_key)
+            script_data["sections"] = script_sections
+            (job_dir / "script.json").write_text(json.dumps(script_data, indent=2), encoding="utf-8")
+
+            stage = "audio"
+            update_status(
+                job_dir,
+                status="running",
+                stage=stage,
+                extra={
+                    "section_total": len(script_sections),
+                    "section_completed": 0,
+                    "tts_provider": "edge-tts",
+                },
+            )
+
+            audio_dir = job_dir / "audio"
+            audio_dir.mkdir(exist_ok=True)
+            public_audio_dir = REMOTION_DIR / "public" / "generated" / job_id
+            public_audio_dir.mkdir(parents=True, exist_ok=True)
+
+            composition_data = {
+                "title": script_data.get("title", topic),
+                "subtitle": script_data.get("subtitle", f"{duration_minutes}-minute generated explainer"),
+                "presenter": "Video Factory",
+                "callToAction": "Thanks for watching",
+                "sections": [],
+                "total_duration_seconds": 0,
+            }
+
+            cursor = 0.0
+            for idx, section in enumerate(script_sections):
+                audio_path = audio_dir / f"section_{idx}.mp3"
+                tts_provider, tts_model = synthesize_speech(_prepare_tts_text(section["text"]), audio_path, openai_api_key)
+                normalize_audio_loudness(audio_path)
+
+                public_audio_path = public_audio_dir / f"section_{idx}.mp3"
+                shutil.copy2(audio_path, public_audio_path)
+
+                measured_duration = audio_duration_seconds(audio_path)
+                duration = max(3.0, min(120.0, measured_duration))
+                sec_data = {
+                    "id": section["id"],
+                    "text": section["text"],
+                    "audio_path": f"generated/{job_id}/section_{idx}.mp3",
+                    "duration_seconds": duration,
+                    "start_time": round(cursor, 2),
+                    "section_title": section.get("section_title", f"Part {idx+1}"),
+                    "visual_hint": section.get("visual_hint", "concept"),
+                    "visual_icon": section.get("visual_icon", "zap"),
+                }
+                if "key_points" in section:
+                    sec_data["key_points"] = section["key_points"]
+                if "code" in section:
+                    sec_data["code"] = section["code"]
+                if "config_snippet" in section:
+                    sec_data["config_snippet"] = section["config_snippet"]
+                if "command_list" in section:
+                    sec_data["command_list"] = section["command_list"]
+                if "diagram_nodes" in section:
+                    sec_data["diagram_nodes"] = section["diagram_nodes"]
+                if "diagram_edges" in section:
+                    sec_data["diagram_edges"] = section["diagram_edges"]
+                composition_data["sections"].append(sec_data)
+                cursor += duration
+
+                update_status(
+                    job_dir,
+                    status="running",
+                    stage=stage,
+                    extra={
+                        "section_completed": idx + 1,
+                        "tts_provider": tts_provider,
+                        "tts_model": tts_model,
+                    },
+                )
+
+            total_duration = min(
+                MAX_RENDER_SECONDS,
+                max(
+                    8.0,
+                    cursor + len(script_sections) * (SECTION_AUDIO_LEAD_IN_SECONDS + SECTION_VISUAL_TAIL_SECONDS) + OUTRO_SECONDS,
+                ),
+            )
+            composition_data["total_duration_seconds"] = round(total_duration, 2)
+
+            diagram_assets: dict[str, str] = {}
+            diagram_warnings: list[str] = []
+            if should_render_drawio_diagrams(job_dir):
+                public_diagram_dir = REMOTION_DIR / "public" / "generated" / job_id / "diagrams"
+                diagram_assets, diagram_warnings = generate_drawio_assets(job_id, job_dir, script_sections, public_diagram_dir)
+                if diagram_assets:
+                    for section_payload in composition_data["sections"]:
+                        section_key = str(section_payload.get("id", "")).strip()
+                        if section_key in diagram_assets:
+                            section_payload["diagram_asset_path"] = diagram_assets[section_key]
+                if diagram_warnings:
+                    composition_data["diagram_warnings"] = diagram_warnings
+
+            props_file = job_dir / "props.json"
+            props_file.write_text(json.dumps(composition_data), encoding="utf-8")
+
+            stage = "render"
+            update_status(job_dir, status="running", stage=stage, extra={"total_duration_seconds": round(total_duration, 2)})
+
+            output_mp4 = job_dir / "output.mp4"
+            frames = int(min(MAX_RENDER_SECONDS, total_duration) * FPS)
+            frame_range = f"0-{max(1, frames - 1)}"
+
+            render_cmd = [
+                "npx",
+                "remotion",
+                "render",
+                "AgentSkillsVideo",
+                str(output_mp4),
+                "--props",
+                str(props_file),
+                "--frames",
+                frame_range,
+                "--codec",
+                "h264",
+                "--concurrency",
+                "2",
+                "--gl",
+                "swiftshader",
+                "--timeout",
+                "120000",
+                "--enable-multiprocess-on-linux",
+                "--image-format",
+                "png",
+                "--scale",
+                "1.5",
+            ]
+            run_command(render_cmd, stage=stage, cwd=REMOTION_DIR)
+
+            compressed_mp4 = job_dir / "output_compressed.mp4"
+            selected_output = output_mp4
+
+            original_size = output_mp4.stat().st_size if output_mp4.exists() else 0
+            if original_size > TELEGRAM_MAX_SIZE:
+                stage = "compress"
+                update_status(job_dir, status="running", stage=stage)
+
+                if compress_video(output_mp4, compressed_mp4, TELEGRAM_MAX_SIZE):
+                    selected_output = compressed_mp4
+                else:
+                    fallback_compress = [
+                        "ffmpeg",
+                        "-y",
+                        "-i",
+                        str(output_mp4),
+                        "-c:v",
+                        "libx264",
+                        "-crf",
+                        "23",
+                        "-preset",
+                        "medium",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "128k",
+                        str(compressed_mp4),
+                    ]
+                    run_command(fallback_compress, stage=stage)
+                    if compressed_mp4.exists() and compressed_mp4.stat().st_size <= TELEGRAM_MAX_SIZE:
+                        selected_output = compressed_mp4
+
+            stage = "finalize"
+            selected_size = selected_output.stat().st_size if selected_output.exists() else 0
+            update_status(
+                job_dir,
+                status="completed",
+                stage=stage,
+                extra={
+                    "output_path": str(output_mp4),
+                    "compressed_output_path": str(compressed_mp4) if compressed_mp4.exists() else None,
+                    "selected_output_path": selected_output.name,
+                    "output_size_bytes": selected_size,
+                    "download_endpoint": f"/download/{job_id}",
+                    "diagram_generated_count": len(diagram_assets),
+                    "diagram_warning_count": len(diagram_warnings),
+                },
+            )
+
+    except Exception as e:
+        update_status(job_dir, status="failed", stage=stage, error=str(e))
+    finally:
+        if public_audio_dir and public_audio_dir.exists():
+            shutil.rmtree(public_audio_dir, ignore_errors=True)
+        if public_diagram_dir and public_diagram_dir.exists():
+            shutil.rmtree(public_diagram_dir, ignore_errors=True)
+
+
+@app.post("/generate")
+async def generate_video(req: VideoRequest):
+    topic, duration = validate_request(req)
+    ensure_generation_credentials(req)
+    api_key = resolve_api_key(req)
+
+    job_id = f"job_{uuid.uuid4().hex[:8]}"
+    job_dir = DATA_DIR / job_id
+    job_dir.mkdir(parents=True, exist_ok=False)
+
+    write_request_metadata(job_dir, job_id, req, topic, duration)
+    initialize_delivery_metadata(job_dir, req)
+
+    update_status(
+        job_dir,
+        status="queued",
+        stage="queue",
+        extra={
+            "job_id": job_id,
+            "topic": topic,
+            "section_total": 0,
+            "section_completed": 0,
+        },
+    )
+
+    remember_job_api_key(job_id, api_key, req)
+    wake_worker()
+    return {"job_id": job_id, "status": "queued", "status_endpoint": f"/status/{job_id}"}
+
+
+@app.get("/status/{job_id}")
+async def get_status(job_id: str):
+    validate_job_id(job_id)
+    status_file = DATA_DIR / job_id / "status.json"
+    if not status_file.exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+    try:
+        return _read_json(status_file, default={"status": "queued", "stage": "queue"})
+    except Exception:
+        return {"status": "queued", "stage": "queue"}
+
+
+@app.get("/download/{job_id}")
+async def download_video(job_id: str):
+    validate_job_id(job_id)
+    job_dir = DATA_DIR / job_id
+    selected_output = pick_selected_output(job_dir)
+    if selected_output is not None:
+        return FileResponse(path=selected_output, media_type="video/mp4", filename=f"{job_id}.mp4")
+    raise HTTPException(status_code=404, detail="Video not found")
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.on_event("startup")
+async def reconcile_jobs_on_startup() -> None:
+    try:
+        reconcile_incomplete_jobs()
+    except Exception:
+        pass
+    ensure_worker_thread()
+
+
+@app.on_event("shutdown")
+async def stop_worker_on_shutdown() -> None:
+    stop_worker_thread()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="0.0.0.0", port=50090)
