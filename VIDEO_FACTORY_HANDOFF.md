@@ -17,7 +17,7 @@ Read and analyzed `~/n8n_srv/video_factory_review_handoff.md` (generated in a pr
 - Recommendation: Switch TTS from edge-tts to a higher-quality provider
 
 ### 1.2 Codebase Analysis
-- **Main source:** `~/n8n_srv/video-factory/build/server.py` (1,911 lines)
+- **Main source:** `~/n8n_srv/video-factory/build/server.py`
 - **Override (live):** `~/n8n_srv/video-factory/overrides/server.py` (mounted into container)
 - **Helper CLI:** `/usr/local/bin/videojob` — wraps the API for agent workflows
 - **Service unit:** `/etc/systemd/system/video-factory.service` (runs via rootless podman as `openclawsvc`)

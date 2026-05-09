@@ -59,7 +59,7 @@
 
 1. **ffmpeg 2-pass + CRF conflict** — `compress_video()` pass 2 specifies both `-b:v` and `-crf 23`. In libx264, CRF overrides bitrate targeting, making 2-pass analysis useless and file sizes unpredictable. **Fix**: removed `-crf 23` from pass 2.
 2. **Polished text bypasses TTS sanitization** — `_polish_narration()` updates section text without running `_sanitize_tts_text()` on the result. The polish LLM can reintroduce filler openers and phoneticizations. **Fix**: `_sanitize_tts_text()` now applied to each polished section text before returning.
-3. **Build/overrides sync gap** — `build/server.py` (184 lines) and `build/remotion/src/compositions/AgentSkillsVideo.tsx` (352 lines) are severely stale vs. `overrides/` (1592 and 1783 lines). Container rebuilds without volume mounts would silently revert all quality fixes. **Fix**: synced build/ with overrides/, rebuilt image, restarted service.
+3. **Build/overrides sync gap** — `build/server.py` and `build/remotion/src/compositions/AgentSkillsVideo.tsx` were severely stale vs. `overrides/`. Container rebuilds without volume mounts would silently revert all quality fixes. **Fix**: synced build/ with overrides/, rebuilt image, restarted service.
 
 ## Active Files
 
