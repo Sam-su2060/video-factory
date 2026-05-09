@@ -1,0 +1,29 @@
+[Unit]
+Description=Video Factory Container
+After=network.target
+After=video-factory-secrets.service
+Wants=video-factory-secrets.service
+
+[Service]
+Type=simple
+User=openclawsvc
+Group=openclawsvc
+Environment=XDG_RUNTIME_DIR=/run/openclaw/xdg
+Environment=HOME=/var/lib/zeroclaw-workspace
+EnvironmentFile=-/run/zeroclaw/zeroclaw.env
+EnvironmentFile=-/etc/n8n/n8n.env
+Environment=VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS=http://10.0.2.2:50092
+Environment=HOST_VIDEO_FACTORY_DATA_DIR=/home/user3/n8n_srv/video-factory/data
+Environment=VIDEO_FACTORY_OPENROUTER_MODEL=openai/gpt-4o-mini
+Environment=VIDEO_FACTORY_TTS_VOICE=en-US-ChristopherNeural
+ExecStartPre=/usr/bin/install -d -m 0700 -o openclawsvc -g openclawsvc /run/openclaw
+ExecStartPre=/usr/bin/install -d -m 0700 -o openclawsvc -g openclawsvc /run/openclaw/xdg
+ExecStartPre=+/usr/bin/install -d -m 0755 -o root -g root /var/lib/video-factory/overrides
+ExecStartPre=+/usr/bin/install -d -m 0755 -o root -g root /var/lib/video-factory/overrides/remotion/src/compositions
+ExecStart=/usr/bin/podman run --pull=never --replace --rm --name video-factory --network slirp4netns:allow_host_loopback=true -p 127.0.0.1:50090:50090 --env-file /run/video-factory/video-factory.env --env VIDEO_FACTORY_OPENROUTER_MODEL --env VIDEO_FACTORY_TTS_VOICE --env N8N_BRIDGE_TOKEN --env VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS --env HOST_VIDEO_FACTORY_DATA_DIR -v /home/user3/n8n_srv/video-factory/data:/app/data:Z -v /var/lib/video-factory/overrides/server.py:/app/server.py:ro,Z -v /var/lib/video-factory/overrides/remotion/src/Root.tsx:/app/remotion/src/Root.tsx:ro,Z -v /var/lib/video-factory/overrides/remotion/src/compositions/AgentSkillsVideo.tsx:/app/remotion/src/compositions/AgentSkillsVideo.tsx:ro,Z localhost/video-factory:latest
+ExecStop=/usr/bin/podman rm -f video-factory
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

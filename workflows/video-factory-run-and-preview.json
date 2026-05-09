@@ -1,0 +1,316 @@
+{
+  "id": "95d1aaf4-0f79-4fb1-97a4-3db9469c8e70",
+  "name": "Video Factory - Run And Preview",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "2c6d0c2e-d2ab-49d9-8556-1f495b73a7fc",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f593d9f8-8c31-4f58-a5a5-af43a2b858cf",
+              "name": "topic",
+              "type": "string",
+              "value": "generate a video about AI use in Infra and Ops team work"
+            },
+            {
+              "id": "8d98cba2-96d6-4ac0-8e1f-2044858cc5e2",
+              "name": "duration_minutes",
+              "type": "number",
+              "value": 2
+            },
+            {
+              "id": "6d582117-b4b2-456d-a480-a1e1e32fd15e",
+              "name": "render_drawio_diagrams",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "1e420468-43ec-419e-a2d3-e7fc0015824b",
+              "name": "wait_secs",
+              "type": "number",
+              "value": 2400
+            },
+            {
+              "id": "c205e0a1-e90a-4d78-b5b5-92862365ec04",
+              "name": "poll_interval",
+              "type": "number",
+              "value": 5
+            },
+            {
+              "id": "313d0e7f-9045-4296-8a84-6ad230f75919",
+              "name": "telegram_chat_id",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "f566cbcf-5a91-4490-a663-595ff0d597f5",
+              "name": "n8n_execution_id",
+              "type": "string",
+              "value": "={{ $exec.id }}"
+            }
+          ]
+        }
+      },
+      "id": "dd0d863e-b5fc-4481-955d-11157169b4a6",
+      "name": "Video Inputs",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        520,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.2.2:50092/videojob/run",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ topic: $json.topic, duration_minutes: $json.duration_minutes, render_drawio_diagrams: $json.render_drawio_diagrams, wait_secs: $json.wait_secs, poll_interval: $json.poll_interval, telegram_chat_id: $json.telegram_chat_id, n8n_execution_id: $json.n8n_execution_id }) }}",
+        "options": {
+"timeout": 2700000,
+        "allowUnauthorizedCerts": false,
+        "redirect": {
+          "redirect": {
+            "followRedirects": true,
+            "maxRedirects": 3
+          }
+        },
+        "response": {
+          "response": {
+            "neverError": false
+          }
+        }
+      }
+    },
+    {
+      "id": "d8f2af59-bf85-4d90-bf62-46238eb5b44e",
+      "name": "Run Video Job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        820,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "url": "=http://10.0.2.2:50092/videojob/download/{{$node[\"Run Video Job\"].json[\"job_id\"]}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "responseFormat": "file",
+        "options": {
+          "timeout": 1800000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": true,
+              "maxRedirects": 3
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "0a20f1b9-f7c6-488b-9df0-f5637d9d8476",
+      "name": "Download MP4",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1080,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "64039f4f-d55d-4b69-988a-f92b5779b9f3",
+              "name": "preview_ready",
+              "type": "boolean",
+              "value": "={{ !!$binary.data }}"
+            },
+            {
+              "id": "8c7ce273-b58e-47c6-b83e-a259b6f53c3a",
+              "name": "job_id",
+              "type": "string",
+              "value": "={{ $node[\"Run Video Job\"].json[\"job_id\"] }}"
+            },
+            {
+              "id": "ec4d0f84-0c6f-4fa3-b7f7-36cc4ac70518",
+              "name": "n8n_execution_id",
+              "type": "string",
+              "value": "={{ $node[\"Run Video Job\"].json[\"n8n_execution_id\"] || $exec.id }}"
+            },
+            {
+              "id": "2c4db03e-151e-4783-aa60-6b8a40a14072",
+              "name": "render_status",
+              "type": "string",
+              "value": "={{ $node[\"Run Video Job\"].json[\"status\"] }}"
+            },
+            {
+              "id": "c1420f57-6217-450a-9d05-5f02208144f3",
+              "name": "render_stage",
+              "type": "string",
+              "value": "={{ $node[\"Run Video Job\"].json[\"stage\"] }}"
+            },
+            {
+              "id": "9b78000d-6e76-44ab-8064-fb3ef8ef7f25",
+              "name": "topic",
+              "type": "string",
+              "value": "={{ $node[\"Video Inputs\"].json[\"topic\"] }}"
+            },
+            {
+              "id": "290b837a-6f79-4da1-bb5b-216613e1c0d7",
+              "name": "duration_minutes",
+              "type": "number",
+              "value": "={{ $node[\"Video Inputs\"].json[\"duration_minutes\"] }}"
+            },
+            {
+              "id": "56737d75-9d12-44f6-a2d6-a11f3964f79f",
+              "name": "rendered_video_path",
+              "type": "string",
+              "value": "={{ $node[\"Run Video Job\"].json[\"path\"] }}"
+            },
+            {
+              "id": "5e391c30-6a23-4c69-ab72-cb1c11fc19f0",
+              "name": "download_endpoint",
+              "type": "string",
+              "value": "={{ $node[\"Run Video Job\"].json[\"download_endpoint\"] }}"
+            },
+            {
+              "id": "7a3eb4d1-2c94-4a58-b1d8-b5fc44ff13fe",
+              "name": "bridge_download_url",
+              "type": "string",
+              "value": "={{ 'http://10.0.2.2:50092/videojob/download/' + $node[\"Run Video Job\"].json[\"job_id\"] }}"
+            },
+            {
+              "id": "96a0cd0d-e5fe-4b36-84cf-f29407f95e3c",
+              "name": "preview_note",
+              "type": "string",
+              "value": "Open the binary `data` field in this execution to preview or download the rendered MP4 from the n8n portal. This preview now downloads through the authenticated n8n bridge path."
+            },
+            {
+              "id": "8f2c652c-11f7-491e-9101-4d1fe35bb4b3",
+              "name": "next_step",
+              "type": "string",
+              "value": "If the preview looks good, reuse the job metadata for upload or approval workflows."
+            },
+            {
+              "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+              "name": "error_hint",
+              "type": "string",
+              "value": "Common failure causes: bridge unreachable, video factory container unhealthy, missing edge_tts, invalid topic/duration, or job timeout exceeded. With --scale 1.5 and PNG frames, a 2-minute video can take 25-35 minutes to render. Check n8n-bridge.service and video-factory.service logs first. If timed out, the job may still be rendering—check status via the bridge and download later."
+            }
+          ]
+        },
+        "includeOtherFields": true
+      },
+      "id": "4dfe2c67-d7f6-4ff1-a7c9-681262800087",
+      "name": "Preview Summary",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1340,
+        300
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Video Inputs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Video Inputs": {
+      "main": [
+        [
+          {
+            "node": "Run Video Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Video Job": {
+      "main": [
+        [
+          {
+            "node": "Download MP4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download MP4": {
+      "main": [
+        [
+          {
+            "node": "Preview Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "0f9bf9e9-dfe4-4104-8da5-545c9ef9c608",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

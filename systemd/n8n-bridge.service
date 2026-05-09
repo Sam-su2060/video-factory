@@ -1,0 +1,21 @@
+[Unit]
+Description=n8n Local Bridge for YouTube Factory
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=openclawsvc
+Group=openclawsvc
+EnvironmentFile=-/run/zeroclaw/zeroclaw.env
+EnvironmentFile=-/etc/n8n/n8n.env
+Environment=VIDEO_FACTORY_BASE_URL=http://127.0.0.1:50090
+Environment=VIDEO_FACTORY_DATA_ROOT=/home/user3/n8n_srv/video-factory/data
+Environment=DRAWIO_DIAGRAM_BIN=/home/user3/n8n_srv/scripts/drawio_diagram.py
+Environment=DRAWIO_OUTPUT_ROOT=/tmp/n8n-diagrams
+ExecStart=/usr/bin/python3 /usr/local/bin/n8n-bridge
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

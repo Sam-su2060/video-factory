@@ -1,0 +1,33 @@
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Node dependencies and build caches
+node_modules/
+.opencode/node_modules/
+.opencode/package.json
+.opencode/package-lock.json
+.opencode/bun.lock
+.opencode/.gitignore
+
+# Local agent/task state
+.todos/
+.sisyphus/
+
+# Runtime video factory data and generated media
+video-factory/data/
+*.mp4
+*.mov
+*.webm
+*.mp3
+
+# Local probes / transient API outputs
+minimax_curl.json
+test_minimax.py
+
+# Temporary/editor files
+*.tmp
+*.bak
+*.swp
+*~

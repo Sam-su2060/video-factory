@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""Local HTTP bridge for n8n to reach host-side YouTube factory commands."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib.parse import urlparse
+
+
+HOST = os.environ.get("N8N_BRIDGE_HOST", "127.0.0.1").strip() or "127.0.0.1"
+PORT = int(os.environ.get("N8N_BRIDGE_PORT", "50092"))
+TOKEN = os.environ.get("N8N_BRIDGE_TOKEN", "").strip()
+
+VIDEOJOB_BIN = os.environ.get("VIDEOJOB_BIN", "/usr/local/bin/videojob").strip() or "/usr/local/bin/videojob"
+YOUTUBE_UPLOAD_BIN = os.environ.get("YOUTUBE_UPLOAD_BIN", "/usr/local/bin/youtube-upload").strip() or "/usr/local/bin/youtube-upload"
+DRAWIO_DIAGRAM_BIN = os.environ.get("DRAWIO_DIAGRAM_BIN", "/home/user3/n8n_srv/scripts/drawio_diagram.py").strip() or "/home/user3/n8n_srv/scripts/drawio_diagram.py"
+DRAWIO_OUTPUT_ROOT = os.environ.get("DRAWIO_OUTPUT_ROOT", "/tmp/n8n-diagrams").strip() or "/tmp/n8n-diagrams"
+VIDEO_FACTORY_DATA_ROOT = os.environ.get("VIDEO_FACTORY_DATA_ROOT", "/var/lib/video-factory/data").strip() or "/var/lib/video-factory/data"
+VIDEO_FACTORY_BASE_URL = os.environ.get("VIDEO_FACTORY_BASE_URL", "http://127.0.0.1:50090").strip().rstrip("/") or "http://127.0.0.1:50090"
+
+
+def _json_response(handler: BaseHTTPRequestHandler, status: int, payload: dict[str, Any]) -> None:
+    body = json.dumps(payload, ensure_ascii=True).encode("utf-8")
+    handler.send_response(status)
+    handler.send_header("Content-Type", "application/json")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+def _binary_response(
+    handler: BaseHTTPRequestHandler,
+    status: int,
+    body: bytes,
+    *,
+    content_type: str,
+    content_disposition: str | None = None,
+) -> None:
+    handler.send_response(status)
+    handler.send_header("Content-Type", content_type)
+    handler.send_header("Content-Length", str(len(body)))
+    if content_disposition:
+        handler.send_header("Content-Disposition", content_disposition)
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+def _read_json_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
+    length = int(handler.headers.get("Content-Length", "0") or "0")
+    raw = handler.rfile.read(length) if length > 0 else b"{}"
+    if not raw:
+        return {}
+    payload = json.loads(raw.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("JSON body must be an object")
+    return payload
+
+
+def _run_json_command(cmd: list[str]) -> tuple[int, dict[str, Any]]:
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    stdout = (result.stdout or "").strip()
+    stderr = (result.stderr or "").strip()
+    payload: dict[str, Any]
+
+    if stdout:
+        try:
+            parsed = json.loads(stdout)
+        except json.JSONDecodeError:
+            parsed = {"ok": False, "error": "command returned non-JSON output", "stdout": stdout}
+        if isinstance(parsed, dict):
+            payload = parsed
+        else:
+            payload = {"ok": False, "error": "command returned non-object JSON", "stdout": stdout}
+    else:
+        payload = {"ok": result.returncode == 0}
+
+    if stderr:
+        payload.setdefault("stderr", stderr)
+    payload.setdefault("exit_code", result.returncode)
+    return result.returncode, payload
+
+
+def _download_video_binary(job_id: str) -> tuple[bytes, str, str | None]:
+    req = urllib.request.Request(f"{VIDEO_FACTORY_BASE_URL}/download/{job_id}", method="GET")
+    with urllib.request.urlopen(req, timeout=600) as resp:
+        body = resp.read()
+        content_type = resp.headers.get("Content-Type", "application/octet-stream") or "application/octet-stream"
+        content_disposition = resp.headers.get("Content-Disposition")
+    return body, content_type, content_disposition
+
+
+def _require_auth(handler: BaseHTTPRequestHandler) -> bool:
+    if not TOKEN:
+        return True
+    provided = handler.headers.get("X-N8N-Bridge-Token", "").strip()
+    if provided == TOKEN:
+        return True
+    _json_response(handler, HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
+    return False
+
+
+def _build_videojob_start(body: dict[str, Any]) -> list[str]:
+    topic = str(body.get("topic", "")).strip()
+    if not topic:
+        raise ValueError("topic is required")
+    duration = int(body.get("duration_minutes", body.get("duration", 5)))
+    cmd = [VIDEOJOB_BIN, "start", "--topic", topic, "--duration", str(duration)]
+    execution_id = str(body.get("n8n_execution_id", "")).strip()
+    if execution_id:
+        cmd.extend(["--n8n-execution-id", execution_id])
+    if bool(body.get("render_drawio_diagrams", False)):
+        cmd.append("--drawio-diagrams")
+    chat_id = str(body.get("telegram_chat_id", "")).strip()
+    if chat_id:
+        cmd.extend(["--telegram-chat-id", chat_id])
+    return cmd
+
+
+def _build_videojob_run(body: dict[str, Any]) -> list[str]:
+    topic = str(body.get("topic", "")).strip()
+    if not topic:
+        raise ValueError("topic is required")
+    duration = int(body.get("duration_minutes", body.get("duration", 5)))
+    wait_secs = int(body.get("wait_secs", 900))
+    poll_interval = int(body.get("poll_interval", 5))
+    cmd = [
+        VIDEOJOB_BIN,
+        "run",
+        "--topic",
+        topic,
+        "--duration",
+        str(duration),
+        "--wait-secs",
+        str(wait_secs),
+        "--poll-interval",
+        str(poll_interval),
+    ]
+    execution_id = str(body.get("n8n_execution_id", "")).strip()
+    if execution_id:
+        cmd.extend(["--n8n-execution-id", execution_id])
+    if bool(body.get("render_drawio_diagrams", False)):
+        cmd.append("--drawio-diagrams")
+    chat_id = str(body.get("telegram_chat_id", "")).strip()
+    if chat_id:
+        cmd.extend(["--telegram-chat-id", chat_id])
+    return cmd
+
+
+def _build_videojob_wait(body: dict[str, Any]) -> list[str]:
+    job_id = str(body.get("job_id", "")).strip()
+    if not job_id:
+        raise ValueError("job_id is required")
+    wait_secs = int(body.get("wait_secs", 900))
+    poll_interval = int(body.get("poll_interval", 5))
+    return [
+        VIDEOJOB_BIN,
+        "wait",
+        "--job-id",
+        job_id,
+        "--wait-secs",
+        str(wait_secs),
+        "--poll-interval",
+        str(poll_interval),
+    ]
+
+
+def _build_youtube_upload(body: dict[str, Any]) -> list[str]:
+    file_path = str(body.get("file", body.get("path", ""))).strip()
+    title = str(body.get("title", "")).strip()
+    if not file_path:
+        raise ValueError("file is required")
+    if not title:
+        raise ValueError("title is required")
+
+    cmd = [
+        YOUTUBE_UPLOAD_BIN,
+        "--file",
+        file_path,
+        "--title",
+        title,
+        "--description",
+        str(body.get("description", "")),
+        "--privacy-status",
+        str(body.get("privacy_status", "unlisted")),
+        "--category-id",
+        str(body.get("category_id", "28")),
+        "--timeout",
+        str(body.get("timeout", 120)),
+    ]
+
+    tags = body.get("tags", "")
+    if isinstance(tags, list):
+        tags = ",".join(str(tag).strip() for tag in tags if str(tag).strip())
+    if str(tags).strip():
+        cmd.extend(["--tags", str(tags)])
+    if bool(body.get("made_for_kids", False)):
+        cmd.append("--made-for-kids")
+    if bool(body.get("dry_run", False)):
+        cmd.append("--dry-run")
+    return cmd
+
+
+def _safe_name(value: str, default: str) -> str:
+    cleaned = "".join(char if char.isalnum() or char in "._-" else "-" for char in value.strip()).strip("-._")
+    return cleaned or default
+
+
+def _build_diagram_render(body: dict[str, Any]) -> list[str]:
+    diagram_spec = body.get("diagram_spec")
+    if not isinstance(diagram_spec, dict):
+        raise ValueError("diagram_spec is required and must be an object")
+
+    base_name = _safe_name(str(body.get("base_name", "diagram")).strip(), "diagram")
+    job_id = _safe_name(str(body.get("job_id", "")).strip(), "")
+    output_scope = str(body.get("output_scope", "default")).strip().lower()
+    if output_scope == "video_factory_job":
+        if not job_id:
+            raise ValueError("job_id is required for output_scope=video_factory_job")
+        output_dir = os.path.join(VIDEO_FACTORY_DATA_ROOT, job_id, "diagrams")
+    else:
+        output_bucket = job_id or f"request-{int(time.time())}"
+        output_dir = os.path.join(DRAWIO_OUTPUT_ROOT, output_bucket)
+
+    export_formats = body.get("export_formats", ["svg", "png"])
+    if isinstance(export_formats, str):
+        export_formats = [part.strip() for part in export_formats.split(",") if part.strip()]
+    if not isinstance(export_formats, list):
+        raise ValueError("export_formats must be an array or comma-separated string")
+
+    payload = {
+        "base_name": base_name,
+        "output_dir": output_dir,
+        "export_formats": export_formats,
+        "spec": diagram_spec,
+    }
+    return [sys.executable, DRAWIO_DIAGRAM_BIN, "--payload-json", json.dumps(payload, ensure_ascii=True)]
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "n8n-bridge/1.0"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        sys.stderr.write("%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), format % args))
+
+    def do_GET(self) -> None:
+        if not _require_auth(self):
+            return
+
+        parsed = urlparse(self.path)
+        if parsed.path == "/health":
+            _json_response(
+                self,
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "service": "n8n-bridge",
+                    "videojob_bin": VIDEOJOB_BIN,
+                    "youtube_upload_bin": YOUTUBE_UPLOAD_BIN,
+                    "drawio_diagram_bin": DRAWIO_DIAGRAM_BIN,
+                    "drawio_output_root": DRAWIO_OUTPUT_ROOT,
+                    "video_factory_data_root": VIDEO_FACTORY_DATA_ROOT,
+                    "video_factory_base_url": VIDEO_FACTORY_BASE_URL,
+                },
+            )
+            return
+
+        if parsed.path.startswith("/videojob/status/"):
+            job_id = parsed.path.rsplit("/", 1)[-1].strip()
+            if not job_id:
+                _json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "job_id is required"})
+                return
+            exit_code, payload = _run_json_command([VIDEOJOB_BIN, "status", "--job-id", job_id])
+            http_status = HTTPStatus.OK if exit_code == 0 else HTTPStatus.BAD_GATEWAY
+            _json_response(self, http_status, payload)
+            return
+
+        if parsed.path.startswith("/videojob/download/"):
+            job_id = parsed.path.rsplit("/", 1)[-1].strip()
+            if not job_id:
+                _json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "job_id is required"})
+                return
+            try:
+                body, content_type, content_disposition = _download_video_binary(job_id)
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")
+                http_status = HTTPStatus(exc.code) if 400 <= exc.code < 500 else HTTPStatus.BAD_GATEWAY
+                _json_response(self, http_status, {"ok": False, "error": f"video download http {exc.code}", "detail": detail[:500]})
+                return
+            except Exception as exc:
+                _json_response(self, HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
+                return
+            _binary_response(self, HTTPStatus.OK, body, content_type=content_type, content_disposition=content_disposition)
+            return
+
+        _json_response(self, HTTPStatus.NOT_FOUND, {"ok": False, "error": "not found"})
+
+    def do_POST(self) -> None:
+        if not _require_auth(self):
+            return
+
+        try:
+            body = _read_json_body(self)
+        except Exception as exc:
+            _json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+
+        parsed = urlparse(self.path)
+        try:
+            if parsed.path == "/videojob/start":
+                cmd = _build_videojob_start(body)
+            elif parsed.path == "/videojob/run":
+                cmd = _build_videojob_run(body)
+            elif parsed.path == "/videojob/wait":
+                cmd = _build_videojob_wait(body)
+            elif parsed.path == "/youtube/upload":
+                cmd = _build_youtube_upload(body)
+            elif parsed.path == "/diagram/render":
+                cmd = _build_diagram_render(body)
+            else:
+                _json_response(self, HTTPStatus.NOT_FOUND, {"ok": False, "error": "not found"})
+                return
+        except Exception as exc:
+            _json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+
+        exit_code, payload = _run_json_command(cmd)
+        http_status = HTTPStatus.OK if exit_code == 0 else HTTPStatus.BAD_GATEWAY
+        _json_response(self, http_status, payload)
+
+
+def main() -> int:
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""Video Factory job helper for reliable agent workflows.
+
+This CLI wraps the local video-factory API and prints JSON results so the
+agent can follow a deterministic, low-iteration workflow.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+
+BASE_URL = "http://127.0.0.1:50090"
+STATE_FILE = os.path.join(tempfile.gettempdir(), f"videojob_last_job_{os.getuid()}.json")
+MAX_WAIT_SECS = 3600
+
+
+def emit(payload: dict, code: int = 0) -> int:
+    print(json.dumps(payload, ensure_ascii=True))
+    return code
+
+
+def _load_state() -> dict[str, object]:
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def _save_state(state: dict[str, object]) -> None:
+    tmp = f"{STATE_FILE}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    os.replace(tmp, STATE_FILE)
+
+
+def _to_int(value: object, default: int = 0) -> int:
+    try:
+        return int(str(value))
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def _bounded_wait_secs(value: int) -> int:
+    return max(1, min(int(value), MAX_WAIT_SECS))
+
+
+def _normalize_chat_id(value: object) -> str:
+    return str(value or "").strip()
+
+
+def _to_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _same_reuse_scope(
+    state: dict[str, object],
+    topic: str,
+    duration: int,
+    telegram_chat_id: str,
+    render_drawio_diagrams: bool,
+    n8n_execution_id: str,
+) -> bool:
+    return (
+        state.get("topic") == topic
+        and _to_int(state.get("duration", 0)) == duration
+        and _normalize_chat_id(state.get("telegram_chat_id", "")) == telegram_chat_id
+        and _to_bool(state.get("render_drawio_diagrams", False)) == render_drawio_diagrams
+        and str(state.get("n8n_execution_id", "") or "").strip() == n8n_execution_id
+    )
+
+
+def request_json(
+    method: str, path: str, body: dict[str, object] | None = None, timeout: int = 20
+) -> dict[str, object]:
+    data = None
+    headers = {}
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(f"{BASE_URL}{path}", data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        text = resp.read().decode("utf-8")
+    return json.loads(text)
+
+
+def start_job(
+    topic: str,
+    duration_minutes: int,
+    api_key: str,
+    telegram_chat_id: str = "",
+    render_drawio_diagrams: bool = False,
+    n8n_execution_id: str = "",
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "topic": topic,
+        "duration_minutes": duration_minutes,
+    }
+    if api_key:
+        payload["openai_api_key"] = api_key
+    if render_drawio_diagrams:
+        payload["render_drawio_diagrams"] = True
+    if telegram_chat_id:
+        payload["telegram_chat_id"] = telegram_chat_id
+        payload["delivery_targets"] = ["telegram"]
+    if n8n_execution_id:
+        payload["n8n_execution_id"] = n8n_execution_id
+    return request_json(
+        "POST",
+        "/generate",
+        payload,
+        timeout=25,
+    )
+
+
+def start_job_with_retries(
+    topic: str,
+    duration_minutes: int,
+    api_key: str,
+    telegram_chat_id: str = "",
+    render_drawio_diagrams: bool = False,
+    n8n_execution_id: str = "",
+    retries: int = 3,
+    backoff_secs: float = 1.0,
+) -> dict[str, object]:
+    last_exc: Exception | None = None
+    for attempt in range(max(1, retries)):
+        try:
+            return start_job(
+                topic,
+                duration_minutes,
+                api_key,
+                telegram_chat_id=telegram_chat_id,
+                render_drawio_diagrams=render_drawio_diagrams,
+                n8n_execution_id=n8n_execution_id,
+            )
+        except Exception as e:  # noqa: BLE001
+            last_exc = e
+            if attempt + 1 < max(1, retries):
+                time.sleep(backoff_secs * (2**attempt))
+                continue
+            raise
+    raise RuntimeError(f"start request failed: {last_exc}")
+
+
+def status_job(job_id: str, retries: int = 3, backoff_secs: float = 0.5) -> dict[str, object]:
+    last_exc: Exception | None = None
+    for attempt in range(max(1, retries)):
+        try:
+            return request_json("GET", f"/status/{job_id}", timeout=20)
+        except Exception as e:  # noqa: BLE001
+            last_exc = e
+            if attempt + 1 < max(1, retries):
+                time.sleep(backoff_secs * (2**attempt))
+                continue
+            raise
+    raise RuntimeError(f"status request failed: {last_exc}")
+
+
+def download_job(job_id: str, out_path: str) -> str:
+    req = urllib.request.Request(f"{BASE_URL}/download/{job_id}", method="GET")
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        content = resp.read()
+    with open(out_path, "wb") as f:
+        f.write(content)
+    return out_path
+
+
+def wait_for_job(job_id: str, wait_secs: int, poll_interval: int) -> dict[str, object]:
+    deadline = time.time() + max(1, wait_secs)
+    last: dict[str, object] = {}
+    last_error = ""
+    while time.time() < deadline:
+        try:
+            last = status_job(job_id)
+            last_error = ""
+        except Exception as e:  # noqa: BLE001
+            last_error = str(e)
+            time.sleep(max(1, poll_interval))
+            continue
+        state = str(last.get("status", ""))
+        if state in ("completed", "failed"):
+            return last
+        time.sleep(max(1, poll_interval))
+    if not last:
+        last = {"status": "unknown"}
+    if last_error:
+        last["error"] = last.get("error") or last_error
+    last["timed_out"] = True
+    return last
+
+
+def cmd_start(args: argparse.Namespace) -> int:
+    key = os.environ.get("OPENROUTER_API_KEY", "")
+    chat_id = (args.telegram_chat_id or os.environ.get("ZEROCLAW_TELEGRAM_CHAT_ID", "")).strip()
+    execution_id = str(getattr(args, "n8n_execution_id", "") or "").strip()
+    try:
+        started = start_job(
+            args.topic,
+            args.duration,
+            key,
+            telegram_chat_id=chat_id,
+            render_drawio_diagrams=bool(args.drawio_diagrams),
+            n8n_execution_id=execution_id,
+        )
+        return emit({"ok": True, **started})
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace")
+        return emit({"ok": False, "error": f"http {e.code}", "detail": detail}, 3)
+    except Exception as e:  # noqa: BLE001
+        return emit({"ok": False, "error": str(e)}, 3)
+
+
+def _emit_wait_result(job_id: str, status: dict) -> int:
+    state = str(status.get("status", ""))
+    stage = str(status.get("stage", ""))
+    if state == "completed":
+        out_path = f"/tmp/{job_id}.mp4"
+        try:
+            download_job(job_id, out_path)
+            return emit(
+                {
+                    "ok": True,
+                    "job_id": job_id,
+                    "status": "completed",
+                    "stage": stage or "finalize",
+                    "path": out_path,
+                    "output_size_bytes": status.get("output_size_bytes"),
+                    "download_endpoint": status.get("download_endpoint"),
+                    "n8n_execution_id": status.get("n8n_execution_id", ""),
+                }
+            )
+        except Exception as e:  # noqa: BLE001
+            return emit(
+                {
+                    "ok": False,
+                    "job_id": job_id,
+                    "status": "download_failed",
+                    "stage": stage or "finalize",
+                    "error": str(e),
+                },
+                4,
+            )
+
+    if state == "failed":
+        return emit(
+            {
+                "ok": False,
+                "job_id": job_id,
+                "status": "failed",
+                "stage": stage or "unknown",
+                "error": status.get("error", "unknown error"),
+            },
+            5,
+        )
+
+    timed_out = bool(status.get("timed_out", False))
+    return emit(
+        {
+            "ok": False,
+            "job_id": job_id,
+            "status": state or "unknown",
+            "stage": stage or "unknown",
+            "timed_out": timed_out,
+            "error": "job did not complete within wait time" if timed_out else (status.get("error") or "job incomplete"),
+        },
+        6,
+    )
+
+
+def cmd_wait(args: argparse.Namespace) -> int:
+    try:
+        wait_secs = _bounded_wait_secs(args.wait_secs)
+        status = wait_for_job(args.job_id, wait_secs, args.poll_interval)
+        return _emit_wait_result(args.job_id, status)
+    except Exception as e:  # noqa: BLE001
+        return emit({"ok": False, "job_id": args.job_id, "error": str(e)}, 6)
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    key = os.environ.get("OPENROUTER_API_KEY", "")
+    chat_id = _normalize_chat_id(args.telegram_chat_id or os.environ.get("ZEROCLAW_TELEGRAM_CHAT_ID", ""))
+    execution_id = str(getattr(args, "n8n_execution_id", "") or "").strip()
+    candidate = ""
+    try:
+        wait_secs = _bounded_wait_secs(args.wait_secs)
+        job_id = ""
+        state = _load_state()
+        same_topic = _same_reuse_scope(
+            state,
+            args.topic,
+            args.duration,
+            chat_id,
+            bool(args.drawio_diagrams),
+            execution_id,
+        )
+        if same_topic:
+            candidate = str(state.get("job_id", ""))
+            if candidate:
+                try:
+                    st = status_job(candidate, retries=2)
+                    if str(st.get("status", "")) not in ("completed", "failed"):
+                        job_id = candidate
+                except Exception:  # noqa: BLE001
+                    # Under load, status endpoint may briefly fail; keep waiting on known job.
+                    job_id = candidate
+
+        if not job_id:
+            started = start_job_with_retries(
+                args.topic,
+                args.duration,
+                key,
+                telegram_chat_id=chat_id,
+                render_drawio_diagrams=bool(args.drawio_diagrams),
+                n8n_execution_id=execution_id,
+                retries=3,
+            )
+            job_id_obj = started.get("job_id")
+            job_id = str(job_id_obj) if job_id_obj is not None else ""
+            if not job_id:
+                return emit({"ok": False, "error": "missing job_id", "response": started}, 3)
+            _save_state(
+                {
+                    "job_id": job_id,
+                    "topic": args.topic,
+                    "duration": args.duration,
+                    "telegram_chat_id": chat_id,
+                    "render_drawio_diagrams": bool(args.drawio_diagrams),
+                    "n8n_execution_id": execution_id,
+                    "created_at": int(time.time()),
+                }
+            )
+
+        status = wait_for_job(job_id, wait_secs, args.poll_interval)
+        return _emit_wait_result(job_id, status)
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace")
+        return emit({"ok": False, "error": f"http {e.code}", "detail": detail}, 3)
+    except Exception as e:  # noqa: BLE001
+        msg = str(e)
+        if candidate and ("timed out" in msg.lower() or "timeout" in msg.lower()):
+            try:
+                status = wait_for_job(candidate, _bounded_wait_secs(args.wait_secs), args.poll_interval)
+                return _emit_wait_result(candidate, status)
+            except Exception:  # noqa: BLE001
+                pass
+        return emit({"ok": False, "error": str(e)}, 3)
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    try:
+        status = status_job(args.job_id)
+        return emit({"ok": True, "job_id": args.job_id, **status})
+    except Exception as e:  # noqa: BLE001
+        return emit({"ok": False, "job_id": args.job_id, "error": str(e)}, 6)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="videojob", description="Video Factory helper")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    start = sub.add_parser("start", help="Start a new video job")
+    start.add_argument("--topic", required=True)
+    start.add_argument("--duration", type=int, default=5)
+    start.add_argument("--telegram-chat-id", default="")
+    start.add_argument("--drawio-diagrams", action="store_true")
+    start.add_argument("--n8n-execution-id", default="")
+    start.set_defaults(func=cmd_start)
+
+    wait = sub.add_parser("wait", help="Wait for job completion")
+    wait.add_argument("--job-id", required=True)
+    wait.add_argument("--wait-secs", type=int, default=300)
+    wait.add_argument("--poll-interval", type=int, default=5)
+    wait.set_defaults(func=cmd_wait)
+
+    run = sub.add_parser("run", help="Start and wait for a job")
+    run.add_argument("--topic", required=True)
+    run.add_argument("--duration", type=int, default=5)
+    run.add_argument("--wait-secs", type=int, default=600)
+    run.add_argument("--poll-interval", type=int, default=5)
+    run.add_argument("--telegram-chat-id", default="")
+    run.add_argument("--drawio-diagrams", action="store_true")
+    run.add_argument("--n8n-execution-id", default="")
+    run.set_defaults(func=cmd_run)
+
+    status = sub.add_parser("status", help="Check current job status")
+    status.add_argument("--job-id", required=True)
+    status.set_defaults(func=cmd_status)
+
+    return p
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

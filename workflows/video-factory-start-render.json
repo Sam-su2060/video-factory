@@ -1,0 +1,274 @@
+{
+  "id": "4c6f5e9c-9a88-4694-8ba8-fe6d0b00bc1b",
+  "name": "Video Factory - Start Render",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "8dcbba92-a019-401a-b91e-f5ed0e76ff01",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "6ebdc37b-fe76-4d41-a744-7f67e39e88b2",
+              "name": "topic",
+              "type": "string",
+              "value": "How AI agents automate YouTube production"
+            },
+            {
+              "id": "5276c4e6-d0ce-4ffc-bf99-f5cdd84a2468",
+              "name": "duration_minutes",
+              "type": "number",
+              "value": 5
+            },
+            {
+              "id": "d744c4af-c124-4f69-a246-919f84bc25b0",
+              "name": "telegram_chat_id",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "3d524586-2510-45b5-8567-3410e7a2d27b",
+              "name": "wait_before_status_secs",
+              "type": "number",
+              "value": 5
+            },
+            {
+              "id": "9611fdfd-d6c9-41ce-93c1-c5277e5b0bf7",
+              "name": "render_drawio_diagrams",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "7d5777d6-43ae-4b39-9630-e7cc78d54a08",
+              "name": "n8n_execution_id",
+              "type": "string",
+              "value": "={{ $exec.id }}"
+            }
+          ]
+        }
+      },
+      "id": "2d82d211-1f76-4261-bf34-cbf5ff14431c",
+      "name": "Video Inputs",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        500,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.2.2:50092/videojob/start",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ topic: $json.topic, duration_minutes: $json.duration_minutes, telegram_chat_id: $json.telegram_chat_id, render_drawio_diagrams: $json.render_drawio_diagrams, n8n_execution_id: $json.n8n_execution_id }) }}",
+        "options": {
+          "timeout": 1800000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": true,
+              "maxRedirects": 3
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "454a3d09-f1e7-4c25-aa34-7a2b73d70070",
+      "name": "Start Video Job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "amount": "={{ $node[\"Video Inputs\"].json[\"wait_before_status_secs\"] || 5 }}",
+        "unit": "seconds"
+      },
+      "id": "d0c72474-9ec6-49f2-b454-7414e5835671",
+      "name": "Wait 5 Seconds",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1040,
+        300
+      ],
+      "webhookId": "37e9760e-131d-4d6f-a595-32bec5e9608e"
+    },
+    {
+      "parameters": {
+        "url": "=http://10.0.2.2:50092/videojob/status/{{$json.job_id}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": true,
+              "maxRedirects": 3
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "b9ba07e5-eb79-4607-b23b-67ae68713e6c",
+      "name": "Get Job Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1300,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f73580e0-06b0-4900-80f4-747e76c115c4",
+              "name": "next_step",
+              "type": "string",
+              "value": "Use the returned job_id with a follow-up polling/upload workflow once the render is complete. The initial status delay follows wait_before_status_secs from Video Inputs."
+            },
+            {
+              "id": "d4ef4e4d-91d5-4248-b051-225a933f2eca",
+              "name": "n8n_execution_id",
+              "type": "string",
+              "value": "={{ $node[\"Start Video Job\"].json[\"n8n_execution_id\"] || $exec.id }}"
+            },
+            {
+              "id": "b2c3d4e5-f6a7-8901-bcde-f23456789012",
+              "name": "error_hint",
+              "type": "string",
+              "value": "Common failure causes: bridge unreachable, video factory container unhealthy, missing edge_tts, or invalid topic/duration. Check n8n-bridge.service and video-factory.service logs first."
+            }
+          ]
+        },
+        "includeOtherFields": true
+      },
+      "id": "3039660f-2992-4bf1-9532-36ebda0147d0",
+      "name": "Render Summary",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1560,
+        300
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Video Inputs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Video Inputs": {
+      "main": [
+        [
+          {
+            "node": "Start Video Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start Video Job": {
+      "main": [
+        [
+          {
+            "node": "Wait 5 Seconds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 5 Seconds": {
+      "main": [
+        [
+          {
+            "node": "Get Job Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Job Status": {
+      "main": [
+        [
+          {
+            "node": "Render Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "8b9956f8-15c9-4dca-9f91-72ea31207e95",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

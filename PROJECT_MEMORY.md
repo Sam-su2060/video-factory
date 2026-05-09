@@ -1,0 +1,70 @@
+# Project Memory
+
+## Project Purpose
+
+This workspace hosts the n8n deployment and integration layer for the local video factory pipeline. It provides workflow templates and bridge tooling so n8n can start, monitor, and retrieve rendered video jobs, then hand off approved outputs for upload workflows.
+
+This workspace is the only active source of truth for the n8n workflow templates, bridge service, video factory overrides, and rendered video job data.
+
+## Live Access
+
+- n8n local editor: `http://127.0.0.1:5678`
+- n8n external GUI through Caddy: `https://clawsrv.tail6629b1.ts.net:51443`
+- n8n bridge local endpoint: `http://127.0.0.1:50092`
+- Host access from n8n HTTP Request nodes: `http://10.0.2.2:50092`
+
+Stable bridge routes used by workflows:
+
+- `GET /health`
+- `POST /diagram/render`
+- `GET /videojob/status/{job_id}`
+- `GET /videojob/download/{job_id}`
+- `POST /videojob/start`
+- `POST /videojob/run`
+- `POST /videojob/wait`
+- `POST /youtube/upload`
+
+## Important Files
+
+- `AGENTS.md`: startup routine and memory contract, including required memory files and redaction policy
+- `PROJECT_MEMORY.md`: canonical evergreen project memory for durable facts
+- `HANDOFF.md`: sole rolling handoff file for current focus, risks, and next actions
+- `.sisyphus/plans/opencode-memory-setup.md`: memory setup plan and acceptance criteria
+- `scripts/n8n_bridge.py`: bridge service implementation used by n8n workflows
+- `scripts/import_video_factory_workflow.py`: workflow import helper that injects runtime bridge auth from environment
+- `scripts/drawio_diagram.py`: local diagram rendering utility for draw.io based assets
+- `systemd/n8n.service`: n8n service unit definition
+- `systemd/n8n-bridge.service`: bridge service unit definition
+- `systemd/video-factory-secrets.service`: oneshot systemd unit that refreshes `OPENROUTER_API_KEY` into `/run/video-factory/video-factory.env`
+- `workflows/video-factory-start-render.json`: start-only workflow template
+- `workflows/video-factory-run-and-preview.json`: preview-oriented workflow template that waits and retrieves final media
+- `scripts/fetch_video_factory_env.sh`: repo source of truth for the BWS secret fetch script deployed to `/usr/local/libexec/video-factory/fetch_video_factory_env.sh`
+- `/var/lib/n8n/database.sqlite`: live n8n workflow records in runtime storage
+- `video-factory/build/`: video-factory build context (Dockerfile, remotion/, requirements.txt)
+- `video-factory/overrides/`: runtime overrides mounted into container (server.py, Root.tsx, AgentSkillsVideo.tsx)
+- `video-factory/data/`: rendered video job outputs (one subdirectory per job)
+- `/etc/systemd/system/video-factory.service`: systemd unit for the video-factory container
+
+## Workflow IDs
+
+- `Video Factory - Start Render`: `4c6f5e9c-9a88-4694-8ba8-fe6d0b00bc1b` (manual proof-of-path workflow, intentionally inactive by default)
+
+Template workflows in this repository can be imported into live n8n and may receive environment-specific runtime IDs.
+
+## Operational Caveats
+
+- Do not use deleted legacy workspaces or historical mirrors for video generation work; keep current work in `/home/user3/n8n_srv`.
+- When tools or Superpowers skills are used, mention them clearly in progress updates and include a concise `Tools/Skills Used` line in final summaries for non-trivial work.
+- Keep secrets out of committed files, keep bridge auth in environment or approved runtime secret stores.
+- Treat this file as evergreen memory only, do not record rolling status, active task state, or one-off debug chronology.
+- Support artifacts under `.sisyphus/*` and `.todos/*` are operational aids, not canonical memory sources.
+- The live runtime source of truth for n8n records is the n8n SQLite database path listed above.
+- The systemd n8n image is intentionally pinned so upgrades are explicit and deliberate.
+- The active video-factory runtime is OpenRouter-only for script generation and reads `OPENROUTER_API_KEY` from `/run/video-factory/video-factory.env`.
+- The n8n bridge uses `/home/user3/n8n_srv/video-factory/data` as the live video-factory data root for diagram and media paths.
+
+### Known Non-Goals
+
+- Do not replace the start-only workflow template with preview behavior.
+- Do not add approval or upload orchestration into preview-only template scope.
+- Do not rely on historical render job IDs as canonical operational references.

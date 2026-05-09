@@ -1,0 +1,179 @@
+{
+  "id": "0d6a4f1a-7a72-46c5-b746-d3fa1b6ac2f1",
+  "name": "Video Factory - Render Diagram Assets",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "4d9322e1-0534-4c48-8d17-5b7c9de9f823",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ae6b9d86-e8e5-4ea1-8d48-3cf4f92e293d",
+              "name": "job_id",
+              "type": "string",
+              "value": "job_example123"
+            },
+            {
+              "id": "5032754d-bf7f-4dcf-bb78-3afda08abc63",
+              "name": "base_name",
+              "type": "string",
+              "value": "agent-workflow-overview"
+            },
+            {
+              "id": "ca6a9c5a-6898-4ec4-adce-dd96cd6ee511",
+              "name": "export_formats_csv",
+              "type": "string",
+              "value": "svg,png"
+            },
+            {
+              "id": "0012d228-0f7b-4700-942d-bf2dabf38639",
+              "name": "diagram_spec_json",
+              "type": "string",
+              "value": "{\"title\":\"Agent Video Pipeline\",\"preset\":\"16:9\",\"nodes\":[{\"id\":\"idea\",\"label\":\"Topic\",\"shape\":\"rounded\",\"x\":80,\"y\":180},{\"id\":\"plan\",\"label\":\"Script + Diagram Plan\",\"shape\":\"process\",\"x\":400,\"y\":180},{\"id\":\"render\",\"label\":\"Video Render\",\"shape\":\"rectangle\",\"x\":760,\"y\":180}],\"edges\":[{\"from\":\"idea\",\"to\":\"plan\",\"label\":\"brief\"},{\"from\":\"plan\",\"to\":\"render\",\"label\":\"assets\"}]}"
+            }
+          ]
+        }
+      },
+      "id": "9c338853-0d39-430d-a680-71bc0e3cf6f0",
+      "name": "Diagram Inputs",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        520,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.2.2:50092/diagram/render",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ job_id: $json.job_id, base_name: $json.base_name, export_formats: ($json.export_formats_csv || 'svg,png').split(',').map(v => v.trim()).filter(Boolean), diagram_spec: JSON.parse($json.diagram_spec_json) }) }}",
+        "options": {
+          "timeout": 120000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": true,
+              "maxRedirects": 3
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "fcaa7379-f865-4dd7-a491-c63d5c379cca",
+      "name": "Render Diagram Assets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        820,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1b5c1268-8d5d-4a0f-97f1-d13a18017ed2",
+              "name": "next_step",
+              "type": "string",
+              "value": "Use the returned drawio_file and exports paths in a parent workflow, then continue with the render workflow."
+            },
+            {
+              "id": "c3d4e5f6-a7b8-9012-cdef-345678901234",
+              "name": "error_hint",
+              "type": "string",
+              "value": "Common failure causes: drawio CLI not installed, missing xvfb on headless hosts, invalid diagram_spec JSON, or bridge unreachable. Ensure drawio and xvfb-run are available on the host."
+            }
+          ]
+        },
+        "includeOtherFields": true
+      },
+      "id": "0953d61e-e57f-4d89-9397-14b02b362c6a",
+      "name": "Diagram Summary",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1080,
+        300
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Diagram Inputs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Diagram Inputs": {
+      "main": [
+        [
+          {
+            "node": "Render Diagram Assets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render Diagram Assets": {
+      "main": [
+        [
+          {
+            "node": "Diagram Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "d9537fe6-f3ca-4dfe-a4c1-f4a94f412000",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

@@ -1,0 +1,27 @@
+[Unit]
+Description=n8n Workflow Automation
+After=network-online.target
+Wants=network-online.target
+After=n8n-bridge.service
+Wants=n8n-bridge.service
+
+[Service]
+Type=simple
+User=user3
+Group=user3
+Environment=HOME=/home/user3
+Environment=XDG_RUNTIME_DIR=/run/n8n/xdg
+EnvironmentFile=-/etc/n8n/n8n.env
+ExecStartPre=+/usr/bin/install -d -m 0700 -o user3 -g user3 /run/n8n
+ExecStartPre=+/usr/bin/install -d -m 0700 -o user3 -g user3 /run/n8n/xdg
+ExecStartPre=+/usr/bin/install -d -m 0750 -o user3 -g user3 /var/lib/n8n
+ExecStartPre=/usr/bin/podman unshare /usr/bin/chown -R 1000:1000 /var/lib/n8n
+ExecStartPre=-/usr/bin/podman rm -f n8n
+ExecStart=/usr/bin/podman run --rm --name n8n --network slirp4netns:allow_host_loopback=true -p 127.0.0.1:5678:5678 --env N8N_HOST --env N8N_PORT --env N8N_PROTOCOL --env N8N_EDITOR_BASE_URL --env WEBHOOK_URL --env N8N_PROXY_HOPS --env N8N_SECURE_COOKIE --env N8N_ENCRYPTION_KEY --env GENERIC_TIMEZONE --env TZ -v /var/lib/n8n:/home/node/.n8n docker.io/n8nio/n8n:2.11.2
+ExecStop=/usr/bin/podman stop -t 30 n8n
+ExecStopPost=-/usr/bin/podman rm -f n8n
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
