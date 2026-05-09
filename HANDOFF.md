@@ -15,6 +15,8 @@
 - Runtime script generation is **OpenRouter-only** — all OpenCode-Go model references removed from code.
 - `edge_tts` installed in rebuilt `localhost/video-factory:latest` image; jobs complete through audio, polish, diagram, render, compress, finalize.
 - n8n workflow templates in `workflows/` include retry-on-fail, explicit HTTP safety options, and operator-facing error hints.
+- Latest generated showcase video (AI-assisted SRE Incident Response) completed successfully with edge-tts, 5 sections, comparison/table props preserved, and 160.66s duration; exact job details are in `VIDEO_FACTORY_HANDOFF.md`.
+- Temporary Tailscale-bound preview server is running on `100.103.3.101:58091`; preview URL is `http://100.103.3.101:58091/output.mp4`.
 - Video-factory directory structure:
   - `video-factory/build/` — build context (Dockerfile, remotion/, requirements.txt)
   - `video-factory/overrides/` — runtime overrides (server.py, Root.tsx, AgentSkillsVideo.tsx)
@@ -23,8 +25,8 @@
 - TTS provider: OpenAI TTS is code-ready and will activate when BWS supplies `OPENAI_API_KEY`; edge-tts remains fallback/current path until then.
 - Deleted legacy workspaces must not be used as a source or mirror.
 - Agent communication convention updated: clearly mention tools and Superpowers skills used in progress updates, and add a concise `Tools/Skills Used` line to final summaries for non-trivial work.
-- TTS command pronunciation fix deployed: narration audio now expands CLI tokens such as `kubectl`, `journalctl`, and `systemctl` into speech-friendly forms, and full inline/plain shell commands are summarized for TTS while on-screen terminal commands stay unchanged.
-- Visual review fixes deployed: removed hardcoded concept-panel design note, removed section-to-section divider cards, and strengthened visual balancing so prompts requesting architecture/workflow diagrams, config/code scenes, and comparisons get those modes synthesized when the model omits them.
+- TTS command pronunciation fix deployed: narration audio summarizes full inline/plain/single-quoted shell commands for TTS, uses clearer standalone labels such as "Kubernetes CLI" and "systemd journal", and leaves on-screen terminal commands unchanged.
+- Visual review fixes deployed: removed hardcoded concept-panel design note, removed section-to-section divider cards, strengthened requested visual-mode balancing, and preserved structured `comparison_items`, `table_headers`, and `table_rows` into final Remotion props.
 
 ### Quality Upgrades (Deployed & Validated)
 
@@ -73,13 +75,14 @@
 - **Render time increased significantly**: `--scale 1.5` + `--image-format png` increased render time from ~3x real-time to ~11x real-time. A 2-minute video now takes 25-35 minutes to render.
   - Execution #45 (Apr 22, 13:58): failed with 404 on Download MP4 because the job was still rendering after the 15-minute timeout. **Fix applied**: `MAX_WAIT_SECS` increased; `_emit_wait_result` now returns `ok: False` on timeout.
   - Execution #46 (Apr 22, 19:28): failed with "Bad gateway" because the n8n workflow still had `wait_secs: 1500` (25 min). The render completed successfully seconds after the CLI timeout. With the new timeout logic returning exit code 6, the bridge returned 502 instead of 200. **Fix applied**: workflow template updated to `wait_secs: 2400` (40 min) and HTTP timeout increased to 2700000ms (45 min). User must update the imported n8n workflow with these values.
-  - Execution/job 52 (`job_0c466b34`) completed successfully after 35.2 minutes, but n8n saw `Bad gateway` / `job did not complete within wait time` because `scripts/videojob.py` silently capped requested `wait_secs: 2400` down to 1800. **Fix applied**: `MAX_WAIT_SECS` increased to 3600 and live `/usr/local/bin/videojob` redeployed; tests cover preserving a 2400-second wait window.
+  - Execution/job 52 completed successfully after 35.2 minutes, but n8n saw `Bad gateway` / `job did not complete within wait time` because `scripts/videojob.py` silently capped requested `wait_secs: 2400` down to 1800. **Fix applied**: `MAX_WAIT_SECS` increased to 3600 and live `/usr/local/bin/videojob` redeployed; tests cover preserving a 2400-second wait window.
 - Diagram node sizes are fixed regardless of label text length; very long labels may still clip.
 - Latest reviewed n8n execution 49 generated no draw.io assets before the bridge fix because `/usr/local/bin/drawio-diagram` was missing on the bridge host path.
 - Job output directory will grow over time; no automated cleanup policy defined yet.
 - BWS has not yet supplied `OPENAI_API_KEY`; until it does, TTS still falls back to edge-tts.
 - Compressed output for long videos (169s+) may still exceed Telegram's 15MB limit even with CRF 23; pipeline falls back to oversized original.
 - No post-polish programmatic validation enforces "no same-word opener" rule beyond LLM instruction-following.
+- Temporary preview servers are not managed by systemd; stop or replace them manually when no longer needed.
 
 ## Next Actions
 
@@ -92,6 +95,8 @@
 7. Import hardened workflow templates into live n8n and retire older copies.
 8. Consider automating periodic health checks or job output rotation.
 9. Monitor render times with `--scale 1.5`; if consistently too slow, consider reducing to `--scale 1.2` or switching to JPEG frames for faster renders while maintaining acceptable sharpness.
+10. Decide whether to formalize Tailscale video previews through Caddy/Tailscale Serve instead of ad-hoc `python3 -m http.server`.
+11. Review latest AI-assisted SRE Incident Response preview in-browser and decide whether to keep, rerender after OpenAI TTS, or tune visual/TTS rules further.
 
 ## Verification Shortcuts
 

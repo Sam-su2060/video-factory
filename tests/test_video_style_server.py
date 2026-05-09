@@ -162,6 +162,79 @@ class VideoStyleServerTest(unittest.TestCase):
         self.assertNotIn("$", spoken)
         self.assertNotIn("--sort-by", spoken)
 
+    def test_tts_text_summarizes_single_quoted_shell_commands(self):
+        server = load_server_module()
+        text = (
+            "Utilizing kubectl to fetch pod logs complements journalctl for system logs. "
+            "Commands like 'kubectl logs pod-name' combined with 'journalctl -u service-name' enrich triage."
+        )
+
+        spoken = server._prepare_tts_text(text)
+        spoken_lower = spoken.lower()
+
+        self.assertIn("kubernetes cli", spoken_lower)
+        self.assertIn("systemd journal", spoken_lower)
+        self.assertIn("kubernetes command", spoken_lower)
+        self.assertIn("systemd journal command", spoken_lower)
+        self.assertNotIn("kube control", spoken_lower)
+        self.assertNotIn("pod-name", spoken)
+        self.assertNotIn("-u service-name", spoken)
+
+    def test_tts_text_summarizes_quoted_command_noun_without_duplicate_command_phrase(self):
+        server = load_server_module()
+        text = "The command 'journalctl -u service-name' extracts relevant service logs."
+
+        spoken = server._prepare_tts_text(text)
+
+        self.assertIn("The systemd journal command extracts", spoken)
+        self.assertNotIn("command the systemd journal command", spoken)
+        self.assertNotIn("-u service-name", spoken)
+
+    def test_composition_section_payload_preserves_structured_visual_data(self):
+        server = load_server_module()
+        comparison_items = [
+            {"label": "Before", "value": "Manual", "detail": "Slow triage"},
+            {"label": "After", "value": "AI-assisted", "detail": "Ranked hypotheses"},
+        ]
+        table_headers = ["Phase", "Manual", "AI-assisted"]
+        table_rows = [["Detect", "Alert flood", "Ranked alerts"], ["Recover", "Manual", "Guided rollback"]]
+
+        comparison_payload = server._build_composition_section_payload(
+            {
+                "id": "s4",
+                "text": "Compare incident response outcomes.",
+                "section_title": "Metrics",
+                "visual_hint": "comparison",
+                "visual_icon": "git-compare",
+                "comparison_items": comparison_items,
+            },
+            job_id="job_test",
+            section_index=3,
+            duration=12.5,
+            cursor=42.0,
+        )
+        table_payload = server._build_composition_section_payload(
+            {
+                "id": "s5",
+                "text": "Show the workflow timeline.",
+                "section_title": "Timeline",
+                "visual_hint": "table",
+                "visual_icon": "table",
+                "table_headers": table_headers,
+                "table_rows": table_rows,
+            },
+            job_id="job_test",
+            section_index=4,
+            duration=10.0,
+            cursor=54.5,
+        )
+
+        self.assertEqual(comparison_items, comparison_payload["comparison_items"])
+        self.assertEqual(table_headers, table_payload["table_headers"])
+        self.assertEqual(table_rows, table_payload["table_rows"])
+        self.assertEqual("generated/job_test/section_3.mp3", comparison_payload["audio_path"])
+        self.assertEqual(42.0, comparison_payload["start_time"])
+
     def test_build_server_contains_tts_inline_command_summarizer(self):
         source = BUILD_SERVER_PATH.read_text(encoding="utf-8")
 

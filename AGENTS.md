@@ -12,12 +12,14 @@ When using tools or Superpowers skills, disclose them clearly:
 ## Startup Routine
 - Run `td usage --new-session` at conversation start, or after `/clear`.
 - Use `td usage -q` for subsequent reads in the same conversation.
-- Read this file first, then read the memory files listed below before making changes.
-- If your agent runtime does not auto-load `AGENTS.md`, manually read `AGENTS.md`, `PROJECT_MEMORY.md`, and `HANDOFF.md` in that order before making changes.
+- Read this file first, then read `CLAUDE.md`, `PROJECT_MEMORY.md`, and `HANDOFF.md` before making changes.
+- For any video-factory, rendering, TTS, n8n preview, or job-quality task, also read `VIDEO_FACTORY_HANDOFF.md` after `HANDOFF.md`.
+- If your agent runtime does not auto-load `AGENTS.md`, manually read `AGENTS.md`, `CLAUDE.md`, `PROJECT_MEMORY.md`, and `HANDOFF.md` in that order before making changes.
 
 ## Required Memory Files
 - `PROJECT_MEMORY.md` is evergreen project memory. It stores stable facts, operating constraints, and long-lived conventions.
 - `HANDOFF.md` is rolling execution memory. It stores current state, open tasks, blockers, and next actions.
+- `VIDEO_FACTORY_HANDOFF.md` is rolling video-factory execution memory. Read it for render-quality, TTS, preview, and generated-job context.
 - If either file is missing, note it in your output and continue safely using repository facts.
 
 ## Update Rules
@@ -33,6 +35,8 @@ When using tools or Superpowers skills, disclose them clearly:
 
 ## File Index
 - `AGENTS.md`: startup and memory protocol contract.
+- `CLAUDE.md`: Claude-specific repo guidance and architecture summary.
 - `PROJECT_MEMORY.md`: canonical evergreen memory.
 - `HANDOFF.md`: rolling handoff and execution state.
+- `VIDEO_FACTORY_HANDOFF.md`: video-factory optimization and render-job handoff.
 - `.sisyphus/*` and `.todos/*`: support artifacts, not canonical memory.

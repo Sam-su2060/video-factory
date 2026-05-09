@@ -11,6 +11,8 @@ This workspace is the only active source of truth for the n8n workflow templates
 - n8n local editor: `http://127.0.0.1:5678`
 - n8n external GUI through Caddy: `https://clawsrv.tail6629b1.ts.net:51443`
 - n8n bridge local endpoint: `http://127.0.0.1:50092`
+- video-factory local endpoint: `http://127.0.0.1:50090`
+- Tailscale host identity: `clawsrv.tail6629b1.ts.net`, Tailscale IPv4 currently `100.103.3.101`
 - Host access from n8n HTTP Request nodes: `http://10.0.2.2:50092`
 
 Stable bridge routes used by workflows:
@@ -27,8 +29,10 @@ Stable bridge routes used by workflows:
 ## Important Files
 
 - `AGENTS.md`: startup routine and memory contract, including required memory files and redaction policy
+- `CLAUDE.md`: Claude-specific repo guidance, architecture summary, and memory read order
 - `PROJECT_MEMORY.md`: canonical evergreen project memory for durable facts
 - `HANDOFF.md`: sole rolling handoff file for current focus, risks, and next actions
+- `VIDEO_FACTORY_HANDOFF.md`: rolling video-factory memory for render-quality, TTS, preview, and generated-job context
 - `.sisyphus/plans/opencode-memory-setup.md`: memory setup plan and acceptance criteria
 - `scripts/n8n_bridge.py`: bridge service implementation used by n8n workflows
 - `scripts/import_video_factory_workflow.py`: workflow import helper that injects runtime bridge auth from environment
@@ -44,6 +48,29 @@ Stable bridge routes used by workflows:
 - `video-factory/overrides/`: runtime overrides mounted into container (server.py, Root.tsx, AgentSkillsVideo.tsx)
 - `video-factory/data/`: rendered video job outputs (one subdirectory per job)
 - `/etc/systemd/system/video-factory.service`: systemd unit for the video-factory container
+
+## Project Structure
+
+- `scripts/`: host-side bridge and helper CLIs.
+- `systemd/`: repo copies of service units; deployed units may live under `/etc/systemd/system/` or user service locations depending on service.
+- `workflows/`: n8n workflow JSON templates, including start-only and run-and-preview variants.
+- `tests/`: Python regression tests for bridge, workflow, videojob, memory, and video-factory server behavior.
+- `docs/superpowers/specs/` and `docs/superpowers/plans/`: design and implementation planning artifacts.
+- `video-factory/build/`: container build context, canonical build-side server/remotion files, Dockerfile, requirements.
+- `video-factory/overrides/`: repo override source for live-mounted server/remotion behavior.
+- `video-factory/data/`: generated job artifacts; ignored in git and expected to grow until manually cleaned.
+- `.opencode/skills/`: project-local Superpowers skill definitions that are safe to version; `.opencode/node_modules/` remains ignored.
+
+## Runtime Model
+
+- `video-factory.service` runs rootless podman as `openclawsvc` and publishes the API on host loopback `127.0.0.1:50090`.
+- The live container mounts `/var/lib/video-factory/overrides/server.py` to `/app/server.py`; repo changes under `video-factory/overrides/` are not live until copied to the deployed override path and the service is restarted.
+- `video-factory/build/server.py` and `video-factory/overrides/server.py` should stay synced unless deliberately testing a build-only or override-only change.
+- Script generation uses OpenRouter model `openai/gpt-4o-mini` via `OPENROUTER_API_KEY` from `/run/video-factory/video-factory.env`.
+- OpenAI TTS support is code-ready and activates only when BWS/runtime env supplies `OPENAI_API_KEY`; otherwise TTS falls back to edge-tts.
+- Current video-factory output guardrails include duration budgeting, command cleanup, quoted-command TTS summarization, structured table/comparison prop preservation, diagram auto-enable, per-section loudnorm audio normalization, SVG-first diagrams, and 128k AAC delivery compression.
+- Long renders are normal because Remotion renders at `--scale 1.5` with PNG frames; wait windows should allow up to 40 minutes or more for multi-minute videos.
+- Temporary tailnet previews can be served by binding an HTTP server to the Tailscale IP and a high port, but these are transient and should be recorded in `HANDOFF.md`, not evergreen memory.
 
 ## Workflow IDs
 
@@ -61,6 +88,7 @@ Template workflows in this repository can be imported into live n8n and may rece
 - The live runtime source of truth for n8n records is the n8n SQLite database path listed above.
 - The systemd n8n image is intentionally pinned so upgrades are explicit and deliberate.
 - The active video-factory runtime is OpenRouter-only for script generation and reads `OPENROUTER_API_KEY` from `/run/video-factory/video-factory.env`.
+- Do not store historical job IDs in `PROJECT_MEMORY.md`; use `HANDOFF.md` or `VIDEO_FACTORY_HANDOFF.md` only for active/recent job continuity.
 - The n8n bridge uses `/home/user3/n8n_srv/video-factory/data` as the live video-factory data root for diagram and media paths.
 
 ### Known Non-Goals

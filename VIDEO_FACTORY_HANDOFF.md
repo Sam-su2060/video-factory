@@ -1,7 +1,7 @@
 # Video Factory Optimization — Session Handoff
 
 **Date:** 2026-05-09
-**Status:** OPTIMIZATIONS DEPLOYED — awaiting BWS OpenAI key before OpenAI TTS regeneration
+**Status:** OPTIMIZATIONS + SRE REVIEW FIXES DEPLOYED — latest SRE preview regenerated with edge-tts
 **Service:** video-factory (podman container, port 50090, healthy after restart)
 **Job Reference:** `job_de004873` — Developer Environment Mastery Guide
 
@@ -48,6 +48,16 @@ Implemented and deployed repo + runtime fixes in `build/server.py`, `overrides/s
 - Audio normalization: per-section TTS audio runs ffmpeg loudnorm at `-14 LUFS`, `-1 dBTP` before render.
 - Delivery audio bitrate: two-pass compression now uses `128k` AAC instead of `96k`.
 - Runtime verified: service restarted; `/health` returns `{"status":"ok"}`; container `/app/server.py` contains deployed optimization markers.
+
+### 1.5 Deployed SRE Preview Review Fixes
+Root-caused the `job_3ee56ff6` quality issues and deployed repo + runtime fixes:
+- `script.json` preserved section 4 `comparison_items` and section 5 `table_headers`/`table_rows`, but final `props.json` dropped those fields during composition payload assembly; Remotion therefore rendered generic comparison/table placeholders.
+- `_prepare_tts_text()` summarized only backtick/plain special-case commands, so generated single-quoted commands such as `'kubectl logs pod-name'` fell through to awkward token pronunciation.
+- Fix: final composition payload now preserves `comparison_items`, `table_headers`, and `table_rows`; TTS now summarizes single-quoted `kubectl`, `journalctl`, `systemctl`, and `curl` commands and uses clearer standalone labels such as `Kubernetes CLI` and `systemd journal`.
+- Verified: new regression tests failed before the fix and pass after; `python3 -m unittest discover tests` passes; deployed `/var/lib/video-factory/overrides/server.py` matches repo override; `/health` returns `{"status":"ok"}`.
+- Fresh SRE preview was regenerated after this fix as `job_34a15287`; final output verifies at 2880x1620, 160.66s, 70,712,101 bytes, with section 4 comparison props and section 5 table props preserved.
+- A first regeneration, `job_11fcd697`, exposed an additional quoted-command noun TTS edge case (`The command the systemd journal command`). That edge case was fixed, tested, redeployed, and superseded by `job_34a15287`.
+- Current temporary preview URL: `http://100.103.3.101:58091/output.mp4`.
 
 ---
 
@@ -108,3 +118,6 @@ videojob run --topic "Developer Environment Mastery Guide" --duration 3
 - If restarting the service, use `sudo systemctl restart video-factory.service`; the podman command already uses `--replace`.
 - The `openclawsvc` user owns the rootless container; ensure BWS-provided `OPENAI_API_KEY` is visible inside the container.
 - Repo source remains synced between `~/n8n_srv/video-factory/build/server.py` and `~/n8n_srv/video-factory/overrides/server.py`.
+- Current regenerated SRE preview job is `job_34a15287`, generated with edge-tts fallback, 5 sections, comparison/table visual data present, and 160.66s duration.
+- Temporary Tailscale preview is served from `100.103.3.101:58091` for that job: `http://100.103.3.101:58091/output.mp4`.
+- Older SRE preview jobs `job_3ee56ff6` and `job_11fcd697` remain useful only as comparison/debug artifacts.

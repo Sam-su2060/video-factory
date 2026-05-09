@@ -850,8 +850,8 @@ _SPACED_CAPS_RE = re.compile(
 )
 
 COMMAND_PRONUNCIATIONS = {
-    "kubectl": "Kube control",
-    "journalctl": "journal control",
+    "kubectl": "Kubernetes CLI",
+    "journalctl": "systemd journal",
     "systemctl": "system control",
     "etcdctl": "E T C D control",
     "iptables": "I P tables",
@@ -938,6 +938,43 @@ def _summarize_inline_shell_commands_for_tts(text: str) -> str:
     return re.sub(r"`([^`]+)`", _replace_remaining, text)
 
 
+def _summarize_quoted_shell_commands_for_tts(text: str) -> str:
+    quoted_command_pattern = r"(?P<quote>[`'\"])(?P<command>(?:[$#>]\s*)?(?:kubectl|journalctl|systemctl|curl)\b[^`'\"]{0,160})(?P=quote)"
+
+    def _replace_action(m: re.Match) -> str:
+        label = _describe_inline_shell_command(m.group("command"))
+        if not label:
+            return m.group(0)
+        return f"{m.group('verb')} the {label}"
+
+    def _replace_command_noun(m: re.Match) -> str:
+        label = _describe_inline_shell_command(m.group("command"))
+        if not label:
+            return m.group(0)
+        return f"{m.group('article')} {label}"
+
+    def _replace(m: re.Match) -> str:
+        label = _describe_inline_shell_command(m.group("command"))
+        return f"the {label}" if label else m.group(0)
+
+    text = re.sub(
+        rf"\b(?P<verb>[Rr]unning|[Uu]sing|[Ee]xecuting) the command\s+{quoted_command_pattern}",
+        _replace_action,
+        text,
+    )
+    text = re.sub(
+        rf"\b(?P<article>[Tt]he) command\s+{quoted_command_pattern}",
+        _replace_command_noun,
+        text,
+    )
+    return re.sub(
+        quoted_command_pattern,
+        _replace,
+        text,
+        flags=re.IGNORECASE,
+    )
+
+
 def _summarize_plain_shell_commands_for_tts(text: str) -> str:
     text = re.sub(
         r"\bkubectl\s+get\s+events(?:\s+--sort-by[=\s][^\s,;]+)?",
@@ -964,6 +1001,7 @@ def _prepare_tts_text(text: str) -> str:
     """Convert CLI spellings to speech-friendly forms without changing visual text."""
     text = _sanitize_tts_text(text)
     text = _summarize_inline_shell_commands_for_tts(text)
+    text = _summarize_quoted_shell_commands_for_tts(text)
     text = _summarize_plain_shell_commands_for_tts(text)
 
     def _replace_command(m: re.Match) -> str:
@@ -1699,6 +1737,40 @@ def _polish_narration(sections: list[dict], topic: str, api_key: str) -> list[di
         return sections
 
 
+def _build_composition_section_payload(
+    section: dict,
+    *,
+    job_id: str,
+    section_index: int,
+    duration: float,
+    cursor: float,
+) -> dict:
+    sec_data = {
+        "id": section["id"],
+        "text": section["text"],
+        "audio_path": f"generated/{job_id}/section_{section_index}.mp3",
+        "duration_seconds": duration,
+        "start_time": round(cursor, 2),
+        "section_title": section.get("section_title", f"Part {section_index+1}"),
+        "visual_hint": section.get("visual_hint", "concept"),
+        "visual_icon": section.get("visual_icon", "zap"),
+    }
+    for key in (
+        "key_points",
+        "code",
+        "config_snippet",
+        "command_list",
+        "diagram_nodes",
+        "diagram_edges",
+        "table_headers",
+        "table_rows",
+        "comparison_items",
+    ):
+        if key in section:
+            sec_data[key] = section[key]
+    return sec_data
+
+
 def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, openai_api_key: str):
     stage = "queue"
     public_audio_dir: Optional[Path] = None
@@ -1804,28 +1876,13 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
 
                 measured_duration = audio_duration_seconds(audio_path)
                 duration = max(3.0, min(120.0, measured_duration))
-                sec_data = {
-                    "id": section["id"],
-                    "text": section["text"],
-                    "audio_path": f"generated/{job_id}/section_{idx}.mp3",
-                    "duration_seconds": duration,
-                    "start_time": round(cursor, 2),
-                    "section_title": section.get("section_title", f"Part {idx+1}"),
-                    "visual_hint": section.get("visual_hint", "concept"),
-                    "visual_icon": section.get("visual_icon", "zap"),
-                }
-                if "key_points" in section:
-                    sec_data["key_points"] = section["key_points"]
-                if "code" in section:
-                    sec_data["code"] = section["code"]
-                if "config_snippet" in section:
-                    sec_data["config_snippet"] = section["config_snippet"]
-                if "command_list" in section:
-                    sec_data["command_list"] = section["command_list"]
-                if "diagram_nodes" in section:
-                    sec_data["diagram_nodes"] = section["diagram_nodes"]
-                if "diagram_edges" in section:
-                    sec_data["diagram_edges"] = section["diagram_edges"]
+                sec_data = _build_composition_section_payload(
+                    section,
+                    job_id=job_id,
+                    section_index=idx,
+                    duration=duration,
+                    cursor=cursor,
+                )
                 composition_data["sections"].append(sec_data)
                 cursor += duration
 

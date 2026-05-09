@@ -11,10 +11,12 @@ Before writing or editing code, read [`CODING_GUIDELINES.md`](./CODING_GUIDELINE
 This repo uses a file-backed agent memory system. Before starting any task, read these files in order:
 
 1. **`AGENTS.md`** — startup contract and memory protocol
-2. **`PROJECT_MEMORY.md`** — evergreen facts, conventions, stable constraints
-3. **`HANDOFF.md`** — current focus, blockers, and next actions
+2. **`CLAUDE.md`** — this file, Claude-specific architecture and operations guidance
+3. **`PROJECT_MEMORY.md`** — evergreen facts, conventions, stable constraints
+4. **`HANDOFF.md`** — current focus, blockers, and next actions
+5. **`VIDEO_FACTORY_HANDOFF.md`** — required for video-factory, rendering, TTS, n8n preview, or generated-job quality work
 
-Update `HANDOFF.md` whenever status, blockers, or next actions change. Update `PROJECT_MEMORY.md` only for durable facts. Never store secrets, tokens, or job IDs in memory files.
+Update `HANDOFF.md` whenever status, blockers, or next actions change. Update `VIDEO_FACTORY_HANDOFF.md` for video-factory render/TTS/preview state. Update `PROJECT_MEMORY.md` only for durable facts. Never store secrets or tokens in memory files. Do not put historical job IDs in `PROJECT_MEMORY.md`; current active/generated job IDs may be noted only in rolling handoff files when needed for continuity.
 
 Validate memory files with:
 ```bash
@@ -82,6 +84,8 @@ npm run render       # render to out/
 ```
 
 The container mounts overrides at runtime — edit files under `video-factory/overrides/` to change server or composition behavior without rebuilding the image.
+
+Current deployed video-factory runtime uses `/var/lib/video-factory/overrides/server.py` and Remotion override files mounted into the container. After changing repo override files, sync the deployed override path and restart `video-factory.service` when the live service must pick up changes.
 
 ## Service Management
 

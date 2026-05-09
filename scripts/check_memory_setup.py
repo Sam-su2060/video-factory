@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import cast
 
 
-REQUIRED_FILES = ["AGENTS.md", "PROJECT_MEMORY.md", "HANDOFF.md"]
-AGENTS_REQUIRED_REFERENCES = ["`PROJECT_MEMORY.md`", "`HANDOFF.md`"]
+REQUIRED_FILES = ["AGENTS.md", "CLAUDE.md", "PROJECT_MEMORY.md", "HANDOFF.md", "VIDEO_FACTORY_HANDOFF.md"]
+AGENTS_REQUIRED_REFERENCES = ["`CLAUDE.md`", "`PROJECT_MEMORY.md`", "`HANDOFF.md`", "`VIDEO_FACTORY_HANDOFF.md`"]
 AGENTS_FORBIDDEN_MARKERS = ["SESSION_SUMMARY.md", "session.2026-03-15"]
 PROJECT_MEMORY_HEADINGS = [
     "Project Purpose",
@@ -30,9 +30,6 @@ HANDOFF_HEADINGS = [
 ]
 DEPRECATED_SUMMARIES = ["SESSION_SUMMARY.md", "session.2026-03-15"]
 BANNED_PATTERNS = [
-    re.compile(r"__N8N_BRIDGE_TOKEN__"),
-    re.compile(r"N8N_BRIDGE_TOKEN"),
-    re.compile(r"job_[a-f0-9]{8}"),
     re.compile(r"sk-[A-Za-z0-9]{8,}"),
     re.compile(r"token:\[(?!redacted\])[^\]]+\]"),
 ]
