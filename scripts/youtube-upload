@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Upload MP4 videos to YouTube using OAuth refresh token credentials."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import mimetypes
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+UPLOAD_INIT_URL = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status"
+DEFAULT_ALLOWED_DIRS = ["/tmp", "/var/lib/video-factory/data"]
+
+
+def emit(payload: dict[str, Any]) -> None:
+    print(json.dumps(payload, ensure_ascii=True))
+
+
+def fail(message: str, *, exit_code: int = 1, **extra: Any) -> int:
+    payload: dict[str, Any] = {"ok": False, "status": "failed", "error": message}
+    payload.update(extra)
+    emit(payload)
+    return exit_code
+
+
+def _resolve_allowed_dirs() -> list[Path]:
+    raw = os.environ.get("YOUTUBE_UPLOAD_ALLOWED_DIRS", "").strip()
+    if raw:
+        dirs = [d.strip() for d in raw.split(":") if d.strip()]
+    else:
+        dirs = DEFAULT_ALLOWED_DIRS[:]
+    resolved: list[Path] = []
+    for d in dirs:
+        try:
+            resolved.append(Path(d).resolve())
+        except Exception:
+            continue
+    return resolved
+
+
+def _path_within(parent: Path, child: Path) -> bool:
+    try:
+        child.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def _is_allowed_video_path(video_path: Path, allowed_dirs: list[Path]) -> bool:
+    if not allowed_dirs:
+        return False
+    for base_dir in allowed_dirs:
+        if _path_within(base_dir, video_path):
+            return True
+    return False
+
+
+def http_json_request(
+    url: str,
+    *,
+    method: str,
+    headers: dict[str, str],
+    body: bytes,
+    timeout_secs: int,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    req = urllib.request.Request(url, data=body, method=method, headers=headers)
+    with urllib.request.urlopen(req, timeout=max(5, timeout_secs)) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        payload: dict[str, Any] = json.loads(raw) if raw.strip() else {}
+        resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+        return payload, resp_headers
+
+
+def get_access_token(
+    timeout_secs: int,
+    *,
+    client_id_arg: str = "",
+    client_secret_arg: str = "",
+    refresh_token_arg: str = "",
+) -> str:
+    client_id = client_id_arg or os.environ.get("YOUTUBE_CLIENT_ID", "").strip()
+    client_secret = client_secret_arg or os.environ.get("YOUTUBE_CLIENT_SECRET", "").strip()
+    refresh_token = refresh_token_arg or os.environ.get("YOUTUBE_REFRESH_TOKEN", "").strip()
+
+    if not client_id or not client_secret or not refresh_token:
+        raise RuntimeError(
+            "Missing YouTube credentials. Provide --client-id/--client-secret/--refresh-token or env: YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, YOUTUBE_REFRESH_TOKEN"
+        )
+
+    form = urllib.parse.urlencode(
+        {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "refresh_token": refresh_token,
+            "grant_type": "refresh_token",
+        }
+    ).encode("utf-8")
+
+    req = urllib.request.Request(
+        TOKEN_URL,
+        data=form,
+        method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+
+    with urllib.request.urlopen(req, timeout=max(5, timeout_secs)) as resp:
+        payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    token = str(payload.get("access_token", "")).strip()
+    if not token:
+        raise RuntimeError("OAuth token endpoint did not return access_token")
+    return token
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="youtube-upload", description="Upload MP4 to YouTube")
+    parser.add_argument("--file", required=True, help="Path to mp4 file")
+    parser.add_argument("--title", required=True)
+    parser.add_argument("--description", default="")
+    parser.add_argument("--privacy-status", choices=["private", "unlisted", "public"], default="unlisted")
+    parser.add_argument("--category-id", default="28")
+    parser.add_argument("--tags", default="", help="Comma-separated tags")
+    parser.add_argument("--made-for-kids", action="store_true")
+    parser.add_argument("--timeout", type=int, default=120)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--client-id", default="", help="OAuth client ID (overrides env)")
+    parser.add_argument("--client-secret", default="", help="OAuth client secret (overrides env)")
+    parser.add_argument("--refresh-token", default="", help="OAuth refresh token (overrides env)")
+    parser.add_argument("--access-token", default="", help="Pre-obtained OAuth access token (skips token exchange)")
+    args = parser.parse_args()
+
+    video_path = Path(args.file)
+    if not video_path.exists() or not video_path.is_file():
+        return fail("Video file does not exist", file=str(video_path))
+
+    try:
+        video_path = video_path.resolve(strict=True)
+    except Exception:
+        return fail("Unable to resolve video path", file=str(video_path))
+
+    if video_path.suffix.lower() != ".mp4":
+        return fail("Only .mp4 files are allowed", file=str(video_path))
+
+    allowed_dirs = _resolve_allowed_dirs()
+    if not _is_allowed_video_path(video_path, allowed_dirs):
+        return fail(
+            "Video path is outside allowed upload directories",
+            file=str(video_path),
+            allowed_dirs=[str(p) for p in allowed_dirs],
+        )
+
+    size = video_path.stat().st_size
+    mime_type = mimetypes.guess_type(video_path.name)[0] or "video/mp4"
+    tags = [t.strip() for t in args.tags.split(",") if t.strip()]
+
+    metadata = {
+        "snippet": {
+            "title": args.title,
+            "description": args.description,
+            "categoryId": str(args.category_id),
+        },
+        "status": {
+            "privacyStatus": args.privacy_status,
+            "selfDeclaredMadeForKids": bool(args.made_for_kids),
+        },
+    }
+    if tags:
+        metadata["snippet"]["tags"] = tags
+
+    if args.dry_run:
+        emit(
+            {
+                "ok": True,
+                "status": "dry_run",
+                "file": str(video_path),
+                "bytes": size,
+                "mime_type": mime_type,
+                "metadata": metadata,
+            }
+        )
+        return 0
+
+    try:
+        if args.access_token:
+            token = args.access_token
+        else:
+            token = get_access_token(args.timeout, client_id_arg=args.client_id, client_secret_arg=args.client_secret, refresh_token_arg=args.refresh_token)
+
+        init_headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Type": mime_type,
+            "X-Upload-Content-Length": str(size),
+        }
+        init_body = json.dumps(metadata).encode("utf-8")
+        _, init_resp_headers = http_json_request(
+            UPLOAD_INIT_URL,
+            method="POST",
+            headers=init_headers,
+            body=init_body,
+            timeout_secs=args.timeout,
+        )
+        upload_url = init_resp_headers.get("location", "").strip()
+        if not upload_url:
+            return fail("YouTube resumable upload URL was not returned")
+
+        with video_path.open("rb") as f:
+            video_data = f.read()
+
+        upload_req = urllib.request.Request(
+            upload_url,
+            data=video_data,
+            method="PUT",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": mime_type,
+                "Content-Length": str(size),
+            },
+        )
+        with urllib.request.urlopen(upload_req, timeout=max(120, args.timeout)) as resp:
+            response_payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+
+        video_id = str(response_payload.get("id", "")).strip()
+        if not video_id:
+            return fail("Upload completed but no video id was returned", response=response_payload)
+
+        emit(
+            {
+                "ok": True,
+                "status": "completed",
+                "video_id": video_id,
+                "url": f"https://www.youtube.com/watch?v={video_id}",
+                "privacy_status": args.privacy_status,
+                "file": str(video_path),
+            }
+        )
+        return 0
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace")
+        return fail(f"YouTube HTTP {e.code}", status_code=e.code, detail=detail[:2000])
+    except urllib.error.URLError as e:
+        return fail(f"YouTube network error: {e.reason}")
+    except Exception as e:
+        return fail(str(e))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
