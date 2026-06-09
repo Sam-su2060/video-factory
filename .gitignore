@@ -17,6 +17,7 @@ node_modules/
 
 # Runtime video factory data and generated media
 video-factory/data/
+video-factory/preview/
 *.mp4
 *.mov
 *.webm

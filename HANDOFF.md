@@ -2,6 +2,8 @@
 
 ## Current Focus
 
+- **2026-06-09: Full project review completed; executor plan written to `docs/superpowers/plans/2026-06-09-professional-youtube-video-pipeline.md`.** It supersedes the action lists in `review_2026-06-08.md` / `review_opus_2026-06-09.md` and the open Next Actions below. Verified state: 57 tests green, build/≡overrides/, but three critical items remain unfixed in code (YouTube export sourced from compressed file at `overrides/server.py:2472`, 10/min rate limiter throttling the poll path, single-attempt silent-fallback TTS), `/app/music` is still empty, the deployed override differs from repo (faststart fix + creative brief not live), and ~442 lines of validated work are uncommitted. Start with the plan's Phase 0.
+
 - OpenRouter-only n8n video workflow is active and rendering end-to-end.
 - This repository is now the only active workspace for n8n workflows, bridge code, video-factory overrides, and job data.
 - Diagram bridge deployment issue is fixed: `n8n-bridge` now points at the maintained repo renderer and the renderer emits fallback SVG when the desktop draw.io CLI is unavailable.

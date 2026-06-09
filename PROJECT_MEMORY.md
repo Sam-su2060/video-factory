@@ -44,6 +44,7 @@ Stable bridge routes used by workflows:
 - `workflows/video-factory-run-and-preview.json`: preview-oriented workflow template that waits and retrieves final media
 - `scripts/fetch_video_factory_env.sh`: repo source of truth for the BWS secret fetch script deployed to `/usr/local/libexec/video-factory/fetch_video_factory_env.sh`
 - `/var/lib/n8n/database.sqlite`: live n8n workflow records in runtime storage
+- `/etc/n8n/n8n.env`: contains the n8n public API key used for workflow/execution investigation; read it with appropriate privileges and never print the raw key.
 - `video-factory/build/`: video-factory build context (Dockerfile, remotion/, requirements.txt)
 - `video-factory/overrides/`: runtime overrides mounted into container (server.py, Root.tsx, AgentSkillsVideo.tsx)
 - `video-factory/data/`: rendered video job outputs (one subdirectory per job)
@@ -53,7 +54,7 @@ Stable bridge routes used by workflows:
 
 - `scripts/`: host-side bridge and helper CLIs.
 - `systemd/`: repo copies of service units; deployed units may live under `/etc/systemd/system/` or user service locations depending on service.
-- `workflows/`: n8n workflow JSON templates, including start-only and run-and-preview variants.
+- `workflows/`: n8n workflow JSON templates, including start-only and run-and-preview variants; the run-and-preview workflow includes a manual-gated YouTube upload path through the n8n bridge.
 - `tests/`: Python regression tests for bridge, workflow, videojob, memory, and video-factory server behavior.
 - `docs/superpowers/specs/` and `docs/superpowers/plans/`: design and implementation planning artifacts.
 - `video-factory/build/`: container build context, canonical build-side server/remotion files, Dockerfile, requirements.
@@ -67,8 +68,9 @@ Stable bridge routes used by workflows:
 - The live container mounts `/var/lib/video-factory/overrides/server.py` to `/app/server.py`; repo changes under `video-factory/overrides/` are not live until copied to the deployed override path and the service is restarted.
 - `video-factory/build/server.py` and `video-factory/overrides/server.py` should stay synced unless deliberately testing a build-only or override-only change.
 - Script generation uses OpenRouter model `openai/gpt-4o-mini` via `OPENROUTER_API_KEY` from `/run/video-factory/video-factory.env`.
-- OpenAI TTS support is code-ready and activates only when BWS/runtime env supplies `OPENAI_API_KEY`; otherwise TTS falls back to edge-tts.
-- Current video-factory output guardrails include duration budgeting, command cleanup, quoted-command TTS summarization, structured table/comparison prop preservation, diagram auto-enable, per-section loudnorm audio normalization, SVG-first diagrams, and 128k AAC delivery compression.
+- OpenAI TTS activates when BWS/runtime env supplies a valid `OPENAI_API_KEY`; non-OpenAI script keys passed through job requests must not suppress the env TTS key, and edge-tts remains the fallback on provider failure.
+- Current video-factory output guardrails include duration budgeting, command cleanup, quoted-command TTS summarization, structured table/comparison prop preservation, diagram auto-enable, per-section loudnorm audio normalization, SVG-first diagrams, 40% shorter section padding, generated SEO metadata, and 128k AAC delivery compression.
+- The n8n run-and-preview workflow has a gated YouTube upload path. The `Upload to YouTube` HTTP Request node uses n8n's `youTubeOAuth2Api` credential, auto-prefers generated SEO metadata from the render job for title/description/tags, and the bridge forwards that OAuth bearer token to `/usr/local/bin/youtube-upload`.
 - Long renders are normal because Remotion renders at `--scale 1.5` with PNG frames; wait windows should allow up to 40 minutes or more for multi-minute videos.
 - Temporary tailnet previews can be served by binding an HTTP server to the Tailscale IP and a high port, but these are transient and should be recorded in `HANDOFF.md`, not evergreen memory.
 
@@ -94,5 +96,4 @@ Template workflows in this repository can be imported into live n8n and may rece
 ### Known Non-Goals
 
 - Do not replace the start-only workflow template with preview behavior.
-- Do not add approval or upload orchestration into preview-only template scope.
 - Do not rely on historical render job IDs as canonical operational references.
