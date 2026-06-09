@@ -2,6 +2,7 @@ import importlib.util
 from contextlib import contextmanager
 from pathlib import Path
 import sys
+import tempfile
 import types
 import unittest
 from types import SimpleNamespace
@@ -10,7 +11,15 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 SERVER_PATH = ROOT / "video-factory" / "overrides" / "server.py"
 BUILD_SERVER_PATH = ROOT / "video-factory" / "build" / "server.py"
-STUBBED_MODULES = ("fastapi", "fastapi.responses", "openai", "pydantic")
+STUBBED_MODULES = (
+    "fastapi",
+    "fastapi.responses",
+    "starlette",
+    "starlette.middleware",
+    "starlette.middleware.base",
+    "openai",
+    "pydantic",
+)
 
 
 def install_server_dependency_stubs():
@@ -29,14 +38,21 @@ def install_server_dependency_stubs():
         def on_event(self, *args, **kwargs):
             return lambda func: func
 
+        def add_middleware(self, *args, **kwargs):
+            return None
+
     class HTTPException(Exception):
         def __init__(self, status_code=None, detail=None):
             self.status_code = status_code
             self.detail = detail
             super().__init__(detail)
 
+    class Request:
+        pass
+
     fastapi.FastAPI = FastAPI
     fastapi.HTTPException = HTTPException
+    fastapi.Request = Request
     sys.modules["fastapi"] = fastapi
 
     responses = types.ModuleType("fastapi.responses")
@@ -44,8 +60,26 @@ def install_server_dependency_stubs():
     class FileResponse:
         pass
 
+    class JSONResponse:
+        def __init__(self, *args, **kwargs):
+            pass
+
     responses.FileResponse = FileResponse
+    responses.JSONResponse = JSONResponse
     sys.modules["fastapi.responses"] = responses
+
+    starlette = types.ModuleType("starlette")
+    starlette_middleware = types.ModuleType("starlette.middleware")
+    starlette_middleware_base = types.ModuleType("starlette.middleware.base")
+
+    class BaseHTTPMiddleware:
+        def __init__(self, *args, **kwargs):
+            pass
+
+    starlette_middleware_base.BaseHTTPMiddleware = BaseHTTPMiddleware
+    sys.modules["starlette"] = starlette
+    sys.modules["starlette.middleware"] = starlette_middleware
+    sys.modules["starlette.middleware.base"] = starlette_middleware_base
 
     openai = types.ModuleType("openai")
 
@@ -99,6 +133,35 @@ def load_server_module():
 
 
 class VideoStyleServerTest(unittest.TestCase):
+    def test_section_pause_padding_is_reduced_by_40_percent(self):
+        server = load_server_module()
+
+        self.assertEqual(0.21, server.SECTION_AUDIO_LEAD_IN_SECONDS)
+        self.assertEqual(0.33, server.SECTION_VISUAL_TAIL_SECONDS)
+
+    def test_build_seo_metadata_aligns_with_script_context(self):
+        server = load_server_module()
+        script_data = {
+            "title": "AI Incident Response for SRE Teams",
+            "subtitle": "Faster triage with controlled automation",
+            "sections": [
+                {"section_title": "Alert Triage", "text": "AI clusters noisy alerts and ranks likely causes."},
+                {"section_title": "Safe Rollback", "text": "Operators review suggested rollback commands before execution."},
+            ],
+        }
+
+        seo = server._build_seo_metadata(script_data, "AI use in infrastructure operations", 2)
+
+        self.assertEqual("AI Incident Response for SRE Teams", seo["youtube_title"])
+        self.assertIn("Faster triage with controlled automation", seo["youtube_description"])
+        self.assertIn("Chapters", seo["youtube_description"])
+        self.assertIn("00:00 Alert Triage", seo["youtube_description"])
+        self.assertIn("#AI", seo["hashtags"])
+        self.assertIn("AI", seo["youtube_tags"])
+        self.assertIn("SRE", seo["youtube_tags"])
+        self.assertIn("AI Incident Response", seo["thumbnail_text"])
+        self.assertIn("ai incident response", seo["search_keywords"])
+
     def test_validate_request_accepts_long_descriptive_prompts(self):
         server = load_server_module()
         prompt = (
@@ -189,6 +252,72 @@ class VideoStyleServerTest(unittest.TestCase):
         self.assertIn("The systemd journal command extracts", spoken)
         self.assertNotIn("command the systemd journal command", spoken)
         self.assertNotIn("-u service-name", spoken)
+
+    def test_openai_tts_uses_env_key_when_script_key_is_openrouter_key(self):
+        server = load_server_module()
+        server.OPENAI_TTS_API_KEY = "sk-env-tts-key"
+        seen = {}
+
+        class FakeSpeechResponse:
+            def iter_bytes(self, chunk_size=8192):
+                yield b"mp3"
+
+        class FakeSpeech:
+            def create(self, **kwargs):
+                seen["request"] = kwargs
+                return FakeSpeechResponse()
+
+        class FakeOpenAI:
+            def __init__(self, api_key, timeout):
+                seen["api_key"] = api_key
+                seen["timeout"] = timeout
+                self.audio = SimpleNamespace(speech=FakeSpeech())
+
+        server.OpenAI = FakeOpenAI
+        server.synthesize_edge_tts = lambda text, output_path: ("edge-tts", "fallback")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            provider, model = server.synthesize_speech("Narration text", Path(tmpdir) / "voice.mp3", "openrouter-key")
+
+        self.assertEqual("openai", provider)
+        self.assertEqual(server.OPENAI_TTS_MODEL, model)
+        self.assertEqual("sk-env-tts-key", seen["api_key"])
+        self.assertEqual("Narration text", seen["request"]["input"])
+
+    def test_openai_tts_uses_env_key_when_openrouter_key_has_sk_or_prefix(self):
+        server = load_server_module()
+        server.OPENAI_TTS_API_KEY = "sk-env-tts-key"
+        seen = {}
+
+        class FakeSpeechResponse:
+            def iter_bytes(self, chunk_size=8192):
+                yield b"mp3"
+
+        class FakeSpeech:
+            def create(self, **kwargs):
+                seen["request"] = kwargs
+                return FakeSpeechResponse()
+
+        class FakeOpenAI:
+            def __init__(self, api_key, timeout):
+                seen["api_key"] = api_key
+                seen["timeout"] = timeout
+                self.audio = SimpleNamespace(speech=FakeSpeech())
+
+        server.OpenAI = FakeOpenAI
+        server.synthesize_edge_tts = lambda text, output_path: ("edge-tts", "fallback")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            provider, model = server.synthesize_speech(
+                "Narration text",
+                Path(tmpdir) / "voice.mp3",
+                "sk-or-v1-script-generation-key",
+            )
+
+        self.assertEqual("openai", provider)
+        self.assertEqual(server.OPENAI_TTS_MODEL, model)
+        self.assertEqual("sk-env-tts-key", seen["api_key"])
+        self.assertEqual("Narration text", seen["request"]["input"])
 
     def test_composition_section_payload_preserves_structured_visual_data(self):
         server = load_server_module()

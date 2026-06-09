@@ -12,12 +12,36 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
+from starlette.middleware.base import BaseHTTPMiddleware
 from openai import OpenAI
 from pydantic import BaseModel
 
 app = FastAPI(title="Video Factory API")
+
+# --- Rate Limiting ---
+_RATE_LIMIT_WINDOW = 60
+_RATE_LIMIT_MAX_REQUESTS = 10
+_rate_limit_store: dict[str, list[float]] = {}
+
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        if request.url.path == "/health":
+            return await call_next(request)
+        client_ip = request.client.host if request.client else "unknown"
+        now = __import__("time").time()
+        window_start = now - _RATE_LIMIT_WINDOW
+        if client_ip not in _rate_limit_store:
+            _rate_limit_store[client_ip] = []
+        _rate_limit_store[client_ip] = [t for t in _rate_limit_store[client_ip] if t > window_start]
+        if len(_rate_limit_store[client_ip]) >= _RATE_LIMIT_MAX_REQUESTS:
+            from fastapi.responses import JSONResponse
+            return JSONResponse(status_code=429, content={"ok": False, "error": "rate limit exceeded"})
+        _rate_limit_store[client_ip].append(now)
+        return await call_next(request)
+
+app.add_middleware(RateLimitMiddleware)
 
 DATA_DIR = Path("/app/data")
 DATA_DIR.mkdir(exist_ok=True)
@@ -25,7 +49,28 @@ REMOTION_DIR = Path("/app/remotion")
 REQUEST_TIMEOUT = 90.0
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
-OPENROUTER_SCRIPT_MODEL = os.environ.get("VIDEO_FACTORY_OPENROUTER_MODEL", "openai/gpt-4o-mini")
+OPENROUTER_SCRIPT_MODEL = os.environ.get("VIDEO_FACTORY_OPENROUTER_MODEL", "openai/gpt-4o")
+OPENROUTER_POLISH_MODEL = os.environ.get("VIDEO_FACTORY_POLISH_MODEL", "openai/gpt-4o-mini")
+RENDER_CONCURRENCY = os.environ.get("VIDEO_FACTORY_RENDER_CONCURRENCY", "2")
+RENDER_GL_MODE = os.environ.get("VIDEO_FACTORY_RENDER_GL", "swiftshader")
+RENDER_SCALE = os.environ.get("VIDEO_FACTORY_RENDER_SCALE", "1.5")
+DRAFT_RENDER_SCALE = os.environ.get("VIDEO_FACTORY_DRAFT_SCALE", "1.0")
+DRAFT_MODE = os.environ.get("VIDEO_FACTORY_DRAFT", "false").lower() in ("true", "1", "yes")
+MUSIC_DIR = Path(os.environ.get("VIDEO_FACTORY_MUSIC_DIR", "/app/music"))
+MUSIC_VOLUME = float(os.environ.get("VIDEO_FACTORY_MUSIC_VOLUME", "0.08"))
+SUBTITLE_GENERATION = os.environ.get("VIDEO_FACTORY_SUBTITLES", "true").lower() in ("true", "1", "yes")
+THUMBNAIL_GENERATION = os.environ.get("VIDEO_FACTORY_THUMBNAILS", "true").lower() in ("true", "1", "yes")
+YOUTUBE_BITRATE = os.environ.get("VIDEO_FACTORY_YOUTUBE_BITRATE", "8M")
+# Subtle professional color grade applied to the YouTube deliverable only (leaves the
+# raw/Telegram output untouched). Higher contrast/saturation + light sharpening.
+COLOR_GRADE_ENABLED = os.environ.get("VIDEO_FACTORY_COLOR_GRADE", "true").lower() in ("true", "1", "yes")
+COLOR_GRADE_FILTER = os.environ.get(
+    "VIDEO_FACTORY_COLOR_GRADE_FILTER",
+    "eq=contrast=1.06:saturation=1.10:brightness=0.01,unsharp=5:5:0.4:5:5:0.0",
+)
+# LLM-optimized SEO title/description/tags (falls back to deterministic template on failure).
+LLM_SEO_ENABLED = os.environ.get("VIDEO_FACTORY_LLM_SEO", "true").lower() in ("true", "1", "yes")
+INTRO_SECONDS = 4.0
 OPENAI_TTS_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
 OPENAI_TTS_MODEL = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_MODEL", "tts-1")
 OPENAI_TTS_VOICE = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_VOICE", "alloy")
@@ -35,8 +80,8 @@ MAX_TOPIC_CHARS = 4000
 FPS = 30
 MAX_RENDER_SECONDS = 660
 TELEGRAM_MAX_SIZE = 15 * 1024 * 1024
-SECTION_AUDIO_LEAD_IN_SECONDS = 0.35
-SECTION_VISUAL_TAIL_SECONDS = 0.55
+SECTION_AUDIO_LEAD_IN_SECONDS = 0.21
+SECTION_VISUAL_TAIL_SECONDS = 0.33
 OUTRO_SECONDS = 7.0
 N8N_BRIDGE_TOKEN = os.environ.get("N8N_BRIDGE_TOKEN", "").strip()
 VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS = [
@@ -85,6 +130,7 @@ class VideoRequest(BaseModel):
     requested_by: Optional[str] = None
     delivery_targets: Optional[list[str]] = None
     render_drawio_diagrams: Optional[bool] = False
+    draft: Optional[bool] = None
 
 
 JOB_ID_RE = re.compile(r"^job_[0-9a-f]{8}$")
@@ -176,6 +222,7 @@ def write_request_metadata(job_dir: Path, job_id: str, req: VideoRequest, topic:
         "telegram_chat_id": chat_id,
         "delivery_targets": targets,
         "render_drawio_diagrams": bool(req.render_drawio_diagrams),
+        "draft": resolve_draft_mode(req),
     }
     _atomic_write_json(job_dir / "request.json", payload)
 
@@ -331,6 +378,279 @@ def _slugify_fragment(value: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", value.strip().lower())
     return slug.strip("-") or "section"
 
+
+SEO_STOP_WORDS = {
+    "a", "an", "and", "are", "as", "for", "from", "how", "in", "into", "of", "on", "or", "the", "to", "use", "using", "with",
+}
+
+
+def _seo_words(text: str) -> list[str]:
+    words = re.findall(r"[A-Za-z][A-Za-z0-9+.-]{1,}", text)
+    return [word for word in words if word.lower() not in SEO_STOP_WORDS]
+
+
+def _unique_preserve_order(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for value in values:
+        cleaned = str(value).strip()
+        key = cleaned.lower()
+        if cleaned and key not in seen:
+            seen.add(key)
+            result.append(cleaned)
+    return result
+
+
+def _format_chapter_time(seconds: float) -> str:
+    total = max(0, int(seconds))
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def _build_seo_metadata(script_data: dict[str, Any], topic: str, duration_minutes: int) -> dict[str, Any]:
+    title = str(script_data.get("title") or topic or "Video Factory Render").strip()
+    subtitle = str(script_data.get("subtitle") or "").strip()
+    sections = script_data.get("sections") if isinstance(script_data.get("sections"), list) else []
+    title_words = _seo_words(title)
+    thumbnail_text = " ".join(title_words[:3]) or title[:48]
+    base_text = " ".join(
+        [
+            title,
+            subtitle,
+            str(topic or ""),
+            " ".join(str(section.get("section_title", "")) for section in sections if isinstance(section, dict)),
+        ]
+    )
+    keyword_candidates = _unique_preserve_order(_seo_words(base_text))
+    tags = _unique_preserve_order(keyword_candidates[:10] + ["AI", "Automation", "Video Production", "n8n", "DevOps", "SRE"])[:15]
+    hashtags = [f"#{re.sub(r'[^A-Za-z0-9]', '', tag)}" for tag in tags[:5]]
+    hashtags = [tag for tag in hashtags if len(tag) > 1]
+    chapters: list[str] = []
+    cursor = 0.0
+    fallback_section_seconds = max(20.0, (max(1, int(duration_minutes)) * 60.0) / max(1, len(sections) or 1))
+    for index, section in enumerate(sections):
+        if not isinstance(section, dict):
+            continue
+        section_title = str(section.get("section_title") or section.get("id") or f"Part {index + 1}").strip()
+        chapters.append(f"{_format_chapter_time(cursor)} {section_title}")
+        try:
+            cursor += float(section.get("duration_seconds", fallback_section_seconds))
+        except Exception:
+            cursor += fallback_section_seconds
+    search_keywords = _unique_preserve_order(
+        [" ".join(title_words[:3]).lower(), title.lower(), str(topic or "").strip().lower()] + [tag.lower() for tag in tags]
+    )
+    description_parts = [subtitle or f"A {duration_minutes}-minute generated explainer about {topic}."]
+    if chapters:
+        description_parts.extend(["", "Chapters", *chapters])
+    if hashtags:
+        description_parts.extend(["", " ".join(hashtags)])
+    return {
+        "youtube_title": title[:95],
+        "youtube_description": "\n".join(description_parts).strip(),
+        "youtube_tags": tags,
+        "hashtags": hashtags,
+        "chapters": chapters,
+        "pinned_comment": f"Which part of {title} should we expand next?",
+        "thumbnail_text": thumbnail_text[:48],
+        "search_keywords": search_keywords[:12],
+    }
+
+
+def _llm_seo_overrides(script_data: dict[str, Any], topic: str, duration_minutes: int, api_key: str) -> dict[str, Any]:
+    """Ask the editorial model for CTR-optimized title/description/tags/thumbnail.
+
+    Returns {} on any failure so callers fall back to the deterministic template.
+    """
+    if not LLM_SEO_ENABLED or not (api_key or "").strip():
+        return {}
+    title = str(script_data.get("title") or topic or "").strip()
+    subtitle = str(script_data.get("subtitle") or "").strip()
+    sections = script_data.get("sections") if isinstance(script_data.get("sections"), list) else []
+    section_titles = [str(s.get("section_title", "")).strip() for s in sections if isinstance(s, dict)]
+    outline = "; ".join(t for t in section_titles if t)[:600]
+    prompt = (
+        "You are a YouTube growth strategist optimizing metadata for a professional "
+        "technical explainer video.\n"
+        f"Working title: {title}\n"
+        f"Subtitle: {subtitle}\n"
+        f"Topic: {topic}\n"
+        f"Section outline: {outline}\n\n"
+        "Produce click-optimized, accurate, non-clickbait metadata. Return ONLY valid JSON:\n"
+        '{"youtube_title": "compelling, keyword-front-loaded, max 70 chars", '
+        '"youtube_description": "2-3 sentence value hook, no chapter list", '
+        '"youtube_tags": ["8-15 lowercase search tags"], '
+        '"thumbnail_text": "2-4 punchy words"}'
+    )
+    try:
+        client = make_openrouter_client(api_key)
+        response = client.chat.completions.create(
+            model=OPENROUTER_POLISH_MODEL,
+            response_format={"type": "json_object"},
+            messages=[{"role": "user", "content": prompt}],
+            timeout=REQUEST_TIMEOUT,
+        )
+        raw = (response.choices[0].message.content or "").strip()
+        data = json.loads(raw)
+        if isinstance(data, str):
+            data = json.loads(data)
+        return data if isinstance(data, dict) else {}
+    except Exception as exc:
+        print(f"Warning: LLM SEO optimization failed: {exc}")
+        return {}
+
+
+def _merge_seo_metadata(baseline: dict[str, Any], llm: dict[str, Any]) -> dict[str, Any]:
+    """Overlay LLM SEO fields on the deterministic baseline.
+
+    Timing-derived chapters and hashtags always come from the baseline (the LLM cannot
+    know exact section timings); the LLM contributes the hook, title, tags, thumbnail.
+    """
+    if not llm:
+        return baseline
+    merged = dict(baseline)
+    llm_title = str(llm.get("youtube_title") or "").strip()
+    if llm_title:
+        merged["youtube_title"] = llm_title[:95]
+    llm_thumb = str(llm.get("thumbnail_text") or "").strip()
+    if llm_thumb:
+        merged["thumbnail_text"] = llm_thumb[:48]
+    llm_tags = llm.get("youtube_tags")
+    if isinstance(llm_tags, list) and llm_tags:
+        merged["youtube_tags"] = _unique_preserve_order(
+            [str(t).strip() for t in llm_tags if str(t).strip()] + list(baseline.get("youtube_tags", []))
+        )[:15]
+    llm_desc = str(llm.get("youtube_description") or "").strip()
+    if llm_desc:
+        parts = [llm_desc]
+        chapters = baseline.get("chapters") or []
+        if chapters:
+            parts.extend(["", "Chapters", *chapters])
+        hashtags = baseline.get("hashtags") or []
+        if hashtags:
+            parts.extend(["", " ".join(hashtags)])
+        merged["youtube_description"] = "\n".join(parts).strip()
+    merged["seo_source"] = "llm"
+    return merged
+
+
+def build_seo_metadata(
+    script_data: dict[str, Any], topic: str, duration_minutes: int, api_key: str = "", use_llm: bool = True
+) -> dict[str, Any]:
+    """Deterministic SEO baseline, optionally enriched by an LLM pass (CTR-optimized)."""
+    baseline = _build_seo_metadata(script_data, topic, duration_minutes)
+    baseline.setdefault("seo_source", "template")
+    if not use_llm:
+        return baseline
+    return _merge_seo_metadata(baseline, _llm_seo_overrides(script_data, topic, duration_minutes, api_key))
+
+
+def _format_srt_time(seconds: float) -> str:
+    h = int(seconds // 3600)
+    m = int((seconds % 3600) // 60)
+    s = int(seconds % 60)
+    ms = int((seconds - int(seconds)) * 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+def generate_subtitles(sections: list[dict[str, Any]], job_dir: Path) -> Optional[Path]:
+    if not SUBTITLE_GENERATION or not sections:
+        return None
+    srt_lines: list[str] = []
+    cursor = 0.0
+    for idx, section in enumerate(sections, 1):
+        text = str(section.get("text", "")).strip()
+        if not text:
+            continue
+        duration = float(section.get("duration_seconds", 8.0))
+        start = cursor + SECTION_AUDIO_LEAD_IN_SECONDS
+        end = cursor + duration
+        srt_lines.append(str(idx))
+        srt_lines.append(f"{_format_srt_time(start)} --> {_format_srt_time(end)}")
+        words = text.split()
+        mid = len(words) // 2
+        if len(words) > 12:
+            srt_lines.append(f"{' '.join(words[:mid])}\n{' '.join(words[mid:])}")
+        else:
+            srt_lines.append(text)
+        srt_lines.append("")
+        cursor = end
+    srt_path = job_dir / "subtitles.srt"
+    srt_path.write_text("\n".join(srt_lines), encoding="utf-8")
+    return srt_path
+
+def generate_thumbnail(job_dir: Path, output_mp4: Path, title: str, subtitle: str) -> Optional[Path]:
+    if not THUMBNAIL_GENERATION or not output_mp4.exists():
+        return None
+    thumb_path = job_dir / "thumbnail.png"
+    try:
+        probe_cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(output_mp4)]
+        result = subprocess.run(probe_cmd, capture_output=True, text=True, check=False)
+        duration = max(1.0, float(result.stdout.strip())) if result.returncode == 0 else 10.0
+        seek_time = duration * 0.1
+        frame_path = job_dir / "thumb_frame.png"
+        subprocess.run(["ffmpeg", "-y", "-ss", str(seek_time), "-i", str(output_mp4), "-vframes", "1", "-vf", "scale=1280:720", str(frame_path)], capture_output=True, check=False)
+        if not frame_path.exists():
+            return None
+        safe_title = title.replace("'", "").replace('"', "")[:60]
+        safe_sub = subtitle.replace("'", "").replace('"', "")[:40]
+        draw_text = f"drawtext=text='{safe_title}':fontsize=48:fontcolor=white:x=(w-text_w)/2:y=h-160:shadowcolor=black:shadowx=3:shadowy=3:borderw=2:bordercolor=black"
+        if safe_sub:
+            draw_text += f",drawtext=text='{safe_sub}':fontsize=28:fontcolor=white:x=(w-text_w)/2:y=h-100:shadowcolor=black:shadowx=2:shadowy=2"
+        subprocess.run(["ffmpeg", "-y", "-i", str(frame_path), "-vf", draw_text, str(thumb_path)], capture_output=True, check=False)
+        frame_path.unlink(missing_ok=True)
+        if thumb_path.exists() and thumb_path.stat().st_size > 0:
+            return thumb_path
+    except Exception:
+        pass
+    return None
+
+def build_youtube_export_command(input_path: Path, output_path: Path) -> list[str]:
+    cmd = ["ffmpeg", "-y", "-i", str(input_path), "-c:v", "libx264", "-b:v", YOUTUBE_BITRATE, "-preset", "slow", "-pix_fmt", "yuv420p"]
+    if COLOR_GRADE_ENABLED and COLOR_GRADE_FILTER.strip():
+        cmd += ["-vf", COLOR_GRADE_FILTER.strip()]
+    cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", str(output_path)]
+    return cmd
+
+
+def export_youtube_version(input_path: Path, output_path: Path) -> bool:
+    cmd = build_youtube_export_command(input_path, output_path)
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    return result.returncode == 0 and output_path.exists()
+
+def mix_background_music(video_path: Path, output_path: Path, sections: list[dict]) -> bool:
+    if not MUSIC_DIR.exists():
+        return False
+    music_files = sorted(MUSIC_DIR.glob("*.mp3")) + sorted(MUSIC_DIR.glob("*.wav"))
+    if not music_files:
+        return False
+    music_file = music_files[0]
+    try:
+        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(video_path)], capture_output=True, text=True, check=False)
+        video_duration = float(probe.stdout.strip()) if probe.returncode == 0 else 120.0
+        volume = MUSIC_VOLUME
+        cmd = ["ffmpeg", "-y", "-i", str(video_path), "-stream_loop", "-1", "-i", str(music_file), "-filter_complex", f"[1:a]volume={volume},afade=t=in:st=0:d=3,afade=t=out:st={max(0, video_duration - 3)}:d=3[music];[0:a][music]amix=inputs=2:duration=first:dropout_transition=3[aout]", "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-t", str(video_duration), str(output_path)]
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        return result.returncode == 0 and output_path.exists()
+    except Exception:
+        return False
+
+def build_metadata_embed_command(video_path: Path, tmp_path: Path, title: str, description: str, topic: str) -> list[str]:
+    safe_title = title[:200].replace("\\", "/")
+    safe_desc = description[:500].replace("\\", "/")
+    safe_topic = topic[:100].replace("\\", "/")
+    # This is the final pass on the delivered file, so it must re-assert +faststart
+    # (a bare `-c copy` remux otherwise relocates the moov atom back to the end,
+    # undoing the faststart applied by the YouTube export / compression steps).
+    return ["ffmpeg", "-y", "-i", str(video_path), "-metadata", f"title={safe_title}", "-metadata", f"description={safe_desc}", "-metadata", f"comment=Generated by Video Factory - {safe_topic}", "-metadata", "copyright=Video Factory", "-metadata", "encoder=Video Factory + Remotion", "-c", "copy", "-movflags", "+faststart", str(tmp_path)]
+
+
+def embed_video_metadata(video_path: Path, title: str, description: str, topic: str) -> None:
+    tmp_path = video_path.with_suffix(".meta.mp4")
+    cmd = build_metadata_embed_command(video_path, tmp_path, title, description, topic)
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if result.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
+        tmp_path.replace(video_path)
+    elif tmp_path.exists():
+        tmp_path.unlink()
 
 def request_bridge_json(
     method: str, path: str, body: Optional[dict[str, object]] = None, timeout: int = 120
@@ -574,6 +894,50 @@ def resolve_api_key(req: VideoRequest) -> str:
     return (req.openai_api_key or "").strip() or OPENROUTER_API_KEY
 
 
+def resolve_draft_mode(req: VideoRequest) -> bool:
+    """Per-request draft flag overrides the VIDEO_FACTORY_DRAFT env default."""
+    if req.draft is None:
+        return DRAFT_MODE
+    return bool(req.draft)
+
+
+def build_render_command(output_mp4: Path, props_file: Path, frame_range: str, draft: bool = False) -> list[str]:
+    """Assemble the Remotion render command.
+
+    Draft renders trade fidelity for speed: lower scale and JPEG frames so a full
+    pipeline can be previewed quickly before committing to the high-quality pass.
+    """
+    scale = DRAFT_RENDER_SCALE if draft else RENDER_SCALE
+    image_format = "jpeg" if draft else "png"
+    cmd = [
+        "npx",
+        "remotion",
+        "render",
+        "AgentSkillsVideo",
+        str(output_mp4),
+        "--props",
+        str(props_file),
+        "--frames",
+        frame_range,
+        "--codec",
+        "h264",
+        "--concurrency",
+        RENDER_CONCURRENCY,
+        "--gl",
+        RENDER_GL_MODE,
+        "--timeout",
+        "120000",
+        "--enable-multiprocess-on-linux",
+        "--image-format",
+        image_format,
+        "--scale",
+        scale,
+    ]
+    if draft:
+        cmd += ["--jpeg-quality", "80"]
+    return cmd
+
+
 def ensure_generation_credentials(req: VideoRequest) -> None:
     if OPENROUTER_API_KEY or (req.openai_api_key or "").strip():
         return
@@ -605,21 +969,45 @@ def get_script_candidates(openai_api_key: str) -> list[tuple[OpenAI, str, str]]:
     return candidates
 
 
-async def _edge_tts_async(text: str, output_path: Path, voice: str) -> None:
+def tts_speed_for_section(section: dict) -> float:
+    """Subtle pacing variation by content type for a more natural, professional read.
+
+    Slower for conceptual/summary emphasis, slightly faster for dense enumerations
+    (tables/comparisons), marginally slower for command/config clarity. Clamped to a
+    narrow band so narration stays consistent.
+    """
+    hint = str(section.get("visual_hint", "")).strip().lower()
+    if hint in ("concept", "intro", "summary", "overview"):
+        speed = 0.96
+    elif hint in ("table", "comparison", "list"):
+        speed = 1.05
+    elif hint in ("terminal", "config", "code"):
+        speed = 0.98
+    else:
+        speed = 1.0
+    return max(0.85, min(1.15, speed))
+
+
+def _edge_rate_from_speed(speed: float) -> str:
+    return f"{int(round((speed - 1.0) * 100)):+d}%"
+
+
+async def _edge_tts_async(text: str, output_path: Path, voice: str, rate: str = "+0%") -> None:
     import edge_tts
-    communicate = edge_tts.Communicate(text, voice)
+    communicate = edge_tts.Communicate(text, voice, rate=rate)
     await communicate.save(str(output_path))
 
 
-def synthesize_edge_tts(text: str, output_path: Path) -> tuple[str, str]:
+def synthesize_edge_tts(text: str, output_path: Path, speed: float = 1.0) -> tuple[str, str]:
     voice = os.environ.get("VIDEO_FACTORY_TTS_VOICE", "en-US-GuyNeural")
-    asyncio.run(_edge_tts_async(text, output_path, voice))
+    asyncio.run(_edge_tts_async(text, output_path, voice, rate=_edge_rate_from_speed(speed)))
     return "edge-tts", voice
 
 
-def synthesize_speech(text: str, output_path: Path, openai_api_key: str) -> tuple[str, str]:
-    """Try OpenAI TTS first, fall back to edge-tts."""
-    api_key = (openai_api_key or "").strip() or OPENAI_TTS_API_KEY
+def synthesize_speech(text: str, output_path: Path, openai_api_key: str, speed: float = 1.0) -> tuple[str, str]:
+    """Try OpenAI TTS first, fall back to edge-tts. `speed` paces narration per section."""
+    request_key = (openai_api_key or "").strip()
+    api_key = request_key if request_key.startswith("sk-") and not request_key.startswith("sk-or-") else OPENAI_TTS_API_KEY
     if api_key and api_key.startswith("sk-"):
         try:
             client = OpenAI(api_key=api_key, timeout=60.0)
@@ -628,6 +1016,7 @@ def synthesize_speech(text: str, output_path: Path, openai_api_key: str) -> tupl
                 voice=OPENAI_TTS_VOICE,  # type: ignore[arg-type]
                 input=text,
                 response_format="mp3",
+                speed=speed,
             )
             with open(output_path, "wb") as f:
                 for chunk in response.iter_bytes(chunk_size=8192):
@@ -635,7 +1024,7 @@ def synthesize_speech(text: str, output_path: Path, openai_api_key: str) -> tupl
             return "openai", OPENAI_TTS_MODEL
         except Exception:
             pass
-    return synthesize_edge_tts(text, output_path)
+    return synthesize_edge_tts(text, output_path, speed=speed)
 
 
 def validate_request(req: VideoRequest) -> tuple[str, int]:
@@ -692,7 +1081,7 @@ def normalize_audio_loudness(path: Path) -> None:
         normalized_path.unlink()
 
 
-def compress_video(input_path: Path, output_path: Path, target_size: int) -> bool:
+def compress_video(input_path: Path, output_path: Path, target_size: int, job_dir: Optional[Path] = None) -> bool:
     probe_cmd = [
         "ffprobe",
         "-v",
@@ -713,6 +1102,7 @@ def compress_video(input_path: Path, output_path: Path, target_size: int) -> boo
 
     target_bitrate = int((target_size * 8 * 0.90) / max(1.0, duration))
 
+    passlog_dir = str(job_dir) if job_dir else "."
     cmd_pass1 = [
         "ffmpeg",
         "-y",
@@ -724,6 +1114,8 @@ def compress_video(input_path: Path, output_path: Path, target_size: int) -> boo
         str(target_bitrate),
         "-preset",
         "slow",
+        "-passlogfile",
+        os.path.join(passlog_dir, "ffmpeg2pass"),
         "-pass",
         "1",
         "-f",
@@ -745,6 +1137,8 @@ def compress_video(input_path: Path, output_path: Path, target_size: int) -> boo
         str(target_bitrate),
         "-preset",
         "slow",
+        "-passlogfile",
+        os.path.join(passlog_dir, "ffmpeg2pass"),
         "-pass",
         "2",
         "-c:a",
@@ -1702,7 +2096,7 @@ def _polish_narration(sections: list[dict], topic: str, api_key: str) -> list[di
     try:
         client = make_openrouter_client(api_key)
         response = client.chat.completions.create(
-            model=OPENROUTER_SCRIPT_MODEL,
+            model=OPENROUTER_POLISH_MODEL,
             response_format={"type": "json_object"},
             messages=[{"role": "user", "content": polish_prompt}],
             timeout=REQUEST_TIMEOUT,
@@ -1775,6 +2169,8 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
     stage = "queue"
     public_audio_dir: Optional[Path] = None
     public_diagram_dir: Optional[Path] = None
+    request_meta = _read_json(job_dir / "request.json", default={})
+    draft = bool(request_meta.get("draft", DRAFT_MODE))
     try:
         with PIPELINE_LOCK:
             stage = "script"
@@ -1855,6 +2251,8 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
             audio_dir.mkdir(exist_ok=True)
             public_audio_dir = REMOTION_DIR / "public" / "generated" / job_id
             public_audio_dir.mkdir(parents=True, exist_ok=True)
+            tts_voice_consistent = True
+            first_tts_provider = ""
 
             composition_data = {
                 "title": script_data.get("title", topic),
@@ -1868,7 +2266,16 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
             cursor = 0.0
             for idx, section in enumerate(script_sections):
                 audio_path = audio_dir / f"section_{idx}.mp3"
-                tts_provider, tts_model = synthesize_speech(_prepare_tts_text(section["text"]), audio_path, openai_api_key)
+                tts_provider, tts_model = synthesize_speech(
+                    _prepare_tts_text(section["text"]),
+                    audio_path,
+                    openai_api_key,
+                    speed=tts_speed_for_section(section),
+                )
+                if not first_tts_provider:
+                    first_tts_provider = tts_provider
+                elif tts_provider != first_tts_provider:
+                    raise RuntimeError(f"TTS provider changed from {first_tts_provider} to {tts_provider} mid-pipeline")
                 normalize_audio_loudness(audio_path)
 
                 public_audio_path = public_audio_dir / f"section_{idx}.mp3"
@@ -1901,7 +2308,7 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
                 MAX_RENDER_SECONDS,
                 max(
                     8.0,
-                    cursor + len(script_sections) * (SECTION_AUDIO_LEAD_IN_SECONDS + SECTION_VISUAL_TAIL_SECONDS) + OUTRO_SECONDS,
+                    INTRO_SECONDS + cursor + len(script_sections) * (SECTION_AUDIO_LEAD_IN_SECONDS + SECTION_VISUAL_TAIL_SECONDS) + OUTRO_SECONDS,
                 ),
             )
             composition_data["total_duration_seconds"] = round(total_duration, 2)
@@ -1922,37 +2329,24 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
             props_file = job_dir / "props.json"
             props_file.write_text(json.dumps(composition_data), encoding="utf-8")
 
+            seo_metadata = build_seo_metadata(
+                composition_data, topic, duration_minutes, api_key=openai_api_key, use_llm=not draft
+            )
+            (job_dir / "seo.json").write_text(json.dumps(seo_metadata, ensure_ascii=True), encoding="utf-8")
+
             stage = "render"
-            update_status(job_dir, status="running", stage=stage, extra={"total_duration_seconds": round(total_duration, 2)})
+            update_status(
+                job_dir,
+                status="running",
+                stage=stage,
+                extra={"total_duration_seconds": round(total_duration, 2), "draft": draft},
+            )
 
             output_mp4 = job_dir / "output.mp4"
             frames = int(min(MAX_RENDER_SECONDS, total_duration) * FPS)
             frame_range = f"0-{max(1, frames - 1)}"
 
-            render_cmd = [
-                "npx",
-                "remotion",
-                "render",
-                "AgentSkillsVideo",
-                str(output_mp4),
-                "--props",
-                str(props_file),
-                "--frames",
-                frame_range,
-                "--codec",
-                "h264",
-                "--concurrency",
-                "2",
-                "--gl",
-                "swiftshader",
-                "--timeout",
-                "120000",
-                "--enable-multiprocess-on-linux",
-                "--image-format",
-                "png",
-                "--scale",
-                "1.5",
-            ]
+            render_cmd = build_render_command(output_mp4, props_file, frame_range, draft=draft)
             run_command(render_cmd, stage=stage, cwd=REMOTION_DIR)
 
             compressed_mp4 = job_dir / "output_compressed.mp4"
@@ -1963,7 +2357,7 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
                 stage = "compress"
                 update_status(job_dir, status="running", stage=stage)
 
-                if compress_video(output_mp4, compressed_mp4, TELEGRAM_MAX_SIZE):
+                if compress_video(output_mp4, compressed_mp4, TELEGRAM_MAX_SIZE, job_dir=job_dir):
                     selected_output = compressed_mp4
                 else:
                     fallback_compress = [
@@ -1987,6 +2381,55 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
                     if compressed_mp4.exists() and compressed_mp4.stat().st_size <= TELEGRAM_MAX_SIZE:
                         selected_output = compressed_mp4
 
+            # --- Post-render enhancements ---
+            stage = "enhance"
+            update_status(job_dir, status="running", stage=stage)
+
+            # Subtitles are cheap and useful for previews, so generate them in draft too.
+            subtitle_path = generate_subtitles(composition_data.get("sections", []), job_dir)
+
+            music_applied = False
+            thumbnail_path: Optional[Path] = None
+            youtube_output = job_dir / "output_youtube.mp4"
+            youtube_exported = False
+
+            if draft:
+                # Draft mode skips the expensive polish passes (music mix, thumbnail,
+                # YouTube re-encode, metadata embed) to keep iteration fast.
+                update_status(job_dir, status="running", stage=stage, extra={"draft_skipped_enhancements": True})
+            else:
+                # Background music mixing
+                if MUSIC_DIR.exists():
+                    music_output = job_dir / "output_with_music.mp4"
+                    if mix_background_music(selected_output, music_output, composition_data.get("sections", [])):
+                        selected_output = music_output
+                        music_applied = True
+
+                # Thumbnail generation
+                thumbnail_path = generate_thumbnail(
+                    job_dir, selected_output,
+                    str(composition_data.get("title", topic)),
+                    str(composition_data.get("subtitle", "")),
+                )
+
+                # YouTube-specific export (higher quality, faststart, color grade)
+                youtube_exported = export_youtube_version(selected_output, youtube_output)
+
+                # Embed MP4 metadata
+                embed_video_metadata(
+                    selected_output,
+                    str(seo_metadata.get("youtube_title", topic)),
+                    str(seo_metadata.get("youtube_description", "")),
+                    topic,
+                )
+            if youtube_exported and youtube_output.exists():
+                embed_video_metadata(
+                    youtube_output,
+                    str(seo_metadata.get("youtube_title", topic)),
+                    str(seo_metadata.get("youtube_description", "")),
+                    topic,
+                )
+
             stage = "finalize"
             selected_size = selected_output.stat().st_size if selected_output.exists() else 0
             update_status(
@@ -1996,11 +2439,18 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
                 extra={
                     "output_path": str(output_mp4),
                     "compressed_output_path": str(compressed_mp4) if compressed_mp4.exists() else None,
+                    "youtube_output_path": str(youtube_output) if youtube_exported and youtube_output.exists() else None,
                     "selected_output_path": selected_output.name,
                     "output_size_bytes": selected_size,
                     "download_endpoint": f"/download/{job_id}",
                     "diagram_generated_count": len(diagram_assets),
                     "diagram_warning_count": len(diagram_warnings),
+                    "seo": seo_metadata,
+                    "music_applied": music_applied,
+                    "subtitle_path": str(subtitle_path) if subtitle_path else None,
+                    "thumbnail_path": str(thumbnail_path) if thumbnail_path else None,
+                    "youtube_exported": youtube_exported,
+                    "draft": draft,
                 },
             )
 
@@ -2063,6 +2513,36 @@ async def download_video(job_id: str):
     if selected_output is not None:
         return FileResponse(path=selected_output, media_type="video/mp4", filename=f"{job_id}.mp4")
     raise HTTPException(status_code=404, detail="Video not found")
+
+
+@app.get("/youtube/{job_id}")
+async def download_youtube_version(job_id: str):
+    validate_job_id(job_id)
+    job_dir = DATA_DIR / job_id
+    youtube_path = job_dir / "output_youtube.mp4"
+    if youtube_path.exists():
+        return FileResponse(path=youtube_path, media_type="video/mp4", filename=f"{job_id}_youtube.mp4")
+    raise HTTPException(status_code=404, detail="YouTube version not found")
+
+
+@app.get("/thumbnail/{job_id}")
+async def download_thumbnail(job_id: str):
+    validate_job_id(job_id)
+    job_dir = DATA_DIR / job_id
+    thumb_path = job_dir / "thumbnail.png"
+    if thumb_path.exists():
+        return FileResponse(path=thumb_path, media_type="image/png", filename=f"{job_id}_thumbnail.png")
+    raise HTTPException(status_code=404, detail="Thumbnail not found")
+
+
+@app.get("/subtitles/{job_id}")
+async def download_subtitles(job_id: str):
+    validate_job_id(job_id)
+    job_dir = DATA_DIR / job_id
+    srt_path = job_dir / "subtitles.srt"
+    if srt_path.exists():
+        return FileResponse(path=srt_path, media_type="text/srt", filename=f"{job_id}.srt")
+    raise HTTPException(status_code=404, detail="Subtitles not found")
 
 
 @app.get("/health")

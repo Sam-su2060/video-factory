@@ -58,6 +58,12 @@ const SECTION_AUDIO_LEAD_IN_FRAMES = 10;
 // Increased tail frames to 40 so fast-paced TTS finishes comfortably before the next scene starts
 const SECTION_VISUAL_TAIL_FRAMES = 40;
 const OUTRO_SECONDS = 7;
+// Section content dissolves in during the silent lead-in and out during the silent
+// tail, so transitions are smooth but never overlap narration. Sections do not
+// cross-fade against each other (each scene briefly dips to the page background),
+// which keeps audio sample-accurate and avoids muddy full-screen crossfades.
+const SECTION_FADE_IN_FRAMES = SECTION_AUDIO_LEAD_IN_FRAMES;
+const SECTION_FADE_OUT_FRAMES = 15;
 
 type VideoTheme = {
   bg1: string;
@@ -1714,8 +1720,94 @@ const OutroOverlay: React.FC<{ callToAction: string; theme: VideoTheme }> = ({ c
   );
 };
 
+const INTRO_SECONDS = 4;
+
+const IntroSequence: React.FC<{ title: string; subtitle?: string; theme: VideoTheme }> = ({ title, subtitle, theme }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const titleEnter = spring({ frame: Math.max(0, frame - 15), fps, config: { damping: 20, stiffness: 80, mass: 0.9 } });
+  const subtitleEnter = spring({ frame: Math.max(0, frame - 35), fps, config: { damping: 22, stiffness: 90 } });
+  const accentBar = spring({ frame: Math.max(0, frame - 5), fps, config: { damping: 30, stiffness: 120 } });
+  const fadeOut = frame > frameFromSecond(4) - 20 ? interpolate(frame, [frameFromSecond(4) - 20, frameFromSecond(4)], [1, 0], { extrapolateRight: "clamp" }) : 1;
+  return (
+    <AbsoluteFill style={{ justifyContent: "center", alignItems: "center", opacity: fadeOut }}>
+      <AnimatedBackground theme={theme} />
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 28, zIndex: 10 }}>
+        <div style={{ width: interpolate(accentBar, [0, 1], [0, 120]), height: 5, background: `linear-gradient(90deg, transparent, ${theme.accent})`, borderRadius: 3, boxShadow: `0 0 20px ${theme.accent}` }} />
+        <h1 style={{ margin: 0, fontSize: 76, lineHeight: 1.08, letterSpacing: -1.5, fontWeight: 700, color: "#ffffff", fontFamily: dmSansFontFamily, transform: `translateY(${interpolate(titleEnter, [0, 1], [50, 0])}px)`, opacity: titleEnter, textShadow: "0 12px 40px rgba(0,0,0,0.6)", textAlign: "center", maxWidth: 1400 }}>
+          {title}
+        </h1>
+        {subtitle ? <div style={{ fontSize: 28, fontWeight: 500, color: "rgba(219,234,254,0.85)", letterSpacing: 1.2, fontFamily: dmSansFontFamily, transform: `translateY(${interpolate(subtitleEnter, [0, 1], [30, 0])}px)`, opacity: subtitleEnter, textAlign: "center", maxWidth: 1000 }}>{subtitle}</div> : null}
+        <div style={{ width: interpolate(accentBar, [0, 1], [0, 80]), height: 3, background: theme.accent, borderRadius: 2, opacity: 0.6, boxShadow: `0 0 12px ${theme.accent}` }} />
+      </div>
+    </AbsoluteFill>
+  );
+};
+
+const ChapterOverlay: React.FC<{ sectionTitle: string; sectionIndex: number; totalSections: number; theme: VideoTheme }> = ({ sectionTitle, sectionIndex, totalSections, theme }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const fadeIn = spring({ frame, fps, config: { damping: 28, stiffness: 100 } });
+  const fadeOut = frame > 45 ? interpolate(frame, [45, 60], [1, 0], { extrapolateRight: "clamp" }) : 1;
+  const opacity = fadeIn * fadeOut;
+  return (
+    <div style={{ position: "absolute", bottom: 80, left: 64, zIndex: 200, display: "flex", alignItems: "center", gap: 16, opacity, transform: `translateY(${interpolate(fadeIn, [0, 1], [20, 0])}px)` }}>
+      <div style={{ width: 48, height: 48, borderRadius: 14, background: `linear-gradient(135deg, ${theme.accent}cc, ${theme.accent}88)`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20, fontWeight: 800, color: "#fff", fontFamily: dmSansFontFamily, boxShadow: `0 4px 16px ${theme.accent}44` }}>{sectionIndex + 1}</div>
+      <div style={{ padding: "10px 24px", borderRadius: 16, background: "rgba(10, 15, 28, 0.88)", backdropFilter: "blur(12px)", border: `1px solid ${theme.accent}44`, boxShadow: "0 8px 24px rgba(0,0,0,0.4)" }}>
+        <div style={{ fontSize: 22, fontWeight: 700, color: "#f8fafc", fontFamily: dmSansFontFamily, letterSpacing: 0.3 }}>{sectionTitle}</div>
+        <div style={{ fontSize: 12, fontWeight: 600, color: theme.accent, letterSpacing: 1.2, textTransform: "uppercase", marginTop: 2 }}>{sectionIndex + 1} of {totalSections}</div>
+      </div>
+    </div>
+  );
+};
+
+const EndScreenWithSubscribe: React.FC<{ callToAction: string; theme: VideoTheme }> = ({ callToAction, theme }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const titlePop = spring({ frame: Math.max(0, frame - 5), fps, config: { damping: 18, stiffness: 100, mass: 0.8 } });
+  const btnPop = spring({ frame: Math.max(0, frame - 25), fps, config: { damping: 20, stiffness: 120 } });
+  const ctaPop = spring({ frame: Math.max(0, frame - 40), fps, config: { damping: 22, stiffness: 90 } });
+  return (
+    <AbsoluteFill style={{ justifyContent: "center", alignItems: "center" }}>
+      <AnimatedBackground theme={theme} />
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 32, zIndex: 10, transform: `scale(${interpolate(titlePop, [0, 1], [0.85, 1])})`, opacity: titlePop }}>
+        <h2 style={{ margin: 0, fontSize: 68, lineHeight: 1.1, letterSpacing: -1, fontWeight: 700, color: "#ffffff", fontFamily: dmSansFontFamily, textShadow: "0 10px 30px rgba(0,0,0,0.5)", textAlign: "center" }}>{callToAction}</h2>
+        <div style={{ display: "flex", gap: 24, alignItems: "center", transform: `scale(${interpolate(btnPop, [0, 1], [0.7, 1])})`, opacity: btnPop }}>
+          <div style={{ padding: "16px 48px", borderRadius: 40, background: `linear-gradient(135deg, ${theme.accent}, ${theme.accent}cc)`, fontSize: 24, fontWeight: 700, color: "#fff", fontFamily: dmSansFontFamily, letterSpacing: 0.8, boxShadow: `0 8px 32px ${theme.accent}66` }}>SUBSCRIBE</div>
+          <div style={{ width: 56, height: 56, borderRadius: 28, background: "rgba(255,255,255,0.15)", border: "2px solid rgba(255,255,255,0.3)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.5"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.73 21a2 2 0 0 1-3.46 0" /></svg>
+          </div>
+        </div>
+        <div style={{ fontSize: 20, color: "rgba(219,234,254,0.7)", fontFamily: dmSansFontFamily, transform: `translateY(${interpolate(ctaPop, [0, 1], [20, 0])}px)`, opacity: ctaPop, textAlign: "center" }}>Click the bell to get notified about new videos</div>
+      </div>
+    </AbsoluteFill>
+  );
+};
+
+// Fades a section's content in during its silent lead-in and out during its silent
+// tail. Because sequences are laid out back-to-back with no overlapping transition,
+// only one section is ever on screen, so narration stays sample-accurate.
+const SectionDissolve: React.FC<{ durationInFrames: number; children: React.ReactNode }> = ({
+  durationInFrames,
+  children,
+}) => {
+  const frame = useCurrentFrame();
+  const fadeIn = interpolate(frame, [0, SECTION_FADE_IN_FRAMES], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+  const fadeOut = interpolate(
+    frame,
+    [Math.max(0, durationInFrames - SECTION_FADE_OUT_FRAMES), durationInFrames],
+    [1, 0],
+    { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
+  );
+  return <AbsoluteFill style={{ opacity: Math.min(fadeIn, fadeOut) }}>{children}</AbsoluteFill>;
+};
+
 export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
   title = "Generated Video",
+  subtitle,
   callToAction = "Thanks for watching",
   sections = [],
   total_duration_seconds,
@@ -1751,36 +1843,37 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
   const effectiveDurationFrames = Math.min(durationInFrames, frameFromSecond(totalSeconds));
 
   const theme = getTheme(title);
+  const introDur = frameFromSecond(4);
+
   return (
     <AbsoluteFill style={pageStyle}>
-      <AnimatedBackground theme={theme} />
-      <ProgressHeader
-        frame={frame}
-        durationInFrames={effectiveDurationFrames}
-        title={title}
-        theme={theme}
-      />
-
       <TransitionSeries>
+        {/* Intro */}
+        <TransitionSeries.Sequence durationInFrames={introDur}>
+          <IntroSequence title={title} subtitle={subtitle} theme={theme} />
+        </TransitionSeries.Sequence>
+
+        {/* Sections dissolve in/out within their own padding; no full-screen crossfade */}
         {effective.map((section, index) => {
           const dur = Math.max(1, frameFromSecond(section.duration_seconds) + SECTION_AUDIO_LEAD_IN_FRAMES + SECTION_VISUAL_TAIL_FRAMES);
           return (
-            <React.Fragment key={`${section.id}-${index}`}>
-              <TransitionSeries.Sequence durationInFrames={dur}>
-                {section.audio_path ? (
-                  <Sequence from={SECTION_AUDIO_LEAD_IN_FRAMES}>
-                    {/* Boost volume slightly for energetic TTS narration */}
-                    <Audio src={toAudioSrc(section.audio_path)} volume={1.2} />
-                  </Sequence>
-                ) : null}
+            <TransitionSeries.Sequence key={`${section.id}-${index}`} durationInFrames={dur}>
+              {section.audio_path ? (
+                <Sequence from={SECTION_AUDIO_LEAD_IN_FRAMES}>
+                  <Audio src={toAudioSrc(section.audio_path)} volume={1.2} />
+                </Sequence>
+              ) : null}
+              <SectionDissolve durationInFrames={dur}>
                 <SectionVisual section={section} theme={theme} topic={title} />
-              </TransitionSeries.Sequence>
-            </React.Fragment>
+                <ChapterOverlay sectionTitle={section.section_title} sectionIndex={index} totalSections={effective.length} theme={theme} />
+              </SectionDissolve>
+            </TransitionSeries.Sequence>
           );
         })}
 
+        {/* End screen with subscribe CTA */}
         <TransitionSeries.Sequence durationInFrames={frameFromSecond(OUTRO_SECONDS)}>
-          <OutroOverlay callToAction={callToAction} theme={theme} />
+          <EndScreenWithSubscribe callToAction={callToAction} theme={theme} />
         </TransitionSeries.Sequence>
       </TransitionSeries>
     </AbsoluteFill>

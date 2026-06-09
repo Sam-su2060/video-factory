@@ -1,9 +1,38 @@
 # Video Factory Optimization — Session Handoff
 
 **Date:** 2026-05-09
-**Status:** OPTIMIZATIONS + SRE REVIEW FIXES DEPLOYED — latest SRE preview regenerated with edge-tts
+**Status:** OPTIMIZATIONS + SRE REVIEW FIXES DEPLOYED — OpenAI TTS key selection fixed and deployed
 **Service:** video-factory (podman container, port 50090, healthy after restart)
 **Job Reference:** `job_de004873` — Developer Environment Mastery Guide
+
+**Latest Quick Preview:** `job_7c967b50` — `https://clawsrv.tail6629b1.ts.net:58093/output.mp4` (served by Tailscale Serve HTTPS proxying local port `58093`; local shell requires forced IP mapping because MagicDNS does not resolve there)
+
+**2026-06-09 — Professional-quality pipeline upgrades (review_2026-06-08 roadmap completion):**
+
+Four new test-backed quality levers in `server.py` (build/ and overrides/ synced; 52 tests pass). All are fallback-safe and env-configurable:
+
+- **LLM-powered SEO (M5)** — `build_seo_metadata()` overlays a CTR-optimized title/description/tags/thumbnail from `OPENROUTER_POLISH_MODEL` onto the deterministic baseline; timing-derived chapters/hashtags always come from the baseline. Falls back to the template on any error or missing key. Status `seo.seo_source` is `llm` or `template`. Toggle: `VIDEO_FACTORY_LLM_SEO` (default on); skipped in draft.
+- **Color grading (H4)** — `export_youtube_version()` applies a subtle grade (`eq` contrast/saturation + `unsharp`) to the **YouTube deliverable only** (raw/Telegram output untouched). Toggle: `VIDEO_FACTORY_COLOR_GRADE` (default on), filter via `VIDEO_FACTORY_COLOR_GRADE_FILTER`.
+- **Per-section TTS pacing (M1)** — `tts_speed_for_section()` nudges narration speed by content type (concept 0.96, table/comparison 1.05, terminal/config 0.98, else 1.0), applied via OpenAI TTS `speed` and edge-tts `rate`.
+- **Draft mode (review #10, last deferred item)** — `VIDEO_FACTORY_DRAFT=1` or `{"draft": true}` in the generate request → `--scale 1.0` + JPEG frames, skips music/thumbnail/YouTube-export/metadata/LLM-SEO passes for fast iteration. `build_render_command()` is extracted and unit-tested. Render scale is now `VIDEO_FACTORY_RENDER_SCALE` (default 1.5).
+
+Architecture items A1 (single-thread `PIPELINE_LOCK`) and A2 (in-memory `JOB_API_KEYS`) remain by design. A3 (diagram fallback to concept mode) and A4 (ffmpeg `-passlogfile` in job_dir) were already satisfied.
+
+**Validated on real output (2026-06-09, no privileged access needed):**
+- `npm run typecheck` (`tsc --noEmit`) in `video-factory/build/remotion/` → clean.
+- Local Remotion render of the new TSX from a synthetic `props.json` (intro + concept scene + table scene + dissolves + chapter overlays) → valid 301-frame h264 MP4 via the real `localhost/video-factory` toolchain. Confirms the transition rework renders end-to-end.
+- `COLOR_GRADE_FILTER` and the full `build_youtube_export_command()` (grade + 8M + faststart + 192k AAC) verified as valid ffmpeg, producing graded faststart MP4s.
+- `tts_speed_for_section()` / `_edge_rate_from_speed()` produce correct pacing values.
+
+The render/encode/transition/grade/pacing logic is proven on actual artifacts.
+
+**DEPLOYED & LIVE-VALIDATED (2026-06-09):** `scripts/deploy_video_factory_overrides.sh` was run (by the user, via `sudo`); the live `/var/lib/video-factory/overrides/` files are now byte-identical to the repo, the service restarted healthy, and all four quality-feature markers are present in the live code. A live draft render (`job_679ead14`) completed end-to-end: `status=completed`, `draft=True`, `draft_skipped_enhancements=True`, `tts_provider=openai/tts-1-hd`, 4 sections, valid h264 1920×1080 / 78.6s output, `seo_source=template` (LLM SEO correctly skipped in draft), subtitles generated. Backup of the prior deploy is at `/var/lib/video-factory/overrides/backup-20260609-155330/`.
+
+**Full (non-draft) live render validated (`job_a505a1da`, 2-min):** `status=completed`, `draft=False`, 4 sections, 114.3s; **`seo_source=llm`** (LLM SEO live, title "n8n Video Factory: Create Professional Explainer Videos Easily"); YouTube export produced (2880×1620 h264, metadata title embedded); **color grade confirmed** (signalstats saturation 3.29→4.08 on the graded export); thumbnail 1280×720 PNG; subtitles generated; `tts_provider=openai/tts-1-hd`. `music_applied=false` only because no MP3s in the container `/app/music` (see next-action to add royalty-free tracks).
+
+**Faststart fix (found during validation, staged — needs redeploy):** the final `embed_video_metadata()` pass ran `-c copy` without `+faststart`, relocating `moov` to the end and undoing the export's faststart (prod output was `ftyp→free→mdat→moov`). Fixed by adding `-movflags +faststart` to `build_metadata_embed_command()`; proven to restore `ftyp→moov→…→mdat`. Re-run `scripts/deploy_video_factory_overrides.sh` to ship it.
+
+**2026-06-09 — Section transition rework (review_2026-06-08 item #5):** The full-screen `TransitionSeries.Transition` + `fade()` crossfade was removed (violated `test_remotion_visual_contract` and overlapped/desynced narration). Replaced with `SectionDissolve` in `AgentSkillsVideo.tsx`: each section's content fades in over the silent lead-in (`SECTION_FADE_IN_FRAMES`) and out over the silent tail (`SECTION_FADE_OUT_FRAMES`), sequences stay back-to-back (no overlap), so narration is sample-accurate. build/ and overrides/ TSX + server.py are resynced; `RENDER_CONCURRENCY` default is `2`. Tests green (41). Not yet rebuilt into the container image / redeployed to `/var/lib/video-factory/overrides/`.
 
 ---
 
@@ -66,9 +95,9 @@ Root-caused the `job_3ee56ff6` quality issues and deployed repo + runtime fixes:
 | Item | Status | Blocker / Next Step |
 |------|--------|---------------------|
 | Restart video-factory service to load new code | ✅ Done | Service healthy on `/health` |
-| Configure `OPENAI_API_KEY` in container env | ⏸️ Pending | User will add via BWS later |
-| Update systemd/env wiring for OpenAI key | ⏸️ Pending | Ensure BWS value reaches container env as `OPENAI_API_KEY` |
-| Regenerate `job_de004873` video with new TTS | ⏸️ Pending | Do after BWS key is available |
+| Configure `OPENAI_API_KEY` in container env | ✅ Done | BWS/runtime env reaches the container without exposing the key |
+| Update systemd/env wiring for OpenAI key | ✅ Done | `video-factory.service` loads `/run/video-factory/video-factory.env` |
+| Regenerate `job_de004873` video with new TTS | ⏸️ Pending | Next render should confirm `tts_provider: openai` in job status |
 | Add loudnorm audio normalization | ✅ Done | Per-section audio normalized before render |
 | Add per-section visual hint validation | ✅ Partially done | Visual mode balancing + diagram auto-enable deployed |
 
@@ -114,10 +143,16 @@ videojob run --topic "Developer Environment Mastery Guide" --duration 3
 
 ## 5. Notes for Next Session
 
-- The `video-factory` container is now running the deployed optimized override from `/var/lib/video-factory/overrides/server.py`.
+- The `video-factory` container is now running the deployed optimized override from `/var/lib/video-factory/overrides/server.py`, including the OpenAI TTS key-selection fix.
 - If restarting the service, use `sudo systemctl restart video-factory.service`; the podman command already uses `--replace`.
-- The `openclawsvc` user owns the rootless container; ensure BWS-provided `OPENAI_API_KEY` is visible inside the container.
+- The `openclawsvc` user owns the rootless container; BWS-provided `OPENAI_API_KEY` is visible inside the container, and `synthesize_speech()` uses it when the request/script key is an OpenRouter key, including the real `sk-or-...` prefix.
 - Repo source remains synced between `~/n8n_srv/video-factory/build/server.py` and `~/n8n_srv/video-factory/overrides/server.py`.
 - Current regenerated SRE preview job is `job_34a15287`, generated with edge-tts fallback, 5 sections, comparison/table visual data present, and 160.66s duration.
 - Temporary Tailscale preview is served from `100.103.3.101:58091` for that job: `http://100.103.3.101:58091/output.mp4`.
+- Quick OpenAI TTS verification render `job_c1168d31` completed at 78.42s with preview server on `100.103.3.101:58092`; selected output is `output_compressed.mp4` at 15,210,363 bytes. Its real status still reports `tts_provider: edge-tts`, `tts_model: en-US-ChristopherNeural`, despite mocked live key-selection verification passing; next step is to log or surface the OpenAI TTS exception before rerendering.
+- Pipeline coverage test render `job_259ab6ea` completed on May 17 at 158.96s with 5 sections, one SVG draw.io diagram, full output 66,303,839 bytes, compressed output 32,941,842 bytes, and status still reporting `tts_provider: edge-tts`, `tts_model: en-US-ChristopherNeural`. Preview is served by a loopback Python HTTP server on `127.0.0.1:58093` behind Tailscale Serve HTTPS at `https://clawsrv.tail6629b1.ts.net:58093/output.mp4`; final verification returned `200 video/mp4` with forced local IP mapping.
+- Root cause for edge-tts fallback was fixed: render jobs pass the OpenRouter script key into `synthesize_speech()`, and OpenRouter keys with the real `sk-or-...` prefix matched the old `startswith("sk-")` OpenAI-key check. `synthesize_speech()` now rejects `sk-or-` request keys and uses `OPENAI_API_KEY` from runtime env for TTS. Regression tests pass, py_compile passes with temp pycache, deployed override restarted healthy, and live container probe confirms `sk-or-...` uses the OpenAI env key.
+- Confirmed OpenAI-TTS render `job_40204c28` completed on May 17 at 77.57s with `tts_provider: openai`, `tts_model: tts-1-hd`, 3 sections, full output 39,442,897 bytes, compressed output 15,342,362 bytes, and selected output `output_compressed.mp4`. Current Tailscale Serve preview points at this job. Caveat: this render is shorter than requested and produced no diagram assets, so consider one more stricter rerender if both visual coverage and OpenAI TTS are needed in the same preview.
+- Pacing + SEO upgrade deployed after `job_40204c28`: section transition padding is now `0.21s` lead-in and `0.33s` visual tail, generated `seo.json` is written per job, final status includes `seo`, `videojob run` emits `seo`, and live n8n `Video Factory - Run And Preview` now auto-prefers generated SEO metadata for YouTube upload title/description/tags. Upload privacy remains controlled by `youtube_privacy_status` with default `unlisted` for YouTube-side preview before public release.
+- Validation render `job_7c967b50` completed on May 17 at 118.88s with `tts_provider: openai`, `tts_model: tts-1-hd`, 5 sections, one SVG draw.io diagram, generated SEO metadata, full output 49,678,229 bytes, compressed output 25,145,002 bytes, and current preview on `https://clawsrv.tail6629b1.ts.net:58093/output.mp4`. `/usr/local/bin/videojob` was redeployed from repo after discovering the bridge helper was stale; bridge `/videojob/wait` now returns `seo` successfully.
 - Older SRE preview jobs `job_3ee56ff6` and `job_11fcd697` remain useful only as comparison/debug artifacts.

@@ -1,0 +1,143 @@
+"""Tests for the professional-quality pipeline upgrades:
+draft mode, color grading, per-section TTS pacing, and LLM-powered SEO.
+
+These reuse the dependency-stub loader from test_video_style_server so the
+FastAPI/OpenAI-dependent server module can be imported without those packages.
+"""
+from pathlib import Path
+import sys
+import unittest
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_video_style_server import load_server_module  # noqa: E402
+
+
+class DraftModeTest(unittest.TestCase):
+    def test_high_quality_render_command_uses_png_and_full_scale(self):
+        server = load_server_module()
+        cmd = server.build_render_command(Path("/tmp/out.mp4"), Path("/tmp/props.json"), "0-100", draft=False)
+        self.assertIn("AgentSkillsVideo", cmd)
+        self.assertIn("png", cmd)
+        self.assertIn(server.RENDER_SCALE, cmd)
+        self.assertNotIn("--jpeg-quality", cmd)
+        self.assertNotIn("jpeg", cmd)
+
+    def test_draft_render_command_uses_jpeg_and_draft_scale(self):
+        server = load_server_module()
+        cmd = server.build_render_command(Path("/tmp/out.mp4"), Path("/tmp/props.json"), "0-100", draft=True)
+        self.assertIn("jpeg", cmd)
+        self.assertIn(server.DRAFT_RENDER_SCALE, cmd)
+        self.assertIn("--jpeg-quality", cmd)
+        # frame range and props are always threaded through
+        self.assertIn("0-100", cmd)
+        self.assertIn("/tmp/props.json", cmd)
+
+    def test_resolve_draft_mode_request_flag_overrides_env(self):
+        server = load_server_module()
+        self.assertTrue(server.resolve_draft_mode(SimpleNamespace(draft=True)))
+        self.assertFalse(server.resolve_draft_mode(SimpleNamespace(draft=False)))
+        # None falls back to the env default
+        self.assertEqual(server.DRAFT_MODE, server.resolve_draft_mode(SimpleNamespace(draft=None)))
+
+
+class ColorGradeTest(unittest.TestCase):
+    def test_youtube_export_applies_color_grade_when_enabled(self):
+        server = load_server_module()
+        server.COLOR_GRADE_ENABLED = True
+        cmd = server.build_youtube_export_command(Path("/tmp/in.mp4"), Path("/tmp/yt.mp4"))
+        self.assertIn("-vf", cmd)
+        self.assertIn(server.COLOR_GRADE_FILTER.strip(), cmd)
+        self.assertIn("+faststart", cmd)
+        self.assertIn(server.YOUTUBE_BITRATE, cmd)
+
+    def test_youtube_export_skips_color_grade_when_disabled(self):
+        server = load_server_module()
+        server.COLOR_GRADE_ENABLED = False
+        cmd = server.build_youtube_export_command(Path("/tmp/in.mp4"), Path("/tmp/yt.mp4"))
+        self.assertNotIn("-vf", cmd)
+        self.assertIn("+faststart", cmd)
+
+
+class FaststartTest(unittest.TestCase):
+    def test_metadata_embed_reasserts_faststart(self):
+        # The metadata embed is the final pass on the delivered MP4; without
+        # +faststart a bare `-c copy` remux relocates moov to the end, breaking
+        # progressive playback. Guard against regressing that flag.
+        server = load_server_module()
+        cmd = server.build_metadata_embed_command(
+            Path("/tmp/in.mp4"), Path("/tmp/in.meta.mp4"), "T", "D", "topic"
+        )
+        self.assertIn("-movflags", cmd)
+        self.assertIn("+faststart", cmd)
+        self.assertIn("title=T", cmd)
+
+
+class TtsPacingTest(unittest.TestCase):
+    def test_speed_varies_by_content_type_within_safe_band(self):
+        server = load_server_module()
+        self.assertLess(server.tts_speed_for_section({"visual_hint": "concept"}), 1.0)
+        self.assertGreater(server.tts_speed_for_section({"visual_hint": "table"}), 1.0)
+        self.assertLess(server.tts_speed_for_section({"visual_hint": "terminal"}), 1.0)
+        self.assertEqual(1.0, server.tts_speed_for_section({"visual_hint": "diagram"}))
+        for hint in ("concept", "table", "terminal", "diagram", ""):
+            speed = server.tts_speed_for_section({"visual_hint": hint})
+            self.assertGreaterEqual(speed, 0.85)
+            self.assertLessEqual(speed, 1.15)
+
+    def test_edge_rate_string_matches_speed(self):
+        server = load_server_module()
+        self.assertEqual("+0%", server._edge_rate_from_speed(1.0))
+        self.assertEqual("-4%", server._edge_rate_from_speed(0.96))
+        self.assertEqual("+5%", server._edge_rate_from_speed(1.05))
+
+
+class SeoMetadataTest(unittest.TestCase):
+    def _script(self):
+        return {
+            "title": "Scaling n8n Workflows",
+            "subtitle": "Automation at scale",
+            "sections": [
+                {"section_title": "Intro", "duration_seconds": 20},
+                {"section_title": "Architecture", "duration_seconds": 40},
+            ],
+        }
+
+    def test_template_baseline_is_used_when_llm_disabled(self):
+        server = load_server_module()
+        meta = server.build_seo_metadata(self._script(), "n8n", 2, api_key="", use_llm=False)
+        self.assertEqual("template", meta["seo_source"])
+        self.assertTrue(meta["youtube_title"])
+        self.assertTrue(meta["chapters"])
+
+    def test_llm_overrides_disabled_without_api_key(self):
+        server = load_server_module()
+        # use_llm True but no key → no network call, returns {} → baseline preserved
+        self.assertEqual({}, server._llm_seo_overrides(self._script(), "n8n", 2, ""))
+
+    def test_merge_overlays_llm_fields_and_preserves_chapters(self):
+        server = load_server_module()
+        baseline = server._build_seo_metadata(self._script(), "n8n", 2)
+        llm = {
+            "youtube_title": "Scale n8n Like a Pro: Battle-Tested Patterns",
+            "youtube_description": "Everything you need to scale n8n in production.",
+            "youtube_tags": ["n8n scaling", "workflow automation"],
+            "thumbnail_text": "Scale n8n",
+        }
+        merged = server._merge_seo_metadata(baseline, llm)
+        self.assertEqual("llm", merged["seo_source"])
+        self.assertTrue(merged["youtube_title"].startswith("Scale n8n Like a Pro"))
+        self.assertEqual("Scale n8n", merged["thumbnail_text"])
+        self.assertIn("n8n scaling", merged["youtube_tags"])
+        # the LLM hook leads, but timing-based chapters are retained from baseline
+        self.assertIn("Everything you need", merged["youtube_description"])
+        self.assertIn("Chapters", merged["youtube_description"])
+
+    def test_merge_with_empty_llm_returns_baseline(self):
+        server = load_server_module()
+        baseline = server._build_seo_metadata(self._script(), "n8n", 2)
+        self.assertEqual(baseline, server._merge_seo_metadata(baseline, {}))
+
+
+if __name__ == "__main__":
+    unittest.main()
