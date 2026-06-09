@@ -26,6 +26,34 @@ class VideoJobWaitLimitsTest(unittest.TestCase):
 
         self.assertEqual(videojob.MAX_WAIT_SECS, videojob._bounded_wait_secs(videojob.MAX_WAIT_SECS + 1))
 
+    def test_completed_wait_result_includes_seo_metadata_from_status(self):
+        videojob = load_videojob_module()
+        captured = {}
+        seo = {"youtube_title": "Generated SEO Title", "youtube_tags": ["AI", "SRE"]}
+
+        videojob.download_job = lambda job_id, out_path: out_path
+
+        def fake_emit(payload, code=0):
+            captured["payload"] = payload
+            captured["code"] = code
+            return code
+
+        videojob.emit = fake_emit
+
+        code = videojob._emit_wait_result(
+            "job_abc12345",
+            {
+                "status": "completed",
+                "stage": "finalize",
+                "output_size_bytes": 123,
+                "download_endpoint": "/download/job_abc12345",
+                "seo": seo,
+            },
+        )
+
+        self.assertEqual(0, code)
+        self.assertEqual(seo, captured["payload"]["seo"])
+
 
 if __name__ == "__main__":
     unittest.main()

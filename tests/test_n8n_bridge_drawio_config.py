@@ -32,5 +32,29 @@ class N8nBridgeDrawioConfigTest(unittest.TestCase):
         self.assertIn(f"Environment=DRAWIO_DIAGRAM_BIN={EXPECTED_DRAWIO_BIN}", unit)
 
 
+class N8nBridgeYoutubeUploadTest(unittest.TestCase):
+    def test_youtube_upload_command_uses_n8n_oauth_bearer_token(self):
+        module = load_bridge_module_without_drawio_env()
+
+        cmd = module._build_youtube_upload(
+            {"file": "/tmp/render.mp4", "title": "Render"},
+            access_token="n8n-oauth-token",
+        )
+
+        self.assertIn("--access-token", cmd)
+        self.assertEqual("n8n-oauth-token", cmd[cmd.index("--access-token") + 1])
+
+    def test_youtube_upload_preserves_unauthorized_status_for_oauth_refresh(self):
+        module = load_bridge_module_without_drawio_env()
+
+        status = module._command_http_status(
+            "/youtube/upload",
+            1,
+            {"ok": False, "status_code": 401, "error": "YouTube HTTP 401"},
+        )
+
+        self.assertEqual(module.HTTPStatus.UNAUTHORIZED, status)
+
+
 if __name__ == "__main__":
     unittest.main()

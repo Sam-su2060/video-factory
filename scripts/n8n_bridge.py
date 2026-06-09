@@ -89,6 +89,14 @@ def _run_json_command(cmd: list[str]) -> tuple[int, dict[str, Any]]:
     return result.returncode, payload
 
 
+def _command_http_status(path: str, exit_code: int, payload: dict[str, Any]) -> HTTPStatus:
+    if exit_code == 0:
+        return HTTPStatus.OK
+    if path == "/youtube/upload" and payload.get("status_code") == 401:
+        return HTTPStatus.UNAUTHORIZED
+    return HTTPStatus.BAD_GATEWAY
+
+
 def _download_video_binary(job_id: str) -> tuple[bytes, str, str | None]:
     req = urllib.request.Request(f"{VIDEO_FACTORY_BASE_URL}/download/{job_id}", method="GET")
     with urllib.request.urlopen(req, timeout=600) as resp:
@@ -173,7 +181,7 @@ def _build_videojob_wait(body: dict[str, Any]) -> list[str]:
     ]
 
 
-def _build_youtube_upload(body: dict[str, Any]) -> list[str]:
+def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> list[str]:
     file_path = str(body.get("file", body.get("path", ""))).strip()
     title = str(body.get("title", "")).strip()
     if not file_path:
@@ -206,6 +214,8 @@ def _build_youtube_upload(body: dict[str, Any]) -> list[str]:
         cmd.append("--made-for-kids")
     if bool(body.get("dry_run", False)):
         cmd.append("--dry-run")
+    if access_token:
+        cmd.extend(["--access-token", access_token])
     return cmd
 
 
@@ -322,7 +332,11 @@ class Handler(BaseHTTPRequestHandler):
             elif parsed.path == "/videojob/wait":
                 cmd = _build_videojob_wait(body)
             elif parsed.path == "/youtube/upload":
-                cmd = _build_youtube_upload(body)
+                auth_header = self.headers.get("Authorization", "").strip()
+                access_token = ""
+                if auth_header.lower().startswith("bearer "):
+                    access_token = auth_header[7:].strip()
+                cmd = _build_youtube_upload(body, access_token=access_token)
             elif parsed.path == "/diagram/render":
                 cmd = _build_diagram_render(body)
             else:
@@ -333,7 +347,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         exit_code, payload = _run_json_command(cmd)
-        http_status = HTTPStatus.OK if exit_code == 0 else HTTPStatus.BAD_GATEWAY
+        http_status = _command_http_status(parsed.path, exit_code, payload)
         _json_response(self, http_status, payload)
 
 

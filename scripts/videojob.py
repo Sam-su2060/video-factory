@@ -241,6 +241,7 @@ def _emit_wait_result(job_id: str, status: dict) -> int:
                     "output_size_bytes": status.get("output_size_bytes"),
                     "download_endpoint": status.get("download_endpoint"),
                     "n8n_execution_id": status.get("n8n_execution_id", ""),
+                    "seo": status.get("seo", {}),
                 }
             )
         except Exception as e:  # noqa: BLE001
