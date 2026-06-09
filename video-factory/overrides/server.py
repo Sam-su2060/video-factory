@@ -624,6 +624,38 @@ def export_youtube_version(input_path: Path, output_path: Path) -> bool:
     result = subprocess.run(cmd, capture_output=True, text=True, check=False)
     return result.returncode == 0 and output_path.exists()
 
+
+def select_youtube_source(original_output: Path, _selected_output: Path) -> Path:
+    """Keep YouTube exports sourced from the original render, not Telegram delivery."""
+    return original_output
+
+
+def prepare_youtube_export_source(
+    original_output: Path,
+    selected_output: Path,
+    job_dir: Path,
+    sections: list[dict],
+    music_applied: bool,
+) -> tuple[Optional[Path], Path]:
+    youtube_source = select_youtube_source(original_output, selected_output)
+    youtube_premix = job_dir / "output_youtube_premix.mp4"
+    if not music_applied:
+        return youtube_source, youtube_premix
+    if not mix_background_music(youtube_source, youtube_premix, sections):
+        return None, youtube_premix
+    return youtube_premix, youtube_premix
+
+
+def export_youtube_deliverable(input_path: Optional[Path], output_path: Path, premix_path: Path) -> bool:
+    try:
+        if not input_path:
+            return False
+        return export_youtube_version(input_path, output_path)
+    finally:
+        if premix_path.exists():
+            premix_path.unlink()
+
+
 def mix_background_music(video_path: Path, output_path: Path, sections: list[dict]) -> bool:
     if not MUSIC_DIR.exists():
         return False
@@ -2448,6 +2480,7 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
             thumbnail_path: Optional[Path] = None
             youtube_output = job_dir / "output_youtube.mp4"
             youtube_exported = False
+            youtube_source_label = "original"
 
             if draft:
                 # Draft mode skips the expensive polish passes (music mix, thumbnail,
@@ -2461,6 +2494,14 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
                         selected_output = music_output
                         music_applied = True
 
+                youtube_export_source, youtube_premix = prepare_youtube_export_source(
+                    output_mp4,
+                    selected_output,
+                    job_dir,
+                    composition_data.get("sections", []),
+                    music_applied,
+                )
+
                 # Thumbnail generation
                 thumbnail_path = generate_thumbnail(
                     job_dir, selected_output,
@@ -2469,7 +2510,7 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
                 )
 
                 # YouTube-specific export (higher quality, faststart, color grade)
-                youtube_exported = export_youtube_version(selected_output, youtube_output)
+                youtube_exported = export_youtube_deliverable(youtube_export_source, youtube_output, youtube_premix)
 
                 # Embed MP4 metadata
                 embed_video_metadata(
@@ -2506,6 +2547,7 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
                     "subtitle_path": str(subtitle_path) if subtitle_path else None,
                     "thumbnail_path": str(thumbnail_path) if thumbnail_path else None,
                     "youtube_exported": youtube_exported,
+                    "youtube_source": youtube_source_label,
                     "draft": draft,
                 },
             )

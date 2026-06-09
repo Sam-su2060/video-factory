@@ -6,6 +6,7 @@ FastAPI/OpenAI-dependent server module can be imported without those packages.
 """
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 
@@ -57,6 +58,122 @@ class ColorGradeTest(unittest.TestCase):
         cmd = server.build_youtube_export_command(Path("/tmp/in.mp4"), Path("/tmp/yt.mp4"))
         self.assertNotIn("-vf", cmd)
         self.assertIn("+faststart", cmd)
+
+
+class YoutubeSourceTest(unittest.TestCase):
+    def test_youtube_source_prefers_original_render_when_telegram_uses_compressed_output(self):
+        server = load_server_module()
+        original_output = Path("/tmp/job/output.mp4")
+        telegram_output = Path("/tmp/job/output_compressed.mp4")
+
+        youtube_source = server.select_youtube_source(original_output, telegram_output)
+
+        self.assertEqual(original_output, youtube_source)
+        self.assertNotEqual(telegram_output, youtube_source)
+
+    def test_youtube_premix_uses_original_render_when_music_is_applied(self):
+        server = load_server_module()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            job_dir = Path(temp_dir)
+            original_output = job_dir / "output.mp4"
+            telegram_output = job_dir / "output_compressed.mp4"
+            calls = []
+
+            def fake_mix(input_path, output_path, sections):
+                calls.append((input_path, output_path, sections))
+                output_path.write_bytes(b"premix")
+                return True
+
+            old_mix = server.mix_background_music
+            server.mix_background_music = fake_mix
+            try:
+                source, premix = server.prepare_youtube_export_source(
+                    original_output,
+                    telegram_output,
+                    job_dir,
+                    [{"section_title": "Intro"}],
+                    music_applied=True,
+                )
+            finally:
+                server.mix_background_music = old_mix
+
+        self.assertEqual(original_output, calls[0][0])
+        self.assertEqual(job_dir / "output_youtube_premix.mp4", source)
+        self.assertEqual(job_dir / "output_youtube_premix.mp4", premix)
+
+    def test_youtube_export_is_skipped_when_music_premix_fails(self):
+        server = load_server_module()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            job_dir = Path(temp_dir)
+            original_output = job_dir / "output.mp4"
+            telegram_output = job_dir / "output_compressed.mp4"
+            calls = []
+
+            def fake_mix(input_path, output_path, sections):
+                calls.append((input_path, output_path, sections))
+                return False
+
+            old_mix = server.mix_background_music
+            server.mix_background_music = fake_mix
+            try:
+                source, premix = server.prepare_youtube_export_source(
+                    original_output,
+                    telegram_output,
+                    job_dir,
+                    [{"section_title": "Intro"}],
+                    music_applied=True,
+                )
+            finally:
+                server.mix_background_music = old_mix
+
+        self.assertEqual(original_output, calls[0][0])
+        self.assertIsNone(source)
+        self.assertEqual(job_dir / "output_youtube_premix.mp4", premix)
+
+    def test_youtube_export_cleans_premix_after_successful_export(self):
+        server = load_server_module()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            job_dir = Path(temp_dir)
+            premix = job_dir / "output_youtube_premix.mp4"
+            youtube_output = job_dir / "output_youtube.mp4"
+            premix.write_bytes(b"premix")
+            calls = []
+
+            def fake_export(input_path, output_path):
+                calls.append((input_path, output_path))
+                output_path.write_bytes(b"youtube")
+                return True
+
+            old_export = server.export_youtube_version
+            server.export_youtube_version = fake_export
+            try:
+                exported = server.export_youtube_deliverable(premix, youtube_output, premix)
+            finally:
+                server.export_youtube_version = old_export
+
+            self.assertFalse(premix.exists())
+
+        self.assertTrue(exported)
+        self.assertEqual([(premix, youtube_output)], calls)
+
+    def test_youtube_export_cleans_premix_after_failed_export(self):
+        server = load_server_module()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            job_dir = Path(temp_dir)
+            premix = job_dir / "output_youtube_premix.mp4"
+            youtube_output = job_dir / "output_youtube.mp4"
+            premix.write_bytes(b"premix")
+
+            old_export = server.export_youtube_version
+            server.export_youtube_version = lambda _input, _output: False
+            try:
+                exported = server.export_youtube_deliverable(premix, youtube_output, premix)
+            finally:
+                server.export_youtube_version = old_export
+
+            self.assertFalse(premix.exists())
+
+        self.assertFalse(exported)
 
 
 class FaststartTest(unittest.TestCase):
