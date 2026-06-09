@@ -23,7 +23,16 @@ app = FastAPI(title="Video Factory API")
 # --- Rate Limiting ---
 _RATE_LIMIT_WINDOW = 60
 _RATE_LIMIT_MAX_REQUESTS = 10
+_TRUSTED_RATE_LIMIT_CLIENTS = {"127.0.0.1", "::1", "10.0.2.2"}
 _rate_limit_store: dict[str, list[float]] = {}
+
+def _prune_rate_limit_store(window_start: float) -> None:
+    for ip in list(_rate_limit_store):
+        recent_requests = [t for t in _rate_limit_store[ip] if t > window_start]
+        if recent_requests:
+            _rate_limit_store[ip] = recent_requests
+        else:
+            _rate_limit_store.pop(ip, None)
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
@@ -32,13 +41,14 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         client_ip = request.client.host if request.client else "unknown"
         now = __import__("time").time()
         window_start = now - _RATE_LIMIT_WINDOW
-        if client_ip not in _rate_limit_store:
-            _rate_limit_store[client_ip] = []
-        _rate_limit_store[client_ip] = [t for t in _rate_limit_store[client_ip] if t > window_start]
-        if len(_rate_limit_store[client_ip]) >= _RATE_LIMIT_MAX_REQUESTS:
+        _prune_rate_limit_store(window_start)
+        if client_ip in _TRUSTED_RATE_LIMIT_CLIENTS:
+            return await call_next(request)
+        client_requests = _rate_limit_store.setdefault(client_ip, [])
+        if len(client_requests) >= _RATE_LIMIT_MAX_REQUESTS:
             from fastapi.responses import JSONResponse
             return JSONResponse(status_code=429, content={"ok": False, "error": "rate limit exceeded"})
-        _rate_limit_store[client_ip].append(now)
+        client_requests.append(now)
         return await call_next(request)
 
 app.add_middleware(RateLimitMiddleware)

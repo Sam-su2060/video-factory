@@ -5,13 +5,14 @@ These reuse the dependency-stub loader from test_video_style_server so the
 FastAPI/OpenAI-dependent server module can be imported without those packages.
 """
 from pathlib import Path
+import asyncio
 import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_video_style_server import load_server_module  # noqa: E402
+from test_video_style_server import load_server_module, server_dependency_stubs  # noqa: E402
 
 
 class DraftModeTest(unittest.TestCase):
@@ -188,6 +189,56 @@ class FaststartTest(unittest.TestCase):
         self.assertIn("-movflags", cmd)
         self.assertIn("+faststart", cmd)
         self.assertIn("title=T", cmd)
+
+
+class RateLimitTest(unittest.TestCase):
+    def _request(self, client_ip, path="/videojob/status/job_123"):
+        return SimpleNamespace(
+            url=SimpleNamespace(path=path),
+            client=SimpleNamespace(host=client_ip),
+        )
+
+    def test_trusted_videojob_callers_are_not_rate_limited_at_poll_rate(self):
+        server = load_server_module()
+
+        async def exercise(client_ip):
+            marker = object()
+            middleware = server.RateLimitMiddleware()
+
+            async def call_next(_request):
+                return marker
+
+            responses = []
+            for _ in range(12):
+                responses.append(await middleware.dispatch(self._request(client_ip), call_next))
+            responses.append(await middleware.dispatch(self._request(client_ip, "/videojob/download/job_123"), call_next))
+            return responses, marker
+
+        for client_ip in ("127.0.0.1", "::1", "10.0.2.2"):
+            with self.subTest(client_ip=client_ip):
+                with server_dependency_stubs():
+                    responses, marker = asyncio.run(exercise(client_ip))
+                self.assertTrue(all(response is marker for response in responses))
+                self.assertNotIn(client_ip, server._rate_limit_store)
+
+    def test_rate_limiter_still_blocks_untrusted_callers_and_evicts_empty_entries(self):
+        server = load_server_module()
+        server._rate_limit_store["198.51.100.10"] = [0.0]
+        marker = object()
+        middleware = server.RateLimitMiddleware()
+
+        async def call_next(_request):
+            return marker
+
+        with server_dependency_stubs():
+            responses = [
+                asyncio.run(middleware.dispatch(self._request("203.0.113.10"), call_next))
+                for _ in range(server._RATE_LIMIT_MAX_REQUESTS + 1)
+            ]
+
+        self.assertTrue(all(response is marker for response in responses[:server._RATE_LIMIT_MAX_REQUESTS]))
+        self.assertIsNot(responses[-1], marker)
+        self.assertNotIn("198.51.100.10", server._rate_limit_store)
 
 
 class TtsPacingTest(unittest.TestCase):
