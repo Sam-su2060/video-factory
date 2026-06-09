@@ -2,6 +2,8 @@
 
 ## Current Focus
 
+- **2026-06-09: Phase 0.1 of `docs/superpowers/plans/2026-06-09-professional-youtube-video-pipeline.md` completed on branch `professional-youtube-video-pipeline`.** The prior dirty working tree was committed in seven logical commits (`d6a8dcd`..`35053a2`); `python3 -m unittest discover tests` remains green at 57 tests. Phase 0.2 is blocked on the root-only deploy step: user must run `sudo bash scripts/deploy_video_factory_overrides.sh`, then verify live parity/health before Phase 1.
+
 - **2026-06-09: Full project review completed; executor plan written to `docs/superpowers/plans/2026-06-09-professional-youtube-video-pipeline.md`.** It supersedes the action lists in `review_2026-06-08.md` / `review_opus_2026-06-09.md` and the open Next Actions below. Verified state: 57 tests green, build/≡overrides/, but three critical items remain unfixed in code (YouTube export sourced from compressed file at `overrides/server.py:2472`, 10/min rate limiter throttling the poll path, single-attempt silent-fallback TTS), `/app/music` is still empty, the deployed override differs from repo (faststart fix + creative brief not live), and ~442 lines of validated work are uncommitted. Start with the plan's Phase 0.
 
 - OpenRouter-only n8n video workflow is active and rendering end-to-end.

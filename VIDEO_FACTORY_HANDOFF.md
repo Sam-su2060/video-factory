@@ -7,6 +7,8 @@
 
 **Latest Quick Preview:** `job_7c967b50` — `https://clawsrv.tail6629b1.ts.net:58093/output.mp4` (served by Tailscale Serve HTTPS proxying local port `58093`; local shell requires forced IP mapping because MagicDNS does not resolve there)
 
+**2026-06-09 — Professional YouTube pipeline Phase 0.1 complete:** On branch `professional-youtube-video-pipeline`, the previously uncommitted review-plan baseline was committed in seven logical commits (`d6a8dcd`..`35053a2`) and the full unittest suite is green at 57 tests. Next required step is root-only deploy: user runs `sudo bash scripts/deploy_video_factory_overrides.sh`; after parity/health/faststart verification, continue with Phase 1 critical fixes (YouTube source, rate limiter, TTS retry, render resources).
+
 **2026-06-09 — Professional-quality pipeline upgrades (review_2026-06-08 roadmap completion):**
 
 Four new test-backed quality levers in `server.py` (build/ and overrides/ synced; 52 tests pass). All are fallback-safe and env-configurable:
