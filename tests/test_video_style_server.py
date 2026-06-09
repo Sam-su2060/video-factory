@@ -319,6 +319,103 @@ class VideoStyleServerTest(unittest.TestCase):
         self.assertEqual("sk-env-tts-key", seen["api_key"])
         self.assertEqual("Narration text", seen["request"]["input"])
 
+    def test_openai_tts_retries_three_times_with_jittered_backoff_before_fallback(self):
+        server = load_server_module()
+        server.OPENAI_TTS_API_KEY = "sk-env-tts-key"
+        attempts = []
+        sleeps = []
+        server.time = SimpleNamespace(sleep=lambda delay: sleeps.append(delay))
+        server.random = SimpleNamespace(uniform=lambda _low, _high: 0.25)
+
+        class FakeSpeech:
+            def create(self, **_kwargs):
+                attempts.append("attempt")
+                raise TimeoutError("temporary outage")
+
+        class FakeOpenAI:
+            def __init__(self, api_key, timeout):
+                self.audio = SimpleNamespace(speech=FakeSpeech())
+
+        server.OpenAI = FakeOpenAI
+        server.synthesize_edge_tts = lambda text, output_path, speed=1.0: ("edge-tts", "fallback")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            provider, model = server.synthesize_speech("Narration text", Path(tmpdir) / "voice.mp3", "openrouter-key")
+
+        self.assertEqual("edge-tts", provider)
+        self.assertEqual("fallback", model)
+        self.assertEqual(3, len(attempts))
+        self.assertEqual([1.25, 2.25], sleeps)
+
+    def test_openai_tts_records_exception_type_and_message_before_fallback(self):
+        server = load_server_module()
+        server.OPENAI_TTS_API_KEY = "sk-env-tts-key"
+        errors = []
+        server.time = SimpleNamespace(sleep=lambda _delay: None)
+        server.random = SimpleNamespace(uniform=lambda _low, _high: 0.0)
+
+        class FakeSpeech:
+            def create(self, **_kwargs):
+                raise ValueError("bad credentials")
+
+        class FakeOpenAI:
+            def __init__(self, api_key, timeout):
+                self.audio = SimpleNamespace(speech=FakeSpeech())
+
+        server.OpenAI = FakeOpenAI
+        server.synthesize_edge_tts = lambda text, output_path, speed=1.0: ("edge-tts", "fallback")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            provider, model = server.synthesize_speech(
+                "Narration text",
+                Path(tmpdir) / "voice.mp3",
+                "openrouter-key",
+                on_tts_error=errors.append,
+            )
+
+        self.assertEqual(("edge-tts", "fallback"), (provider, model))
+        self.assertEqual(
+            [{
+                "provider": "openai",
+                "exception_type": "ValueError",
+                "message": "bad credentials",
+                "attempts": 3,
+            }],
+            errors,
+        )
+
+    def test_openai_tts_failure_after_openai_selected_fails_without_edge_fallback(self):
+        server = load_server_module()
+        server.OPENAI_TTS_API_KEY = "sk-env-tts-key"
+        errors = []
+        edge_calls = []
+        server.time = SimpleNamespace(sleep=lambda _delay: None)
+        server.random = SimpleNamespace(uniform=lambda _low, _high: 0.0)
+
+        class FakeSpeech:
+            def create(self, **_kwargs):
+                raise ConnectionError("persistent outage")
+
+        class FakeOpenAI:
+            def __init__(self, api_key, timeout):
+                self.audio = SimpleNamespace(speech=FakeSpeech())
+
+        server.OpenAI = FakeOpenAI
+        server.synthesize_edge_tts = lambda text, output_path, speed=1.0: edge_calls.append(output_path)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with self.assertRaisesRegex(RuntimeError, "OpenAI TTS failed after 3 attempts: ConnectionError: persistent outage"):
+                server.synthesize_speech(
+                    "Narration text",
+                    Path(tmpdir) / "voice.mp3",
+                    "openrouter-key",
+                    required_provider="openai",
+                    on_tts_error=errors.append,
+                )
+
+        self.assertEqual([], edge_calls)
+        self.assertEqual("ConnectionError", errors[-1]["exception_type"])
+
     def test_composition_section_payload_preserves_structured_visual_data(self):
         server = load_server_module()
         comparison_items = [

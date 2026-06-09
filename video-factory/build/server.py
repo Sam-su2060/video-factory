@@ -1,10 +1,12 @@
 import asyncio
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -1054,26 +1056,57 @@ def synthesize_edge_tts(text: str, output_path: Path, speed: float = 1.0) -> tup
     return "edge-tts", voice
 
 
-def synthesize_speech(text: str, output_path: Path, openai_api_key: str, speed: float = 1.0) -> tuple[str, str]:
+def synthesize_speech(
+    text: str,
+    output_path: Path,
+    openai_api_key: str,
+    speed: float = 1.0,
+    required_provider: str = "",
+    on_tts_error=None,
+) -> tuple[str, str]:
     """Try OpenAI TTS first, fall back to edge-tts. `speed` paces narration per section."""
+    if required_provider == "edge-tts":
+        return synthesize_edge_tts(text, output_path, speed=speed)
+
     request_key = (openai_api_key or "").strip()
     api_key = request_key if request_key.startswith("sk-") and not request_key.startswith("sk-or-") else OPENAI_TTS_API_KEY
     if api_key and api_key.startswith("sk-"):
-        try:
-            client = OpenAI(api_key=api_key, timeout=60.0)
-            response = client.audio.speech.create(
-                model=OPENAI_TTS_MODEL,
-                voice=OPENAI_TTS_VOICE,  # type: ignore[arg-type]
-                input=text,
-                response_format="mp3",
-                speed=speed,
-            )
-            with open(output_path, "wb") as f:
-                for chunk in response.iter_bytes(chunk_size=8192):
-                    f.write(chunk)
-            return "openai", OPENAI_TTS_MODEL
-        except Exception:
-            pass
+        last_exc: Optional[Exception] = None
+        for attempt in range(1, 4):
+            try:
+                client = OpenAI(api_key=api_key, timeout=60.0)
+                response = client.audio.speech.create(
+                    model=OPENAI_TTS_MODEL,
+                    voice=OPENAI_TTS_VOICE,  # type: ignore[arg-type]
+                    input=text,
+                    response_format="mp3",
+                    speed=speed,
+                )
+                with open(output_path, "wb") as f:
+                    for chunk in response.iter_bytes(chunk_size=8192):
+                        f.write(chunk)
+                return "openai", OPENAI_TTS_MODEL
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 3:
+                    time.sleep((2 ** (attempt - 1)) + random.uniform(0.0, 0.5))
+
+        if last_exc is not None:
+            error = {
+                "provider": "openai",
+                "exception_type": type(last_exc).__name__,
+                "message": str(last_exc),
+                "attempts": 3,
+            }
+            if on_tts_error:
+                on_tts_error(error)
+            if required_provider == "openai":
+                raise RuntimeError(
+                    f"OpenAI TTS failed after 3 attempts: {type(last_exc).__name__}: {last_exc}"
+                ) from last_exc
+    elif required_provider == "openai":
+        raise RuntimeError("OpenAI TTS required but no OpenAI TTS API key is configured")
+
     return synthesize_edge_tts(text, output_path, speed=speed)
 
 
@@ -2351,6 +2384,7 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
             public_audio_dir.mkdir(parents=True, exist_ok=True)
             tts_voice_consistent = True
             first_tts_provider = ""
+            tts_errors: list[dict[str, Any]] = []
 
             composition_data = {
                 "title": script_data.get("title", topic),
@@ -2364,11 +2398,21 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
             cursor = 0.0
             for idx, section in enumerate(script_sections):
                 audio_path = audio_dir / f"section_{idx}.mp3"
+
+                def record_tts_error(error: dict[str, Any]) -> None:
+                    entry = dict(error)
+                    entry["section_index"] = idx
+                    entry["section_title"] = str(section.get("section_title", f"Part {idx + 1}"))
+                    tts_errors.append(entry)
+                    update_status(job_dir, status="running", stage=stage, extra={"tts_errors": tts_errors})
+
                 tts_provider, tts_model = synthesize_speech(
                     _prepare_tts_text(section["text"]),
                     audio_path,
                     openai_api_key,
                     speed=tts_speed_for_section(section),
+                    required_provider=first_tts_provider,
+                    on_tts_error=record_tts_error,
                 )
                 if not first_tts_provider:
                     first_tts_provider = tts_provider
@@ -2399,6 +2443,7 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
                         "section_completed": idx + 1,
                         "tts_provider": tts_provider,
                         "tts_model": tts_model,
+                        "tts_errors": tts_errors,
                     },
                 )
 
