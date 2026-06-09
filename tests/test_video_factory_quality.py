@@ -139,5 +139,47 @@ class SeoMetadataTest(unittest.TestCase):
         self.assertEqual(baseline, server._merge_seo_metadata(baseline, {}))
 
 
+class CreativeBriefTest(unittest.TestCase):
+    def test_normalize_key_points_from_string_and_list(self):
+        server = load_server_module()
+        self.assertEqual(
+            ["alpha", "beta", "gamma"],
+            server.normalize_key_points("alpha; beta\n- gamma"),
+        )
+        self.assertEqual(["x", "y"], server.normalize_key_points(["x", " y ", "", "x"]))
+        self.assertEqual([], server.normalize_key_points(None))
+        self.assertLessEqual(len(server.normalize_key_points(",".join(f"p{i}" for i in range(20)))), 8)
+
+    def test_build_prompt_includes_brief_when_provided(self):
+        server = load_server_module()
+        prompt = server.build_prompt(
+            "AI in infra",
+            2,
+            audience="platform engineers",
+            key_points=["toil reduction", "alert triage"],
+            tone="pragmatic, no vendor pitch",
+        )
+        self.assertIn("TARGET AUDIENCE: platform engineers", prompt)
+        self.assertIn("toil reduction", prompt)
+        self.assertIn("alert triage", prompt)
+        self.assertIn("TONE/BRAND: pragmatic, no vendor pitch", prompt)
+        # still contains the structural scaffold (brief augments, doesn't replace)
+        self.assertIn("Return ONLY valid JSON", prompt)
+        self.assertIn("visual_hint", prompt)
+
+    def test_build_prompt_omits_brief_when_absent(self):
+        server = load_server_module()
+        prompt = server.build_prompt("AI in infra", 2)
+        for marker in ("TARGET AUDIENCE", "MUST-COVER POINTS", "TONE/BRAND"):
+            self.assertNotIn(marker, prompt)
+        # base prompt is unchanged in spirit — still the full scaffold
+        self.assertIn("Return ONLY valid JSON", prompt)
+
+    def test_build_prompt_brief_is_backward_compatible_signature(self):
+        # Existing 2-arg callers keep working.
+        server = load_server_module()
+        self.assertIsInstance(server.build_prompt("topic", 1), str)
+
+
 if __name__ == "__main__":
     unittest.main()

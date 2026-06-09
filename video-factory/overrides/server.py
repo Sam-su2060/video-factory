@@ -131,6 +131,11 @@ class VideoRequest(BaseModel):
     delivery_targets: Optional[list[str]] = None
     render_drawio_diagrams: Optional[bool] = False
     draft: Optional[bool] = None
+    # Optional creative brief — steers WHAT the script covers (the server already
+    # owns HOW it is structured/formatted via build_prompt). All optional.
+    audience: Optional[str] = None
+    key_points: Optional[Any] = None  # list[str] or a comma/newline/semicolon string
+    tone: Optional[str] = None
 
 
 JOB_ID_RE = re.compile(r"^job_[0-9a-f]{8}$")
@@ -223,6 +228,9 @@ def write_request_metadata(job_dir: Path, job_id: str, req: VideoRequest, topic:
         "delivery_targets": targets,
         "render_drawio_diagrams": bool(req.render_drawio_diagrams),
         "draft": resolve_draft_mode(req),
+        "audience": str(req.audience or "").strip(),
+        "key_points": normalize_key_points(req.key_points),
+        "tone": str(req.tone or "").strip(),
     }
     _atomic_write_json(job_dir / "request.json", payload)
 
@@ -1178,7 +1186,48 @@ def run_command(
     return result
 
 
-def build_prompt(topic: str, duration_minutes: int) -> str:
+def normalize_key_points(value: Any) -> list[str]:
+    """Coerce key_points into a clean list, tolerating an n8n string field.
+
+    Accepts a list, or a single string separated by newlines, semicolons, or commas
+    (bullet markers stripped). Trims, dedupes order-preserving, caps at 8 items.
+    """
+    items: list[str] = []
+    if isinstance(value, (list, tuple)):
+        items = [str(v) for v in value]
+    elif isinstance(value, str):
+        items = re.split(r"[\n;,]+", value)
+    elif value is not None:
+        items = [str(value)]
+    cleaned = [re.sub(r"^[\s\-*••]+", "", s).strip() for s in items]
+    return _unique_preserve_order([s for s in cleaned if s])[:8]
+
+
+def _format_brief(audience: str = "", key_points: Any = None, tone: str = "") -> str:
+    """Render the optional creative brief into a prompt fragment (empty if none).
+
+    This steers content/scope; it deliberately does NOT restate structure or format,
+    which build_prompt already mandates.
+    """
+    parts: list[str] = []
+    aud = str(audience or "").strip()
+    if aud:
+        parts.append(f"TARGET AUDIENCE: {aud}. Pitch depth, vocabulary, and examples for this audience.")
+    kp = normalize_key_points(key_points)
+    if kp:
+        parts.append(
+            "MUST-COVER POINTS (weave these into the narrative naturally, do not just list them, and do not invent scope beyond the topic): "
+            + "; ".join(kp)
+            + "."
+        )
+    tn = str(tone or "").strip()
+    if tn:
+        parts.append(f"TONE/BRAND: {tn} — while still obeying the tone rules above.")
+    return (" ".join(parts) + " ") if parts else ""
+
+
+def build_prompt(topic: str, duration_minutes: int, audience: str = "", key_points: Any = None, tone: str = "") -> str:
+    brief = _format_brief(audience, key_points, tone)
     section_count = _target_section_count(duration_minutes)
     target_seconds = _target_narration_seconds(duration_minutes)
     target_words = int(target_seconds * NARRATION_WORDS_PER_SECOND)
@@ -1200,6 +1249,7 @@ def build_prompt(topic: str, duration_minutes: int) -> str:
         "Do NOT use raw code symbols (!, -, --, /, :, =) in the text field. Instead, describe them in words if needed: 'the dash r f flag', 'the /etc directory'. "
         "FIELD SEPARATION: For 'command_list', 'code', and 'config_snippet', always use real executable syntax with literal symbols. These are displayed on screen, not spoken. "
         f"CRITICAL: Even if the topic is just a short headline, you must deeply enrich it. Add fascinating context, advanced tips, underlying architecture, or practical deep-dives to make the content truly rich and captivating. Do not just summarize the headline. "
+        f"{brief}"
         f"Return ONLY valid JSON with schema: "
         "{\"title\":\"...\",\"subtitle\":\"...\",\"sections\":[{\"id\":\"s1\",\"text\":\"...\",\"code\":\"...\",\"config_snippet\":\"...\",\"command_list\":[\"...\"],\"key_points\":[\"...\"],\"table_headers\":[\"Area\",\"Before\",\"After\"],\"table_rows\":[[\"Triage\",\"Manual\",\"AI-assisted\"]],\"comparison_items\":[{\"label\":\"Before\",\"value\":\"Manual\",\"detail\":\"Raw alert review\"}],\"diagram_nodes\":[{\"id\":\"n1\",\"label\":\"...\",\"tone\":\"control\"}],\"diagram_edges\":[{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"...\"}],\"visual_hint\":\"code\",\"visual_icon\":\"terminal\",\"section_title\":\"Short Title\",\"duration_seconds\":15}]}. "
         f"Use approximately {section_range}. Hard duration budget: total narration must fit within {target_seconds} seconds, leaving room for transitions and outro. "
@@ -2174,7 +2224,13 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
     try:
         with PIPELINE_LOCK:
             stage = "script"
-            prompt = build_prompt(topic, duration_minutes)
+            prompt = build_prompt(
+                topic,
+                duration_minutes,
+                audience=str(request_meta.get("audience", "")),
+                key_points=request_meta.get("key_points"),
+                tone=str(request_meta.get("tone", "")),
+            )
 
             script_response = None
             script_provider = ""
