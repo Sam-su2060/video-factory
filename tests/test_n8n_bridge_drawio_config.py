@@ -5,7 +5,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED_DRAWIO_BIN = str(ROOT / "scripts" / "drawio_diagram.py")
+EXPECTED_DRAWIO_BIN = "/home/user3/n8n_srv/scripts/drawio_diagram.py"
 
 
 def load_bridge_module_without_drawio_env():
