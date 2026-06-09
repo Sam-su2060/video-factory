@@ -31,17 +31,24 @@ if [[ ${BWS_EXIT} -ne 0 ]]; then
 fi
 
 OPENROUTER_API_KEY=""
+OPENAI_API_KEY=""
 while IFS= read -r line; do
   key="${line%%=*}"; value="${line#*=}"
   if [[ "${value}" == \"*\" && "${value}" == *\" ]]; then value="${value:1:-1}"; fi
   case "${key}" in
     OPENROUTER_API_KEY) OPENROUTER_API_KEY="${value}" ;;
+    OPENAI_API_KEY) OPENAI_API_KEY="${value}" ;;
   esac
 done < "${RAW_FILE}"
 
 [[ -n "${OPENROUTER_API_KEY}" ]] || { echo "OPENROUTER_API_KEY not in BWS" >&2; exit 1; }
 
 printf 'OPENROUTER_API_KEY=%s\n' "${OPENROUTER_API_KEY}" > "${TMP_ENV}"
+if [[ -n "${OPENAI_API_KEY}" ]]; then
+  printf 'OPENAI_API_KEY=%s\n' "${OPENAI_API_KEY}" >> "${TMP_ENV}"
+  printf 'VIDEO_FACTORY_OPENAI_TTS_MODEL=tts-1-hd\n' >> "${TMP_ENV}"
+  printf 'VIDEO_FACTORY_OPENAI_TTS_VOICE=onyx\n' >> "${TMP_ENV}"
+fi
 mv "${TMP_ENV}" "${ENV_FILE}"
 chmod 640 "${ENV_FILE}"
 chown root:openclawsvc "${ENV_FILE}"
