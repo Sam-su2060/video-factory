@@ -54,7 +54,8 @@ class StartPollLoopContractTest(unittest.TestCase):
         self.assertEqual("n8n-nodes-base.if", node["type"])
         conditions = node["parameters"]["conditions"]
         string_conds = conditions["string"]
-        self.assertEqual(conditions.get("options", {}).get("combineOperation"), "any")
+        self.assertNotIn("options", conditions)
+        self.assertEqual(node["parameters"].get("combineOperation"), "any")
         checked_values = {c["value2"] for c in string_conds}
         self.assertIn("processing", checked_values)
         self.assertIn("queued", checked_values)

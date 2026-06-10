@@ -474,9 +474,6 @@
     {
       "parameters": {
         "conditions": {
-          "options": {
-            "combineOperation": "any"
-          },
           "string": [
             {
               "value1": "={{ $json.status }}",
@@ -487,7 +484,8 @@
               "value2": "queued"
             }
           ]
-        }
+        },
+        "combineOperation": "any"
       },
       "id": "a1b2c3d4-0005-4000-8000-000000000005",
       "name": "Should Continue?",
