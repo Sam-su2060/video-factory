@@ -67,7 +67,7 @@ Stable bridge routes used by workflows:
 - `video-factory.service` runs rootless podman as `openclawsvc` and publishes the API on host loopback `127.0.0.1:50090`.
 - The live container mounts `/var/lib/video-factory/overrides/server.py` to `/app/server.py`; repo changes under `video-factory/overrides/` are not live until copied to the deployed override path and the service is restarted.
 - `video-factory/build/server.py` and `video-factory/overrides/server.py` should stay synced unless deliberately testing a build-only or override-only change.
-- Script generation uses OpenRouter model `openai/gpt-4o-mini` via `OPENROUTER_API_KEY` from `/run/video-factory/video-factory.env`.
+- Script generation uses OpenRouter model `openai/gpt-4o` via `OPENROUTER_API_KEY` from `/run/video-factory/video-factory.env`.
 - OpenAI TTS activates when BWS/runtime env supplies a valid `OPENAI_API_KEY`; non-OpenAI script keys passed through job requests must not suppress the env TTS key, and edge-tts remains the fallback on provider failure.
 - Current video-factory output guardrails include duration budgeting, command cleanup, quoted-command TTS summarization, structured table/comparison prop preservation, diagram auto-enable, per-section loudnorm audio normalization, SVG-first diagrams, 40% shorter section padding, generated SEO metadata, and 128k AAC delivery compression.
 - The n8n run-and-preview workflow has a gated YouTube upload path. The `Upload to YouTube` HTTP Request node uses n8n's `youTubeOAuth2Api` credential, auto-prefers generated SEO metadata from the render job for title/description/tags, and the bridge forwards that OAuth bearer token to `/usr/local/bin/youtube-upload`.

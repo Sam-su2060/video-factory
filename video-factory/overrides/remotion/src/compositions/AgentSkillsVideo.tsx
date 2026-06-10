@@ -1858,7 +1858,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
             <TransitionSeries.Sequence key={`${section.id}-${index}`} durationInFrames={dur}>
               {section.audio_path ? (
                 <Sequence from={SECTION_AUDIO_LEAD_IN_FRAMES}>
-                  <Audio src={toAudioSrc(section.audio_path)} volume={1.2} />
+                  <Audio src={toAudioSrc(section.audio_path)} volume={1.0} />
                 </Sequence>
               ) : null}
               <SectionDissolve durationInFrames={dur}>

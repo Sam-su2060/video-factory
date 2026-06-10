@@ -147,6 +147,7 @@ class VideoRequest(BaseModel):
     audience: Optional[str] = None
     key_points: Optional[Any] = None  # list[str] or a comma/newline/semicolon string
     tone: Optional[str] = None
+    background_music: Optional[bool] = False
 
 
 JOB_ID_RE = re.compile(r"^job_[0-9a-f]{8}$")
@@ -377,6 +378,11 @@ def load_queued_job_request(job_dir: Path) -> tuple[str, int]:
 def should_render_drawio_diagrams(job_dir: Path) -> bool:
     request = _read_json(job_dir / "request.json", default={})
     return bool(request.get("render_drawio_diagrams", False)) or _topic_requests_diagrams(str(request.get("topic", "")))
+
+
+def should_mix_background_music(job_dir: Path) -> bool:
+    request = _read_json(job_dir / "request.json", default={})
+    return bool(request.get("background_music", False))
 
 
 def _topic_requests_diagrams(topic: str) -> bool:
@@ -2539,7 +2545,7 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
                 update_status(job_dir, status="running", stage=stage, extra={"draft_skipped_enhancements": True})
             else:
                 # Background music mixing
-                if MUSIC_DIR.exists():
+                if should_mix_background_music(job_dir) and MUSIC_DIR.exists():
                     music_output = job_dir / "output_with_music.mp4"
                     if mix_background_music(selected_output, music_output, composition_data.get("sections", [])):
                         selected_output = music_output

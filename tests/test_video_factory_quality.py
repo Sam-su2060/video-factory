@@ -388,5 +388,33 @@ class CreativeBriefTest(unittest.TestCase):
         self.assertIsInstance(server.build_prompt("topic", 1), str)
 
 
+class BackgroundMusicOptionalTest(unittest.TestCase):
+    def test_video_request_has_background_music_field_defaulting_false(self):
+        server = load_server_module()
+        annotations = server.VideoRequest.__annotations__
+        self.assertIn("background_music", annotations)
+
+    def test_should_mix_background_music_false_when_absent(self):
+        server = load_server_module()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            job_dir = Path(temp_dir)
+            (job_dir / "request.json").write_text('{"topic": "test"}')
+            self.assertFalse(server.should_mix_background_music(job_dir))
+
+    def test_should_mix_background_music_false_when_explicitly_false(self):
+        server = load_server_module()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            job_dir = Path(temp_dir)
+            (job_dir / "request.json").write_text('{"topic": "test", "background_music": false}')
+            self.assertFalse(server.should_mix_background_music(job_dir))
+
+    def test_should_mix_background_music_true_when_requested(self):
+        server = load_server_module()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            job_dir = Path(temp_dir)
+            (job_dir / "request.json").write_text('{"topic": "test", "background_music": true}')
+            self.assertTrue(server.should_mix_background_music(job_dir))
+
+
 if __name__ == "__main__":
     unittest.main()
