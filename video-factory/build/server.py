@@ -86,7 +86,6 @@ INTRO_SECONDS = 4.0
 OPENAI_TTS_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
 OPENAI_TTS_MODEL = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_MODEL", "tts-1")
 OPENAI_TTS_VOICE = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_VOICE", "alloy")
-EDGE_TTS_VOICE = "en-US-GuyNeural"
 MAX_TOPIC_CHARS = 4000
 
 FPS = 30
@@ -1234,10 +1233,6 @@ def compress_video(input_path: Path, output_path: Path, target_size: int, job_di
     pass2 = subprocess.run(cmd_pass2, capture_output=True, text=True, check=False)
     if pass2.returncode != 0:
         return False
-
-    for f in ["ffmpeg2pass-0.log", "ffmpeg2pass-0.log.mbtree"]:
-        if Path(f).exists():
-            Path(f).unlink()
 
     return output_path.exists() and output_path.stat().st_size <= target_size
 

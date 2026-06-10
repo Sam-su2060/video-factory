@@ -1840,8 +1840,6 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
     8,
     total_duration_seconds ? Number(total_duration_seconds) : expectedTotal
   );
-  const effectiveDurationFrames = Math.min(durationInFrames, frameFromSecond(totalSeconds));
-
   const theme = getTheme(title);
   const introDur = frameFromSecond(4);
 
