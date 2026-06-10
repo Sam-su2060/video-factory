@@ -7,6 +7,8 @@
 
 **Latest Quick Preview:** `job_7c967b50` — `https://clawsrv.tail6629b1.ts.net:58093/output.mp4` (served by Tailscale Serve HTTPS proxying local port `58093`; local shell requires forced IP mapping because MagicDNS does not resolve there)
 
+**2026-06-09 — Task 1.4 render resource hardening prepared (repo only):** `systemd/video-factory.service` now recommends/passes `VIDEO_FACTORY_RENDER_CONCURRENCY=3`, gives the container `--cpus=4`, and caps memory with `--memory=10g`. `server.py` render commands clamp effective Remotion concurrency to `min(configured, os.cpu_count())`; build/ and overrides/ server copies must remain byte-identical. Deployment is root-only: install the updated unit, run `sudo systemctl daemon-reload && sudo systemctl restart video-factory.service`, run `sudo bash scripts/deploy_video_factory_overrides.sh`, and add 4-8 GiB swap before stress-testing full renders.
+
 **2026-06-09 — Professional YouTube pipeline Phase 0.1 complete:** On branch `professional-youtube-video-pipeline`, the previously uncommitted review-plan baseline was committed in seven logical commits (`d6a8dcd`..`35053a2`) and the full unittest suite is green at 57 tests. Next required step is root-only deploy: user runs `sudo bash scripts/deploy_video_factory_overrides.sh`; after parity/health/faststart verification, continue with Phase 1 critical fixes (YouTube source, rate limiter, TTS retry, render resources).
 
 **2026-06-09 — Professional-quality pipeline upgrades (review_2026-06-08 roadmap completion):**

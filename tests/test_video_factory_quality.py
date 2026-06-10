@@ -35,6 +35,45 @@ class DraftModeTest(unittest.TestCase):
         self.assertIn("0-100", cmd)
         self.assertIn("/tmp/props.json", cmd)
 
+    def test_render_command_clamps_concurrency_to_visible_cpu_count(self):
+        server = load_server_module()
+        server.RENDER_CONCURRENCY = "999"
+        original_cpu_count = server.os.cpu_count
+        server.os.cpu_count = lambda: 4
+        try:
+            cmd = server.build_render_command(Path("/tmp/out.mp4"), Path("/tmp/props.json"), "0-100")
+        finally:
+            server.os.cpu_count = original_cpu_count
+
+        concurrency_index = cmd.index("--concurrency") + 1
+        self.assertEqual("4", cmd[concurrency_index])
+
+    def test_render_command_passes_through_configured_concurrency_when_below_cpu_count(self):
+        server = load_server_module()
+        server.RENDER_CONCURRENCY = "2"
+        original_cpu_count = server.os.cpu_count
+        server.os.cpu_count = lambda: 8
+        try:
+            cmd = server.build_render_command(Path("/tmp/out.mp4"), Path("/tmp/props.json"), "0-100")
+        finally:
+            server.os.cpu_count = original_cpu_count
+
+        concurrency_index = cmd.index("--concurrency") + 1
+        self.assertEqual("2", cmd[concurrency_index])
+
+    def test_render_command_handles_cpu_count_none(self):
+        server = load_server_module()
+        server.RENDER_CONCURRENCY = "3"
+        original_cpu_count = server.os.cpu_count
+        server.os.cpu_count = lambda: None
+        try:
+            cmd = server.build_render_command(Path("/tmp/out.mp4"), Path("/tmp/props.json"), "0-100")
+        finally:
+            server.os.cpu_count = original_cpu_count
+
+        concurrency_index = cmd.index("--concurrency") + 1
+        self.assertEqual("3", cmd[concurrency_index])
+
     def test_resolve_draft_mode_request_flag_overrides_env(self):
         server = load_server_module()
         self.assertTrue(server.resolve_draft_mode(SimpleNamespace(draft=True)))

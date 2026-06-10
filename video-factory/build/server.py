@@ -961,6 +961,7 @@ def build_render_command(output_mp4: Path, props_file: Path, frame_range: str, d
     """
     scale = DRAFT_RENDER_SCALE if draft else RENDER_SCALE
     image_format = "jpeg" if draft else "png"
+    render_concurrency = str(min(int(RENDER_CONCURRENCY), os.cpu_count() or int(RENDER_CONCURRENCY)))
     cmd = [
         "npx",
         "remotion",
@@ -974,7 +975,7 @@ def build_render_command(output_mp4: Path, props_file: Path, frame_range: str, d
         "--codec",
         "h264",
         "--concurrency",
-        RENDER_CONCURRENCY,
+        render_concurrency,
         "--gl",
         RENDER_GL_MODE,
         "--timeout",
