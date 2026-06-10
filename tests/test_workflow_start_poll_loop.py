@@ -59,6 +59,7 @@ class StartPollLoopContractTest(unittest.TestCase):
         checked_values = {c["value2"] for c in string_conds}
         self.assertIn("processing", checked_values)
         self.assertIn("queued", checked_values)
+        self.assertIn("running", checked_values)
 
     def test_loop_connections(self):
         conns = self.connections

@@ -2,6 +2,8 @@
 
 ## Current Focus
 
+- **2026-06-10: Start+poll workflow loop fixed for `running` status.** n8n execution `75` showed `Check Status` returned `status=running` / `stage=audio`, but `Should Continue?` only treated `queued`/`processing` as retryable, so it routed to `Job Failed` and ended before download. Updated repo template and live workflow `5NdxBWVPaM8B63GP` so `Should Continue?` retries `processing`, `queued`, and `running`.
+
 - **2026-06-10: Start Video Job 502 fixed.** Root cause was stale deployed host helpers: `/usr/local/bin/videojob` lacked the new `X-N8N-Bridge-Token` header for video-factory auth, and `/usr/local/bin/n8n-bridge` lacked Phase 3 bridge changes. Synced repo `scripts/videojob.py` and `scripts/n8n_bridge.py` to `/usr/local/bin/`, restarted `n8n-bridge.service`, and verified `POST /videojob/start` through the bridge returns 200 with queued job `job_6d965a1c`.
 
 - **2026-06-10: Live start+poll workflow created for n8n testing.** The earlier PUT targeted `4c6f5e9c-9a88-4694-8ba8-fe6d0b00bc1b`, which `PROJECT_MEMORY.md` records as `Video Factory - Start Render`, not the run-and-preview template. A new sanitized workflow was created instead: `5NdxBWVPaM8B63GP` named `Video Factory - Run And Preview - Start Poll`, with 13 nodes and 11 connection groups. Test this new workflow in n8n. n8n 2.11.2 rejects template-only top-level fields (`pinData`, `versionId`, `meta`) on workflow writes, so create/update payloads must contain only API-accepted fields such as `name`, `nodes`, `connections`, and `settings`.

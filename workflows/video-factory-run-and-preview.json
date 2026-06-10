@@ -482,6 +482,10 @@
             {
               "value1": "={{ $json.status }}",
               "value2": "queued"
+            },
+            {
+              "value1": "={{ $json.status }}",
+              "value2": "running"
             }
           ]
         },
