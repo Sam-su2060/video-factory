@@ -7,7 +7,13 @@
 
 **Latest Quick Preview:** `job_7c967b50` — `https://clawsrv.tail6629b1.ts.net:58093/output.mp4` (served by Tailscale Serve HTTPS proxying local port `58093`; local shell requires forced IP mapping because MagicDNS does not resolve there)
 
-**2026-06-09 — Task 1.4 render resource hardening prepared (repo only):** `systemd/video-factory.service` now recommends/passes `VIDEO_FACTORY_RENDER_CONCURRENCY=3`, gives the container `--cpus=4`, and caps memory with `--memory=10g`. `server.py` render commands clamp effective Remotion concurrency to `min(configured, os.cpu_count())`; build/ and overrides/ server copies must remain byte-identical. Deployment is root-only: install the updated unit, run `sudo systemctl daemon-reload && sudo systemctl restart video-factory.service`, run `sudo bash scripts/deploy_video_factory_overrides.sh`, and add 4-8 GiB swap before stress-testing full renders.
+**2026-06-09 — Phase 1 complete (repo only, deploy pending):** All four critical correctness fixes committed on branch `professional-youtube-video-pipeline-impl` (70 tests green):
+- **Task 1.1:** YouTube export derives from original `output.mp4` via `select_youtube_source()`, `prepare_youtube_export_source()`, and `export_youtube_deliverable()`. Music premix (`output_youtube_premix.mp4`) is cleaned after export regardless of success/failure. Status records `youtube_source: "original"`.
+- **Task 1.2:** Rate limiter exempts trusted callers (`127.0.0.1`, `::1`, `10.0.2.2`). Stale `_rate_limit_store` entries evicted.
+- **Task 1.3:** OpenAI TTS retries 3x with jittered exponential backoff. Exceptions recorded via `on_tts_error` callback → `tts_errors` in status. Provider locked per job after section 1.
+- **Task 1.4:** `systemd/video-factory.service` sets `--cpus=4`, `--memory=10g`, `VIDEO_FACTORY_RENDER_CONCURRENCY=3`. Render concurrency clamped to `min(configured, os.cpu_count())`.
+
+Deploy is root-only: `sudo bash scripts/deploy_video_factory_overrides.sh`, install updated unit to `/etc/systemd/system/video-factory.service`, `sudo systemctl daemon-reload && sudo systemctl restart video-factory.service`. Add 4-8 GiB swap before stress-testing.
 
 **2026-06-09 — Professional YouTube pipeline Phase 0.1 complete:** On branch `professional-youtube-video-pipeline`, the previously uncommitted review-plan baseline was committed in seven logical commits (`d6a8dcd`..`35053a2`) and the full unittest suite is green at 57 tests. Next required step is root-only deploy: user runs `sudo bash scripts/deploy_video_factory_overrides.sh`; after parity/health/faststart verification, continue with Phase 1 critical fixes (YouTube source, rate limiter, TTS retry, render resources).
 
