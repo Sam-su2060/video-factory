@@ -25,7 +25,6 @@ ExecStart=/usr/bin/podman run --pull=never --replace --rm --name video-factory -
 ExecStop=/usr/bin/podman rm -f video-factory
 Restart=always
 RestartSec=5
-ProtectKernelTunables=yes
 
 [Install]
 WantedBy=multi-user.target

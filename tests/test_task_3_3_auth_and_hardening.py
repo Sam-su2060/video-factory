@@ -164,9 +164,9 @@ class SystemdHardeningTest(unittest.TestCase):
         unit = (ROOT / "systemd" / "video-factory.service").read_text(encoding="utf-8")
         self.assertNotIn("NoNewPrivileges=yes", unit)
 
-    def test_video_factory_service_has_protect_kernel_tunables(self):
+    def test_video_factory_service_omits_proc_hardening_for_rootless_podman(self):
         unit = (ROOT / "systemd" / "video-factory.service").read_text(encoding="utf-8")
-        self.assertIn("ProtectKernelTunables=yes", unit)
+        self.assertNotIn("ProtectKernelTunables=yes", unit)
 
 
 class YouTubeUploadOAuthEnvTest(unittest.TestCase):
