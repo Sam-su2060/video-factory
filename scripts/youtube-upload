@@ -119,6 +119,10 @@ def get_access_token(
     return token
 
 
+def get_access_token_from_env() -> str:
+    return os.environ.get("YOUTUBE_ACCESS_TOKEN", "").strip()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="youtube-upload", description="Upload MP4 to YouTube")
     parser.add_argument("--file", required=True, help="Path to mp4 file")
@@ -191,7 +195,11 @@ def main() -> int:
         if args.access_token:
             token = args.access_token
         else:
-            token = get_access_token(args.timeout, client_id_arg=args.client_id, client_secret_arg=args.client_secret, refresh_token_arg=args.refresh_token)
+            env_token = get_access_token_from_env()
+            if env_token:
+                token = env_token
+            else:
+                token = get_access_token(args.timeout, client_id_arg=args.client_id, client_secret_arg=args.client_secret, refresh_token_arg=args.refresh_token)
 
         init_headers = {
             "Authorization": f"Bearer {token}",

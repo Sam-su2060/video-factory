@@ -55,6 +55,32 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
 app.add_middleware(RateLimitMiddleware)
 
+
+class AuthMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        if self._is_exempt(request):
+            return await call_next(request)
+        if not self._check_auth(request):
+            from fastapi.responses import JSONResponse
+            return JSONResponse(status_code=401, content={"ok": False, "error": "unauthorized"})
+        return await call_next(request)
+
+    def _is_exempt(self, request: Request) -> bool:
+        return request.url.path == "/health"
+
+    def _check_auth(self, request: Request) -> bool:
+        if not N8N_BRIDGE_TOKEN:
+            return True
+        provided = ""
+        if hasattr(request, "headers") and isinstance(request.headers, dict):
+            provided = request.headers.get("X-N8N-Bridge-Token", "").strip()
+        elif hasattr(request, "headers"):
+            provided = str(request.headers.get("x-n8n-bridge-token", "") or "").strip()
+        return provided == N8N_BRIDGE_TOKEN
+
+
+app.add_middleware(AuthMiddleware)
+
 DATA_DIR = Path("/app/data")
 DATA_DIR.mkdir(exist_ok=True)
 REMOTION_DIR = Path("/app/remotion")
@@ -157,6 +183,10 @@ WORKER_STOP_EVENT = threading.Event()
 WORKER_STATE_LOCK = threading.Lock()
 WORKER_THREAD: Optional[threading.Thread] = None
 JOB_API_KEYS: dict[str, str] = {}
+# NOTE (Task 3.2 limitation): JOB_API_KEYS is process memory only. A requeued job
+# can only resume if: (a) JOB_API_KEYS still holds the key (process hasn't restarted),
+# OR (b) the environment OPENROUTER_API_KEY covers it. If neither is available,
+# script generation and LLM-dependent stages will fail on re-run.
 
 
 def _utc_now() -> str:
@@ -901,6 +931,34 @@ def generate_drawio_assets(
     return asset_map, warnings
 
 
+def script_artifact_is_valid(job_dir: Path) -> bool:
+    """Return True if script.json exists, parses, and has at least one section."""
+    script_path = job_dir / "script.json"
+    if not script_path.exists():
+        return False
+    data = _read_json(script_path, default=None)
+    if not data:
+        return False
+    sections = data.get("sections")
+    if not isinstance(sections, list) or not sections:
+        return False
+    return True
+
+
+def audio_artifacts_are_complete(job_dir: Path, section_count: int) -> bool:
+    """Return True if all section_N.mp3 files exist and are non-empty."""
+    if section_count < 1:
+        return False
+    audio_dir = job_dir / "audio"
+    if not audio_dir.exists():
+        return False
+    for i in range(section_count):
+        audio_path = audio_dir / f"section_{i}.mp3"
+        if not audio_path.exists() or audio_path.stat().st_size == 0:
+            return False
+    return True
+
+
 def wake_worker() -> None:
     WORKER_WAKE_EVENT.set()
 
@@ -937,6 +995,27 @@ def ensure_worker_thread() -> None:
     WORKER_THREAD = threading.Thread(target=worker_loop, name="video-factory-worker", daemon=True)
     WORKER_THREAD.start()
     wake_worker()
+
+
+def requeue_job(job_id: str) -> dict[str, Any]:
+    """Re-queue a failed job so the worker picks it up again, resuming from the first missing artifact."""
+    validate_job_id(job_id)
+    job_dir = DATA_DIR / job_id
+    status_file = job_dir / "status.json"
+    if not status_file.exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+    status = _read_json(status_file, default={})
+    current = str(status.get("status", "")).strip().lower()
+    if current not in {"failed"}:
+        raise HTTPException(status_code=409, detail=f"Cannot requeue job with status '{current}'; only 'failed' jobs can be requeued")
+    status.pop("error", None)
+    _atomic_write_json(status_file, status)
+    return update_status(
+        job_dir,
+        status="queued",
+        stage="queue",
+        extra={"requeued_at": _utc_now(), "requeued_from_status": current},
+    )
 
 
 def stop_worker_thread() -> None:
@@ -2301,85 +2380,85 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
     try:
         with PIPELINE_LOCK:
             stage = "script"
-            prompt = build_prompt(
-                topic,
-                duration_minutes,
-                audience=str(request_meta.get("audience", "")),
-                key_points=request_meta.get("key_points"),
-                tone=str(request_meta.get("tone", "")),
-            )
-
-            script_response = None
-            script_provider = ""
-            script_model = ""
-            script_errors: list[str] = []
-            for script_client, candidate_model, candidate_provider in get_script_candidates(openai_api_key):
+            cached_script = script_artifact_is_valid(job_dir)
+            if cached_script:
+                script_data = _read_json(job_dir / "script.json", default={})
+                script_sections = script_data.get("sections", [])
                 update_status(
                     job_dir,
                     status="running",
                     stage=stage,
-                    extra={
-                        "topic": topic,
-                        "script_provider": candidate_provider,
-                        "script_model": candidate_model,
-                    },
+                    extra={"topic": topic, "script_cached": True, "section_total": len(script_sections)},
                 )
-                try:
-                    script_response = script_client.chat.completions.create(
-                        model=candidate_model,
-                        response_format={"type": "json_object"},
-                        messages=[{"role": "user", "content": prompt}],
-                        timeout=REQUEST_TIMEOUT,
+            else:
+                prompt = build_prompt(
+                    topic,
+                    duration_minutes,
+                    audience=str(request_meta.get("audience", "")),
+                    key_points=request_meta.get("key_points"),
+                    tone=str(request_meta.get("tone", "")),
+                )
+
+                script_response = None
+                script_provider = ""
+                script_model = ""
+                script_errors: list[str] = []
+                for script_client, candidate_model, candidate_provider in get_script_candidates(openai_api_key):
+                    update_status(
+                        job_dir,
+                        status="running",
+                        stage=stage,
+                        extra={
+                            "topic": topic,
+                            "script_provider": candidate_provider,
+                            "script_model": candidate_model,
+                        },
                     )
-                    script_provider = candidate_provider
-                    script_model = candidate_model
-                    break
-                except Exception as exc:
-                    script_errors.append(f"{candidate_provider} script failed: {exc}")
+                    try:
+                        script_response = script_client.chat.completions.create(
+                            model=candidate_model,
+                            response_format={"type": "json_object"},
+                            messages=[{"role": "user", "content": prompt}],
+                            timeout=REQUEST_TIMEOUT,
+                        )
+                        script_provider = candidate_provider
+                        script_model = candidate_model
+                        break
+                    except Exception as exc:
+                        script_errors.append(f"{candidate_provider} script failed: {exc}")
 
-            if script_response is None:
-                raise RuntimeError("; ".join(script_errors) or "script generation failed")
+                if script_response is None:
+                    raise RuntimeError("; ".join(script_errors) or "script generation failed")
 
-            raw_content = (script_response.choices[0].message.content or "").strip()
-            try:
-                script_data = json.loads(raw_content)
-            except Exception as exc:
-                raise RuntimeError(f"script JSON parse failed: {exc}") from exc
-
-            if isinstance(script_data, str):
+                raw_content = (script_response.choices[0].message.content or "").strip()
                 try:
-                    script_data = json.loads(script_data)
+                    script_data = json.loads(raw_content)
                 except Exception as exc:
-                    raise RuntimeError(f"script JSON wrapped string parse failed: {exc}") from exc
-            if not isinstance(script_data, dict):
-                raise RuntimeError("script JSON root must be an object")
+                    raise RuntimeError(f"script JSON parse failed: {exc}") from exc
 
-            script_sections = normalize_sections(script_data.get("sections", []), duration_minutes, topic=topic)
-            script_data["sections"] = script_sections
+                if isinstance(script_data, str):
+                    try:
+                        script_data = json.loads(script_data)
+                    except Exception as exc:
+                        raise RuntimeError(f"script JSON wrapped string parse failed: {exc}") from exc
+                if not isinstance(script_data, dict):
+                    raise RuntimeError("script JSON root must be an object")
 
-            stage = "polish"
-            update_status(
-                job_dir,
-                status="running",
-                stage=stage,
-                extra={"section_total": len(script_sections)},
-            )
-            script_sections = _polish_narration(script_sections, topic, openai_api_key)
-            script_data["sections"] = script_sections
-            (job_dir / "script.json").write_text(json.dumps(script_data, indent=2), encoding="utf-8")
+                script_sections = normalize_sections(script_data.get("sections", []), duration_minutes, topic=topic)
+                script_data["sections"] = script_sections
+
+                stage = "polish"
+                update_status(
+                    job_dir,
+                    status="running",
+                    stage=stage,
+                    extra={"section_total": len(script_sections)},
+                )
+                script_sections = _polish_narration(script_sections, topic, openai_api_key)
+                script_data["sections"] = script_sections
+                (job_dir / "script.json").write_text(json.dumps(script_data, indent=2), encoding="utf-8")
 
             stage = "audio"
-            update_status(
-                job_dir,
-                status="running",
-                stage=stage,
-                extra={
-                    "section_total": len(script_sections),
-                    "section_completed": 0,
-                    "tts_provider": "edge-tts",
-                },
-            )
-
             audio_dir = job_dir / "audio"
             audio_dir.mkdir(exist_ok=True)
             public_audio_dir = REMOTION_DIR / "public" / "generated" / job_id
@@ -2397,9 +2476,39 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
                 "total_duration_seconds": 0,
             }
 
+            audio_cached = audio_artifacts_are_complete(job_dir, len(script_sections))
+            update_status(
+                job_dir,
+                status="running",
+                stage=stage,
+                extra={
+                    "section_total": len(script_sections),
+                    "section_completed": len(script_sections) if audio_cached else 0,
+                    "tts_provider": "edge-tts",
+                    "audio_cached": audio_cached,
+                },
+            )
+
             cursor = 0.0
             for idx, section in enumerate(script_sections):
                 audio_path = audio_dir / f"section_{idx}.mp3"
+
+                if audio_cached:
+                    measured_duration = audio_duration_seconds(audio_path)
+                    duration = max(3.0, min(120.0, measured_duration))
+                    sec_data = _build_composition_section_payload(
+                        section,
+                        job_id=job_id,
+                        section_index=idx,
+                        duration=duration,
+                        cursor=cursor,
+                    )
+                    composition_data["sections"].append(sec_data)
+                    cursor += duration
+                    public_audio_path = public_audio_dir / f"section_{idx}.mp3"
+                    if not public_audio_path.exists():
+                        shutil.copy2(audio_path, public_audio_path)
+                    continue
 
                 def record_tts_error(error: dict[str, Any]) -> None:
                     entry = dict(error)
@@ -2460,9 +2569,14 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
 
             diagram_assets: dict[str, str] = {}
             diagram_warnings: list[str] = []
+            cached_diagram_data = _read_json(job_dir / "diagram_assets.json", default=None)
             if should_render_drawio_diagrams(job_dir):
-                public_diagram_dir = REMOTION_DIR / "public" / "generated" / job_id / "diagrams"
-                diagram_assets, diagram_warnings = generate_drawio_assets(job_id, job_dir, script_sections, public_diagram_dir)
+                if cached_diagram_data and isinstance(cached_diagram_data.get("assets"), dict):
+                    diagram_assets = cached_diagram_data["assets"]
+                    diagram_warnings = cached_diagram_data.get("warnings", [])
+                else:
+                    public_diagram_dir = REMOTION_DIR / "public" / "generated" / job_id / "diagrams"
+                    diagram_assets, diagram_warnings = generate_drawio_assets(job_id, job_dir, script_sections, public_diagram_dir)
                 if diagram_assets:
                     for section_payload in composition_data["sections"]:
                         section_key = str(section_payload.get("id", "")).strip()
@@ -2658,6 +2772,13 @@ async def get_status(job_id: str):
         return _read_json(status_file, default={"status": "queued", "stage": "queue"})
     except Exception:
         return {"status": "queued", "stage": "queue"}
+
+
+@app.post("/jobs/{job_id}/requeue")
+async def requeue_job_endpoint(job_id: str):
+    result = requeue_job(job_id)
+    wake_worker()
+    return {"job_id": job_id, "status": "queued", "requeued_at": result.get("requeued_at")}
 
 
 @app.get("/download/{job_id}")

@@ -22,6 +22,14 @@ STATE_FILE = os.path.join(tempfile.gettempdir(), f"videojob_last_job_{os.getuid(
 MAX_WAIT_SECS = 3600
 
 
+def _build_request_headers() -> dict[str, str]:
+    headers: dict[str, str] = {}
+    token = os.environ.get("N8N_BRIDGE_TOKEN", "").strip()
+    if token:
+        headers["X-N8N-Bridge-Token"] = token
+    return headers
+
+
 def emit(payload: dict, code: int = 0) -> int:
     print(json.dumps(payload, ensure_ascii=True))
     return code
@@ -87,7 +95,7 @@ def request_json(
     method: str, path: str, body: dict[str, object] | None = None, timeout: int = 20
 ) -> dict[str, object]:
     data = None
-    headers = {}
+    headers = _build_request_headers()
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -171,7 +179,8 @@ def status_job(job_id: str, retries: int = 3, backoff_secs: float = 0.5) -> dict
 
 
 def download_job(job_id: str, out_path: str) -> str:
-    req = urllib.request.Request(f"{BASE_URL}/download/{job_id}", method="GET")
+    headers = _build_request_headers()
+    req = urllib.request.Request(f"{BASE_URL}/download/{job_id}", method="GET", headers=headers)
     with urllib.request.urlopen(req, timeout=120) as resp:
         content = resp.read()
     with open(out_path, "wb") as f:

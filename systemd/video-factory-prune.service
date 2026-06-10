@@ -1,0 +1,8 @@
+[Unit]
+Description=Prune old video-factory job artifacts
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=user3
+ExecStart=/usr/bin/python3 /home/user3/n8n_srv/scripts/prune_video_factory_jobs.py --execute --max-age-days 14

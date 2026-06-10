@@ -16,6 +16,12 @@ Environment=DRAWIO_OUTPUT_ROOT=/tmp/n8n-diagrams
 ExecStart=/usr/bin/python3 /usr/local/bin/n8n-bridge
 Restart=always
 RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ReadWritePaths=/tmp/n8n-diagrams /home/user3/n8n_srv/video-factory/data
+SystemCallFilter=@system-service
 
 [Install]
 WantedBy=multi-user.target

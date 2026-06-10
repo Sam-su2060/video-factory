@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily prune of old video-factory job artifacts
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=3600
+
+[Install]
+WantedBy=timers.target

@@ -36,13 +36,13 @@ class N8nBridgeYoutubeUploadTest(unittest.TestCase):
     def test_youtube_upload_command_uses_n8n_oauth_bearer_token(self):
         module = load_bridge_module_without_drawio_env()
 
-        cmd = module._build_youtube_upload(
+        cmd, extra_env = module._build_youtube_upload(
             {"file": "/tmp/render.mp4", "title": "Render"},
             access_token="n8n-oauth-token",
         )
 
-        self.assertIn("--access-token", cmd)
-        self.assertEqual("n8n-oauth-token", cmd[cmd.index("--access-token") + 1])
+        self.assertEqual("n8n-oauth-token", extra_env.get("YOUTUBE_ACCESS_TOKEN"))
+        self.assertNotIn("--access-token", cmd)
 
     def test_youtube_upload_preserves_unauthorized_status_for_oauth_refresh(self):
         module = load_bridge_module_without_drawio_env()

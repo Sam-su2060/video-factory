@@ -65,8 +65,11 @@ def _read_json_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
     return payload
 
 
-def _run_json_command(cmd: list[str]) -> tuple[int, dict[str, Any]]:
-    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+def _run_json_command(cmd: list[str], extra_env: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
+    run_env = None
+    if extra_env:
+        run_env = {**os.environ, **extra_env}
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False, env=run_env)
     stdout = (result.stdout or "").strip()
     stderr = (result.stderr or "").strip()
     payload: dict[str, Any]
@@ -98,7 +101,10 @@ def _command_http_status(path: str, exit_code: int, payload: dict[str, Any]) -> 
 
 
 def _download_video_binary(job_id: str) -> tuple[bytes, str, str | None]:
-    req = urllib.request.Request(f"{VIDEO_FACTORY_BASE_URL}/download/{job_id}", method="GET")
+    headers = {}
+    if TOKEN:
+        headers["X-N8N-Bridge-Token"] = TOKEN
+    req = urllib.request.Request(f"{VIDEO_FACTORY_BASE_URL}/download/{job_id}", method="GET", headers=headers)
     with urllib.request.urlopen(req, timeout=600) as resp:
         body = resp.read()
         content_type = resp.headers.get("Content-Type", "application/octet-stream") or "application/octet-stream"
@@ -181,7 +187,7 @@ def _build_videojob_wait(body: dict[str, Any]) -> list[str]:
     ]
 
 
-def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> list[str]:
+def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tuple[list[str], dict[str, str]]:
     file_path = str(body.get("file", body.get("path", ""))).strip()
     title = str(body.get("title", "")).strip()
     if not file_path:
@@ -214,9 +220,11 @@ def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> li
         cmd.append("--made-for-kids")
     if bool(body.get("dry_run", False)):
         cmd.append("--dry-run")
+
+    extra_env: dict[str, str] = {}
     if access_token:
-        cmd.extend(["--access-token", access_token])
-    return cmd
+        extra_env["YOUTUBE_ACCESS_TOKEN"] = access_token
+    return cmd, extra_env
 
 
 def _safe_name(value: str, default: str) -> str:
@@ -324,6 +332,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         parsed = urlparse(self.path)
+        extra_env: dict[str, str] = {}
         try:
             if parsed.path == "/videojob/start":
                 cmd = _build_videojob_start(body)
@@ -336,7 +345,7 @@ class Handler(BaseHTTPRequestHandler):
                 access_token = ""
                 if auth_header.lower().startswith("bearer "):
                     access_token = auth_header[7:].strip()
-                cmd = _build_youtube_upload(body, access_token=access_token)
+                cmd, extra_env = _build_youtube_upload(body, access_token=access_token)
             elif parsed.path == "/diagram/render":
                 cmd = _build_diagram_render(body)
             else:
@@ -346,7 +355,7 @@ class Handler(BaseHTTPRequestHandler):
             _json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
             return
 
-        exit_code, payload = _run_json_command(cmd)
+        exit_code, payload = _run_json_command(cmd, extra_env=extra_env or None)
         http_status = _command_http_status(parsed.path, exit_code, payload)
         _json_response(self, http_status, payload)
 
