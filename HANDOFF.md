@@ -2,7 +2,7 @@
 
 ## Current Focus
 
-- **2026-06-10: Phase 1 deployed and live.** All four critical correctness fixes from `professional-youtube-video-pipeline-impl` merged to `professional-youtube-video-pipeline` and deployed via `scripts/deploy_video_factory_overrides.sh`. Live `/var/lib/video-factory/overrides/server.py` matches repo; service health OK. YouTube export now derives from original render, trusted callers exempt from rate limit, OpenAI TTS retries with per-job provider lock, render concurrency clamped. Next: Phase 2 (music, model choice, TTS realism, render speed, diagram labels) requires user decisions.
+- **2026-06-10: Phase 1 deployed and live. Phase 2 partial (Tasks 2.5, 3.5) committed.** All four critical correctness fixes deployed. Diagram label auto-sizing and dead-code cleanup committed. 75 tests green. Next: Phase 2 decisions (script model, TTS model, music tracks) and Phase 3 (start+poll workflow, stage checkpoint, auth hardening, job retention).
 
 - **2026-06-09: Phase 0.1 of `docs/superpowers/plans/2026-06-09-professional-youtube-video-pipeline.md` completed on branch `professional-youtube-video-pipeline`.** The prior dirty working tree was committed in seven logical commits (`d6a8dcd`..`35053a2`); `python3 -m unittest discover tests` remains green at 57 tests. Phase 0.2 is blocked on the root-only deploy step: user must run `sudo bash scripts/deploy_video_factory_overrides.sh`, then verify live parity/health before Phase 1.
 
