@@ -248,6 +248,64 @@ def _default_position(
     )
 
 
+def _extract_font_size(style: str) -> float:
+    props = _style_to_dict(style)
+    try:
+        return float(props.get("fontSize", "18"))
+    except (ValueError, TypeError):
+        return 18.0
+
+
+def _extract_spacing(style: str) -> float:
+    props = _style_to_dict(style)
+    try:
+        return float(props.get("spacing", "8"))
+    except (ValueError, TypeError):
+        return 8.0
+
+
+_CHAR_WIDTH_FACTOR = 0.6
+_MAX_NODE_WIDTH = 400.0
+_LINE_HEIGHT_FACTOR = 1.4
+
+
+def _autosize_node(label: str, width: float, height: float, style: str) -> tuple[str, float, float]:
+    if not label or " " not in label:
+        return label, width, height
+    font_size = _extract_font_size(style)
+    spacing = _extract_spacing(style)
+    usable = width - 2 * spacing
+    if usable <= 0:
+        return label, width, height
+    char_w = font_size * _CHAR_WIDTH_FACTOR
+    est_width = len(label) * char_w
+    if est_width <= usable:
+        return label, width, height
+    target_w = min(max(width, est_width), _MAX_NODE_WIDTH)
+    target_usable = target_w - 2 * spacing
+    max_chars = max(1, int(target_usable / char_w))
+    words = label.split(" ")
+    lines: list[str] = []
+    current = ""
+    for word in words:
+        if current and len(current) + 1 + len(word) > max_chars:
+            lines.append(current)
+            current = word
+        else:
+            current = f"{current} {word}" if current else word
+    if current:
+        lines.append(current)
+    if len(lines) <= 1:
+        return label, width, height
+    new_label = "<br>".join(lines)
+    line_h = font_size * _LINE_HEIGHT_FACTOR
+    base_h = font_size + 2 * spacing
+    needed_h = base_h + len(lines) * line_h
+    new_height = max(height, needed_h)
+    new_width = max(width, target_w)
+    return new_label, new_width, new_height
+
+
 def _build_drawio(payload: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
     spec = payload.get("spec")
     if not isinstance(spec, dict):
@@ -307,13 +365,16 @@ def _build_drawio(payload: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
         y = raw_node.get("y")
         width = float(raw_node.get("width", 240))
         height = float(raw_node.get("height", 90))
+        merged_style = _merge_style(base_style, raw_node.get("style"))
+        label = str(raw_node.get("label", node_name))
+        label, width, height = _autosize_node(label, width, height, merged_style)
         if x is None or y is None:
             x, y = _default_position(index, total_nodes, page_width, page_height, title_offset, width, height)
         _add_cell(
             root,
             cell_id,
-            str(raw_node.get("label", node_name)),
-            _merge_style(base_style, raw_node.get("style")),
+            label,
+            merged_style,
             vertex=True,
             x=float(x),
             y=float(y),
