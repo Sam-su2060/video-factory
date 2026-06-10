@@ -2,7 +2,7 @@
 
 ## Current Focus
 
-- **2026-06-10: Phase 1 deployed and live. Phase 2 partial (Tasks 2.5, 3.5) committed.** All four critical correctness fixes deployed. Diagram label auto-sizing and dead-code cleanup committed. 75 tests green. Next: Phase 2 decisions (script model, TTS model, music tracks) and Phase 3 (start+poll workflow, stage checkpoint, auth hardening, job retention).
+- **2026-06-10: Phase 1 deployed and live. Phase 2 partial (Tasks 2.1, 2.2, 2.5, 3.5) committed.** Script model upgraded to `openai/gpt-4o`. Background music is now opt-in via `background_music: true` in generate request (default off). `<Audio volume>` fixed from 1.2 to 1.0 to prevent clipping. Diagram label auto-sizing and dead-code cleanup also committed. 79 tests green, typecheck clean. Deploy pending: user runs `sudo bash scripts/deploy_video_factory_overrides.sh` and installs updated `systemd/video-factory.service`. Next: Phase 3 (start+poll workflow, stage checkpoint, auth hardening, job retention).
 
 - **2026-06-09: Phase 0.1 of `docs/superpowers/plans/2026-06-09-professional-youtube-video-pipeline.md` completed on branch `professional-youtube-video-pipeline`.** The prior dirty working tree was committed in seven logical commits (`d6a8dcd`..`35053a2`); `python3 -m unittest discover tests` remains green at 57 tests. Phase 0.2 is blocked on the root-only deploy step: user must run `sudo bash scripts/deploy_video_factory_overrides.sh`, then verify live parity/health before Phase 1.
 
