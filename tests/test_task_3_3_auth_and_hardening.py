@@ -153,10 +153,16 @@ class SystemdHardeningTest(unittest.TestCase):
     def test_n8n_bridge_service_has_read_write_paths(self):
         unit = (ROOT / "systemd" / "n8n-bridge.service").read_text(encoding="utf-8")
         self.assertIn("ReadWritePaths=", unit)
+        self.assertIn("/var/lib/n8n-bridge", unit)
 
-    def test_video_factory_service_has_no_new_privileges(self):
+    def test_n8n_bridge_service_uses_state_directory_for_diagrams(self):
+        unit = (ROOT / "systemd" / "n8n-bridge.service").read_text(encoding="utf-8")
+        self.assertIn("StateDirectory=n8n-bridge", unit)
+        self.assertIn("Environment=DRAWIO_OUTPUT_ROOT=/var/lib/n8n-bridge/diagrams", unit)
+
+    def test_video_factory_service_omits_no_new_privileges_for_rootless_podman(self):
         unit = (ROOT / "systemd" / "video-factory.service").read_text(encoding="utf-8")
-        self.assertIn("NoNewPrivileges=yes", unit)
+        self.assertNotIn("NoNewPrivileges=yes", unit)
 
     def test_video_factory_service_has_protect_kernel_tunables(self):
         unit = (ROOT / "systemd" / "video-factory.service").read_text(encoding="utf-8")
