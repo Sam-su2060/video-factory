@@ -22,13 +22,13 @@
               "id": "f593d9f8-8c31-4f58-a5a5-af43a2b858cf",
               "name": "topic",
               "type": "string",
-              "value": "generate a video about AI use in Infra and Ops team work"
+              "value": "Create a stunning 4-8 minute YouTube explainer titled \"AI Agents in Production: From Demo Magic to Reliable Systems\".\n\nAudience: CTOs, platform engineering leaders, senior developers, SREs, DevOps managers, and AI product teams. Tone: authoritative, practical, cinematic, technically credible, concise, not hype."
             },
             {
               "id": "8d98cba2-96d6-4ac0-8e1f-2044858cc5e2",
               "name": "duration_minutes",
               "type": "number",
-              "value": 2
+              "value": 4
             },
             {
               "id": "6d582117-b4b2-456d-a480-a1e1e32fd15e",

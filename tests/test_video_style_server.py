@@ -679,7 +679,8 @@ class VideoStyleServerTest(unittest.TestCase):
 
         self.assertLessEqual(len(sections), 6)
         self.assertLessEqual(sum(section["duration_seconds"] for section in sections), 170)
-        self.assertTrue(all(len(section["text"].split()) <= 58 for section in sections))
+        max_words = server._max_words_for_section(170 / len(sections))
+        self.assertTrue(all(len(section["text"].split()) <= max_words for section in sections))
 
     def test_build_prompt_contains_hard_duration_budget(self):
         server = load_server_module()

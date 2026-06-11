@@ -108,7 +108,7 @@ COLOR_GRADE_FILTER = os.environ.get(
 )
 # LLM-optimized SEO title/description/tags (falls back to deterministic template on failure).
 LLM_SEO_ENABLED = os.environ.get("VIDEO_FACTORY_LLM_SEO", "true").lower() in ("true", "1", "yes")
-INTRO_SECONDS = 4.0
+INTRO_SECONDS = 3.0
 OPENAI_TTS_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
 OPENAI_TTS_MODEL = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_MODEL", "tts-1")
 OPENAI_TTS_VOICE = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_VOICE", "alloy")
@@ -119,7 +119,18 @@ MAX_RENDER_SECONDS = 660
 TELEGRAM_MAX_SIZE = 15 * 1024 * 1024
 SECTION_AUDIO_LEAD_IN_SECONDS = 0.21
 SECTION_VISUAL_TAIL_SECONDS = 0.33
-OUTRO_SECONDS = 7.0
+# Keep the visible gap between sections near 1s total: kept mp3 silence
+# (~0.25s) + this cap + lead-in/tail padding (0.54s).
+SECTION_MAX_TRAILING_SILENCE_SECONDS = 0.25
+# Trim TTS leading/trailing silence before loudnorm: provider MP3s carry
+# 0.5-1.5s of dead air on each end, which stacks into long section gaps.
+TTS_SILENCE_TRIM_FILTER = (
+    "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.1,"
+    "areverse,"
+    "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.15,"
+    "areverse"
+)
+OUTRO_SECONDS = 5.0
 N8N_BRIDGE_TOKEN = os.environ.get("N8N_BRIDGE_TOKEN", "").strip()
 VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS = [
     url.strip().rstrip("/")
@@ -129,6 +140,21 @@ VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS = [
 HOST_VIDEO_FACTORY_DATA_DIR = Path(os.environ.get("HOST_VIDEO_FACTORY_DATA_DIR", "/var/lib/video-factory/data"))
 CONTAINER_VIDEO_FACTORY_DATA_DIR = Path("/app/data")
 NARRATION_WORDS_PER_SECOND = 2.0
+
+
+def tts_speed_multiplier() -> float:
+    """Global narration pace multiplier applied over per-section pacing."""
+    raw = os.environ.get("VIDEO_FACTORY_TTS_SPEED_MULTIPLIER", "1.1").strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 1.1
+    return max(0.8, min(1.4, value))
+
+
+def effective_narration_wps() -> float:
+    """Words per second the TTS voice actually delivers at the configured pace."""
+    return NARRATION_WORDS_PER_SECOND * tts_speed_multiplier()
 
 VALID_VISUAL_HINTS = {
     "code",
@@ -156,6 +182,57 @@ VISUAL_HINT_ALIASES = {
     "json": "config",
     "manifest": "config",
 }
+
+# 'diagram', 'architecture', and 'workflow' all render as a diagram panel, so
+# diversity rules must operate on render families, not raw hint strings.
+DIAGRAM_FAMILY_HINTS = {"diagram", "architecture", "workflow"}
+SNIPPET_FAMILY_HINTS = {"code", "config"}
+
+ARCHITECT_ENABLED = os.environ.get("VIDEO_FACTORY_ARCHITECT", "true").lower() in ("true", "1", "yes")
+
+# Component kinds the LLM can tag diagram nodes with; each maps to a draw.io
+# shape so rendered diagrams read as real infrastructure, not uniform boxes.
+NODE_KIND_SHAPES = {
+    "database": "cylinder",
+    "storage": "cylinder",
+    "cache": "cylinder",
+    "queue": "hexagon",
+    "broker": "hexagon",
+    "stream": "hexagon",
+    "scheduler": "hexagon",
+    "cloud": "cloud",
+    "external": "cloud",
+    "saas": "cloud",
+    "internet": "cloud",
+    "user": "ellipse",
+    "client": "ellipse",
+    "team": "ellipse",
+    "actor": "ellipse",
+    "decision": "diamond",
+    "gateway": "diamond",
+    "service": "rounded",
+    "api": "rounded",
+    "app": "rounded",
+    "model": "rounded",
+    "monitor": "process",
+    "security": "process",
+    "control": "process",
+}
+
+
+def _visual_family(hint: str) -> str:
+    value = str(hint or "concept").strip().lower()
+    if value in DIAGRAM_FAMILY_HINTS:
+        return "diagram"
+    if value in SNIPPET_FAMILY_HINTS:
+        return "snippet"
+    if value == "terminal":
+        return "terminal"
+    if value == "table":
+        return "table"
+    if value == "comparison":
+        return "comparison"
+    return "concept"
 
 
 class VideoRequest(BaseModel):
@@ -801,11 +878,13 @@ def build_drawio_spec_for_section(section: dict[str, Any]) -> Optional[dict[str,
         node_id = str(node.get("id", f"n{idx+1}")).strip() or f"n{idx+1}"
         if not label:
             continue
+        kind = str(node.get("kind", "")).strip().lower()
+        shape = NODE_KIND_SHAPES.get(kind) or _shape_for_tone(str(node.get("tone", "")).strip().lower())
         nodes.append(
             {
                 "id": node_id,
                 "label": label[:32],
-                "shape": _shape_for_tone(str(node.get("tone", "")).strip().lower()),
+                "shape": shape,
             }
         )
     if len(nodes) < 2:
@@ -1122,7 +1201,8 @@ def tts_speed_for_section(section: dict) -> float:
         speed = 0.98
     else:
         speed = 1.0
-    return max(0.85, min(1.15, speed))
+    speed = max(0.85, min(1.15, speed)) * tts_speed_multiplier()
+    return max(0.8, min(1.35, speed))
 
 
 def _edge_rate_from_speed(speed: float) -> str:
@@ -1237,7 +1317,7 @@ def normalize_audio_loudness(path: Path) -> None:
         "-i",
         str(path),
         "-af",
-        "loudnorm=I=-14:TP=-1:LRA=11",
+        f"{TTS_SILENCE_TRIM_FILTER},loudnorm=I=-14:TP=-1:LRA=11",
         "-ar",
         "48000",
         str(normalized_path),
@@ -1382,19 +1462,186 @@ def _format_brief(audience: str = "", key_points: Any = None, tone: str = "") ->
     return (" ".join(parts) + " ") if parts else ""
 
 
-def build_prompt(topic: str, duration_minutes: int, audience: str = "", key_points: Any = None, tone: str = "") -> str:
+def build_architect_prompt(topic: str, duration_minutes: int, audience: str = "", key_points: Any = None, tone: str = "") -> str:
+    """Storyboard/design pass: a director plans structure and visuals before any narration is written."""
     brief = _format_brief(audience, key_points, tone)
     section_count = _target_section_count(duration_minutes)
+    max_diagrams = max(1, int(section_count * 0.4 + 0.5))
+    return (
+        f"You are a senior video director and information designer planning a {duration_minutes}-minute "
+        f"technical YouTube explainer about '{topic}'. Design the storyboard ONLY — no narration text. "
+        f"{brief}"
+        "Think like a professional studio: every section needs a deliberate visual treatment that best teaches "
+        "that section's idea, and the video as a whole must feel visually varied and cinematic. "
+        f"Return ONLY valid JSON: {{\"title\":\"...\",\"subtitle\":\"...\",\"narrative_arc\":\"one-sentence story spine\","
+        "\"sections\":[{\"section_title\":\"2-5 words\",\"objective\":\"one sentence: what the viewer learns\","
+        "\"visual_hint\":\"diagram|architecture|workflow|terminal|config|code|table|comparison|concept\","
+        "\"visual_reason\":\"why this visual teaches this section best\","
+        "\"diagram_archetype\":\"layered-architecture|request-flow|pipeline|feedback-loop|hub-and-spoke\"}]}. "
+        f"Plan exactly {max(4, section_count - 1)}-{section_count} sections. "
+        "VISUAL SELECTION RULES (MANDATORY): "
+        "'diagram', 'architecture', and 'workflow' all render as a diagram on screen — treat them as ONE visual family. "
+        f"At most {max_diagrams} sections may be diagram-family, and no two consecutive sections may both be diagram-family. "
+        "Use a diagram ONLY where spatial structure (components, data flow, feedback) is the lesson itself. "
+        "Use 'table' for criteria/feature/option matrices, 'comparison' for before/after or trade-off contrasts, "
+        "'terminal' for hands-on command walkthroughs, 'config' or 'code' for files a practitioner would write, "
+        "'concept' for big-idea framing with key bullets. "
+        "For technical software/AI topics include at least two of: terminal, config, code. "
+        "Include 'diagram_archetype' only for diagram-family sections, and vary archetypes across the video. "
+        "Order sections as a coherent narrative: hook/problem first, then mechanics, then practice, then payoff."
+    )
+
+
+def _sanitize_blueprint(data: Any, duration_minutes: int) -> Optional[dict[str, Any]]:
+    if not isinstance(data, dict):
+        return None
+    raw_sections = data.get("sections")
+    if not isinstance(raw_sections, list):
+        return None
+    max_sections = _target_section_count(duration_minutes)
+    plan: list[dict[str, str]] = []
+    for idx, sec in enumerate(raw_sections[:max_sections]):
+        if not isinstance(sec, dict):
+            continue
+        hint = str(sec.get("visual_hint", "concept")).strip().lower()
+        hint = VISUAL_HINT_ALIASES.get(hint, hint)
+        if hint not in VALID_VISUAL_HINTS:
+            hint = "concept"
+        entry: dict[str, str] = {
+            "section_title": str(sec.get("section_title", "")).strip()[:60] or f"Part {idx + 1}",
+            "visual_hint": hint,
+            "objective": str(sec.get("objective", "")).strip()[:240],
+        }
+        archetype = str(sec.get("diagram_archetype", "")).strip().lower()[:40]
+        if archetype and _visual_family(hint) == "diagram":
+            entry["diagram_archetype"] = archetype
+        plan.append(entry)
+    if len(plan) < 3:
+        return None
+    _enforce_plan_visual_diversity(plan)
+    return {
+        "title": str(data.get("title", "")).strip()[:120],
+        "subtitle": str(data.get("subtitle", "")).strip()[:160],
+        "narrative_arc": str(data.get("narrative_arc", "")).strip()[:400],
+        "sections": plan,
+    }
+
+
+def _preferred_alternate_hint(plan: list[dict[str, str]]) -> str:
+    counts = {hint: 0 for hint in ("comparison", "config", "terminal", "table", "concept")}
+    for entry in plan:
+        hint = entry.get("visual_hint", "")
+        if hint in counts:
+            counts[hint] += 1
+    return min(counts, key=lambda h: (counts[h], ("comparison", "config", "terminal", "table", "concept").index(h)))
+
+
+def _enforce_plan_visual_diversity(plan: list[dict[str, str]]) -> None:
+    """Cap diagram-family sections at 40% and forbid adjacent diagram-family pairs."""
+    cap = max(1, int(len(plan) * 0.4 + 0.5))
+    kept = 0
+    prev_family = ""
+    for entry in plan:
+        family = _visual_family(entry.get("visual_hint", "concept"))
+        if family == "diagram":
+            if kept >= cap or prev_family == "diagram":
+                entry["visual_hint"] = _preferred_alternate_hint(plan)
+                entry.pop("diagram_archetype", None)
+                family = _visual_family(entry["visual_hint"])
+            else:
+                kept += 1
+        prev_family = family
+
+
+def generate_video_blueprint(
+    job_dir: Path,
+    topic: str,
+    duration_minutes: int,
+    openai_api_key: str,
+    audience: str = "",
+    key_points: Any = None,
+    tone: str = "",
+) -> Optional[dict[str, Any]]:
+    """Run the architect pass. Returns None (single-pass fallback) on any failure."""
+    if not ARCHITECT_ENABLED:
+        return None
+    prompt = build_architect_prompt(topic, duration_minutes, audience=audience, key_points=key_points, tone=tone)
+    for client, model, _provider in get_script_candidates(openai_api_key):
+        try:
+            response = client.chat.completions.create(
+                model=model,
+                response_format={"type": "json_object"},
+                messages=[{"role": "user", "content": prompt}],
+                timeout=REQUEST_TIMEOUT,
+            )
+            data = json.loads((response.choices[0].message.content or "").strip())
+            blueprint = _sanitize_blueprint(data, duration_minutes)
+            if blueprint:
+                (job_dir / "blueprint.json").write_text(json.dumps(blueprint, indent=2), encoding="utf-8")
+                return blueprint
+        except Exception:
+            continue
+    return None
+
+
+def _format_blueprint_plan(
+    blueprint: Optional[dict[str, Any]],
+    min_section_words: int = 0,
+    max_section_words: int = 0,
+) -> str:
+    if not blueprint or not blueprint.get("sections"):
+        return ""
+    words_note = (
+        f" — write {min_section_words}-{max_section_words} narration words" if min_section_words else ""
+    )
+    lines = []
+    for idx, entry in enumerate(blueprint["sections"], start=1):
+        line = f"Section {idx}: '{entry['section_title']}' — visual_hint '{entry['visual_hint']}'"
+        if entry.get("diagram_archetype"):
+            line += f" (diagram archetype: {entry['diagram_archetype']})"
+        if entry.get("objective"):
+            line += f" — objective: {entry['objective']}"
+        line += words_note
+        lines.append(line)
+    arc = str(blueprint.get("narrative_arc", "")).strip()
+    arc_text = f" Narrative arc: {arc}." if arc else ""
+    return (
+        "STORYBOARD (MANDATORY): A video director has already designed this video's structure."
+        + arc_text
+        + " Produce EXACTLY these sections in this order, with these section_title and visual_hint values, "
+        "and supply the matching visual payload fields for each: "
+        + " | ".join(lines)
+        + ". Do not add, drop, merge, or reorder sections, and do not change any visual_hint. "
+    )
+
+
+def build_prompt(
+    topic: str,
+    duration_minutes: int,
+    audience: str = "",
+    key_points: Any = None,
+    tone: str = "",
+    blueprint: Optional[dict[str, Any]] = None,
+) -> str:
+    planned_sections = len(blueprint["sections"]) if blueprint and blueprint.get("sections") else 0
+    section_count = planned_sections or _target_section_count(duration_minutes)
     target_seconds = _target_narration_seconds(duration_minutes)
-    target_words = int(target_seconds * NARRATION_WORDS_PER_SECOND)
-    section_range = f"{max(4, section_count - 1)}-{section_count} sections"
+    target_words = int(target_seconds * effective_narration_wps())
+    words_per_section = max(24, target_words // max(1, section_count))
+    min_section_words = max(24, int(words_per_section * 0.9))
+    max_section_words = max(min_section_words + 10, int(words_per_section * 1.2))
+    section_seconds = max(8, target_seconds // max(1, section_count))
+    section_range = f"exactly {section_count} sections" if planned_sections else f"{max(4, section_count - 1)}-{section_count} sections"
+    brief = _format_brief(audience, key_points, tone) + _format_blueprint_plan(
+        blueprint, min_section_words, max_section_words
+    )
     return (
         f"Write a polished, authoritative technical YouTube script for a {duration_minutes}-minute video about '{topic}'. "
         "Write like a senior engineer briefing an informed audience: confident, precise, and high-signal. "
         "Sound natural and engaging, but never hyped, salesy, or theatrical. Avoid rhetorical padding, exaggerated reactions, and empty enthusiasm. "
         "Do NOT sound academic, robotic, or dry. Keep the narration smooth, grounded, and professional so the 'onyx' TTS voice sounds clear and credible. "
         "TONE (ZERO TOLERANCE): NEVER start any section with conversational filler or affirmation words. "
-        "Banned openers include: 'Exactly', 'Absolutely', 'Sure', 'Alright', 'Well', 'Great', 'Right', 'So', 'Now', 'OK', 'Okay', 'Indeed', 'Certainly', 'Of course', 'Definitely'. "
+        "Banned openers include: 'Exactly', 'Absolutely', 'Sure', 'Alright', 'Well', 'Great', 'Right', 'So', 'Now', 'Next', 'Then', 'Finally', 'Furthermore', 'Moreover', 'Ultimately', 'OK', 'Okay', 'Indeed', 'Certainly', 'Of course', 'Definitely'. "
         "Every section MUST begin with a direct, declarative statement about the topic. Imagine you are a narrator describing what is happening on screen — go straight into the substance. "
         "SECTION OPENER VARIETY (MANDATORY): No two sections may start with the same word or phrase. Vary your openers across the entire script. Do NOT start multiple sections with the topic keyword (e.g. if the topic is 'AI', do NOT start sections with 'AI' repeatedly). Use diverse entry points: action, observation, contrast, question, statistic, scenario, mechanism, consequence. "
         "TRANSITIONS: Each section should flow naturally into the next. Use subtle connective tissue (adversatives like 'but', 'however', 'yet'; additions like 'beyond that', 'additionally'; progressions like 'once X is in place', 'with that handled') — but NEVER start with banned filler words. "
@@ -1407,9 +1654,12 @@ def build_prompt(topic: str, duration_minutes: int, audience: str = "", key_poin
         f"CRITICAL: Even if the topic is just a short headline, you must deeply enrich it. Add fascinating context, advanced tips, underlying architecture, or practical deep-dives to make the content truly rich and captivating. Do not just summarize the headline. "
         f"{brief}"
         f"Return ONLY valid JSON with schema: "
-        "{\"title\":\"...\",\"subtitle\":\"...\",\"sections\":[{\"id\":\"s1\",\"text\":\"...\",\"code\":\"...\",\"config_snippet\":\"...\",\"command_list\":[\"...\"],\"key_points\":[\"...\"],\"table_headers\":[\"Area\",\"Before\",\"After\"],\"table_rows\":[[\"Triage\",\"Manual\",\"AI-assisted\"]],\"comparison_items\":[{\"label\":\"Before\",\"value\":\"Manual\",\"detail\":\"Raw alert review\"}],\"diagram_nodes\":[{\"id\":\"n1\",\"label\":\"...\",\"tone\":\"control\"}],\"diagram_edges\":[{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"...\"}],\"visual_hint\":\"code\",\"visual_icon\":\"terminal\",\"section_title\":\"Short Title\",\"duration_seconds\":15}]}. "
-        f"Use approximately {section_range}. Hard duration budget: total narration must fit within {target_seconds} seconds, leaving room for transitions and outro. "
-        f"Target narration words: about {target_words} words total, with concise sections instead of exhaustive coverage. "
+        "{\"title\":\"...\",\"subtitle\":\"...\",\"sections\":[{\"id\":\"s1\",\"text\":\"...\",\"code\":\"...\",\"config_snippet\":\"...\",\"command_list\":[\"...\"],\"key_points\":[\"...\"],\"table_headers\":[\"Area\",\"Before\",\"After\"],\"table_rows\":[[\"Triage\",\"Manual\",\"AI-assisted\"]],\"comparison_items\":[{\"label\":\"Before\",\"value\":\"Manual\",\"detail\":\"Raw alert review\"}],\"diagram_nodes\":[{\"id\":\"n1\",\"label\":\"...\",\"kind\":\"service\",\"tone\":\"control\"}],\"diagram_edges\":[{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"...\"}],\"visual_hint\":\"code\",\"visual_icon\":\"terminal\",\"section_title\":\"Short Title\",\"duration_seconds\":15}]}. "
+        f"Use {section_range}. Hard duration budget: total narration must fit within {target_seconds} seconds, leaving room for transitions and outro. "
+        f"Target narration words: about {target_words} words total. "
+        f"NARRATION LENGTH (MANDATORY): each section's 'text' must contain {min_section_words}-{max_section_words} words of narration. "
+        f"Set each section's 'duration_seconds' to approximately {section_seconds} seconds — the narration words above genuinely fill that time; do NOT lowball it. "
+        f"Too-short narration leaves silent dead air on screen, which is unacceptable; fill each section's duration with substantive spoken content. "
         f"The 'code' field is optional. If the topic involves programming, scripts, or technical tutorials, include a 'code' field with the relevant code snippet to display alongside the narration text. "
         f"If the topic is non-technical, omit the 'code' field. Do not force code snippets if they aren't relevant. "
         f"VISUAL FIELDS (REQUIRED for every section): "
@@ -1418,20 +1668,32 @@ def build_prompt(topic: str, duration_minutes: int, audience: str = "", key_poin
         f"  Choose the most fitting hint for each section and vary hints across sections instead of repeating one style. "
         f"  Use 'architecture' or 'diagram' when explaining systems/components, 'workflow' for step-by-step flows, 'terminal' for commands, 'config' for YAML/JSON/TOML snippets. "
         f"PROFESSIONAL VISUAL MIX (MANDATORY): Use at least 3 different visual_hint values across the video. "
-        f"No more than 40% of sections may use the same visual_hint. "
+        f"'diagram', 'architecture', and 'workflow' ALL render as a diagram on screen — they count as ONE visual family. "
+        f"No more than 40% of sections may be diagram-family in total, and no two consecutive sections may both be diagram-family. "
+        f"Reserve diagrams for sections where spatial structure (components, data flow, feedback) is itself the lesson; "
+        f"elsewhere prefer tables, comparisons, terminal walkthroughs, config/code files, or concept bullets. "
         f"For technical topics, at least 2 sections must use 'terminal', 'config', or 'code' with realistic examples. "
         f"Never make every section a diagram. "
         f"If visual_hint is 'table', provide table_headers with 2-4 headers and table_rows with 2-5 rows. "
         f"If visual_hint is 'comparison', provide comparison_items with 2-4 objects containing label, value, and detail. "
-        f"DIAGRAM QUALITY: Never use only 2 nodes. Diagram, architecture, and workflow sections must have 3-5 concrete nodes. "
+        f"DIAGRAM QUALITY: Never use only 2 nodes. Diagram, architecture, and workflow sections should have 4-5 concrete nodes (minimum 3). "
         f"- 'visual_icon': A single keyword for the section's icon (e.g. 'server', 'database', 'lock', 'code', 'terminal', 'cloud', 'cpu', 'network', 'file', 'shield', 'rocket', 'settings', 'layers', 'zap', 'globe', 'git-branch'). Must be a valid lucide icon name. "
         f"- 'key_points': 2-4 short on-screen bullets (2-6 words each) that make the scene clearer and more concrete. "
         f"TOPIC ALIGNMENT (MANDATORY): every section's visuals must match that exact section's topic and narrative. "
         f"Do NOT use Kubernetes, Docker, SQL, or any other domain defaults unless the section explicitly discusses them. "
-        f"If visual_hint is 'terminal', provide 'command_list' with 2-6 realistic copy-paste executable commands specifically for that section topic. "
+        f"If visual_hint is 'terminal', provide 'command_list' with 3-6 realistic copy-paste executable commands with real flags and arguments specifically for that section topic. "
         f"If visual_hint is 'config' or 'code', provide 'config_snippet' (or 'code') tailored to the section topic. "
-        f"If visual_hint is 'diagram'/'architecture'/'workflow', provide 'diagram_nodes' (2-5 items) and 'diagram_edges' (1-8 items). Keep diagrams simple, readable, and concrete. "
-        f"Each diagram node must include id, label, and optional tone ('control'|'infra'|'workload'). "
+        f"SNIPPET DEPTH (MANDATORY): 'config_snippet' and 'code' must be 6-14 lines of realistic, production-grade content with real keys, values, and structure, using real JSON newline escapes (never a literal backslash-n sequence). "
+        f"Never emit a 2-3 line stub — tiny snippets look empty on screen. Show what a practitioner would actually write. "
+        f"If visual_hint is 'diagram'/'architecture'/'workflow', provide 'diagram_nodes' (4-5 items preferred, minimum 3) and 'diagram_edges' (2-8 items). Keep diagrams readable and concrete. "
+        f"DIAGRAM TOPOLOGY: vary diagram shapes across the video — include at least one branching, fan-in, or feedback edge where the system allows. Do NOT default every diagram to a linear three-box chain. "
+        f"Each diagram node must include id, label, a 'kind', and optional tone ('control'|'infra'|'workload'). "
+        f"NODE KINDS (MANDATORY for diagram nodes): set 'kind' to the real component type so the renderer draws true "
+        f"infrastructure shapes: 'service'|'api'|'app'|'model' (services), 'database'|'storage'|'cache' (data stores), "
+        f"'queue'|'broker'|'stream'|'scheduler' (async/messaging), 'gateway'|'decision' (routing), 'cloud'|'external'|'saas' "
+        f"(third-party/cloud), 'user'|'client'|'team' (actors), 'monitor'|'security'|'control' (cross-cutting). "
+        f"A realistic infra diagram mixes kinds — e.g. client -> gateway -> service -> database with a queue branch — "
+        f"never five identical generic boxes. "
         f"Each diagram edge must include from, to, and optional label. Node ids in edges must exist in diagram_nodes. "
         f"DIAGRAM LABELS: Write diagram node labels and edge labels using normal acronyms (HTTP, API, DNS, etc.), not spaced-out letters. Labels must be short (max 3-4 words). "
         f"For technical topics, include at least one genuinely concrete section using real examples: commands, config, code, or architecture details that practitioners would recognize. "
@@ -1440,7 +1702,7 @@ def build_prompt(topic: str, duration_minutes: int, audience: str = "", key_poin
 
 
 _FILLER_OPENERS_RE = re.compile(
-    r"^(?:Exactly|Absolutely|Sure|Alright|Well|Great|Right|So|Now|OK|Okay|Indeed|Certainly|Of course|Definitely)"
+    r"^(?:Exactly|Absolutely|Sure|Alright|Well|Great|Right|So|Now|Next|Then|Finally|Furthermore|Moreover|Ultimately|OK|Okay|Indeed|Certainly|Of course|Definitely)"
     r"[,\.!\s]*",
     re.IGNORECASE,
 )
@@ -1615,6 +1877,20 @@ def _prepare_tts_text(text: str) -> str:
 
     command_pattern = r"\b(?:" + "|".join(re.escape(cmd) for cmd in COMMAND_PRONUNCIATIONS) + r"|[A-Za-z][A-Za-z0-9_-]*ctl)\b"
     return re.sub(command_pattern, _replace_command, text, flags=re.IGNORECASE)
+
+
+def composition_section_duration(section: dict[str, Any], measured_duration: float) -> float:
+    requested_duration = section.get("duration_seconds", measured_duration)
+    try:
+        requested_duration = float(requested_duration)
+    except Exception:
+        requested_duration = measured_duration
+    if measured_duration <= 0:
+        return max(3.0, min(120.0, requested_duration))
+    # The requested duration acts as a visual floor, but only up to a short
+    # trailing pause; stretching further leaves dead air between sections.
+    silence_cap = measured_duration + SECTION_MAX_TRAILING_SILENCE_SECONDS
+    return max(3.0, min(120.0, max(measured_duration, min(requested_duration, silence_cap))))
 
 
 def _sanitize_label_text(text: str) -> str:
@@ -1898,11 +2174,14 @@ def _sanitize_diagram_nodes(value: Any) -> list[dict[str, str]]:
         node_id = str(node.get("id", f"n{idx+1}")).strip() or f"n{idx+1}"
         label = _sanitize_label_text(str(node.get("label", "")).strip())
         tone = str(node.get("tone", "")).strip().lower()
+        kind = str(node.get("kind", "")).strip().lower()
         if not label:
             continue
         data: dict[str, str] = {"id": node_id, "label": label}
         if tone in {"control", "infra", "workload"}:
             data["tone"] = tone
+        if kind in NODE_KIND_SHAPES:
+            data["kind"] = kind
         cleaned.append(data)
         if len(cleaned) >= 5:
             break
@@ -2054,6 +2333,47 @@ def _clear_visual_payload(section: dict) -> None:
         section.pop(key, None)
 
 
+def _convert_diagram_section(section: dict) -> None:
+    """Re-home an over-quota diagram section onto its best non-diagram payload."""
+    if section.get("config_snippet"):
+        hint, icon = "config", "settings"
+    elif section.get("code"):
+        hint, icon = "code", "code"
+    elif section.get("command_list"):
+        hint, icon = "terminal", "terminal"
+    elif section.get("table_headers") and section.get("table_rows"):
+        hint, icon = "table", "table"
+    elif section.get("comparison_items"):
+        hint, icon = "comparison", "git-compare"
+    else:
+        hint, icon = "concept", section.get("visual_icon", "layers") or "layers"
+    section["visual_hint"] = hint
+    section["visual_icon"] = icon
+    # The composition renders a diagram whenever nodes are present, regardless
+    # of hint, so the payload must go too.
+    section.pop("diagram_nodes", None)
+    section.pop("diagram_edges", None)
+
+
+def _enforce_visual_family_diversity(sections: list[dict]) -> list[dict]:
+    """Hard server-side cap: diagram-family sections ≤ 40% and never adjacent."""
+    if len(sections) < 4:
+        return sections
+    cap = max(1, int(len(sections) * 0.4 + 0.5))
+    kept = 0
+    prev_family = ""
+    for section in sections:
+        family = _visual_family(section.get("visual_hint", "concept"))
+        if family == "diagram":
+            if kept >= cap or prev_family == "diagram":
+                _convert_diagram_section(section)
+                family = _visual_family(section["visual_hint"])
+            else:
+                kept += 1
+        prev_family = family
+    return sections
+
+
 def _apply_professional_visual_balance(sections: list[dict], topic: str) -> list[dict]:
     if len(sections) < 3:
         return sections
@@ -2064,6 +2384,11 @@ def _apply_professional_visual_balance(sections: list[dict], topic: str) -> list
             section.pop("diagram_nodes", None)
             section.pop("diagram_edges", None)
             section["visual_hint"] = "concept"
+        elif _visual_family(hint) != "diagram" and section.get("diagram_nodes"):
+            # The composition renders a diagram whenever nodes exist, so stray
+            # nodes on a non-diagram section would override the planned visual.
+            section.pop("diagram_nodes", None)
+            section.pop("diagram_edges", None)
         if hint == "table" and (not section.get("table_headers") or not section.get("table_rows")):
             section["visual_hint"] = "concept"
         if hint == "comparison" and len(section.get("comparison_items", [])) < 2:
@@ -2135,6 +2460,8 @@ def _apply_professional_visual_balance(sections: list[dict], topic: str) -> list
                 {"label": "After", "value": "AI-assisted", "detail": "Signals are clustered and ranked"},
             ]
 
+    sections = _enforce_visual_family_diversity(sections)
+
     target_unique_count = min(3, len(sections))
     if len({str(s.get("visual_hint", "concept")) for s in sections}) < target_unique_count:
         fallback_cycle = ["concept", "comparison", "terminal", "config"]
@@ -2151,7 +2478,7 @@ def _apply_professional_visual_balance(sections: list[dict], topic: str) -> list
 
 
 def _target_section_count(target_minutes: int) -> int:
-    return max(4, min(12, int(target_minutes) * 2))
+    return max(4, min(14, int(target_minutes) * 2))
 
 
 def _target_narration_seconds(target_minutes: int) -> int:
@@ -2159,7 +2486,7 @@ def _target_narration_seconds(target_minutes: int) -> int:
 
 
 def _max_words_for_section(section_seconds: float) -> int:
-    return max(24, int(section_seconds * NARRATION_WORDS_PER_SECOND))
+    return max(24, int(section_seconds * effective_narration_wps()))
 
 
 def _trim_text_to_word_budget(text: str, max_words: int) -> str:
@@ -2182,12 +2509,26 @@ def _fit_sections_to_duration_budget(sections: list[dict], target_minutes: int) 
     section_budget = target_seconds / max(1, len(fitted))
 
     for section in fitted:
+        text = str(section.get("text", ""))
+        # The LLM routinely lowballs duration_seconds; sizing from the actual
+        # narration keeps a short claimed duration from truncating real content.
+        spoken_seconds = len(text.split()) / max(0.1, effective_narration_wps())
         duration = float(section.get("duration_seconds", section_budget))
-        duration = max(8.0, min(duration, section_budget))
+        duration = max(8.0, min(max(duration, spoken_seconds), section_budget))
         section["duration_seconds"] = duration
-        section["text"] = _trim_text_to_word_budget(str(section.get("text", "")), _max_words_for_section(duration))
+        section["text"] = _trim_text_to_word_budget(text, _max_words_for_section(section_budget))
 
     return fitted
+
+
+def _normalize_snippet_text(value: str) -> str:
+    """Fix double-escaped whitespace from LLM JSON so snippets render multi-line."""
+    text = value.replace("\r\n", "\n")
+    if "\\n" in text:
+        text = text.replace("\\n", "\n")
+    if "\\t" in text:
+        text = text.replace("\\t", "  ")
+    return text.strip("\n")
 
 
 def normalize_sections(raw_sections: list[dict], target_minutes: int, topic: str = "") -> list[dict]:
@@ -2219,9 +2560,9 @@ def normalize_sections(raw_sections: list[dict], target_minutes: int, topic: str
         if key_points:
             sec_data["key_points"] = key_points
         if "code" in section and section["code"]:
-            sec_data["code"] = str(section["code"])
+            sec_data["code"] = _normalize_snippet_text(str(section["code"]))
         if "config_snippet" in section and section["config_snippet"]:
-            sec_data["config_snippet"] = str(section["config_snippet"])
+            sec_data["config_snippet"] = _normalize_snippet_text(str(section["config_snippet"]))
 
         table_headers = _sanitize_table_headers(section.get("table_headers"))
         table_rows = _sanitize_table_rows(section.get("table_rows"), len(table_headers))
@@ -2235,7 +2576,7 @@ def normalize_sections(raw_sections: list[dict], target_minutes: int, topic: str
 
         command_list = _sanitize_command_list(section.get("command_list"))
         if not command_list and visual_hint == "terminal":
-            source_text = f"{text}\n{str(section.get('code', ''))}"
+            source_text = f"{text}\n{_normalize_snippet_text(str(section.get('code', '')))}"
             command_list = _extract_inline_commands(source_text)
         if command_list:
             sec_data["command_list"] = command_list
@@ -2289,7 +2630,7 @@ def _polish_narration(sections: list[dict], topic: str, api_key: str) -> list[di
         f'YOUR TASK: Polish ONLY the "text" fields for flow, variety, and professional delivery. Do NOT change any other fields.\n\n'
         f"RULES:\n"
         f'1. VARIETY: No two sections may start with the same word or phrase. If multiple sections start with the topic keyword "{topic}", rewrite their openers to use different entry points (action, observation, contrast, mechanism, scenario, consequence).\n'
-        f'2. TRANSITIONS: Add subtle connective tissue between sections so the script reads as one continuous narrative. Use adversatives, progressions, or additions — but NEVER use filler openers like "So", "Now", "Well", "Right", "OK".\n'
+        f'2. TRANSITIONS: Add subtle connective tissue between sections so the script reads as one continuous narrative. Use adversatives, progressions, or additions inside sentences — but NEVER start a section with stage-direction openers like "Next", "Then", "Finally", "Furthermore", "Moreover", "Ultimately", "So", "Now", "Well", "Right", "OK".\n'
         f"3. TONE: Keep it confident, precise, and professional. Sound like a senior engineer briefing an informed audience.\n"
         f"4. PRESERVE: Keep all technical content, examples, and facts accurate. Do NOT add or remove sections. Do NOT change section IDs.\n"
         f"5. LENGTH: Keep each section's text approximately the same length (within 20%) so TTS timing stays valid.\n\n"
@@ -2391,12 +2732,26 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
                     extra={"topic": topic, "script_cached": True, "section_total": len(script_sections)},
                 )
             else:
+                stage = "architect"
+                update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
+                blueprint = generate_video_blueprint(
+                    job_dir,
+                    topic,
+                    duration_minutes,
+                    openai_api_key,
+                    audience=str(request_meta.get("audience", "")),
+                    key_points=request_meta.get("key_points"),
+                    tone=str(request_meta.get("tone", "")),
+                )
+
+                stage = "script"
                 prompt = build_prompt(
                     topic,
                     duration_minutes,
                     audience=str(request_meta.get("audience", "")),
                     key_points=request_meta.get("key_points"),
                     tone=str(request_meta.get("tone", "")),
+                    blueprint=blueprint,
                 )
 
                 script_response = None
@@ -2412,6 +2767,7 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
                             "topic": topic,
                             "script_provider": candidate_provider,
                             "script_model": candidate_model,
+                            "architect_planned": bool(blueprint),
                         },
                     )
                     try:
@@ -2495,7 +2851,7 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
 
                 if audio_cached:
                     measured_duration = audio_duration_seconds(audio_path)
-                    duration = max(3.0, min(120.0, measured_duration))
+                    duration = composition_section_duration(section, measured_duration)
                     sec_data = _build_composition_section_payload(
                         section,
                         job_id=job_id,
@@ -2535,7 +2891,7 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
                 shutil.copy2(audio_path, public_audio_path)
 
                 measured_duration = audio_duration_seconds(audio_path)
-                duration = max(3.0, min(120.0, measured_duration))
+                duration = composition_section_duration(section, measured_duration)
                 sec_data = _build_composition_section_payload(
                     section,
                     job_id=job_id,

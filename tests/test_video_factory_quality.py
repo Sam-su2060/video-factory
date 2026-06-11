@@ -6,6 +6,7 @@ FastAPI/OpenAI-dependent server module can be imported without those packages.
 """
 from pathlib import Path
 import asyncio
+import os
 import sys
 import tempfile
 import unittest
@@ -230,6 +231,390 @@ class FaststartTest(unittest.TestCase):
         self.assertIn("title=T", cmd)
 
 
+class NarrationSanitizerTest(unittest.TestCase):
+    def test_stage_direction_openers_are_removed_from_tts_text(self):
+        server = load_server_module()
+
+        self.assertEqual(
+            "Architecting AI systems for scale requires explicit contracts.",
+            server._sanitize_tts_text("Next, architecting AI systems for scale requires explicit contracts."),
+        )
+        self.assertEqual(
+            "Continuous monitoring keeps production agents accountable.",
+            server._sanitize_tts_text("Furthermore, continuous monitoring keeps production agents accountable."),
+        )
+        self.assertEqual(
+            "Feedback loops keep the model aligned with reality.",
+            server._sanitize_tts_text("Ultimately, feedback loops keep the model aligned with reality."),
+        )
+
+
+class CompositionDurationTest(unittest.TestCase):
+    def test_composition_section_duration_caps_trailing_silence(self):
+        server = load_server_module()
+
+        duration = server.composition_section_duration({"duration_seconds": 30.0}, measured_duration=18.5)
+
+        self.assertEqual(18.5 + server.SECTION_MAX_TRAILING_SILENCE_SECONDS, duration)
+
+    def test_composition_section_duration_keeps_requested_padding_when_small(self):
+        server = load_server_module()
+
+        duration = server.composition_section_duration({"duration_seconds": 18.7}, measured_duration=18.5)
+
+        self.assertEqual(18.7, duration)
+
+    def test_section_gap_budget_stays_near_one_second(self):
+        server = load_server_module()
+
+        gap = (
+            server.SECTION_MAX_TRAILING_SILENCE_SECONDS
+            + server.SECTION_AUDIO_LEAD_IN_SECONDS
+            + server.SECTION_VISUAL_TAIL_SECONDS
+        )
+
+        self.assertLessEqual(gap, 1.0)
+
+    def test_tts_silence_trim_runs_before_loudnorm(self):
+        server = load_server_module()
+
+        self.assertIn("silenceremove", server.TTS_SILENCE_TRIM_FILTER)
+        self.assertIn("areverse", server.TTS_SILENCE_TRIM_FILTER)
+
+    def test_composition_section_duration_uses_measured_when_longer_than_requested(self):
+        server = load_server_module()
+
+        duration = server.composition_section_duration({"duration_seconds": 12.0}, measured_duration=18.5)
+
+        self.assertEqual(18.5, duration)
+
+    def test_composition_section_duration_falls_back_to_requested_without_audio(self):
+        server = load_server_module()
+
+        duration = server.composition_section_duration({"duration_seconds": 27.5}, measured_duration=0.0)
+
+        self.assertEqual(27.5, duration)
+
+    def test_build_prompt_requires_minimum_section_words(self):
+        server = load_server_module()
+
+        prompt = server.build_prompt("AI agents in production", 4)
+
+        self.assertIn("NARRATION LENGTH (MANDATORY)", prompt)
+        self.assertNotIn("concise sections instead of exhaustive coverage", prompt)
+
+    def test_build_prompt_requires_rich_snippets_and_varied_diagrams(self):
+        server = load_server_module()
+
+        prompt = server.build_prompt("Kubernetes operators", 5)
+
+        self.assertIn("SNIPPET DEPTH (MANDATORY)", prompt)
+        self.assertIn("DIAGRAM TOPOLOGY", prompt)
+        self.assertIn("3-6 realistic copy-paste executable commands", prompt)
+
+
+class SnippetNormalizationTest(unittest.TestCase):
+    def test_double_escaped_newlines_become_real_lines(self):
+        server = load_server_module()
+
+        snippet = "signing: \\n  keys: \\n    - name: 'default'"
+        normalized = server._normalize_snippet_text(snippet)
+
+        self.assertEqual(3, len(normalized.splitlines()))
+        self.assertNotIn("\\n", normalized)
+
+    def test_normalize_sections_fixes_snippet_escapes(self):
+        server = load_server_module()
+
+        sections = server.normalize_sections(
+            [
+                {
+                    "id": "s1",
+                    "text": "Configuration drives the pipeline behavior in production.",
+                    "duration_seconds": 20,
+                    "visual_hint": "config",
+                    "config_snippet": "stages:\\n  - build\\n  - test\\n  - deploy",
+                }
+            ],
+            2,
+            topic="CI/CD",
+        )
+
+        self.assertEqual(4, len(sections[0]["config_snippet"].splitlines()))
+
+
+class TtsSpeedTest(unittest.TestCase):
+    def test_default_speed_multiplier_is_ten_percent_faster(self):
+        server = load_server_module()
+        os.environ.pop("VIDEO_FACTORY_TTS_SPEED_MULTIPLIER", None)
+
+        self.assertEqual(1.1, server.tts_speed_multiplier())
+
+    def test_speed_multiplier_env_override_is_clamped(self):
+        server = load_server_module()
+        os.environ["VIDEO_FACTORY_TTS_SPEED_MULTIPLIER"] = "9"
+        try:
+            self.assertEqual(1.4, server.tts_speed_multiplier())
+        finally:
+            os.environ.pop("VIDEO_FACTORY_TTS_SPEED_MULTIPLIER", None)
+
+    def test_section_speed_applies_global_multiplier(self):
+        server = load_server_module()
+        os.environ.pop("VIDEO_FACTORY_TTS_SPEED_MULTIPLIER", None)
+
+        speed = server.tts_speed_for_section({"visual_hint": "concept"})
+
+        self.assertAlmostEqual(0.96 * 1.1, speed, places=3)
+
+    def test_word_budget_scales_with_speed_multiplier(self):
+        server = load_server_module()
+        os.environ.pop("VIDEO_FACTORY_TTS_SPEED_MULTIPLIER", None)
+
+        self.assertAlmostEqual(2.2, server.effective_narration_wps(), places=3)
+        self.assertEqual(int(30 * 2.2), server._max_words_for_section(30.0))
+
+
+class VisualFamilyDiversityTest(unittest.TestCase):
+    @staticmethod
+    def _diagram_section(idx, hint="diagram"):
+        return {
+            "id": f"s{idx}",
+            "visual_hint": hint,
+            "section_title": f"Part {idx}",
+            "diagram_nodes": [
+                {"id": "a", "label": "API"},
+                {"id": "b", "label": "Service"},
+                {"id": "c", "label": "Store"},
+            ],
+            "diagram_edges": [{"from": "a", "to": "b"}, {"from": "b", "to": "c"}],
+        }
+
+    def test_diagram_family_capped_and_never_adjacent(self):
+        server = load_server_module()
+        hints = ["diagram", "diagram", "architecture", "workflow", "comparison", "architecture", "workflow"]
+        sections = [self._diagram_section(i, hint) for i, hint in enumerate(hints)]
+        sections[4] = {
+            "id": "s4",
+            "visual_hint": "comparison",
+            "section_title": "Part 4",
+            "comparison_items": [
+                {"label": "Before", "value": "Manual", "detail": "x"},
+                {"label": "After", "value": "Auto", "detail": "y"},
+            ],
+        }
+
+        result = server._enforce_visual_family_diversity(sections)
+
+        families = [server._visual_family(s["visual_hint"]) for s in result]
+        diagram_count = families.count("diagram")
+        self.assertLessEqual(diagram_count, 3)
+        for prev, cur in zip(families, families[1:]):
+            self.assertFalse(prev == cur == "diagram", f"adjacent diagram-family sections: {families}")
+
+    def test_converted_sections_drop_diagram_payload(self):
+        server = load_server_module()
+        sections = [self._diagram_section(i) for i in range(5)]
+
+        result = server._enforce_visual_family_diversity(sections)
+
+        for section in result:
+            if server._visual_family(section["visual_hint"]) != "diagram":
+                self.assertNotIn("diagram_nodes", section)
+                self.assertNotIn("diagram_edges", section)
+
+    def test_conversion_prefers_existing_payload(self):
+        server = load_server_module()
+        section = self._diagram_section(1)
+        section["config_snippet"] = "replicas: 3\nstrategy: rolling"
+
+        server._convert_diagram_section(section)
+
+        self.assertEqual("config", section["visual_hint"])
+        self.assertNotIn("diagram_nodes", section)
+
+    def test_non_diagram_sections_cannot_smuggle_diagram_nodes(self):
+        server = load_server_module()
+        sections = [
+            {
+                "id": "s1",
+                "visual_hint": "concept",
+                "section_title": "Hook",
+                "diagram_nodes": [{"id": "a", "label": "App"}, {"id": "b", "label": "DB"}],
+                "diagram_edges": [{"from": "a", "to": "b"}],
+            },
+            self._diagram_section(2),
+            {"id": "s3", "visual_hint": "terminal", "section_title": "Run", "command_list": ["kubectl get pods"]},
+        ]
+
+        result = server._apply_professional_visual_balance(sections, "microservices architecture")
+
+        concept = next(s for s in result if s["id"] == "s1")
+        self.assertNotIn("diagram_nodes", concept)
+        self.assertNotIn("diagram_edges", concept)
+
+    def test_short_videos_left_untouched(self):
+        server = load_server_module()
+        sections = [self._diagram_section(i) for i in range(3)]
+
+        result = server._enforce_visual_family_diversity(sections)
+
+        self.assertEqual(3, sum(1 for s in result if s["visual_hint"] == "diagram"))
+
+
+class ArchitectLayerTest(unittest.TestCase):
+    def test_architect_prompt_mandates_visual_planning(self):
+        server = load_server_module()
+        prompt = server.build_architect_prompt("Kubernetes networking deep dive", 5)
+
+        self.assertIn("storyboard", prompt.lower())
+        self.assertIn("diagram_archetype", prompt)
+        self.assertIn("no two consecutive sections", prompt.lower())
+
+    def test_blueprint_sanitization_enforces_diversity(self):
+        server = load_server_module()
+        data = {
+            "title": "T",
+            "subtitle": "S",
+            "narrative_arc": "arc",
+            "sections": [
+                {"section_title": f"Part {i}", "visual_hint": "diagram", "objective": "explain", "diagram_archetype": "pipeline"}
+                for i in range(6)
+            ],
+        }
+
+        blueprint = server._sanitize_blueprint(data, 3)
+
+        self.assertIsNotNone(blueprint)
+        families = [server._visual_family(s["visual_hint"]) for s in blueprint["sections"]]
+        self.assertLessEqual(families.count("diagram"), max(1, int(len(families) * 0.4 + 0.5)))
+        for prev, cur in zip(families, families[1:]):
+            self.assertFalse(prev == cur == "diagram")
+
+    def test_blueprint_rejects_invalid_payloads(self):
+        server = load_server_module()
+        self.assertIsNone(server._sanitize_blueprint("not a dict", 3))
+        self.assertIsNone(server._sanitize_blueprint({"sections": []}, 3))
+        self.assertIsNone(server._sanitize_blueprint({"sections": [{"section_title": "only one"}]}, 3))
+
+    def test_build_prompt_embeds_storyboard(self):
+        server = load_server_module()
+        blueprint = {
+            "title": "T",
+            "subtitle": "S",
+            "narrative_arc": "From pain to payoff",
+            "sections": [
+                {"section_title": "Hook", "visual_hint": "concept", "objective": "frame the problem"},
+                {"section_title": "Flow", "visual_hint": "diagram", "objective": "show the system", "diagram_archetype": "request-flow"},
+                {"section_title": "Hands On", "visual_hint": "terminal", "objective": "run it"},
+            ],
+        }
+
+        prompt = server.build_prompt("Topic", 3, blueprint=blueprint)
+
+        self.assertIn("STORYBOARD (MANDATORY)", prompt)
+        self.assertIn("request-flow", prompt)
+        self.assertIn("exactly 3 sections", prompt)
+
+    def test_build_prompt_without_blueprint_keeps_range(self):
+        server = load_server_module()
+        prompt = server.build_prompt("Topic", 3)
+
+        self.assertNotIn("STORYBOARD (MANDATORY)", prompt)
+        self.assertIn("sections", prompt)
+
+    def test_storyboard_lines_carry_word_targets(self):
+        server = load_server_module()
+        blueprint = {
+            "title": "T",
+            "subtitle": "S",
+            "sections": [
+                {"section_title": "Hook", "visual_hint": "concept", "objective": "frame"},
+                {"section_title": "Flow", "visual_hint": "diagram", "objective": "show"},
+                {"section_title": "Run", "visual_hint": "terminal", "objective": "do"},
+            ],
+        }
+
+        prompt = server.build_prompt("Topic", 3, blueprint=blueprint)
+
+        self.assertEqual(3, prompt.count("— write "), "every storyboard line should carry the word target")
+        self.assertIn("duration_seconds' to approximately", prompt)
+
+    def test_lowballed_llm_duration_does_not_truncate_narration(self):
+        server = load_server_module()
+        os.environ.pop("VIDEO_FACTORY_TTS_SPEED_MULTIPLIER", None)
+        text = " ".join(["word"] * 60)
+        sections = [{"id": "s1", "text": text, "duration_seconds": 12, "visual_hint": "concept"} for _ in range(4)]
+
+        fitted = server._fit_sections_to_duration_budget([dict(s) for s in sections], 3)
+
+        budget = server._target_narration_seconds(3) / 4
+        for section in fitted:
+            self.assertEqual(60, len(section["text"].split()), "claimed 12s must not trim a 60-word narration")
+            self.assertGreater(section["duration_seconds"], 12, "duration should grow to match real narration length")
+            self.assertLessEqual(section["duration_seconds"], budget)
+
+    def test_script_prompt_mandates_node_kinds(self):
+        server = load_server_module()
+        prompt = server.build_prompt("Topic", 3)
+
+        self.assertIn("NODE KINDS (MANDATORY", prompt)
+        self.assertIn("diagram-family", prompt)
+
+
+class DiagramNodeKindTest(unittest.TestCase):
+    def test_sanitize_keeps_valid_kind(self):
+        server = load_server_module()
+        nodes = server._sanitize_diagram_nodes(
+            [
+                {"id": "db", "label": "Postgres", "kind": "database"},
+                {"id": "x", "label": "Thing", "kind": "not-a-kind"},
+            ]
+        )
+
+        self.assertEqual("database", nodes[0].get("kind"))
+        self.assertNotIn("kind", nodes[1])
+
+    def test_kind_maps_to_drawio_shape(self):
+        server = load_server_module()
+        spec = server.build_drawio_spec_for_section(
+            {
+                "section_title": "Infra",
+                "diagram_nodes": [
+                    {"id": "u", "label": "Client", "kind": "user"},
+                    {"id": "g", "label": "Gateway", "kind": "gateway"},
+                    {"id": "q", "label": "Queue", "kind": "queue"},
+                    {"id": "db", "label": "Postgres", "kind": "database"},
+                    {"id": "ext", "label": "Stripe", "kind": "saas"},
+                ],
+                "diagram_edges": [{"from": "u", "to": "g"}],
+            }
+        )
+
+        shapes = {node["id"]: node["shape"] for node in spec["nodes"]}
+        self.assertEqual("ellipse", shapes["u"])
+        self.assertEqual("diamond", shapes["g"])
+        self.assertEqual("hexagon", shapes["q"])
+        self.assertEqual("cylinder", shapes["db"])
+        self.assertEqual("cloud", shapes["ext"])
+
+    def test_kind_overrides_tone_shape(self):
+        server = load_server_module()
+        spec = server.build_drawio_spec_for_section(
+            {
+                "section_title": "Infra",
+                "diagram_nodes": [
+                    {"id": "db", "label": "Postgres", "kind": "database", "tone": "control"},
+                    {"id": "svc", "label": "API", "tone": "control"},
+                ],
+                "diagram_edges": [],
+            }
+        )
+
+        shapes = {node["id"]: node["shape"] for node in spec["nodes"]}
+        self.assertEqual("cylinder", shapes["db"])
+        self.assertEqual("rounded", shapes["svc"])
+
+
 class RateLimitTest(unittest.TestCase):
     def _request(self, client_ip, path="/videojob/status/job_123"):
         return SimpleNamespace(
@@ -283,14 +668,16 @@ class RateLimitTest(unittest.TestCase):
 class TtsPacingTest(unittest.TestCase):
     def test_speed_varies_by_content_type_within_safe_band(self):
         server = load_server_module()
-        self.assertLess(server.tts_speed_for_section({"visual_hint": "concept"}), 1.0)
-        self.assertGreater(server.tts_speed_for_section({"visual_hint": "table"}), 1.0)
-        self.assertLess(server.tts_speed_for_section({"visual_hint": "terminal"}), 1.0)
-        self.assertEqual(1.0, server.tts_speed_for_section({"visual_hint": "diagram"}))
+        os.environ.pop("VIDEO_FACTORY_TTS_SPEED_MULTIPLIER", None)
+        default_speed = server.tts_speed_for_section({"visual_hint": "diagram"})
+        self.assertLess(server.tts_speed_for_section({"visual_hint": "concept"}), default_speed)
+        self.assertGreater(server.tts_speed_for_section({"visual_hint": "table"}), default_speed)
+        self.assertLess(server.tts_speed_for_section({"visual_hint": "terminal"}), default_speed)
+        self.assertAlmostEqual(server.tts_speed_multiplier(), default_speed, places=3)
         for hint in ("concept", "table", "terminal", "diagram", ""):
             speed = server.tts_speed_for_section({"visual_hint": hint})
-            self.assertGreaterEqual(speed, 0.85)
-            self.assertLessEqual(speed, 1.15)
+            self.assertGreaterEqual(speed, 0.8)
+            self.assertLessEqual(speed, 1.35)
 
     def test_edge_rate_string_matches_speed(self):
         server = load_server_module()

@@ -2,7 +2,6 @@ import { loadFont as loadDMSans } from "@remotion/google-fonts/DMSans";
 import { loadFont as loadJetBrainsMono } from "@remotion/google-fonts/JetBrainsMono";
 import { noise2D } from "@remotion/noise";
 import { evolvePath, warpPath } from "@remotion/paths";
-import { Circle, Polygon, Star, Triangle } from "@remotion/shapes";
 import { TransitionSeries } from "@remotion/transitions";
 import { icons, type LucideIcon } from "lucide-react";
 import React from "react";
@@ -54,24 +53,24 @@ export interface AgentSkillsVideoProps {
 }
 
 const FPS = 30;
-const SECTION_AUDIO_LEAD_IN_FRAMES = 10;
-// Increased tail frames to 40 so fast-paced TTS finishes comfortably before the next scene starts
-const SECTION_VISUAL_TAIL_FRAMES = 40;
-const OUTRO_SECONDS = 7;
+// Keep lead/tail aligned with the server's SECTION_AUDIO_LEAD_IN_SECONDS /
+// SECTION_VISUAL_TAIL_SECONDS budget — a larger tail here silently stretches
+// every section gap and steals frames from the outro.
+const SECTION_AUDIO_LEAD_IN_FRAMES = 7;
+const SECTION_VISUAL_TAIL_FRAMES = 10;
+const OUTRO_SECONDS = 5;
 // Section content dissolves in during the silent lead-in and out during the silent
 // tail, so transitions are smooth but never overlap narration. Sections do not
 // cross-fade against each other (each scene briefly dips to the page background),
 // which keeps audio sample-accurate and avoids muddy full-screen crossfades.
 const SECTION_FADE_IN_FRAMES = SECTION_AUDIO_LEAD_IN_FRAMES;
-const SECTION_FADE_OUT_FRAMES = 15;
+const SECTION_FADE_OUT_FRAMES = 10;
 
 type VideoTheme = {
   bg1: string;
   bg2: string;
   accent: string;
 };
-
-type ShapeType = typeof Circle | typeof Star | typeof Triangle | typeof Polygon;
 
 type DiagramNode = {
   id: string;
@@ -211,18 +210,6 @@ const toPascalCase = (str: string) => {
 };
 
 const AnimatedBackground: React.FC<{ theme: VideoTheme }> = ({ theme }) => {
-  const frame = useCurrentFrame();
-
-  const nx1 = noise2D("x1", frame * 0.002, 0);
-  const ny1 = noise2D("y1", frame * 0.002, 0);
-  const nx2 = noise2D("x2", frame * 0.002, 0);
-  const ny2 = noise2D("y2", frame * 0.002, 0);
-
-  const x1 = interpolate(nx1, [-1, 1], [20, 80]);
-  const y1 = interpolate(ny1, [-1, 1], [20, 80]);
-  const x2 = interpolate(nx2, [-1, 1], [20, 80]);
-  const y2 = interpolate(ny2, [-1, 1], [20, 80]);
-
   return (
     <AbsoluteFill style={{ backgroundColor: theme.bg1 }}>
       <div
@@ -230,7 +217,7 @@ const AnimatedBackground: React.FC<{ theme: VideoTheme }> = ({ theme }) => {
           position: "absolute",
           width: "100%",
           height: "100%",
-          background: `radial-gradient(circle at ${x1}% ${y1}%, ${theme.bg2} 0%, transparent 60%), radial-gradient(circle at ${x2}% ${y2}%, ${theme.accent}22 0%, transparent 50%)`,
+          background: `radial-gradient(circle at 28% 24%, ${theme.bg2} 0%, transparent 60%), radial-gradient(circle at 74% 68%, ${theme.accent}1f 0%, transparent 52%)`,
         }}
       />
       <div
@@ -278,92 +265,6 @@ const TopicIcon: React.FC<{ iconName: string; theme: VideoTheme }> = ({ iconName
     >
       <IconComponent size={80} color={theme.accent} strokeWidth={1.5} />
     </div>
-  );
-};
-
-const renderShape = (shape: ShapeType, size: number, theme: VideoTheme) => {
-  if (shape === Circle) {
-    return <Circle radius={size} fill="transparent" stroke={theme.accent} strokeWidth={3} />;
-  }
-  if (shape === Star) {
-    return (
-      <Star
-        innerRadius={size * 0.5}
-        outerRadius={size}
-        points={5}
-        fill="transparent"
-        stroke={theme.accent}
-        strokeWidth={3}
-      />
-    );
-  }
-  if (shape === Triangle) {
-    return (
-      <Triangle
-        length={size * 2}
-        direction="right"
-        fill="transparent"
-        stroke={theme.accent}
-        strokeWidth={3}
-      />
-    );
-  }
-  return (
-    <Polygon
-      radius={size}
-      points={6}
-      fill="transparent"
-      stroke={theme.accent}
-      strokeWidth={3}
-    />
-  );
-};
-
-const FloatingShapes: React.FC<{ visualHint: string; theme: VideoTheme }> = ({ visualHint, theme }) => {
-  const frame = useCurrentFrame();
-
-  const getShapes = (): ShapeType[] => {
-    switch (visualHint) {
-      case "code":
-        return [Polygon, Triangle, Circle];
-      case "diagram":
-      case "architecture":
-        return [Circle, Polygon, Polygon, Circle];
-      case "terminal":
-        return [Triangle, Triangle, Circle];
-      default:
-        return [Circle, Star, Triangle];
-    }
-  };
-
-  const shapeComponents = getShapes();
-
-  return (
-    <AbsoluteFill>
-      {shapeComponents.map((shape, i) => {
-        const nx = noise2D(`shape-x-${i}`, frame * 0.001, 0);
-        const ny = noise2D(`shape-y-${i}`, frame * 0.001, 0);
-        const x = interpolate(nx, [-1, 1], [10, 90]);
-        const y = interpolate(ny, [-1, 1], [10, 90]);
-        const rotation = frame * (0.2 + i * 0.1);
-        const baseSize = 60 + i * 30;
-
-        return (
-          <div
-            key={`${visualHint}-${i}`}
-            style={{
-              position: "absolute",
-              left: `${x}%`,
-              top: `${y}%`,
-              transform: `translate(-50%, -50%) rotate(${rotation}deg)`,
-              opacity: 0.12,
-            }}
-          >
-            {renderShape(shape, baseSize, theme)}
-          </div>
-        );
-      })}
-    </AbsoluteFill>
   );
 };
 
@@ -870,40 +771,33 @@ const DrawioDiagramPanel: React.FC<{ assetPath: string; theme: VideoTheme }> = (
   return (
     <div
       style={{
-        width: 1520,
-        height: 820,
-        maxWidth: "100%",
+        maxWidth: 1520,
+        maxHeight: 820,
         borderRadius: 24,
         position: "relative",
         background: "linear-gradient(180deg, rgba(10, 15, 28, 0.72), rgba(6, 10, 18, 0.9))",
         border: `1px solid ${theme.accent}2e`,
         boxShadow: `0 24px 56px rgba(0,0,0,0.5), 0 0 36px ${theme.accent}1a`,
         overflow: "hidden",
+        padding: "26px 34px",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        transform: `scale(${scale})`,
       }}
     >
-      <div
+      <Img
+        src={toAudioSrc(assetPath)}
         style={{
-          position: "absolute",
-          inset: 0,
-          padding: "10px 12px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          transform: `scale(${scale})`,
+          width: 1448,
+          height: "auto",
+          maxHeight: 760,
+          objectFit: "contain",
+          objectPosition: "center",
+          imageRendering: "crisp-edges",
+          filter: "drop-shadow(0 18px 28px rgba(0,0,0,0.35))",
         }}
-      >
-        <Img
-          src={toAudioSrc(assetPath)}
-          style={{
-            width: "100%",
-            height: "100%",
-            objectFit: "contain",
-            objectPosition: "center",
-            imageRendering: "crisp-edges",
-            filter: "drop-shadow(0 18px 28px rgba(0,0,0,0.35))",
-          }}
-        />
-      </div>
+      />
     </div>
   );
 };
@@ -1334,7 +1228,7 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
         backdropFilter: "blur(12px)",
         borderRadius: 24,
         padding: "40px 0",
-        boxShadow: `0 0 0 1px rgba(255,255,255,0.1), 0 24px 48px rgba(0,0,0,0.6), 0 0 80px ${theme.accent}11`,
+        boxShadow: `inset 0 1px 0 rgba(255,255,255,0.08), 0 24px 48px rgba(0,0,0,0.6), 0 0 0 1px ${theme.accent}22`,
         fontFamily: jetBrainsFontFamily,
         fontSize: 22,
         lineHeight: 1.6,
@@ -1413,10 +1307,18 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
   );
 };
 
-const SectionVisual: React.FC<{ section: AgentVideoSection; theme: VideoTheme; topic: string }> = ({
+const SectionVisual: React.FC<{
+  section: AgentVideoSection;
+  theme: VideoTheme;
+  topic: string;
+  sectionIndex?: number;
+  totalSections?: number;
+}> = ({
   section,
   theme,
   topic,
+  sectionIndex = 0,
+  totalSections = 1,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -1458,8 +1360,6 @@ const SectionVisual: React.FC<{ section: AgentVideoSection; theme: VideoTheme; t
   if (diagramMode) {
     return (
       <AbsoluteFill style={{ padding: "108px 52px 54px", display: "flex", flexDirection: "column", gap: 18 }}>
-        <FloatingShapes visualHint={section.visual_hint} theme={theme} />
-
         <div
           style={{
             display: "flex",
@@ -1512,7 +1412,7 @@ const SectionVisual: React.FC<{ section: AgentVideoSection; theme: VideoTheme; t
                   color: theme.accent,
                 }}
               >
-                {section.visual_hint}
+                {section.visual_hint} · {sectionIndex + 1} of {totalSections}
               </div>
             </div>
           </div>
@@ -1545,8 +1445,6 @@ const SectionVisual: React.FC<{ section: AgentVideoSection; theme: VideoTheme; t
 
   return (
     <AbsoluteFill style={{ padding: "132px 88px 88px", display: "flex", flexDirection: "row", alignItems: "center", gap: 56 }}>
-      <FloatingShapes visualHint={section.visual_hint} theme={theme} />
-
       <div
         style={{
           flex: 0.34,
@@ -1584,7 +1482,7 @@ const SectionVisual: React.FC<{ section: AgentVideoSection; theme: VideoTheme; t
             color: theme.accent,
           }}
         >
-          {section.visual_hint}
+          {section.visual_hint} · {sectionIndex + 1} of {totalSections}
         </div>
         <InsightList points={keyPoints} theme={theme} />
       </div>
@@ -1720,7 +1618,7 @@ const OutroOverlay: React.FC<{ callToAction: string; theme: VideoTheme }> = ({ c
   );
 };
 
-const INTRO_SECONDS = 4;
+const INTRO_SECONDS = 3;
 
 const IntroSequence: React.FC<{ title: string; subtitle?: string; theme: VideoTheme }> = ({ title, subtitle, theme }) => {
   const frame = useCurrentFrame();
@@ -1728,7 +1626,7 @@ const IntroSequence: React.FC<{ title: string; subtitle?: string; theme: VideoTh
   const titleEnter = spring({ frame: Math.max(0, frame - 15), fps, config: { damping: 20, stiffness: 80, mass: 0.9 } });
   const subtitleEnter = spring({ frame: Math.max(0, frame - 35), fps, config: { damping: 22, stiffness: 90 } });
   const accentBar = spring({ frame: Math.max(0, frame - 5), fps, config: { damping: 30, stiffness: 120 } });
-  const fadeOut = frame > frameFromSecond(4) - 20 ? interpolate(frame, [frameFromSecond(4) - 20, frameFromSecond(4)], [1, 0], { extrapolateRight: "clamp" }) : 1;
+  const fadeOut = frame > frameFromSecond(INTRO_SECONDS) - 20 ? interpolate(frame, [frameFromSecond(INTRO_SECONDS) - 20, frameFromSecond(INTRO_SECONDS)], [1, 0], { extrapolateRight: "clamp" }) : 1;
   return (
     <AbsoluteFill style={{ justifyContent: "center", alignItems: "center", opacity: fadeOut }}>
       <AnimatedBackground theme={theme} />
@@ -1741,23 +1639,6 @@ const IntroSequence: React.FC<{ title: string; subtitle?: string; theme: VideoTh
         <div style={{ width: interpolate(accentBar, [0, 1], [0, 80]), height: 3, background: theme.accent, borderRadius: 2, opacity: 0.6, boxShadow: `0 0 12px ${theme.accent}` }} />
       </div>
     </AbsoluteFill>
-  );
-};
-
-const ChapterOverlay: React.FC<{ sectionTitle: string; sectionIndex: number; totalSections: number; theme: VideoTheme }> = ({ sectionTitle, sectionIndex, totalSections, theme }) => {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-  const fadeIn = spring({ frame, fps, config: { damping: 28, stiffness: 100 } });
-  const fadeOut = frame > 45 ? interpolate(frame, [45, 60], [1, 0], { extrapolateRight: "clamp" }) : 1;
-  const opacity = fadeIn * fadeOut;
-  return (
-    <div style={{ position: "absolute", bottom: 80, left: 64, zIndex: 200, display: "flex", alignItems: "center", gap: 16, opacity, transform: `translateY(${interpolate(fadeIn, [0, 1], [20, 0])}px)` }}>
-      <div style={{ width: 48, height: 48, borderRadius: 14, background: `linear-gradient(135deg, ${theme.accent}cc, ${theme.accent}88)`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20, fontWeight: 800, color: "#fff", fontFamily: dmSansFontFamily, boxShadow: `0 4px 16px ${theme.accent}44` }}>{sectionIndex + 1}</div>
-      <div style={{ padding: "10px 24px", borderRadius: 16, background: "rgba(10, 15, 28, 0.88)", backdropFilter: "blur(12px)", border: `1px solid ${theme.accent}44`, boxShadow: "0 8px 24px rgba(0,0,0,0.4)" }}>
-        <div style={{ fontSize: 22, fontWeight: 700, color: "#f8fafc", fontFamily: dmSansFontFamily, letterSpacing: 0.3 }}>{sectionTitle}</div>
-        <div style={{ fontSize: 12, fontWeight: 600, color: theme.accent, letterSpacing: 1.2, textTransform: "uppercase", marginTop: 2 }}>{sectionIndex + 1} of {totalSections}</div>
-      </div>
-    </div>
   );
 };
 
@@ -1841,7 +1722,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
     total_duration_seconds ? Number(total_duration_seconds) : expectedTotal
   );
   const theme = getTheme(title);
-  const introDur = frameFromSecond(4);
+  const introDur = frameFromSecond(INTRO_SECONDS);
 
   return (
     <AbsoluteFill style={pageStyle}>
@@ -1862,8 +1743,13 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
                 </Sequence>
               ) : null}
               <SectionDissolve durationInFrames={dur}>
-                <SectionVisual section={section} theme={theme} topic={title} />
-                <ChapterOverlay sectionTitle={section.section_title} sectionIndex={index} totalSections={effective.length} theme={theme} />
+                <SectionVisual
+                  section={section}
+                  theme={theme}
+                  topic={title}
+                  sectionIndex={index}
+                  totalSections={effective.length}
+                />
               </SectionDissolve>
             </TransitionSeries.Sequence>
           );

@@ -267,12 +267,13 @@ def _extract_spacing(style: str) -> float:
 _CHAR_WIDTH_FACTOR = 0.6
 _MAX_NODE_WIDTH = 400.0
 _LINE_HEIGHT_FACTOR = 1.4
+_FALLBACK_NODE_FONT_SIZE = 26.0
 
 
 def _autosize_node(label: str, width: float, height: float, style: str) -> tuple[str, float, float]:
     if not label or " " not in label:
         return label, width, height
-    font_size = _extract_font_size(style)
+    font_size = max(_extract_font_size(style), _FALLBACK_NODE_FONT_SIZE)
     spacing = _extract_spacing(style)
     usable = width - 2 * spacing
     if usable <= 0:
@@ -461,14 +462,163 @@ def _export_diagram(drawio_path: Path, output_dir: Path, base_name: str, export_
     return exports, warnings, used_drawio_cli
 
 
+def _split_svg_label(value: str) -> list[str]:
+    label = re.sub(r"<br\s*/?>", "\n", str(value), flags=re.IGNORECASE)
+    lines = [part.strip() for part in label.split("\n") if part.strip()]
+    return lines or [""]
+
+
+def _append_svg_text(
+    lines: list[str],
+    output: list[str],
+    *,
+    x: float,
+    y: float,
+    fill: str,
+    font_size: int,
+    font_weight: int,
+    halo: bool = False,
+) -> None:
+    # A dark stroke halo keeps labels legible when they sit on top of edges.
+    halo_attrs = ' stroke="#0b1220" stroke-width="8" stroke-linejoin="round" paint-order="stroke"' if halo else ""
+    if len(lines) == 1:
+        label = html.escape(lines[0])
+        output.append(f'<text x="{x:.1f}" y="{y:.1f}" text-anchor="middle" fill="{fill}" font-size="{font_size}" font-weight="{font_weight}"{halo_attrs}>{label}</text>')
+        return
+
+    line_height = font_size * 1.2
+    start_y = y - ((len(lines) - 1) * line_height / 2)
+    output.append(f'<text x="{x:.1f}" y="{start_y:.1f}" text-anchor="middle" fill="{fill}" font-size="{font_size}" font-weight="{font_weight}"{halo_attrs}>')
+    for index, raw_line in enumerate(lines):
+        label = html.escape(raw_line)
+        dy = 0 if index == 0 else line_height
+        output.append(f'<tspan x="{x:.1f}" dy="{dy:.1f}">{label}</tspan>')
+    output.append("</text>")
+
+
+def _edge_anchor_points(source: dict[str, Any], target: dict[str, Any]) -> tuple[float, float, float, float]:
+    if target["x"] >= source["x"] + source["width"]:
+        return (
+            source["x"] + source["width"],
+            source["y"] + source["height"] / 2,
+            target["x"],
+            target["y"] + target["height"] / 2,
+        )
+    if source["x"] >= target["x"] + target["width"]:
+        return (
+            source["x"],
+            source["y"] + source["height"] / 2,
+            target["x"] + target["width"],
+            target["y"] + target["height"] / 2,
+        )
+    if target["y"] >= source["y"] + source["height"]:
+        return (
+            source["x"] + source["width"] / 2,
+            source["y"] + source["height"],
+            target["x"] + target["width"] / 2,
+            target["y"],
+        )
+    return (
+        source["x"] + source["width"] / 2,
+        source["y"],
+        target["x"] + target["width"] / 2,
+        target["y"] + target["height"],
+    )
+
+
+def _segment_crosses_rect(x1: float, y1: float, x2: float, y2: float, rects: list[tuple[float, float, float, float]]) -> bool:
+    samples = 24
+    for rx, ry, rw, rh in rects:
+        left, top, right, bottom = rx - 6, ry - 6, rx + rw + 6, ry + rh + 6
+        for step in range(1, samples):
+            t = step / samples
+            px = x1 + (x2 - x1) * t
+            py = y1 + (y2 - y1) * t
+            if left < px < right and top < py < bottom:
+                return True
+    return False
+
+
+_FALLBACK_SHAPE_STROKES = {
+    "rounded": "#38bdf8",
+    "process": "#38bdf8",
+    "cylinder": "#34d399",
+    "hexagon": "#c084fc",
+    "cloud": "#fbbf24",
+    "ellipse": "#f472b6",
+    "diamond": "#f59e0b",
+    "note": "#fbbf24",
+}
+
+
+def _fallback_shape_from_style(style: str) -> str:
+    text = style or ""
+    if "shape=cylinder" in text:
+        return "cylinder"
+    if "shape=cloud" in text:
+        return "cloud"
+    if "shape=hexagon" in text:
+        return "hexagon"
+    if "rhombus" in text:
+        return "diamond"
+    if "shape=process" in text:
+        return "process"
+    if "shape=note" in text:
+        return "note"
+    if text.startswith("ellipse"):
+        return "ellipse"
+    return "rounded"
+
+
+def _fallback_node_markup(shape: str, x: float, y: float, w: float, h: float) -> list[str]:
+    """Draw infra-style component silhouettes so diagrams read as real systems."""
+    stroke = _FALLBACK_SHAPE_STROKES.get(shape, "#38bdf8")
+    fill = "#111827"
+    common = f'fill="{fill}" stroke="{stroke}" stroke-width="3"'
+    if shape == "cylinder":
+        ry = min(18.0, h * 0.18)
+        cx = x + w / 2
+        return [
+            f'<path d="M {x:.1f} {y + ry:.1f} A {w / 2:.1f} {ry:.1f} 0 0 1 {x + w:.1f} {y + ry:.1f} '
+            f'L {x + w:.1f} {y + h - ry:.1f} A {w / 2:.1f} {ry:.1f} 0 0 1 {x:.1f} {y + h - ry:.1f} Z" {common} />',
+            f'<ellipse cx="{cx:.1f}" cy="{y + ry:.1f}" rx="{w / 2:.1f}" ry="{ry:.1f}" {common} />',
+        ]
+    if shape == "cloud":
+        return [
+            f'<path d="M {x + 0.22 * w:.1f} {y + 0.85 * h:.1f} '
+            f'A {0.18 * w:.1f} {0.28 * h:.1f} 0 0 1 {x + 0.18 * w:.1f} {y + 0.40 * h:.1f} '
+            f'A {0.22 * w:.1f} {0.34 * h:.1f} 0 0 1 {x + 0.55 * w:.1f} {y + 0.22 * h:.1f} '
+            f'A {0.20 * w:.1f} {0.30 * h:.1f} 0 0 1 {x + 0.86 * w:.1f} {y + 0.46 * h:.1f} '
+            f'A {0.15 * w:.1f} {0.22 * h:.1f} 0 0 1 {x + 0.82 * w:.1f} {y + 0.85 * h:.1f} Z" {common} />'
+        ]
+    if shape == "hexagon":
+        inset = min(28.0, w * 0.18)
+        points = (
+            f"{x + inset:.1f},{y:.1f} {x + w - inset:.1f},{y:.1f} {x + w:.1f},{y + h / 2:.1f} "
+            f"{x + w - inset:.1f},{y + h:.1f} {x + inset:.1f},{y + h:.1f} {x:.1f},{y + h / 2:.1f}"
+        )
+        return [f'<polygon points="{points}" {common} />']
+    if shape == "diamond":
+        points = f"{x + w / 2:.1f},{y:.1f} {x + w:.1f},{y + h / 2:.1f} {x + w / 2:.1f},{y + h:.1f} {x:.1f},{y + h / 2:.1f}"
+        return [f'<polygon points="{points}" {common} />']
+    if shape == "ellipse":
+        return [f'<ellipse cx="{x + w / 2:.1f}" cy="{y + h / 2:.1f}" rx="{w / 2:.1f}" ry="{h / 2:.1f}" {common} />']
+    if shape == "process":
+        bar = min(12.0, w * 0.08)
+        return [
+            f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="10" {common} />',
+            f'<line x1="{x + bar:.1f}" y1="{y:.1f}" x2="{x + bar:.1f}" y2="{y + h:.1f}" stroke="{stroke}" stroke-width="2" />',
+            f'<line x1="{x + w - bar:.1f}" y1="{y:.1f}" x2="{x + w - bar:.1f}" y2="{y + h:.1f}" stroke="{stroke}" stroke-width="2" />',
+        ]
+    return [f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="18" {common} />']
+
+
 def _write_fallback_svg(drawio_path: Path, svg_path: Path) -> None:
     tree = ET.parse(drawio_path)
     model = tree.find("diagram/mxGraphModel")
     if model is None:
         raise ValueError("draw.io source is missing mxGraphModel")
 
-    width = int(float(model.get("pageWidth", "1600")))
-    height = int(float(model.get("pageHeight", "900")))
     cells = model.findall("root/mxCell")
     vertices: dict[str, dict[str, Any]] = {}
     edges: list[dict[str, Any]] = []
@@ -497,45 +647,119 @@ def _write_fallback_svg(drawio_path: Path, svg_path: Path) -> None:
                 }
             )
 
-    lines = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}">',
-        "<defs>",
-        '<marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">',
-        '<path d="M0,0 L0,6 L9,3 z" fill="#38bdf8" />',
-        "</marker>",
-        "</defs>",
-        '<rect width="100%" height="100%" fill="#0f172a" />',
-        '<g font-family="Arial, Helvetica, sans-serif">',
-    ]
+    title_vertices = [v for v in vertices.values() if "text;" in str(v["style"])]
+    content_vertices = [v for v in vertices.values() if "text;" not in str(v["style"])]
+
+    if content_vertices:
+        min_x = min(v["x"] for v in content_vertices)
+        min_y = min(v["y"] for v in content_vertices)
+        max_x = max(v["x"] + v["width"] for v in content_vertices)
+        max_y = max(v["y"] + v["height"] for v in content_vertices)
+    else:
+        min_x, min_y = 0.0, 0.0
+        max_x = float(model.get("pageWidth", "1600"))
+        max_y = float(model.get("pageHeight", "900"))
+
+    top_extent = min_y
+    body: list[str] = []
+
+    content_rects = [(v["x"], v["y"], v["width"], v["height"]) for v in content_vertices]
 
     for edge in edges:
         source = vertices.get(str(edge["source"]))
         target = vertices.get(str(edge["target"]))
         if not source or not target:
             continue
-        x1 = source["x"] + source["width"]
-        y1 = source["y"] + source["height"] / 2
-        x2 = target["x"]
-        y2 = target["y"] + target["height"] / 2
+        x1, y1, x2, y2 = _edge_anchor_points(source, target)
         mid_x = (x1 + x2) / 2
-        mid_y = (y1 + y2) / 2 - 12
-        lines.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="#38bdf8" stroke-width="5" marker-end="url(#arrow)" />')
+        obstacle_rects = [
+            rect
+            for rect in content_rects
+            if rect != (source["x"], source["y"], source["width"], source["height"])
+            and rect != (target["x"], target["y"], target["width"], target["height"])
+        ]
+        if _segment_crosses_rect(x1, y1, x2, y2, obstacle_rects):
+            # Arc over intermediate nodes instead of drawing through them.
+            ctrl_y = min(y1, y2) - 150
+            apex_y = 0.25 * y1 + 0.5 * ctrl_y + 0.25 * y2
+            top_extent = min(top_extent, apex_y)
+            body.append(
+                f'<path d="M {x1:.1f} {y1:.1f} Q {mid_x:.1f} {ctrl_y:.1f} {x2:.1f} {y2:.1f}" fill="none" '
+                f'stroke="#38bdf8" stroke-width="5" marker-end="url(#arrow)" />'
+            )
+            label_y = apex_y - 14
+        else:
+            body.append(
+                f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+                f'stroke="#38bdf8" stroke-width="5" marker-end="url(#arrow)" />'
+            )
+            label_y = (y1 + y2) / 2 - 12
         if edge["value"]:
-            label = html.escape(str(edge["value"]))
-            lines.append(f'<text x="{mid_x:.1f}" y="{mid_y:.1f}" text-anchor="middle" fill="#bae6fd" font-size="22" font-weight="700">{label}</text>')
+            top_extent = min(top_extent, label_y - 24)
+            _append_svg_text(
+                _split_svg_label(str(edge["value"])),
+                body,
+                x=mid_x,
+                y=label_y,
+                fill="#bae6fd",
+                font_size=22,
+                font_weight=700,
+                halo=True,
+            )
 
-    for vertex in vertices.values():
-        label = html.escape(str(vertex["value"]))
+    for vertex in content_vertices:
+        label_lines = _split_svg_label(str(vertex["value"]))
         x = vertex["x"]
         y = vertex["y"]
         w = vertex["width"]
         h = vertex["height"]
-        if "text;" in str(vertex["style"]):
-            lines.append(f'<text x="{x + w / 2:.1f}" y="{y + h / 2 + 10:.1f}" text-anchor="middle" fill="#f8fafc" font-size="38" font-weight="800">{label}</text>')
-            continue
-        lines.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="18" fill="#111827" stroke="#38bdf8" stroke-width="3" />')
-        lines.append(f'<text x="{x + w / 2:.1f}" y="{y + h / 2 + 8:.1f}" text-anchor="middle" fill="#f8fafc" font-size="26" font-weight="700">{label}</text>')
+        shape = _fallback_shape_from_style(str(vertex["style"]))
+        body.extend(_fallback_node_markup(shape, x, y, w, h))
+        label_y = y + h / 2 + 8
+        if shape == "cylinder":
+            # Drop the label below the top ellipse so it stays inside the body.
+            label_y = y + h / 2 + min(18.0, h * 0.18) / 2 + 8
+        _append_svg_text(
+            label_lines,
+            body,
+            x=x + w / 2,
+            y=label_y,
+            fill="#f8fafc",
+            font_size=26,
+            font_weight=700,
+        )
 
+    # Anchor the title just above the diagram content so the exported image
+    # stays tightly cropped instead of spanning the full page canvas.
+    for title in title_vertices[:1]:
+        title_y = top_extent - 46
+        top_extent = title_y - 44
+        _append_svg_text(
+            _split_svg_label(str(title["value"])),
+            body,
+            x=(min_x + max_x) / 2,
+            y=title_y,
+            fill="#f8fafc",
+            font_size=38,
+            font_weight=800,
+        )
+
+    pad = 48
+    vb_x = min_x - pad
+    vb_y = top_extent - pad
+    vb_w = max(1.0, (max_x + pad) - vb_x)
+    vb_h = max(1.0, (max_y + pad) - vb_y)
+
+    lines = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb_x:.1f} {vb_y:.1f} {vb_w:.1f} {vb_h:.1f}" width="{vb_w:.0f}" height="{vb_h:.0f}">',
+        "<defs>",
+        '<marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">',
+        '<path d="M0,0 L0,6 L9,3 z" fill="#38bdf8" />',
+        "</marker>",
+        "</defs>",
+        '<g font-family="Arial, Helvetica, sans-serif">',
+    ]
+    lines.extend(body)
     lines.extend(["</g>", "</svg>"])
     svg_path.write_text("\n".join(lines), encoding="utf-8")
 
