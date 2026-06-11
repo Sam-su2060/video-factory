@@ -2,6 +2,7 @@
 
 import importlib.machinery
 import importlib.util
+import io
 import os
 import sys
 import unittest
@@ -78,9 +79,23 @@ class VideoFactoryAuthMiddlewareTest(unittest.TestCase):
         middleware = server.AuthMiddleware(app=None)
         self.assertFalse(middleware._check_auth(FakeRequest()))
 
-    def test_auth_disabled_when_token_env_empty(self):
+    def test_auth_fails_closed_when_token_env_empty(self):
         server = load_server_module()
         server.N8N_BRIDGE_TOKEN = ""
+        server.ALLOW_INSECURE_NO_TOKEN = False
+
+        class FakeRequest:
+            class url:
+                path = "/generate"
+            headers = {}
+
+        middleware = server.AuthMiddleware(app=None)
+        self.assertFalse(middleware._check_auth(FakeRequest()))
+
+    def test_auth_insecure_override_allows_missing_token(self):
+        server = load_server_module()
+        server.N8N_BRIDGE_TOKEN = ""
+        server.ALLOW_INSECURE_NO_TOKEN = True
 
         class FakeRequest:
             class url:
@@ -89,6 +104,61 @@ class VideoFactoryAuthMiddlewareTest(unittest.TestCase):
 
         middleware = server.AuthMiddleware(app=None)
         self.assertTrue(middleware._check_auth(FakeRequest()))
+
+
+def load_bridge_module(name: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / "n8n_bridge.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class FakeBridgeHandler:
+    def __init__(self, headers: dict | None = None) -> None:
+        self.headers = headers or {}
+        self.status = None
+        self.wfile = io.BytesIO()
+
+    def send_response(self, code):
+        self.status = code
+
+    def send_header(self, *args):
+        pass
+
+    def end_headers(self):
+        pass
+
+
+class BridgeAuthFailClosedTest(unittest.TestCase):
+    def test_bridge_rejects_all_requests_when_token_missing(self):
+        bridge = load_bridge_module("n8n_bridge_failclosed_1")
+        bridge.TOKEN = ""
+        bridge.ALLOW_INSECURE = False
+        handler = FakeBridgeHandler()
+        self.assertFalse(bridge._require_auth(handler))
+        self.assertEqual(503, handler.status)
+
+    def test_bridge_insecure_override_allows_missing_token(self):
+        bridge = load_bridge_module("n8n_bridge_failclosed_2")
+        bridge.TOKEN = ""
+        bridge.ALLOW_INSECURE = True
+        self.assertTrue(bridge._require_auth(FakeBridgeHandler()))
+
+    def test_bridge_valid_token_still_passes(self):
+        bridge = load_bridge_module("n8n_bridge_failclosed_3")
+        bridge.TOKEN = "secret-token"
+        bridge.ALLOW_INSECURE = False
+        handler = FakeBridgeHandler({"X-N8N-Bridge-Token": "secret-token"})
+        self.assertTrue(bridge._require_auth(handler))
+
+    def test_bridge_wrong_token_rejected(self):
+        bridge = load_bridge_module("n8n_bridge_failclosed_4")
+        bridge.TOKEN = "secret-token"
+        bridge.ALLOW_INSECURE = False
+        handler = FakeBridgeHandler({"X-N8N-Bridge-Token": "wrong"})
+        self.assertFalse(bridge._require_auth(handler))
+        self.assertEqual(401, handler.status)
 
 
 class VideoJobAuthHeaderTest(unittest.TestCase):

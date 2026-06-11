@@ -89,25 +89,31 @@ Current deployed video-factory runtime uses `/var/lib/video-factory/overrides/se
 
 ## Service Management
 
+All three services are **system** units (run as `openclawsvc`, deployed under `/etc/systemd/system/`):
+
 ```bash
-systemctl --user status n8n n8n-bridge video-factory
-journalctl --user -u n8n-bridge -f
+systemctl status n8n n8n-bridge video-factory
+sudo journalctl -u n8n-bridge -f
 ```
 
-Service units are in `systemd/`. To deploy changes, copy the unit file then reload:
+Service units are in `systemd/`. To deploy changes, copy the unit file then reload (requires sudo):
 ```bash
-cp systemd/n8n-bridge.service ~/.config/systemd/user/
-systemctl --user daemon-reload && systemctl --user restart n8n-bridge
+sudo cp systemd/n8n-bridge.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl restart n8n-bridge
 ```
+
+The live bridge runs a deployed copy of `scripts/n8n_bridge.py` at `/usr/local/bin/n8n-bridge`; after changing the repo script, copy it there and restart the service.
+
+Auth fails closed: with no `N8N_BRIDGE_TOKEN` configured, the bridge and video-factory reject all non-`/health` requests. The development-only overrides are `N8N_BRIDGE_ALLOW_INSECURE=1` (bridge) and `VIDEO_FACTORY_ALLOW_INSECURE=1` (video-factory).
 
 ## Workflow Import
 
-To import a workflow that uses the bridge token:
+`scripts/import_video_factory_workflow.py` only renders a token-injected copy of a workflow template — it does **not** call the n8n API:
 ```bash
-N8N_BRIDGE_TOKEN=<token> python3 scripts/import_video_factory_workflow.py workflows/<file>.json
+N8N_BRIDGE_TOKEN=<token> python3 scripts/import_video_factory_workflow.py workflows/<file>.json /tmp/<file>.rendered.json
 ```
 
-This replaces the `__N8N_BRIDGE_TOKEN__` placeholder before sending to n8n's API.
+Push the rendered `nodes`/`connections`/`settings` to n8n yourself via `PUT /api/v1/workflows/{id}` with the `X-N8N-API-KEY` header (key in `/etc/n8n/n8n.env`; n8n 2.11.2 rejects extra top-level fields like `pinData`, `versionId`, `meta`). Never write token-bearing JSON into the repo.
 
 ## Diagram Rendering
 

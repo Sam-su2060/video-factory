@@ -142,9 +142,7 @@
         820,
         300
       ],
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 2000
+      "retryOnFail": false
     },
     {
       "parameters": {
@@ -313,7 +311,7 @@
               "id": "56737d75-9d12-44f6-a2d6-a11f3964f79f",
               "name": "rendered_video_path",
               "type": "string",
-              "value": "={{ $node[\"Check Status\"].json[\"path\"] }}"
+              "value": "={{ $node[\"Check Status\"].json[\"selected_output_path\"] || $node[\"Check Status\"].json[\"output_path\"] }}"
             },
             {
               "id": "5e391c30-6a23-4c69-ab72-cb1c11fc19f0",
@@ -395,7 +393,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ file: $node[\"Check Status\"].json[\"path\"], title: $node[\"Check Status\"].json[\"seo\"]?.youtube_title || $node[\"Video Inputs\"].json[\"youtube_title\"] || $node[\"Video Inputs\"].json[\"topic\"] || \"Video Factory Render\", description: $node[\"Check Status\"].json[\"seo\"]?.youtube_description || $node[\"Video Inputs\"].json[\"youtube_description\"], privacy_status: $node[\"Video Inputs\"].json[\"youtube_privacy_status\"] || \"unlisted\", tags: $node[\"Check Status\"].json[\"seo\"]?.youtube_tags || $node[\"Video Inputs\"].json[\"youtube_tags\"], made_for_kids: $node[\"Video Inputs\"].json[\"youtube_made_for_kids\"], dry_run: $node[\"Video Inputs\"].json[\"youtube_dry_run\"], timeout: 600 }) }}",
+        "jsonBody": "={{ JSON.stringify({ job_id: $node[\"Start Video Job\"].json[\"job_id\"], title: $node[\"Check Status\"].json[\"seo\"]?.youtube_title || $node[\"Video Inputs\"].json[\"youtube_title\"] || $node[\"Video Inputs\"].json[\"topic\"] || \"Video Factory Render\", description: $node[\"Check Status\"].json[\"seo\"]?.youtube_description || $node[\"Video Inputs\"].json[\"youtube_description\"], privacy_status: $node[\"Video Inputs\"].json[\"youtube_privacy_status\"] || \"unlisted\", tags: $node[\"Check Status\"].json[\"seo\"]?.youtube_tags || $node[\"Video Inputs\"].json[\"youtube_tags\"], made_for_kids: $node[\"Video Inputs\"].json[\"youtube_made_for_kids\"], dry_run: $node[\"Video Inputs\"].json[\"youtube_dry_run\"], timeout: 600 }) }}",
         "options": {
           "timeout": 900000,
           "allowUnauthorizedCerts": false,
@@ -420,9 +418,7 @@
         2720,
         220
       ],
-      "retryOnFail": true,
-      "maxTries": 2,
-      "waitBetweenTries": 5000
+      "retryOnFail": false
     },
     {
       "parameters": {

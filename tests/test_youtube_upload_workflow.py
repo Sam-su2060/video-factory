@@ -52,7 +52,8 @@ class YouTubeUploadWorkflowTest(unittest.TestCase):
                 for header in upload_headers
             )
         )
-        self.assertIn('$node["Check Status"].json["path"]', upload["parameters"]["jsonBody"])
+        self.assertIn('job_id: $node["Start Video Job"].json["job_id"]', upload["parameters"]["jsonBody"])
+        self.assertNotIn('json["path"]', upload["parameters"]["jsonBody"])
         self.assertIn('$node["Check Status"].json["seo"]?.youtube_title', upload["parameters"]["jsonBody"])
         self.assertIn('$node["Check Status"].json["seo"]?.youtube_description', upload["parameters"]["jsonBody"])
         self.assertIn('$node["Check Status"].json["seo"]?.youtube_tags', upload["parameters"]["jsonBody"])
@@ -64,6 +65,15 @@ class YouTubeUploadWorkflowTest(unittest.TestCase):
         self.assertEqual("Should Upload to YouTube", connections["Preview Summary"]["main"][0][0]["node"])
         self.assertEqual("Upload to YouTube", connections["Should Upload to YouTube"]["main"][0][0]["node"])
         self.assertEqual("Upload Summary", connections["Upload to YouTube"]["main"][0][0]["node"])
+
+    def test_non_idempotent_nodes_do_not_retry(self):
+        workflow = json.loads(WORKFLOW_PATH.read_text(encoding="utf-8"))
+        nodes = {node["name"]: node for node in workflow["nodes"]}
+
+        # /generate creates a new job per call and uploads publish videos, so
+        # n8n must not retry these nodes on transient response failures.
+        for name in ("Start Video Job", "Upload to YouTube"):
+            self.assertFalse(nodes[name].get("retryOnFail", False), name)
 
 
 if __name__ == "__main__":

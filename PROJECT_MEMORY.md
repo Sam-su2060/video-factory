@@ -65,6 +65,8 @@ Stable bridge routes used by workflows:
 ## Runtime Model
 
 - `video-factory.service` runs rootless podman as `openclawsvc` and publishes the API on host loopback `127.0.0.1:50090`.
+- All three services (`n8n`, `n8n-bridge`, `video-factory`) are system units under `/etc/systemd/system/` running as `openclawsvc`; the live bridge executes a deployed copy of `scripts/n8n_bridge.py` at `/usr/local/bin/n8n-bridge`, so bridge changes require copying there and restarting `n8n-bridge.service` (sudo).
+- Auth fails closed: when `N8N_BRIDGE_TOKEN` is unset, the bridge and the video-factory API reject all non-`/health` requests. Development-only escape hatches: `N8N_BRIDGE_ALLOW_INSECURE=1` (bridge) and `VIDEO_FACTORY_ALLOW_INSECURE=1` (video-factory). `/health` is auth-exempt on both services.
 - The live container mounts `/var/lib/video-factory/overrides/server.py` to `/app/server.py`; repo changes under `video-factory/overrides/` are not live until copied to the deployed override path and the service is restarted.
 - `video-factory/build/server.py` and `video-factory/overrides/server.py` should stay synced unless deliberately testing a build-only or override-only change.
 - Script generation uses OpenRouter model `openai/gpt-4o` via `OPENROUTER_API_KEY` from `/run/video-factory/video-factory.env`.
@@ -79,13 +81,16 @@ Stable bridge routes used by workflows:
 - Diagram nodes carry a `kind` (service/api/database/cache/queue/gateway/client/cloud/monitor/security/etc.) that `NODE_KIND_SHAPES` maps to draw.io shapes (database→cylinder, queue→hexagon, cloud/saas→cloud, user/client→ellipse, gateway→diamond), and the fallback SVG renderer draws true component silhouettes with per-kind accent strokes so diagrams read as real infrastructure, not uniform boxes.
 - Fallback SVG diagrams export with a tight content-cropped viewBox and transparent background (no full-page canvas), titles anchored just above content, and edges arc over intermediate nodes they would otherwise cross; the Remotion diagram panel sizes to the diagram instead of a fixed full-screen card.
 - The composition shows chapter progress ("hint · N of M") persistently in each section's top-left header; there must be no transient overlay chips that flash at section start (enforced by `test_no_transient_chapter_chip_flash`).
-- The n8n run-and-preview workflow has a gated YouTube upload path. The `Upload to YouTube` HTTP Request node uses n8n's `youTubeOAuth2Api` credential, auto-prefers generated SEO metadata from the render job for title/description/tags, and the bridge forwards that OAuth bearer token to `/usr/local/bin/youtube-upload`.
+- The n8n run-and-preview workflow has a gated YouTube upload path. The `Upload to YouTube` HTTP Request node uses n8n's `youTubeOAuth2Api` credential and posts `job_id` (not a file path) to the bridge; `/youtube/upload` resolves the completed job's output under `VIDEO_FACTORY_DATA_ROOT` (status must be `completed`, container `/app/data/` prefixes are mapped, paths are containment-checked inside the job dir), falls back to the job's generated SEO metadata for title/description/tags, and forwards the OAuth bearer token to `/usr/local/bin/youtube-upload` via `YOUTUBE_ACCESS_TOKEN` env with `YOUTUBE_UPLOAD_ALLOWED_DIRS` scoped to `/tmp` plus the data root for that invocation. Direct `file` bodies remain supported for `/tmp` paths only.
+- Workflow templates must not enable `retryOnFail` on non-idempotent HTTP nodes: `Start Video Job` (each `/generate` creates a new job) and `Upload to YouTube` (retries can publish duplicates). Polling/download GET nodes may retry.
+- `scripts/import_video_factory_workflow.py` only renders a token-injected copy (`INPUT OUTPUT` args); pushing to live n8n is a separate `PUT /api/v1/workflows/{id}` with only `name`/`nodes`/`connections`/`settings` (n8n 2.11.2 rejects `pinData`/`versionId`/`meta`). Never write token-bearing JSON into the repo.
 - Long renders are normal because Remotion renders at `--scale 1.5` with PNG frames; wait windows should allow up to 40 minutes or more for multi-minute videos.
 - Temporary tailnet previews can be served by binding an HTTP server to the Tailscale IP and a high port, but these are transient and should be recorded in `HANDOFF.md`, not evergreen memory.
 
 ## Workflow IDs
 
-- `Video Factory - Start Render`: `4c6f5e9c-9a88-4694-8ba8-fe6d0b00bc1b` (manual proof-of-path workflow, intentionally inactive by default)
+- `Video Factory - Run And Preview`: `4c6f5e9c-9a88-4694-8ba8-fe6d0b00bc1b` (tracks the repo template; inactive by default)
+- `Video Factory - Run And Preview - Start Poll`: `5NdxBWVPaM8B63GP` (start+poll variant used for manual retests; inactive by default)
 
 Template workflows in this repository can be imported into live n8n and may receive environment-specific runtime IDs.
 

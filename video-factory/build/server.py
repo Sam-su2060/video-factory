@@ -70,7 +70,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
     def _check_auth(self, request: Request) -> bool:
         if not N8N_BRIDGE_TOKEN:
-            return True
+            # Fail closed: a missing token must not expose the API; only an
+            # explicit development override may disable auth.
+            return ALLOW_INSECURE_NO_TOKEN
         provided = ""
         if hasattr(request, "headers") and isinstance(request.headers, dict):
             provided = request.headers.get("X-N8N-Bridge-Token", "").strip()
@@ -132,6 +134,8 @@ TTS_SILENCE_TRIM_FILTER = (
 )
 OUTRO_SECONDS = 5.0
 N8N_BRIDGE_TOKEN = os.environ.get("N8N_BRIDGE_TOKEN", "").strip()
+# Development-only escape hatch for running without a bridge token.
+ALLOW_INSECURE_NO_TOKEN = os.environ.get("VIDEO_FACTORY_ALLOW_INSECURE", "").strip().lower() in {"1", "true", "yes"}
 VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS = [
     url.strip().rstrip("/")
     for url in os.environ.get("VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS", "http://host.containers.internal:50092,http://10.0.2.2:50092").split(",")

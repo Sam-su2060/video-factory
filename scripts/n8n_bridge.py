@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -19,6 +20,9 @@ from urllib.parse import urlparse
 HOST = os.environ.get("N8N_BRIDGE_HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("N8N_BRIDGE_PORT", "50092"))
 TOKEN = os.environ.get("N8N_BRIDGE_TOKEN", "").strip()
+# Auth fails closed: without a configured token every non-health request is
+# rejected unless this explicit development-only override is set.
+ALLOW_INSECURE = os.environ.get("N8N_BRIDGE_ALLOW_INSECURE", "").strip().lower() in {"1", "true", "yes"}
 
 VIDEOJOB_BIN = os.environ.get("VIDEOJOB_BIN", "/usr/local/bin/videojob").strip() or "/usr/local/bin/videojob"
 YOUTUBE_UPLOAD_BIN = os.environ.get("YOUTUBE_UPLOAD_BIN", "/usr/local/bin/youtube-upload").strip() or "/usr/local/bin/youtube-upload"
@@ -114,7 +118,14 @@ def _download_video_binary(job_id: str) -> tuple[bytes, str, str | None]:
 
 def _require_auth(handler: BaseHTTPRequestHandler) -> bool:
     if not TOKEN:
-        return True
+        if ALLOW_INSECURE:
+            return True
+        _json_response(
+            handler,
+            HTTPStatus.SERVICE_UNAVAILABLE,
+            {"ok": False, "error": "bridge token not configured; set N8N_BRIDGE_TOKEN"},
+        )
+        return False
     provided = handler.headers.get("X-N8N-Bridge-Token", "").strip()
     if provided == TOKEN:
         return True
@@ -187,11 +198,70 @@ def _build_videojob_wait(body: dict[str, Any]) -> list[str]:
     ]
 
 
+CONTAINER_DATA_PREFIX = "/app/data/"
+JOB_UPLOAD_STATUS_FIELDS = ("youtube_output_path", "selected_output_path", "compressed_output_path")
+JOB_UPLOAD_FALLBACK_NAMES = ("output_youtube.mp4", "output_compressed.mp4", "output.mp4")
+
+
+def _job_dir_for(job_id: str) -> Path:
+    if not job_id or not all(char.isalnum() or char in "_-" for char in job_id):
+        raise ValueError("invalid job_id")
+    data_root = Path(VIDEO_FACTORY_DATA_ROOT).resolve()
+    job_dir = (data_root / job_id).resolve()
+    if job_dir.parent != data_root:
+        raise ValueError("invalid job_id")
+    return job_dir
+
+
+def _resolve_job_upload_file(job_id: str) -> tuple[Path, dict[str, Any]]:
+    """Map a completed job's status to a validated host path for upload."""
+    job_dir = _job_dir_for(job_id)
+    status_path = job_dir / "status.json"
+    if not status_path.exists():
+        raise ValueError(f"unknown job_id {job_id}")
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    if str(status.get("status", "")).strip() != "completed":
+        raise ValueError(f"job {job_id} is not completed (status={status.get('status')})")
+
+    candidates: list[str] = []
+    for field in JOB_UPLOAD_STATUS_FIELDS:
+        value = str(status.get(field) or "").strip()
+        if value:
+            candidates.append(value)
+    candidates.extend(JOB_UPLOAD_FALLBACK_NAMES)
+
+    for raw in candidates:
+        # Status paths may be container paths under /app/data or names
+        # relative to the job dir; both reduce to a file inside job_dir.
+        if raw.startswith(CONTAINER_DATA_PREFIX):
+            raw = raw[len(CONTAINER_DATA_PREFIX):]
+            raw = raw.split("/", 1)[1] if "/" in raw else raw
+        elif raw.startswith("/"):
+            continue
+        candidate = (job_dir / raw).resolve()
+        if candidate.is_file() and candidate.is_relative_to(job_dir):
+            return candidate, status
+    raise ValueError(f"no uploadable output found for job {job_id}")
+
+
 def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tuple[list[str], dict[str, str]]:
+    job_id = str(body.get("job_id", "")).strip()
     file_path = str(body.get("file", body.get("path", ""))).strip()
     title = str(body.get("title", "")).strip()
+    seo: dict[str, Any] = {}
+
+    extra_env: dict[str, str] = {}
+    if job_id:
+        resolved, status = _resolve_job_upload_file(job_id)
+        file_path = str(resolved)
+        seo = status.get("seo") or {}
+        # The bridge validated containment in the job dir, so extend the
+        # uploader allowlist to the live data root for this invocation.
+        extra_env["YOUTUBE_UPLOAD_ALLOWED_DIRS"] = f"/tmp:{Path(VIDEO_FACTORY_DATA_ROOT).resolve()}"
+    if not title:
+        title = str(seo.get("youtube_title") or "").strip()
     if not file_path:
-        raise ValueError("file is required")
+        raise ValueError("job_id or file is required")
     if not title:
         raise ValueError("title is required")
 
@@ -202,7 +272,7 @@ def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tu
         "--title",
         title,
         "--description",
-        str(body.get("description", "")),
+        str(body.get("description") or seo.get("youtube_description") or ""),
         "--privacy-status",
         str(body.get("privacy_status", "unlisted")),
         "--category-id",
@@ -211,7 +281,7 @@ def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tu
         str(body.get("timeout", 120)),
     ]
 
-    tags = body.get("tags", "")
+    tags = body.get("tags") or seo.get("youtube_tags") or ""
     if isinstance(tags, list):
         tags = ",".join(str(tag).strip() for tag in tags if str(tag).strip())
     if str(tags).strip():
@@ -221,7 +291,6 @@ def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tu
     if bool(body.get("dry_run", False)):
         cmd.append("--dry-run")
 
-    extra_env: dict[str, str] = {}
     if access_token:
         extra_env["YOUTUBE_ACCESS_TOKEN"] = access_token
     return cmd, extra_env
@@ -270,10 +339,9 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), format % args))
 
     def do_GET(self) -> None:
-        if not _require_auth(self):
-            return
-
         parsed = urlparse(self.path)
+        # /health stays reachable without auth so service monitoring keeps
+        # working even when the token is missing (everything else fails closed).
         if parsed.path == "/health":
             _json_response(
                 self,
@@ -289,6 +357,9 @@ class Handler(BaseHTTPRequestHandler):
                     "video_factory_base_url": VIDEO_FACTORY_BASE_URL,
                 },
             )
+            return
+
+        if not _require_auth(self):
             return
 
         if parsed.path.startswith("/videojob/status/"):
