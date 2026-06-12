@@ -288,7 +288,9 @@ def _visual_family(hint: str) -> str:
 
 class VideoRequest(BaseModel):
     topic: str
-    duration_minutes: int
+    # None or <=0 means "auto": derive from an explicit duration mentioned in
+    # the topic text, else let the architect pass pick one for the material.
+    duration_minutes: Optional[int] = None
     openai_api_key: Optional[str] = None
     telegram_chat_id: Optional[str] = None
     request_channel: Optional[str] = None
@@ -379,7 +381,7 @@ def update_status(
     return data
 
 
-def write_request_metadata(job_dir: Path, job_id: str, req: VideoRequest, topic: str, duration_minutes: int) -> None:
+def write_request_metadata(job_dir: Path, job_id: str, req: VideoRequest, topic: str, duration_minutes: Optional[int]) -> None:
     targets = [str(t).strip().lower() for t in (req.delivery_targets or []) if str(t).strip()]
     chat_id = (req.telegram_chat_id or "").strip()
     if chat_id and "telegram" not in targets:
@@ -390,7 +392,7 @@ def write_request_metadata(job_dir: Path, job_id: str, req: VideoRequest, topic:
     payload = {
         "job_id": job_id,
         "topic": topic,
-        "duration_minutes": int(duration_minutes),
+        "duration_minutes": int(duration_minutes) if duration_minutes else 0,
         "created_at": _utc_now(),
         "request_channel": (req.request_channel or "api").strip() or "api",
         "requested_by": (req.requested_by or "unknown").strip() or "unknown",
@@ -520,7 +522,7 @@ def next_queued_job() -> Optional[Path]:
     return None
 
 
-def load_queued_job_request(job_dir: Path) -> tuple[str, int]:
+def load_queued_job_request(job_dir: Path) -> tuple[str, Optional[int]]:
     request = _read_json(job_dir / "request.json", default={})
     topic = str(request.get("topic", "")).strip()
     if not topic:
@@ -529,7 +531,10 @@ def load_queued_job_request(job_dir: Path) -> tuple[str, int]:
         duration = int(request.get("duration_minutes", 0))
     except Exception as exc:
         raise RuntimeError("queued job has invalid duration metadata") from exc
-    if duration < 1 or duration > 10:
+    if duration <= 0:
+        # 0 = auto: resolved by the architect stage in run_pipeline.
+        return topic, None
+    if duration > 10:
         raise RuntimeError("queued job duration is out of range")
     return topic, duration
 
@@ -1356,16 +1361,46 @@ def synthesize_speech(
     return synthesize_edge_tts(text, output_path, speed=speed)
 
 
-def validate_request(req: VideoRequest) -> tuple[str, int]:
+DEFAULT_AUTO_DURATION_MINUTES = 4
+
+_TOPIC_DURATION_RE = re.compile(
+    r"\b(\d{1,2})(?:\s*(?:-|–|—|\bto\b)\s*(\d{1,2}))?\s*(?:minutes?|mins?|min)\b",
+    re.IGNORECASE,
+)
+
+
+def _duration_from_topic(topic: str) -> Optional[int]:
+    """Parse an explicit duration request out of the topic prompt ("6 minute", "4-8 min")."""
+    match = _TOPIC_DURATION_RE.search(topic or "")
+    if not match:
+        return None
+    low = int(match.group(1))
+    high = int(match.group(2)) if match.group(2) else low
+    if high < low:
+        low, high = high, low
+    minutes = int(round((low + high) / 2))
+    return max(1, min(10, minutes))
+
+
+def validate_request(req: VideoRequest) -> tuple[str, Optional[int]]:
     topic = req.topic.strip()
     if not topic:
         raise HTTPException(status_code=422, detail="topic must be non-empty")
     if len(topic) > MAX_TOPIC_CHARS:
         raise HTTPException(status_code=422, detail=f"topic is too long (max {MAX_TOPIC_CHARS} chars)")
 
-    duration = int(req.duration_minutes)
-    if duration < 1 or duration > 10:
-        raise HTTPException(status_code=422, detail="duration_minutes must be between 1 and 10")
+    duration: Optional[int] = req.duration_minutes
+    if duration is not None and int(duration) <= 0:
+        duration = None
+    if duration is not None:
+        duration = int(duration)
+        if duration < 1 or duration > 10:
+            raise HTTPException(status_code=422, detail="duration_minutes must be between 1 and 10")
+    else:
+        # No explicit duration: honour one written into the topic prompt
+        # ("a 6 minute explainer", "4-8 minute video"); otherwise leave it to
+        # the architect pass to size the video for the material.
+        duration = _duration_from_topic(topic)
 
     return topic, duration
 
@@ -1538,15 +1573,26 @@ def _format_brief(audience: str = "", key_points: Any = None, tone: str = "") ->
     return (" ".join(parts) + " ") if parts else ""
 
 
-def build_architect_prompt(topic: str, duration_minutes: int, audience: str = "", key_points: Any = None, tone: str = "") -> str:
+def build_architect_prompt(topic: str, duration_minutes: Optional[int], audience: str = "", key_points: Any = None, tone: str = "") -> str:
     """Storyboard/design pass: a director plans structure and visuals before any narration is written."""
     brief = _format_brief(audience, key_points, tone)
-    section_count = _target_section_count(duration_minutes)
+    section_count = _target_section_count(duration_minutes or DEFAULT_AUTO_DURATION_MINUTES)
     max_diagrams = max(1, int(section_count * 0.4 + 0.5))
+    if duration_minutes:
+        duration_clause = f"planning a {duration_minutes}-minute "
+        duration_field = ""
+    else:
+        duration_clause = "planning a "
+        duration_field = (
+            "No target duration was requested: choose one yourself. Decide how many minutes (2-8) this topic "
+            "and its material genuinely deserve — enough to teach it properly, never padded — and return it as "
+            "a top-level integer field \"target_duration_minutes\". "
+        )
     return (
-        f"You are a senior video director and information designer planning a {duration_minutes}-minute "
+        f"You are a senior video director and information designer {duration_clause}"
         f"technical YouTube explainer about '{topic}'. Design the storyboard ONLY — no narration text. "
         f"{brief}"
+        f"{duration_field}"
         "Think like a professional studio: every section needs a deliberate visual treatment that best teaches "
         "that section's idea, and the video as a whole must feel visually varied and cinematic. "
         f"Return ONLY valid JSON: {{\"title\":\"...\",\"subtitle\":\"...\",\"narrative_arc\":\"one-sentence story spine\","
@@ -1568,13 +1614,21 @@ def build_architect_prompt(topic: str, duration_minutes: int, audience: str = ""
     )
 
 
-def _sanitize_blueprint(data: Any, duration_minutes: int) -> Optional[dict[str, Any]]:
+def _sanitize_blueprint(data: Any, duration_minutes: Optional[int]) -> Optional[dict[str, Any]]:
     if not isinstance(data, dict):
         return None
     raw_sections = data.get("sections")
     if not isinstance(raw_sections, list):
         return None
-    max_sections = _target_section_count(duration_minutes)
+    architect_minutes: Optional[int] = None
+    if duration_minutes is None:
+        try:
+            raw_minutes = int(data.get("target_duration_minutes", 0))
+        except Exception:
+            raw_minutes = 0
+        if 1 <= raw_minutes <= 10:
+            architect_minutes = raw_minutes
+    max_sections = _target_section_count(duration_minutes or architect_minutes or DEFAULT_AUTO_DURATION_MINUTES)
     plan: list[dict[str, str]] = []
     for idx, sec in enumerate(raw_sections[:max_sections]):
         if not isinstance(sec, dict):
@@ -1595,12 +1649,15 @@ def _sanitize_blueprint(data: Any, duration_minutes: int) -> Optional[dict[str, 
     if len(plan) < 3:
         return None
     _enforce_plan_visual_diversity(plan)
-    return {
+    blueprint: dict[str, Any] = {
         "title": str(data.get("title", "")).strip()[:120],
         "subtitle": str(data.get("subtitle", "")).strip()[:160],
         "narrative_arc": str(data.get("narrative_arc", "")).strip()[:400],
         "sections": plan,
     }
+    if architect_minutes is not None:
+        blueprint["target_duration_minutes"] = architect_minutes
+    return blueprint
 
 
 def _preferred_alternate_hint(plan: list[dict[str, str]]) -> str:
@@ -1632,7 +1689,7 @@ def _enforce_plan_visual_diversity(plan: list[dict[str, str]]) -> None:
 def generate_video_blueprint(
     job_dir: Path,
     topic: str,
-    duration_minutes: int,
+    duration_minutes: Optional[int],
     openai_api_key: str,
     audience: str = "",
     key_points: Any = None,
@@ -2788,7 +2845,104 @@ def _build_composition_section_payload(
     return sec_data
 
 
-def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, openai_api_key: str):
+def _resolve_auto_duration(job_dir: Path, blueprint: Optional[dict[str, Any]], request_meta: dict[str, Any]) -> int:
+    """Pick the video duration when the request left it to the pipeline."""
+    minutes = 0
+    if blueprint:
+        try:
+            minutes = int(blueprint.get("target_duration_minutes", 0))
+        except Exception:
+            minutes = 0
+    source = "architect" if 1 <= minutes <= 10 else "default"
+    if source == "default":
+        minutes = DEFAULT_AUTO_DURATION_MINUTES
+    # Persist the decision so requeues reuse it and status reports it.
+    request_meta["duration_minutes"] = minutes
+    try:
+        request_file = job_dir / "request.json"
+        stored = _read_json(request_file, default={})
+        stored["duration_minutes"] = minutes
+        request_file.write_text(json.dumps(stored, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    update_status(
+        job_dir,
+        status="running",
+        stage="architect",
+        extra={"duration_minutes": minutes, "duration_source": source},
+    )
+    return minutes
+
+
+def _expand_underfilled_narration(
+    sections: list[dict],
+    topic: str,
+    duration_minutes: int,
+    openai_api_key: str,
+) -> tuple[list[dict], bool]:
+    """One corrective pass when the script model underfills the word budget.
+
+    The duration fitter only ever trims long narration; without this pass a
+    short script silently shrinks the whole video below the requested length.
+    """
+    if not sections:
+        return sections, False
+    target_seconds = _target_narration_seconds(duration_minutes)
+    target_words = int(target_seconds * effective_narration_wps())
+    total_words = sum(len(str(s.get("text", "")).split()) for s in sections)
+    if total_words >= int(target_words * 0.85):
+        return sections, False
+
+    per_section = max(24, target_words // max(1, len(sections)))
+    min_words = max(24, int(per_section * 0.9))
+    max_words = max(min_words + 10, int(per_section * 1.2))
+    payload = [
+        {"id": s["id"], "section_title": s.get("section_title", ""), "text": s.get("text", "")}
+        for s in sections
+    ]
+    prompt = (
+        f"You are a senior script editor. The narration below for a {duration_minutes}-minute video about "
+        f"'{topic}' is too short: {total_words} words total, but the video needs about {target_words} words "
+        f"to fill its runtime without dead air.\n\n"
+        f"Expand EVERY section's 'text' to {min_words}-{max_words} words by deepening the substance: add "
+        f"concrete mechanisms, examples, trade-offs, or practitioner detail that fits that section's title. "
+        f"Keep the existing voice, claims, and order. Do not add filler, hype, or restatements. "
+        f"Do not change ids or titles. Keep the narration TTS-friendly prose (no code symbols).\n\n"
+        f"Sections:\n{json.dumps({'sections': payload}, indent=2)}\n\n"
+        f"Return ONLY valid JSON: {{\"sections\":[{{\"id\":\"...\",\"text\":\"...\"}}]}}"
+    )
+    for client, model, _provider in get_script_candidates(openai_api_key):
+        try:
+            response = client.chat.completions.create(
+                model=model,
+                response_format={"type": "json_object"},
+                messages=[{"role": "user", "content": prompt}],
+                timeout=REQUEST_TIMEOUT,
+            )
+            data = json.loads((response.choices[0].message.content or "").strip())
+            if isinstance(data, str):
+                data = json.loads(data)
+            items = data.get("sections") if isinstance(data, dict) else None
+            if not isinstance(items, list):
+                continue
+            by_id = {
+                str(item.get("id", "")): str(item.get("text", "")).strip()
+                for item in items
+                if isinstance(item, dict)
+            }
+            changed = False
+            for section in sections:
+                new_text = by_id.get(str(section.get("id", "")))
+                if new_text and len(new_text.split()) > len(str(section.get("text", "")).split()):
+                    section["text"] = _sanitize_tts_text(new_text)
+                    changed = True
+            return sections, changed
+        except Exception:
+            continue
+    return sections, False
+
+
+def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: Optional[int], openai_api_key: str):
     stage = "queue"
     public_audio_dir: Optional[Path] = None
     public_diagram_dir: Optional[Path] = None
@@ -2801,6 +2955,17 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
             if cached_script:
                 script_data = _read_json(job_dir / "script.json", default={})
                 script_sections = script_data.get("sections", [])
+                if duration_minutes is None:
+                    total_seconds = sum(
+                        float(s.get("duration_seconds", 0) or 0)
+                        for s in script_sections
+                        if isinstance(s, dict)
+                    )
+                    duration_minutes = (
+                        max(1, min(10, int(round(total_seconds / 60.0))))
+                        if total_seconds
+                        else DEFAULT_AUTO_DURATION_MINUTES
+                    )
                 update_status(
                     job_dir,
                     status="running",
@@ -2819,6 +2984,9 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
                     key_points=request_meta.get("key_points"),
                     tone=str(request_meta.get("tone", "")),
                 )
+
+                if duration_minutes is None:
+                    duration_minutes = _resolve_auto_duration(job_dir, blueprint, request_meta)
 
                 stage = "script"
                 prompt = build_prompt(
@@ -2877,6 +3045,11 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
                     raise RuntimeError("script JSON root must be an object")
 
                 script_sections = normalize_sections(script_data.get("sections", []), duration_minutes, topic=topic)
+                script_sections, narration_expanded = _expand_underfilled_narration(
+                    script_sections, topic, duration_minutes, openai_api_key
+                )
+                if narration_expanded:
+                    script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes)
                 script_data["sections"] = script_sections
 
                 stage = "polish"
@@ -2884,7 +3057,7 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
                     job_dir,
                     status="running",
                     stage=stage,
-                    extra={"section_total": len(script_sections)},
+                    extra={"section_total": len(script_sections), "narration_expanded": narration_expanded},
                 )
                 script_sections = _polish_narration(script_sections, topic, openai_api_key)
                 script_data["sections"] = script_sections

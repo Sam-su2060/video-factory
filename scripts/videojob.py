@@ -387,7 +387,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     start = sub.add_parser("start", help="Start a new video job")
     start.add_argument("--topic", required=True)
-    start.add_argument("--duration", type=int, default=5)
+    start.add_argument("--duration", type=int, default=0, help="minutes; 0 = auto (topic/architect decides)")
     start.add_argument("--telegram-chat-id", default="")
     start.add_argument("--drawio-diagrams", action="store_true")
     start.add_argument("--n8n-execution-id", default="")
@@ -401,7 +401,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     run = sub.add_parser("run", help="Start and wait for a job")
     run.add_argument("--topic", required=True)
-    run.add_argument("--duration", type=int, default=5)
+    run.add_argument("--duration", type=int, default=0, help="minutes; 0 = auto (topic/architect decides)")
     run.add_argument("--wait-secs", type=int, default=600)
     run.add_argument("--poll-interval", type=int, default=5)
     run.add_argument("--telegram-chat-id", default="")

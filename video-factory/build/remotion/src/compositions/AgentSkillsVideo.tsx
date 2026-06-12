@@ -1311,14 +1311,10 @@ const SectionVisual: React.FC<{
   section: AgentVideoSection;
   theme: VideoTheme;
   topic: string;
-  sectionIndex?: number;
-  totalSections?: number;
 }> = ({
   section,
   theme,
   topic,
-  sectionIndex = 0,
-  totalSections = 1,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -1412,7 +1408,7 @@ const SectionVisual: React.FC<{
                   color: theme.accent,
                 }}
               >
-                {section.visual_hint} · {sectionIndex + 1} of {totalSections}
+                {section.visual_hint}
               </div>
             </div>
           </div>
@@ -1482,7 +1478,7 @@ const SectionVisual: React.FC<{
             color: theme.accent,
           }}
         >
-          {section.visual_hint} · {sectionIndex + 1} of {totalSections}
+          {section.visual_hint}
         </div>
         <InsightList points={keyPoints} theme={theme} />
       </div>
@@ -1747,8 +1743,6 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
                   section={section}
                   theme={theme}
                   topic={title}
-                  sectionIndex={index}
-                  totalSections={effective.length}
                 />
               </SectionDissolve>
             </TransitionSeries.Sequence>

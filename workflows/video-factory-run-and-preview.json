@@ -28,7 +28,7 @@
               "id": "8d98cba2-96d6-4ac0-8e1f-2044858cc5e2",
               "name": "duration_minutes",
               "type": "number",
-              "value": 4
+              "value": 0
             },
             {
               "id": "6d582117-b4b2-456d-a480-a1e1e32fd15e",
@@ -52,7 +52,7 @@
               "id": "2e1f52ec-acee-4f86-a712-89ebc7ad5b7a",
               "name": "upload_to_youtube",
               "type": "boolean",
-              "value": false
+              "value": true
             },
             {
               "id": "76b4c74c-6626-4c2f-8f29-a66e3fca6d41",

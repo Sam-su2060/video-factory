@@ -129,7 +129,9 @@ def _build_videojob_start(body: dict[str, Any]) -> list[str]:
     topic = str(body.get("topic", "")).strip()
     if not topic:
         raise ValueError("topic is required")
-    duration = int(body.get("duration_minutes", body.get("duration", 5)))
+    # 0 = auto: the server derives duration from the topic text or lets the
+    # architect pass size the video for the material.
+    duration = int(body.get("duration_minutes", body.get("duration", 0)))
     cmd = [VIDEOJOB_BIN, "start", "--topic", topic, "--duration", str(duration)]
     execution_id = str(body.get("n8n_execution_id", "")).strip()
     if execution_id:
@@ -146,7 +148,9 @@ def _build_videojob_run(body: dict[str, Any]) -> list[str]:
     topic = str(body.get("topic", "")).strip()
     if not topic:
         raise ValueError("topic is required")
-    duration = int(body.get("duration_minutes", body.get("duration", 5)))
+    # 0 = auto: the server derives duration from the topic text or lets the
+    # architect pass size the video for the material.
+    duration = int(body.get("duration_minutes", body.get("duration", 0)))
     wait_secs = int(body.get("wait_secs", 900))
     poll_interval = int(body.get("poll_interval", 5))
     cmd = [

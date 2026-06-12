@@ -42,7 +42,8 @@ class RemotionVisualContractTest(unittest.TestCase):
         source = COMPOSITION_PATH.read_text(encoding="utf-8")
 
         self.assertNotIn("ChapterOverlay", source, "transient chapter chip must not flash at section start")
-        self.assertIn("{sectionIndex + 1} of {totalSections}", source, "chapter progress should live in the persistent header")
+        self.assertNotIn("of {totalSections}", source, "section counter (N of M) must not render in headers")
+        self.assertIn("{section.visual_hint}", source, "the visual-hint label should remain in the persistent header")
 
     def test_section_transitions_do_not_render_next_section_cards(self):
         source = COMPOSITION_PATH.read_text(encoding="utf-8")
