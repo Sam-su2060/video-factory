@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -181,10 +182,12 @@ def status_job(job_id: str, retries: int = 3, backoff_secs: float = 0.5) -> dict
 def download_job(job_id: str, out_path: str) -> str:
     headers = _build_request_headers()
     req = urllib.request.Request(f"{BASE_URL}/download/{job_id}", method="GET", headers=headers)
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        content = resp.read()
-    with open(out_path, "wb") as f:
-        f.write(content)
+    # Stream to a temp name and atomic-rename so a partial download is never
+    # left behind at the final path.
+    tmp_path = f"{out_path}.part"
+    with urllib.request.urlopen(req, timeout=120) as resp, open(tmp_path, "wb") as f:
+        shutil.copyfileobj(resp, f, length=1024 * 1024)
+    os.replace(tmp_path, out_path)
     return out_path
 
 

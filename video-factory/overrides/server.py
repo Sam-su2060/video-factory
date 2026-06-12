@@ -4,6 +4,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -115,6 +116,10 @@ OPENAI_TTS_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
 OPENAI_TTS_MODEL = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_MODEL", "tts-1")
 OPENAI_TTS_VOICE = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_VOICE", "alloy")
 MAX_TOPIC_CHARS = 4000
+# Creative brief fields are clamped (not rejected) so oversized n8n inputs
+# cannot inflate prompts, logs, or job metadata.
+MAX_BRIEF_FIELD_CHARS = 600
+MAX_KEY_POINT_CHARS = 300
 
 FPS = 30
 MAX_RENDER_SECONDS = 660
@@ -136,6 +141,48 @@ OUTRO_SECONDS = 5.0
 N8N_BRIDGE_TOKEN = os.environ.get("N8N_BRIDGE_TOKEN", "").strip()
 # Development-only escape hatch for running without a bridge token.
 ALLOW_INSECURE_NO_TOKEN = os.environ.get("VIDEO_FACTORY_ALLOW_INSECURE", "").strip().lower() in {"1", "true", "yes"}
+
+# Stage-specific subprocess timeouts. The pipeline runs under a global lock,
+# so one hung ffmpeg/Remotion process would otherwise block every queued job
+# until manual intervention.
+FFPROBE_TIMEOUT_SECONDS = int(os.environ.get("VIDEO_FACTORY_FFPROBE_TIMEOUT", "120"))
+FFMPEG_TIMEOUT_SECONDS = int(os.environ.get("VIDEO_FACTORY_FFMPEG_TIMEOUT", "3600"))
+RENDER_TIMEOUT_SECONDS = int(os.environ.get("VIDEO_FACTORY_RENDER_TIMEOUT", "7200"))
+SUBPROCESS_TIMEOUT_RC = 124
+
+
+def run_subprocess(
+    cmd: list[str],
+    timeout_secs: int,
+    *,
+    cwd: Optional[Path] = None,
+) -> "subprocess.CompletedProcess[str]":
+    """subprocess.run with a hard timeout that kills the whole process group.
+
+    Remotion and ffmpeg spawn children (Chrome, demuxers); a plain
+    subprocess.run timeout only kills the direct child and can leave orphans
+    running. A timeout surfaces as returncode 124 so every existing
+    "returncode != 0" failure path applies unchanged.
+    """
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_secs)
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            proc.kill()
+        stdout, stderr = proc.communicate()
+        message = f"command timed out after {timeout_secs}s: {' '.join(cmd[:3])}"
+        return subprocess.CompletedProcess(cmd, SUBPROCESS_TIMEOUT_RC, stdout or "", f"{message}\n{stderr or ''}")
 VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS = [
     url.strip().rstrip("/")
     for url in os.environ.get("VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS", "http://host.containers.internal:50092,http://10.0.2.2:50092").split(",")
@@ -351,9 +398,10 @@ def write_request_metadata(job_dir: Path, job_id: str, req: VideoRequest, topic:
         "delivery_targets": targets,
         "render_drawio_diagrams": bool(req.render_drawio_diagrams),
         "draft": resolve_draft_mode(req),
-        "audience": str(req.audience or "").strip(),
+        "audience": str(req.audience or "").strip()[:MAX_BRIEF_FIELD_CHARS],
         "key_points": normalize_key_points(req.key_points),
-        "tone": str(req.tone or "").strip(),
+        "tone": str(req.tone or "").strip()[:MAX_BRIEF_FIELD_CHARS],
+        "background_music": bool(req.background_music),
     }
     _atomic_write_json(job_dir / "request.json", payload)
 
@@ -719,11 +767,11 @@ def generate_thumbnail(job_dir: Path, output_mp4: Path, title: str, subtitle: st
     thumb_path = job_dir / "thumbnail.png"
     try:
         probe_cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(output_mp4)]
-        result = subprocess.run(probe_cmd, capture_output=True, text=True, check=False)
+        result = run_subprocess(probe_cmd, FFPROBE_TIMEOUT_SECONDS)
         duration = max(1.0, float(result.stdout.strip())) if result.returncode == 0 else 10.0
         seek_time = duration * 0.1
         frame_path = job_dir / "thumb_frame.png"
-        subprocess.run(["ffmpeg", "-y", "-ss", str(seek_time), "-i", str(output_mp4), "-vframes", "1", "-vf", "scale=1280:720", str(frame_path)], capture_output=True, check=False)
+        run_subprocess(["ffmpeg", "-y", "-ss", str(seek_time), "-i", str(output_mp4), "-vframes", "1", "-vf", "scale=1280:720", str(frame_path)], FFMPEG_TIMEOUT_SECONDS)
         if not frame_path.exists():
             return None
         safe_title = title.replace("'", "").replace('"', "")[:60]
@@ -731,7 +779,7 @@ def generate_thumbnail(job_dir: Path, output_mp4: Path, title: str, subtitle: st
         draw_text = f"drawtext=text='{safe_title}':fontsize=48:fontcolor=white:x=(w-text_w)/2:y=h-160:shadowcolor=black:shadowx=3:shadowy=3:borderw=2:bordercolor=black"
         if safe_sub:
             draw_text += f",drawtext=text='{safe_sub}':fontsize=28:fontcolor=white:x=(w-text_w)/2:y=h-100:shadowcolor=black:shadowx=2:shadowy=2"
-        subprocess.run(["ffmpeg", "-y", "-i", str(frame_path), "-vf", draw_text, str(thumb_path)], capture_output=True, check=False)
+        run_subprocess(["ffmpeg", "-y", "-i", str(frame_path), "-vf", draw_text, str(thumb_path)], FFMPEG_TIMEOUT_SECONDS)
         frame_path.unlink(missing_ok=True)
         if thumb_path.exists() and thumb_path.stat().st_size > 0:
             return thumb_path
@@ -749,7 +797,7 @@ def build_youtube_export_command(input_path: Path, output_path: Path) -> list[st
 
 def export_youtube_version(input_path: Path, output_path: Path) -> bool:
     cmd = build_youtube_export_command(input_path, output_path)
-    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    result = run_subprocess(cmd, FFMPEG_TIMEOUT_SECONDS)
     return result.returncode == 0 and output_path.exists()
 
 
@@ -792,11 +840,11 @@ def mix_background_music(video_path: Path, output_path: Path, sections: list[dic
         return False
     music_file = music_files[0]
     try:
-        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(video_path)], capture_output=True, text=True, check=False)
+        probe = run_subprocess(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(video_path)], FFPROBE_TIMEOUT_SECONDS)
         video_duration = float(probe.stdout.strip()) if probe.returncode == 0 else 120.0
         volume = MUSIC_VOLUME
         cmd = ["ffmpeg", "-y", "-i", str(video_path), "-stream_loop", "-1", "-i", str(music_file), "-filter_complex", f"[1:a]volume={volume},afade=t=in:st=0:d=3,afade=t=out:st={max(0, video_duration - 3)}:d=3[music];[0:a][music]amix=inputs=2:duration=first:dropout_transition=3[aout]", "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-t", str(video_duration), str(output_path)]
-        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        result = run_subprocess(cmd, FFMPEG_TIMEOUT_SECONDS)
         return result.returncode == 0 and output_path.exists()
     except Exception:
         return False
@@ -814,7 +862,7 @@ def build_metadata_embed_command(video_path: Path, tmp_path: Path, title: str, d
 def embed_video_metadata(video_path: Path, title: str, description: str, topic: str) -> None:
     tmp_path = video_path.with_suffix(".meta.mp4")
     cmd = build_metadata_embed_command(video_path, tmp_path, title, description, topic)
-    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    result = run_subprocess(cmd, FFMPEG_TIMEOUT_SECONDS)
     if result.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
         tmp_path.replace(video_path)
     elif tmp_path.exists():
@@ -1014,6 +1062,29 @@ def generate_drawio_assets(
     return asset_map, warnings
 
 
+def restore_cached_diagram_assets(job_dir: Path, assets: dict[str, str]) -> bool:
+    """Re-stage cached diagram assets into the Remotion public dir.
+
+    Cached asset paths point under public/generated/{job_id}, which is deleted
+    after every render, so a requeued job would reference missing files. The
+    durable copies live in job_dir/diagrams; return False if any asset cannot
+    be restored so the caller regenerates instead of rendering blank panels.
+    """
+    for rel in assets.values():
+        rel_path = str(rel).strip()
+        if not rel_path or rel_path.startswith("/") or ".." in rel_path:
+            return False
+        target = REMOTION_DIR / "public" / rel_path
+        if target.exists():
+            continue
+        source = job_dir / "diagrams" / Path(rel_path).name
+        if not source.exists():
+            return False
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    return True
+
+
 def script_artifact_is_valid(job_dir: Path) -> bool:
     """Return True if script.json exists, parses, and has at least one section."""
     script_path = job_dir / "script.json"
@@ -1048,23 +1119,29 @@ def wake_worker() -> None:
 
 def worker_loop() -> None:
     while not WORKER_STOP_EVENT.is_set():
-        job_dir = next_queued_job()
-        if job_dir is None:
-            WORKER_WAKE_EVENT.wait(timeout=2.0)
-            WORKER_WAKE_EVENT.clear()
-            continue
-
-        job_id = job_dir.name
+        # The whole iteration is guarded: an exception outside the per-job
+        # handler (e.g. while scanning the queue) must not kill the worker
+        # thread, or queued jobs would sit forever with no error surfaced.
         try:
-            topic, duration = load_queued_job_request(job_dir)
-            api_key = resolve_worker_api_key(job_id)
-            run_pipeline(job_id, job_dir, topic, duration, api_key)
-        except Exception as exc:
-            status = _read_json(job_dir / "status.json", default={})
-            stage = str(status.get("stage", "queue")).strip() or "queue"
-            update_status(job_dir, status="failed", stage=stage, error=str(exc))
-        finally:
-            forget_job_api_key(job_id)
+            job_dir = next_queued_job()
+            if job_dir is None:
+                WORKER_WAKE_EVENT.wait(timeout=2.0)
+                WORKER_WAKE_EVENT.clear()
+                continue
+
+            job_id = job_dir.name
+            try:
+                topic, duration = load_queued_job_request(job_dir)
+                api_key = resolve_worker_api_key(job_id)
+                run_pipeline(job_id, job_dir, topic, duration, api_key)
+            except Exception as exc:
+                status = _read_json(job_dir / "status.json", default={})
+                stage = str(status.get("stage", "queue")).strip() or "queue"
+                update_status(job_dir, status="failed", stage=stage, error=str(exc))
+            finally:
+                forget_job_api_key(job_id)
+        except Exception:
+            time.sleep(2.0)
 
 
 def ensure_worker_thread() -> None:
@@ -1304,7 +1381,7 @@ def audio_duration_seconds(path: Path) -> float:
         "default=noprint_wrappers=1:nokey=1",
         str(path),
     ]
-    result = subprocess.run(probe_cmd, capture_output=True, text=True, check=False)
+    result = run_subprocess(probe_cmd, FFPROBE_TIMEOUT_SECONDS)
     if result.returncode != 0:
         return 5.0
     try:
@@ -1326,7 +1403,7 @@ def normalize_audio_loudness(path: Path) -> None:
         "48000",
         str(normalized_path),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    result = run_subprocess(cmd, FFMPEG_TIMEOUT_SECONDS)
     if result.returncode == 0 and normalized_path.exists() and normalized_path.stat().st_size > 0:
         normalized_path.replace(path)
     elif normalized_path.exists():
@@ -1344,7 +1421,7 @@ def compress_video(input_path: Path, output_path: Path, target_size: int, job_di
         "default=noprint_wrappers=1:nokey=1",
         str(input_path),
     ]
-    result = subprocess.run(probe_cmd, capture_output=True, text=True, check=False)
+    result = run_subprocess(probe_cmd, FFPROBE_TIMEOUT_SECONDS)
     if result.returncode != 0:
         return False
     try:
@@ -1374,7 +1451,7 @@ def compress_video(input_path: Path, output_path: Path, target_size: int, job_di
         "mp4",
         "/dev/null",
     ]
-    pass1 = subprocess.run(cmd_pass1, capture_output=True, text=True, check=False)
+    pass1 = run_subprocess(cmd_pass1, FFMPEG_TIMEOUT_SECONDS)
     if pass1.returncode != 0:
         return False
 
@@ -1399,7 +1476,7 @@ def compress_video(input_path: Path, output_path: Path, target_size: int, job_di
         "128k",
         str(output_path),
     ]
-    pass2 = subprocess.run(cmd_pass2, capture_output=True, text=True, check=False)
+    pass2 = run_subprocess(cmd_pass2, FFMPEG_TIMEOUT_SECONDS)
     if pass2.returncode != 0:
         return False
 
@@ -1412,14 +1489,9 @@ def run_command(
     cwd: Optional[Path] = None,
     timeout: Optional[int] = None,
 ) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(
-        cmd,
-        cwd=str(cwd) if cwd else None,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=timeout,
-    )
+    if timeout is None:
+        timeout = RENDER_TIMEOUT_SECONDS if stage == "render" else FFMPEG_TIMEOUT_SECONDS
+    result = run_subprocess(cmd, timeout, cwd=cwd)
     if result.returncode != 0:
         stderr_tail = (result.stderr or "").strip()[-4000:]
         raise RuntimeError(f"{stage} command failed (rc={result.returncode}): {stderr_tail}")
@@ -1439,7 +1511,7 @@ def normalize_key_points(value: Any) -> list[str]:
         items = re.split(r"[\n;,]+", value)
     elif value is not None:
         items = [str(value)]
-    cleaned = [re.sub(r"^[\s\-*••]+", "", s).strip() for s in items]
+    cleaned = [re.sub(r"^[\s\-*••]+", "", s).strip()[:MAX_KEY_POINT_CHARS] for s in items]
     return _unique_preserve_order([s for s in cleaned if s])[:8]
 
 
@@ -2931,7 +3003,11 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: int, 
             diagram_warnings: list[str] = []
             cached_diagram_data = _read_json(job_dir / "diagram_assets.json", default=None)
             if should_render_drawio_diagrams(job_dir):
-                if cached_diagram_data and isinstance(cached_diagram_data.get("assets"), dict):
+                if (
+                    cached_diagram_data
+                    and isinstance(cached_diagram_data.get("assets"), dict)
+                    and restore_cached_diagram_assets(job_dir, cached_diagram_data["assets"])
+                ):
                     diagram_assets = cached_diagram_data["assets"]
                     diagram_warnings = cached_diagram_data.get("warnings", [])
                 else:
@@ -3118,7 +3194,9 @@ async def generate_video(req: VideoRequest):
     )
 
     remember_job_api_key(job_id, api_key, req)
-    wake_worker()
+    # ensure_worker_thread (not just wake) so a dead worker is revived and the
+    # job cannot sit queued forever.
+    ensure_worker_thread()
     return {"job_id": job_id, "status": "queued", "status_endpoint": f"/status/{job_id}"}
 
 
@@ -3137,15 +3215,29 @@ async def get_status(job_id: str):
 @app.post("/jobs/{job_id}/requeue")
 async def requeue_job_endpoint(job_id: str):
     result = requeue_job(job_id)
-    wake_worker()
+    ensure_worker_thread()
     return {"job_id": job_id, "status": "queued", "requeued_at": result.get("requeued_at")}
+
+
+def _require_completed_status(job_dir: Path, job_id: str) -> dict[str, Any]:
+    status_file = job_dir / "status.json"
+    if not status_file.exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+    status = _read_json(status_file, default={})
+    state = str(status.get("status", "")).strip()
+    if state != "completed":
+        # Failed or in-flight jobs may have stale/partial output files on disk;
+        # never serve those as finished renders.
+        raise HTTPException(status_code=409, detail=f"Job {job_id} is not completed (status={state or 'unknown'})")
+    return status
 
 
 @app.get("/download/{job_id}")
 async def download_video(job_id: str):
     validate_job_id(job_id)
     job_dir = DATA_DIR / job_id
-    selected_output = pick_selected_output(job_dir)
+    status = _require_completed_status(job_dir, job_id)
+    selected_output = pick_selected_output(job_dir, status)
     if selected_output is not None:
         return FileResponse(path=selected_output, media_type="video/mp4", filename=f"{job_id}.mp4")
     raise HTTPException(status_code=404, detail="Video not found")
@@ -3155,6 +3247,7 @@ async def download_video(job_id: str):
 async def download_youtube_version(job_id: str):
     validate_job_id(job_id)
     job_dir = DATA_DIR / job_id
+    _require_completed_status(job_dir, job_id)
     youtube_path = job_dir / "output_youtube.mp4"
     if youtube_path.exists():
         return FileResponse(path=youtube_path, media_type="video/mp4", filename=f"{job_id}_youtube.mp4")
@@ -3182,8 +3275,9 @@ async def download_subtitles(job_id: str):
 
 
 @app.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok"}
+async def health() -> dict[str, Any]:
+    worker_alive = WORKER_THREAD is not None and WORKER_THREAD.is_alive()
+    return {"status": "ok", "worker_alive": worker_alive}
 
 
 @app.on_event("startup")

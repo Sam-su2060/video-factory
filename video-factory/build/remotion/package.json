@@ -5,9 +5,8 @@
   "scripts": {
     "studio": "remotion studio",
     "typecheck": "tsc --noEmit",
-    "render": "remotion render MainVideo out/skills-usage-with-ai.mp4",
-    "render:3m": "remotion render MainVideo out/skills-usage-with-ai-3m.mp4 --concurrency=2",
-    "render:5m": "remotion render MainVideo out/skills-usage-with-ai-5m.mp4",
+    "render": "remotion render AgentSkillsVideo out/agent-skills.mp4",
+    "render:main": "remotion render MainVideo out/skills-usage-with-ai.mp4",
     "build": "remotion bundle",
     "preview": "remotion preview"
   },

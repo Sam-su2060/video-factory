@@ -45,17 +45,11 @@ pnpm studio
 ### Render Video
 
 ```bash
-npm run render
-# or
-pnpm render
+npm run render        # AgentSkillsVideo — the composition production renders
+npm run render:main   # MainVideo — legacy bundled-timeline composition
 ```
 
-## TODO
-
-- [ ] Add your video compositions in `src/compositions/`
-- [ ] Customize `MainVideo.tsx` with your content
-- [ ] Update `remotion.config.ts` with project-specific settings
-- [ ] Add additional assets to appropriate directories
+Production renders are driven by `server.py` inside the container, which invokes `remotion render AgentSkillsVideo` with per-job props and a bounded frame range; these npm scripts are local development conveniences only. `Root.tsx` and `compositions/AgentSkillsVideo.tsx` are mounted from `video-factory/overrides/` at runtime and must stay byte-identical to the copies here.
 
 ## Notes
 

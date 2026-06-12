@@ -205,6 +205,7 @@ class PipelineSkipsCompletedStagesTest(unittest.TestCase):
             server.REMOTION_DIR = Path(tmpdir) / "remotion"
             server.REMOTION_DIR.mkdir(exist_ok=True)
 
+            pipeline_error: Exception | None = None
             with patch.object(server, "get_script_candidates", side_effect=mock_get_script_candidates):
                 with patch.object(server, "synthesize_speech", side_effect=mock_synthesize_speech):
                     with patch.object(server, "run_command") as mock_run:
@@ -214,9 +215,19 @@ class PipelineSkipsCompletedStagesTest(unittest.TestCase):
                                 server.run_pipeline(
                                     "job_test0001", job_dir, "Test topic", 2, "sk-fake-key"
                                 )
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                pipeline_error = exc
 
+            # Guard against vacuous passes: if the pipeline died before it
+            # even reached the script/audio checkpoints, the "skipped" flags
+            # below would be False for the wrong reason.
+            status = json.loads((job_dir / "status.json").read_text(encoding="utf-8"))
+            if pipeline_error is not None:
+                self.assertNotIn(
+                    status.get("stage"),
+                    ("queue", "architect", "script", "audio"),
+                    f"pipeline failed before passing the checkpoints: {pipeline_error}",
+                )
             self.assertFalse(script_gen_called, "Script generation should be skipped when script.json exists")
             self.assertFalse(tts_called, "TTS should be skipped when audio files exist")
 

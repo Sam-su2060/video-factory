@@ -219,21 +219,21 @@ def main() -> int:
         if not upload_url:
             return fail("YouTube resumable upload URL was not returned")
 
-        with video_path.open("rb") as f:
-            video_data = f.read()
-
-        upload_req = urllib.request.Request(
-            upload_url,
-            data=video_data,
-            method="PUT",
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": mime_type,
-                "Content-Length": str(size),
-            },
-        )
-        with urllib.request.urlopen(upload_req, timeout=max(120, args.timeout)) as resp:
-            response_payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+        # Stream the upload body from the file; urllib reads file-like data in
+        # chunks when Content-Length is set, so the MP4 never sits in memory.
+        with video_path.open("rb") as video_stream:
+            upload_req = urllib.request.Request(
+                upload_url,
+                data=video_stream,
+                method="PUT",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": mime_type,
+                    "Content-Length": str(size),
+                },
+            )
+            with urllib.request.urlopen(upload_req, timeout=max(120, args.timeout)) as resp:
+                response_payload = json.loads(resp.read().decode("utf-8", errors="replace"))
 
         video_id = str(response_payload.get("id", "")).strip()
         if not video_id:

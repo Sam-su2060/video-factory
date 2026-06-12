@@ -25,10 +25,14 @@
 set -euo pipefail
 
 REPO_OVERRIDES="/home/user3/n8n_srv/video-factory/overrides"
+REPO_BUILD="/home/user3/n8n_srv/video-factory/build"
+DATA_DIR="/home/user3/n8n_srv/video-factory/data"
 DEPLOY_DIR="/var/lib/video-factory/overrides"
 SERVICE="video-factory.service"
 HEALTH_URL="http://127.0.0.1:50090/health"
 UPGRADE_SCRIPT_MODEL="${UPGRADE_SCRIPT_MODEL:-0}"
+FORCE="${FORCE:-0}"
+SKIP_TYPECHECK="${SKIP_TYPECHECK:-0}"
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "ERROR: must run as root (deploy target is root-owned, service is system-scoped)." >&2
@@ -36,8 +40,48 @@ if [[ "$(id -u)" -ne 0 ]]; then
   exit 1
 fi
 
+echo "==> Checking for in-flight render jobs (restart kills them)"
+active="$(DATA_DIR="${DATA_DIR}" python3 - <<'PY'
+import json, os, pathlib
+data = pathlib.Path(os.environ["DATA_DIR"])
+active = []
+for status_file in sorted(data.glob("job_*/status.json")):
+    try:
+        status = json.loads(status_file.read_text(encoding="utf-8"))
+    except Exception:
+        continue
+    state = str(status.get("status", "")).strip().lower()
+    if state in {"queued", "running", "processing"}:
+        active.append(f"{status_file.parent.name}={state}")
+print(" ".join(active))
+PY
+)"
+if [[ -n "${active}" && "${FORCE}" != "1" ]]; then
+  echo "ERROR: deploy aborted — in-flight jobs would be killed by the restart: ${active}" >&2
+  echo "Wait for them to finish, or re-run with FORCE=1 to deploy anyway." >&2
+  exit 1
+fi
+
 echo "==> Validating repo server.py compiles"
 python3 -m py_compile "${REPO_OVERRIDES}/server.py"
+
+echo "==> Verifying build/ and overrides/ copies match"
+for rel in server.py remotion/src/Root.tsx remotion/src/compositions/AgentSkillsVideo.tsx; do
+  if ! cmp -s "${REPO_OVERRIDES}/${rel}" "${REPO_BUILD}/${rel}"; then
+    echo "ERROR: ${rel} differs between overrides/ and build/ — sync them before deploying." >&2
+    exit 1
+  fi
+done
+
+# The TSX overrides are mounted raw into the container, so a type error would
+# only surface at render time. The build/ copies are byte-identical (checked
+# above), so typechecking the build Remotion project validates the deploy.
+if [[ "${SKIP_TYPECHECK}" != "1" && -d "${REPO_BUILD}/remotion/node_modules" ]]; then
+  echo "==> Typechecking Remotion sources"
+  remotion_owner="$(stat -c %U "${REPO_BUILD}/remotion")"
+  # Login shell so the owner's PATH (npm/node) is available under runuser.
+  runuser -u "${remotion_owner}" -- bash -lc "npm --prefix '${REPO_BUILD}/remotion' run typecheck"
+fi
 
 ts="$(date +%Y%m%d-%H%M%S)"
 backup_dir="${DEPLOY_DIR}/backup-${ts}"

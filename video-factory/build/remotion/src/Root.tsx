@@ -1,19 +1,16 @@
 import React from "react";
 import { Composition } from "remotion";
 import timeline from "./data/narration_timeline.json";
-import agentSkillsTimeline from "./data/agent_skills_timeline.json";
 import { MainVideo, type MainVideoProps } from "./compositions/MainVideo";
 import { AgentSkillsVideo, type AgentSkillsVideoProps } from "./compositions/AgentSkillsVideo";
 
 const FPS = 30;
 
-// MainVideo duration from existing timeline
 const MAIN_DURATION_SECONDS = Math.max(60, Math.ceil(Number(timeline.totalDurationSeconds ?? 180)));
 const MAIN_DURATION_FRAMES = FPS * MAIN_DURATION_SECONDS;
 
-// AgentSkillsVideo duration from new timeline
-const AGENT_SKILLS_DURATION_SECONDS = Math.ceil(Number(agentSkillsTimeline.total_duration ?? 300));
-const AGENT_SKILLS_DURATION_FRAMES = FPS * AGENT_SKILLS_DURATION_SECONDS;
+// Keep a generous ceiling; server renders a bounded frame range per job.
+const AGENT_SKILLS_DURATION_FRAMES = FPS * 660;
 
 export const Root: React.FC = () => {
   const mainDefaultProps: MainVideoProps = {
@@ -25,11 +22,12 @@ export const Root: React.FC = () => {
   };
 
   const agentSkillsDefaultProps: AgentSkillsVideoProps = {
-    title: String(agentSkillsTimeline.metadata?.title ?? "The Power of Agent Skills"),
-    subtitle: String(agentSkillsTimeline.metadata?.subtitle ?? "From Tools to Packaged Expertise"),
-    presenter: String(agentSkillsTimeline.metadata?.presenter ?? "AI Systems Academy"),
-    callToAction: String(agentSkillsTimeline.metadata?.callToAction ?? "Subscribe for more AI agent content"),
-    voiceoverFile: "agent-skills-explained-voiceover.mp3",
+    title: "Generated Video",
+    subtitle: "Auto-generated from your topic",
+    presenter: "Video Factory",
+    callToAction: "Thanks for watching",
+    sections: [],
+    total_duration_seconds: 60,
   };
 
   return (

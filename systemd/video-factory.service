@@ -1,8 +1,9 @@
 [Unit]
 Description=Video Factory Container
-After=network.target
+Wants=network-online.target
+After=network-online.target
 After=video-factory-secrets.service
-Wants=video-factory-secrets.service
+Requires=video-factory-secrets.service
 
 [Service]
 Type=simple
@@ -21,6 +22,7 @@ ExecStartPre=/usr/bin/install -d -m 0700 -o openclawsvc -g openclawsvc /run/open
 ExecStartPre=/usr/bin/install -d -m 0700 -o openclawsvc -g openclawsvc /run/openclaw/xdg
 ExecStartPre=+/usr/bin/install -d -m 0755 -o root -g root /var/lib/video-factory/overrides
 ExecStartPre=+/usr/bin/install -d -m 0755 -o root -g root /var/lib/video-factory/overrides/remotion/src/compositions
+ExecStartPre=/usr/bin/test -r /run/video-factory/video-factory.env
 ExecStart=/usr/bin/podman run --pull=never --replace --rm --name video-factory --cpus=4 --memory=10g --network slirp4netns:allow_host_loopback=true -p 127.0.0.1:50090:50090 --env-file /run/video-factory/video-factory.env --env VIDEO_FACTORY_OPENROUTER_MODEL --env VIDEO_FACTORY_TTS_VOICE --env VIDEO_FACTORY_RENDER_CONCURRENCY --env N8N_BRIDGE_TOKEN --env VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS --env HOST_VIDEO_FACTORY_DATA_DIR -v /home/user3/n8n_srv/video-factory/data:/app/data:Z -v /var/lib/video-factory/overrides/server.py:/app/server.py:ro,Z -v /var/lib/video-factory/overrides/remotion/src/Root.tsx:/app/remotion/src/Root.tsx:ro,Z -v /var/lib/video-factory/overrides/remotion/src/compositions/AgentSkillsVideo.tsx:/app/remotion/src/compositions/AgentSkillsVideo.tsx:ro,Z localhost/video-factory:latest
 ExecStop=/usr/bin/podman rm -f video-factory
 Restart=always

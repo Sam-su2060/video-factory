@@ -6,6 +6,24 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPOSITION_PATH = ROOT / "video-factory" / "overrides" / "remotion" / "src" / "compositions" / "AgentSkillsVideo.tsx"
 
 
+class BuildOverrideParityTest(unittest.TestCase):
+    """The container build and the runtime overrides must not drift: a rebuild
+    or missing mount would otherwise silently change live behavior."""
+
+    MIRRORED_FILES = (
+        "server.py",
+        "remotion/src/Root.tsx",
+        "remotion/src/compositions/AgentSkillsVideo.tsx",
+    )
+
+    def test_build_and_override_copies_are_identical(self):
+        base = ROOT / "video-factory"
+        for rel in self.MIRRORED_FILES:
+            build_copy = (base / "build" / rel).read_text(encoding="utf-8")
+            override_copy = (base / "overrides" / rel).read_text(encoding="utf-8")
+            self.assertEqual(build_copy, override_copy, f"build/ and overrides/ copies of {rel} differ")
+
+
 class RemotionVisualContractTest(unittest.TestCase):
     def test_concept_panel_does_not_render_developer_note(self):
         source = COMPOSITION_PATH.read_text(encoding="utf-8")

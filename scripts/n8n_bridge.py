@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -37,23 +38,6 @@ def _json_response(handler: BaseHTTPRequestHandler, status: int, payload: dict[s
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json")
     handler.send_header("Content-Length", str(len(body)))
-    handler.end_headers()
-    handler.wfile.write(body)
-
-
-def _binary_response(
-    handler: BaseHTTPRequestHandler,
-    status: int,
-    body: bytes,
-    *,
-    content_type: str,
-    content_disposition: str | None = None,
-) -> None:
-    handler.send_response(status)
-    handler.send_header("Content-Type", content_type)
-    handler.send_header("Content-Length", str(len(body)))
-    if content_disposition:
-        handler.send_header("Content-Disposition", content_disposition)
     handler.end_headers()
     handler.wfile.write(body)
 
@@ -104,16 +88,24 @@ def _command_http_status(path: str, exit_code: int, payload: dict[str, Any]) -> 
     return HTTPStatus.BAD_GATEWAY
 
 
-def _download_video_binary(job_id: str) -> tuple[bytes, str, str | None]:
+def _stream_video_download(handler: BaseHTTPRequestHandler, job_id: str) -> None:
+    """Proxy the video download in chunks; multi-hundred-MB renders must not
+    be buffered whole in bridge memory."""
     headers = {}
     if TOKEN:
         headers["X-N8N-Bridge-Token"] = TOKEN
     req = urllib.request.Request(f"{VIDEO_FACTORY_BASE_URL}/download/{job_id}", method="GET", headers=headers)
     with urllib.request.urlopen(req, timeout=600) as resp:
-        body = resp.read()
-        content_type = resp.headers.get("Content-Type", "application/octet-stream") or "application/octet-stream"
+        handler.send_response(HTTPStatus.OK)
+        handler.send_header("Content-Type", resp.headers.get("Content-Type", "application/octet-stream") or "application/octet-stream")
+        content_length = resp.headers.get("Content-Length")
+        if content_length:
+            handler.send_header("Content-Length", content_length)
         content_disposition = resp.headers.get("Content-Disposition")
-    return body, content_type, content_disposition
+        if content_disposition:
+            handler.send_header("Content-Disposition", content_disposition)
+        handler.end_headers()
+        shutil.copyfileobj(resp, handler.wfile, length=1024 * 1024)
 
 
 def _require_auth(handler: BaseHTTPRequestHandler) -> bool:
@@ -378,16 +370,13 @@ class Handler(BaseHTTPRequestHandler):
                 _json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "job_id is required"})
                 return
             try:
-                body, content_type, content_disposition = _download_video_binary(job_id)
+                _stream_video_download(self, job_id)
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")
                 http_status = HTTPStatus(exc.code) if 400 <= exc.code < 500 else HTTPStatus.BAD_GATEWAY
                 _json_response(self, http_status, {"ok": False, "error": f"video download http {exc.code}", "detail": detail[:500]})
-                return
-            except Exception as exc:
+            except urllib.error.URLError as exc:
                 _json_response(self, HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
-                return
-            _binary_response(self, HTTPStatus.OK, body, content_type=content_type, content_disposition=content_disposition)
             return
 
         _json_response(self, HTTPStatus.NOT_FOUND, {"ok": False, "error": "not found"})
