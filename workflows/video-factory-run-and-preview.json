@@ -341,7 +341,7 @@
               "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
               "name": "error_hint",
               "type": "string",
-              "value": "Common failure causes: bridge unreachable, video factory container unhealthy, missing edge_tts, invalid topic/duration, or job timeout exceeded. With --scale 1.5 and PNG frames, a 2-minute video can take 25-35 minutes to render. Check n8n-bridge.service and video-factory.service logs first. If timed out, the job may still be rendering\u2014check status via the bridge and download later."
+              "value": "Common failure causes: bridge unreachable, video factory container unhealthy, missing edge_tts, invalid topic/duration, or job timeout exceeded. With --scale 1.5 and PNG frames, a 2-minute video can take 25-35 minutes to render. Check n8n-bridge.service and video-factory.service logs first. If timed out, the job may still be rendering—check status via the bridge and download later."
             }
           ]
         },
@@ -418,7 +418,13 @@
         2720,
         220
       ],
-      "retryOnFail": false
+      "retryOnFail": false,
+      "credentials": {
+        "youTubeOAuth2Api": {
+          "id": "uM1kJq7q9N4HB3yG",
+          "name": "YouTube account"
+        }
+      }
     },
     {
       "parameters": {

@@ -21,13 +21,25 @@ trap 'rm -f "${RAW_FILE}" "${RAW_FILE}.err" "${TMP_ENV}"; rm -rf "${BWS_STATE_DI
 
 umask 077
 TOKEN=$(cat "${TOKEN_FILE}")
+# At boot, network-online.target can be reached before DNS actually resolves,
+# so retry transient bws failures instead of failing the unit immediately
+# (a failed oneshot takes video-factory.service down with it via Requires=).
+BWS_ATTEMPTS="${BWS_ATTEMPTS:-8}"
+BWS_RETRY_DELAY="${BWS_RETRY_DELAY:-15}"
 BWS_EXIT=0
-HOME="${BWS_STATE_DIR}" BWS_ACCESS_TOKEN="${TOKEN}" "${BWS_BIN}" secret list -o env \
-  > "${RAW_FILE}" 2>"${RAW_FILE}.err" || BWS_EXIT=$?
+for attempt in $(seq 1 "${BWS_ATTEMPTS}"); do
+  BWS_EXIT=0
+  HOME="${BWS_STATE_DIR}" BWS_ACCESS_TOKEN="${TOKEN}" "${BWS_BIN}" secret list -o env \
+    > "${RAW_FILE}" 2>"${RAW_FILE}.err" || BWS_EXIT=$?
+  [[ ${BWS_EXIT} -eq 0 ]] && break
+  echo "bws attempt ${attempt}/${BWS_ATTEMPTS} failed (code ${BWS_EXIT})" >&2
+  cat "${RAW_FILE}.err" >&2
+  if [[ ${attempt} -lt ${BWS_ATTEMPTS} ]]; then sleep "${BWS_RETRY_DELAY}"; fi
+done
 unset TOKEN
 
 if [[ ${BWS_EXIT} -ne 0 ]]; then
-  echo "bws failed (code ${BWS_EXIT})" >&2; cat "${RAW_FILE}.err" >&2; exit 1
+  echo "bws failed after ${BWS_ATTEMPTS} attempts (code ${BWS_EXIT})" >&2; exit 1
 fi
 
 OPENROUTER_API_KEY=""
