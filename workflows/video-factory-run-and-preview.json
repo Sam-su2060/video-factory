@@ -52,7 +52,7 @@
               "id": "2e1f52ec-acee-4f86-a712-89ebc7ad5b7a",
               "name": "upload_to_youtube",
               "type": "boolean",
-              "value": true
+              "value": false
             },
             {
               "id": "76b4c74c-6626-4c2f-8f29-a66e3fca6d41",

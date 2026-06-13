@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime, timezone
@@ -111,6 +112,70 @@ COLOR_GRADE_FILTER = os.environ.get(
 )
 # LLM-optimized SEO title/description/tags (falls back to deterministic template on failure).
 LLM_SEO_ENABLED = os.environ.get("VIDEO_FACTORY_LLM_SEO", "true").lower() in ("true", "1", "yes")
+# Source-grounding research stage (off by default). When enabled, a search pass over
+# credible/allowlisted sites gathers material that grounds the architect + script,
+# so the content is anchored to authentic sources instead of pure model recall.
+RESEARCH_ENABLED = os.environ.get("VIDEO_FACTORY_RESEARCH", "false").lower() in ("true", "1", "yes")
+RESEARCH_PROVIDER = os.environ.get("VIDEO_FACTORY_RESEARCH_PROVIDER", "tavily").strip().lower()
+TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "").strip()
+TAVILY_SEARCH_URL = os.environ.get("VIDEO_FACTORY_TAVILY_URL", "https://api.tavily.com/search")
+# Jina Reader turns any URL into clean reader text; keyless works, a key raises limits.
+JINA_READER_BASE = os.environ.get("VIDEO_FACTORY_JINA_BASE", "https://r.jina.ai/")
+JINA_API_KEY = os.environ.get("JINA_API_KEY", "").strip()
+def _domains_from_env(name: str, default: list[str]) -> list[str]:
+    """Parse a space/comma domain list. Unset → default; empty/'none' → []; else parsed."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return list(default)
+    if raw.strip().lower() in ("", "none"):
+        return []
+    return [d.strip().lower() for d in re.split(r"[\s,]+", raw) if d.strip()]
+
+
+# HARD gate: restrict search to ONLY these domains (space/comma). Empty = open web.
+# Reserve this for jobs where you KNOW the canonical sources; it limits discovery.
+RESEARCH_ALLOWLIST = [
+    d.strip() for d in re.split(r"[\s,]+", os.environ.get("VIDEO_FACTORY_RESEARCH_ALLOWLIST", "")) if d.strip()
+]
+# SOFT preference (not a gate): authoritative/primary domains for tech/AI/SWE/Ops/SRE.
+# These get ranked first for extraction and count as credible even single-source, but
+# the agent still searches the open web. Override with VIDEO_FACTORY_RESEARCH_PREFERRED.
+DEFAULT_RESEARCH_PREFERRED = [
+    # Official language / runtime / framework docs
+    "docs.python.org", "python.org", "go.dev", "rust-lang.org", "nodejs.org", "developer.mozilla.org",
+    "typescriptlang.org", "docs.oracle.com", "openjdk.org",
+    # Cloud, containers, orchestration, IaC
+    "kubernetes.io", "docs.docker.com", "cloud.google.com", "docs.aws.amazon.com", "learn.microsoft.com",
+    "developer.hashicorp.com", "docs.redhat.com", "docs.kernel.org", "kernel.org",
+    # Data stores / infra tools
+    "postgresql.org", "redis.io", "nginx.org", "kafka.apache.org", "etcd.io",
+    # Observability / SRE / CNCF
+    "prometheus.io", "grafana.com", "opentelemetry.io", "sre.google", "cncf.io", "landscape.cncf.io",
+    # Standards / specs / security
+    "datatracker.ietf.org", "rfc-editor.org", "w3.org", "nist.gov", "owasp.org", "iso.org",
+    # AI / ML primary sources
+    "pytorch.org", "tensorflow.org", "huggingface.co", "arxiv.org", "openai.com", "anthropic.com",
+    "ai.google.dev", "platform.openai.com", "docs.anthropic.com",
+    # Source / package registries
+    "github.com", "gitlab.com",
+]
+RESEARCH_PREFERRED_DOMAINS = _domains_from_env("VIDEO_FACTORY_RESEARCH_PREFERRED", DEFAULT_RESEARCH_PREFERRED)
+# Subtractive blocklist: drop known low-precision content farms / aggregators (removes
+# noise without limiting legitimate discovery). Override with VIDEO_FACTORY_RESEARCH_EXCLUDE.
+DEFAULT_RESEARCH_EXCLUDE = [
+    "w3schools.com", "tutorialspoint.com", "javatpoint.com", "geeksforgeeks.org",
+    "pinterest.com", "quora.com",
+]
+RESEARCH_EXCLUDE_DOMAINS = _domains_from_env("VIDEO_FACTORY_RESEARCH_EXCLUDE", DEFAULT_RESEARCH_EXCLUDE)
+RESEARCH_MAX_RESULTS = int(os.environ.get("VIDEO_FACTORY_RESEARCH_MAX_RESULTS", "6"))
+RESEARCH_MAX_EXTRACT = int(os.environ.get("VIDEO_FACTORY_RESEARCH_MAX_EXTRACT", "5"))
+# 0 = no recency filter; otherwise restrict search to the last N days (fresh material).
+RESEARCH_RECENCY_DAYS = int(os.environ.get("VIDEO_FACTORY_RESEARCH_RECENCY_DAYS", "0"))
+# A claim needs this many distinct sources to be treated as corroborated/credible.
+RESEARCH_MIN_CORROBORATION = int(os.environ.get("VIDEO_FACTORY_RESEARCH_MIN_CORROBORATION", "2"))
+RESEARCH_TIMEOUT = float(os.environ.get("VIDEO_FACTORY_RESEARCH_TIMEOUT", "30"))
+# Cap per-source text fed to the distiller so the prompt stays bounded.
+RESEARCH_DOC_CHARS = int(os.environ.get("VIDEO_FACTORY_RESEARCH_DOC_CHARS", "4000"))
 INTRO_SECONDS = 3.0
 OPENAI_TTS_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
 OPENAI_TTS_MODEL = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_MODEL", "tts-1")
@@ -1573,6 +1638,255 @@ def _format_brief(audience: str = "", key_points: Any = None, tone: str = "") ->
     return (" ".join(parts) + " ") if parts else ""
 
 
+def _research_post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float) -> dict[str, Any]:
+    """POST JSON and parse a JSON response (urllib; no third-party HTTP dep)."""
+    data = json.dumps(payload).encode("utf-8")
+    merged = {"Content-Type": "application/json", "Accept": "application/json"}
+    merged.update(headers)
+    req = urllib.request.Request(url, data=data, headers=merged, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _research_get_text(url: str, headers: dict[str, str], timeout: float) -> str:
+    """GET a URL and return the response body as text."""
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def _host_of(url: str) -> str:
+    try:
+        return (urllib.parse.urlsplit(url).hostname or "").lower()
+    except Exception:
+        return ""
+
+
+def _domain_matches(url: str, domains: list[str]) -> bool:
+    """True if the URL's host equals or is a subdomain of any listed domain."""
+    host = _host_of(url)
+    if not host:
+        return False
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def search_sources(query: str, *, max_results: int, include_domains: list[str], recency_days: int) -> list[dict[str, Any]]:
+    """Return [{title, url, content}] from the configured search provider.
+
+    Swappable by VIDEO_FACTORY_RESEARCH_PROVIDER; tavily is the only one wired today.
+    """
+    if RESEARCH_PROVIDER == "tavily":
+        return _tavily_search(query, max_results=max_results, include_domains=include_domains, recency_days=recency_days)
+    raise RuntimeError(f"Unknown research provider: {RESEARCH_PROVIDER}")
+
+
+def _tavily_search(query: str, *, max_results: int, include_domains: list[str], recency_days: int) -> list[dict[str, Any]]:
+    if not TAVILY_API_KEY:
+        raise RuntimeError("TAVILY_API_KEY not configured")
+    payload: dict[str, Any] = {
+        "api_key": TAVILY_API_KEY,
+        "query": query,
+        "search_depth": "advanced",
+        "max_results": max_results,
+        "include_raw_content": True,
+    }
+    if include_domains:
+        payload["include_domains"] = include_domains
+    if RESEARCH_EXCLUDE_DOMAINS:
+        payload["exclude_domains"] = RESEARCH_EXCLUDE_DOMAINS
+    if recency_days > 0:
+        payload["topic"] = "news"
+        payload["days"] = recency_days
+    data = _research_post_json(TAVILY_SEARCH_URL, payload, headers={}, timeout=RESEARCH_TIMEOUT)
+    results: list[dict[str, Any]] = []
+    for item in data.get("results", []) or []:
+        url = str(item.get("url") or "").strip()
+        if not url:
+            continue
+        results.append(
+            {
+                "title": str(item.get("title") or "").strip(),
+                "url": url,
+                "content": str(item.get("raw_content") or item.get("content") or "").strip(),
+            }
+        )
+    return results
+
+
+def extract_source_text(url: str) -> str:
+    """Fetch clean reader text for a URL via Jina Reader (keyless; key raises limits)."""
+    headers = {"Accept": "text/plain"}
+    if JINA_API_KEY:
+        headers["Authorization"] = f"Bearer {JINA_API_KEY}"
+    return _research_get_text(JINA_READER_BASE + url, headers=headers, timeout=RESEARCH_TIMEOUT)
+
+
+def _distill_research(topic: str, documents: list[dict[str, Any]], openai_api_key: str) -> dict[str, Any]:
+    """Ask the model to extract factual claims grounded ONLY in the supplied sources.
+
+    Each claim cites the source tags ([S1], [S2], ...) that support it, so callers can
+    enforce corroboration. Returns {} on any failure.
+    """
+    corpus = "\n\n".join(
+        f"[S{i + 1}] {d.get('title') or d['url']} ({d['url']})\n{str(d.get('text') or '')[:RESEARCH_DOC_CHARS]}"
+        for i, d in enumerate(documents)
+    )
+    prompt = (
+        "You are a meticulous research editor preparing grounding material for a technical "
+        f"explainer video about '{topic}'. Below are numbered sources.\n\n"
+        f"{corpus}\n\n"
+        "Extract the key factual claims that are DIRECTLY SUPPORTED by these sources. "
+        "Do NOT add outside knowledge, do NOT speculate, and do NOT include anything the sources do not state. "
+        "For each claim, list the source tags (e.g. \"S1\") that support it. "
+        "Prefer claims supported by more than one source, and prefer primary/official "
+        "documentation over secondary commentary. "
+        "Return ONLY valid JSON: "
+        "{\"claims\":[{\"text\":\"one concise factual sentence\",\"sources\":[\"S1\",\"S2\"]}]}."
+    )
+    for client, model, _provider in get_script_candidates(openai_api_key):
+        try:
+            response = client.chat.completions.create(
+                model=model,
+                response_format={"type": "json_object"},
+                messages=[{"role": "user", "content": prompt}],
+                timeout=REQUEST_TIMEOUT,
+            )
+            data = json.loads((response.choices[0].message.content or "{}").strip())
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            continue
+    return {}
+
+
+_RESEARCH_DIRECTIVE_RE = re.compile(
+    r"^\s*(?:create|make|produce|generate|design|build|write|record|craft)\b.*?\b"
+    r"(?:explainer|video|walkthrough|tutorial|guide|short|clip|reel)\b\s*"
+    r"(?:titled|about|on|covering|for|:)?\s*",
+    re.IGNORECASE,
+)
+
+
+def _research_query(topic: str) -> str:
+    """Reduce a creative prompt to the actual SUBJECT to search for.
+
+    The topic field often carries production directives ("Create a stunning 2 minute
+    YouTube explainer titled ...") plus an audience/tone trailer. Searching that whole
+    string pulls in video-marketing noise, so we extract the subject: a quoted title if
+    present, else the topic with the directive + duration + brief trailer stripped.
+    """
+    text = str(topic or "").strip()
+    # Drop the creative-brief trailer (audience/tone/brand/...).
+    text = re.split(r"\b(?:audience|tone|brand|style|format|voice)\s*:", text, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+    # Prefer an explicit quoted title.
+    match = re.search(r'titled\s*["“]([^"”]+)["”]', text, re.IGNORECASE) or re.search(
+        r'["“]([^"”]{3,})["”]', text
+    )
+    if match:
+        return match.group(1).strip()
+    # Otherwise strip the production directive and any duration phrase.
+    text = _RESEARCH_DIRECTIVE_RE.sub("", text)
+    text = _TOPIC_DURATION_RE.sub("", text)
+    text = re.sub(r'^[\s"“”:.\-]+', "", text).strip()
+    return text or str(topic or "").strip()
+
+
+def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list[str]] = None, recency_days: Optional[int] = None) -> Optional[dict[str, Any]]:
+    """Search credible sources, extract them, and distill a corroborated, cited brief.
+
+    Returns a dict {topic, key_points, claims, unverified, sources} or None when the
+    stage is disabled or yields nothing usable. Never raises — research must not be
+    able to break a render, so any failure degrades to ungrounded generation.
+    """
+    if not RESEARCH_ENABLED:
+        return None
+    domains = RESEARCH_ALLOWLIST if allowlist is None else allowlist
+    days = RESEARCH_RECENCY_DAYS if recency_days is None else recency_days
+    query = _research_query(topic)
+    try:
+        results = search_sources(query, max_results=RESEARCH_MAX_RESULTS, include_domains=domains, recency_days=days)
+    except Exception as exc:
+        print(f"Warning: research search failed: {exc}")
+        return None
+    if not results:
+        return None
+
+    # Soft preference: float authoritative/primary domains to the front so they get
+    # extracted and distilled first (stable sort preserves the provider's ranking
+    # within each group). This biases toward credibility without gating discovery.
+    ordered = sorted(
+        results, key=lambda r: 0 if _domain_matches(str(r.get("url", "")), RESEARCH_PREFERRED_DOMAINS) else 1
+    )
+
+    documents: list[dict[str, Any]] = []
+    for item in ordered[:RESEARCH_MAX_EXTRACT]:
+        text = str(item.get("content") or "").strip()
+        if len(text) < 400:  # thin snippet — try a full reader extraction
+            try:
+                full = extract_source_text(item["url"]).strip()
+                if len(full) > len(text):
+                    text = full
+            except Exception:
+                pass
+        if text:
+            documents.append({"title": item.get("title", ""), "url": item["url"], "text": text})
+    if not documents:
+        return None
+
+    distilled = _distill_research(query, documents, openai_api_key)
+    url_by_tag = {f"S{i + 1}": d["url"] for i, d in enumerate(documents)}
+    verified: list[dict[str, Any]] = []
+    unverified: list[dict[str, Any]] = []
+    for claim in distilled.get("claims") or []:
+        if not isinstance(claim, dict):
+            continue
+        text = str(claim.get("text") or "").strip()
+        if not text:
+            continue
+        srcs: list[str] = []
+        for tag in claim.get("sources") or []:
+            key = str(tag).strip().upper().lstrip("[").rstrip("]")
+            url = url_by_tag.get(key) or (str(tag) if str(tag).startswith("http") else None)
+            if url and url not in srcs:
+                srcs.append(url)
+        # A claim is credible if multiple independent sources corroborate it OR it comes
+        # from an authoritative/primary source (official docs need no second opinion).
+        from_authoritative = any(_domain_matches(s, RESEARCH_PREFERRED_DOMAINS) for s in srcs)
+        entry = {"text": text, "sources": srcs, "authoritative": from_authoritative}
+        if len(srcs) >= RESEARCH_MIN_CORROBORATION or from_authoritative:
+            verified.append(entry)
+        else:
+            unverified.append(entry)
+
+    # Corroborated claims are the trusted grounding. If none cleared the bar (common for
+    # niche topics with few sources), fall back to the single-source claims — they still
+    # come from the allowlisted/credible sources, just without cross-confirmation.
+    grounded = verified or unverified
+    if not grounded:
+        return None
+    # Only the sources that actually back a grounded claim are "cited" — these are what
+    # get attributed publicly, so fetched-but-unused noise never appears in the video.
+    cited_sources = _unique_preserve_order([u for c in grounded for u in c.get("sources", [])])
+    return {
+        "topic": topic,
+        "query": query,
+        "key_points": [c["text"] for c in grounded][:8],
+        "claims": verified,
+        "unverified": unverified,
+        "sources": _unique_preserve_order([d["url"] for d in documents]),
+        "cited_sources": cited_sources,
+    }
+
+
+def _append_sources_to_description(description: str, sources: list[str]) -> str:
+    """Append a 'Sources' block (credibility + attribution) to a YouTube description."""
+    clean = _unique_preserve_order([str(s).strip() for s in sources if str(s).strip()])[:8]
+    if not clean:
+        return description
+    block = "\n".join(["", "Sources", *clean])
+    return (description.rstrip() + "\n" + block).strip()
+
+
 def build_architect_prompt(topic: str, duration_minutes: Optional[int], audience: str = "", key_points: Any = None, tone: str = "") -> str:
     """Storyboard/design pass: a director plans structure and visuals before any narration is written."""
     brief = _format_brief(audience, key_points, tone)
@@ -2973,6 +3287,33 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: Optio
                     extra={"topic": topic, "script_cached": True, "section_total": len(script_sections)},
                 )
             else:
+                if RESEARCH_ENABLED:
+                    stage = "research"
+                    update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
+                    research_brief = gather_research(topic, openai_api_key)
+                    if research_brief:
+                        (job_dir / "research.json").write_text(
+                            json.dumps(research_brief, indent=2), encoding="utf-8"
+                        )
+                        # Grounded points join the user's brief so both the architect and
+                        # the script are anchored to the gathered, cited material.
+                        merged_points = _unique_preserve_order(
+                            normalize_key_points(request_meta.get("key_points"))
+                            + research_brief.get("key_points", [])
+                        )[:8]
+                        request_meta["key_points"] = merged_points
+                        update_status(
+                            job_dir,
+                            status="running",
+                            stage=stage,
+                            extra={
+                                "topic": topic,
+                                "research_sources": len(research_brief.get("sources", [])),
+                                "research_claims": len(research_brief.get("claims", [])),
+                                "research_unverified": len(research_brief.get("unverified", [])),
+                            },
+                        )
+
                 stage = "architect"
                 update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
                 blueprint = generate_video_blueprint(
@@ -3200,6 +3541,14 @@ def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: Optio
             seo_metadata = build_seo_metadata(
                 composition_data, topic, duration_minutes, api_key=openai_api_key, use_llm=not draft
             )
+            # Attribute the grounding sources in the description (credibility + reach).
+            research_data = _read_json(job_dir / "research.json", default={})
+            research_sources = research_data.get("cited_sources") or research_data.get("sources") or []
+            if research_sources:
+                seo_metadata["youtube_description"] = _append_sources_to_description(
+                    str(seo_metadata.get("youtube_description", "")), research_sources
+                )
+                seo_metadata["research_sources"] = research_sources
             (job_dir / "seo.json").write_text(json.dumps(seo_metadata, ensure_ascii=True), encoding="utf-8")
 
             stage = "render"

@@ -44,12 +44,14 @@ fi
 
 OPENROUTER_API_KEY=""
 OPENAI_API_KEY=""
+TAVILY_API_KEY=""
 while IFS= read -r line; do
   key="${line%%=*}"; value="${line#*=}"
   if [[ "${value}" == \"*\" && "${value}" == *\" ]]; then value="${value:1:-1}"; fi
   case "${key}" in
     OPENROUTER_API_KEY) OPENROUTER_API_KEY="${value}" ;;
     OPENAI_API_KEY) OPENAI_API_KEY="${value}" ;;
+    TAVILY_API_KEY) TAVILY_API_KEY="${value}" ;;
   esac
 done < "${RAW_FILE}"
 
@@ -60,6 +62,13 @@ if [[ -n "${OPENAI_API_KEY}" ]]; then
   printf 'OPENAI_API_KEY=%s\n' "${OPENAI_API_KEY}" >> "${TMP_ENV}"
   printf 'VIDEO_FACTORY_OPENAI_TTS_MODEL=tts-1-hd\n' >> "${TMP_ENV}"
   printf 'VIDEO_FACTORY_OPENAI_TTS_VOICE=onyx\n' >> "${TMP_ENV}"
+fi
+# Source-grounding research stage: enable it exactly when its key is provisioned.
+# Defaults (open web + preferred tech tier + corroboration + junk exclude) live in
+# server.py; override via VIDEO_FACTORY_RESEARCH_* in the service environment.
+if [[ -n "${TAVILY_API_KEY}" ]]; then
+  printf 'TAVILY_API_KEY=%s\n' "${TAVILY_API_KEY}" >> "${TMP_ENV}"
+  printf 'VIDEO_FACTORY_RESEARCH=true\n' >> "${TMP_ENV}"
 fi
 mv "${TMP_ENV}" "${ENV_FILE}"
 chmod 640 "${ENV_FILE}"
