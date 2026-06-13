@@ -8,7 +8,9 @@ WORKFLOW_PATH = ROOT / "workflows" / "video-factory-run-and-preview.json"
 
 
 class YouTubeUploadWorkflowTest(unittest.TestCase):
-    def test_workflow_has_manual_gated_youtube_upload_path(self):
+    def test_workflow_uploads_unlisted_by_default(self):
+        # Desired default: upload runs automatically but ALWAYS unlisted (the safety
+        # gate is privacy=unlisted + manual review before going public, NOT upload-off).
         workflow = json.loads(WORKFLOW_PATH.read_text(encoding="utf-8"))
         nodes = {node["name"]: node for node in workflow["nodes"]}
 
@@ -30,7 +32,7 @@ class YouTubeUploadWorkflowTest(unittest.TestCase):
                 "youtube_dry_run",
             }.issubset(assignment_names)
         )
-        self.assertIs(False, assignments_by_name["upload_to_youtube"]["value"])
+        self.assertIs(True, assignments_by_name["upload_to_youtube"]["value"])
         self.assertEqual("unlisted", assignments_by_name["youtube_privacy_status"]["value"])
         self.assertIs(False, assignments_by_name["youtube_made_for_kids"]["value"])
         self.assertIs(False, assignments_by_name["youtube_dry_run"]["value"])

@@ -32,6 +32,12 @@ class TopicDurationParseTest(unittest.TestCase):
     def test_no_mention_returns_none(self):
         self.assertIsNone(self.server._duration_from_topic("AI agents in production"))
 
+    def test_decimal_minutes_not_misread(self):
+        # "2.5 minute" must round to 3, not be misread as "5" (regression).
+        self.assertEqual(self.server._duration_from_topic("a 2.5 minute video about Kubernetes"), 3)
+        self.assertEqual(self.server._duration_from_topic("2.5 min explainer"), 3)
+        self.assertEqual(self.server._duration_from_topic("make a 7.5 minute guide"), 8)
+
     def test_clamped_to_supported_range(self):
         self.assertEqual(self.server._duration_from_topic("an epic 45 minute documentary"), 10)
 

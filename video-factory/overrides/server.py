@@ -1428,22 +1428,24 @@ def synthesize_speech(
 
 DEFAULT_AUTO_DURATION_MINUTES = 4
 
+# Decimals are captured (e.g. "2.5 minutes") so "2.5" is not misread as "5"; the value
+# is rounded to the nearest supported integer minute.
 _TOPIC_DURATION_RE = re.compile(
-    r"\b(\d{1,2})(?:\s*(?:-|–|—|\bto\b)\s*(\d{1,2}))?\s*(?:minutes?|mins?|min)\b",
+    r"\b(\d{1,2}(?:\.\d+)?)(?:\s*(?:-|–|—|\bto\b)\s*(\d{1,2}(?:\.\d+)?))?\s*(?:minutes?|mins?|min)\b",
     re.IGNORECASE,
 )
 
 
 def _duration_from_topic(topic: str) -> Optional[int]:
-    """Parse an explicit duration request out of the topic prompt ("6 minute", "4-8 min")."""
+    """Parse an explicit duration request out of the topic prompt ("6 minute", "2.5 min", "4-8 min")."""
     match = _TOPIC_DURATION_RE.search(topic or "")
     if not match:
         return None
-    low = int(match.group(1))
-    high = int(match.group(2)) if match.group(2) else low
+    low = float(match.group(1))
+    high = float(match.group(2)) if match.group(2) else low
     if high < low:
         low, high = high, low
-    minutes = int(round((low + high) / 2))
+    minutes = int((low + high) / 2 + 0.5)  # round half up to the nearest minute
     return max(1, min(10, minutes))
 
 
