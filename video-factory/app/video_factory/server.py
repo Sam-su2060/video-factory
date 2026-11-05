@@ -7,6 +7,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import textwrap
 import threading
 import time
@@ -192,6 +193,8 @@ RESEARCH_RECENCY_DAYS = int(os.environ.get("VIDEO_FACTORY_RESEARCH_RECENCY_DAYS"
 RESEARCH_MIN_CORROBORATION = int(os.environ.get("VIDEO_FACTORY_RESEARCH_MIN_CORROBORATION", "2"))
 RESEARCH_TIMEOUT = float(os.environ.get("VIDEO_FACTORY_RESEARCH_TIMEOUT", "30"))
 RESEARCH_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+RESEARCH_STRICT_FETCH = os.environ.get("VIDEO_FACTORY_RESEARCH_STRICT_FETCH", "false").lower() in ("true", "1", "yes")
+RESEARCH_SOURCE_FETCH_TIMEOUT = 35
 # Cap per-source text fed to the distiller so the prompt stays bounded.
 RESEARCH_DOC_CHARS = int(os.environ.get("VIDEO_FACTORY_RESEARCH_DOC_CHARS", "4000"))
 OPENAI_TTS_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
@@ -235,6 +238,8 @@ def run_subprocess(
     timeout_secs: int,
     *,
     cwd: Optional[Path] = None,
+    env: Optional[dict[str, str]] = None,
+    input_text: Optional[str] = None,
 ) -> "subprocess.CompletedProcess[str]":
     """subprocess.run with a hard timeout that kills the whole process group.
 
@@ -250,9 +255,11 @@ def run_subprocess(
         stderr=subprocess.PIPE,
         text=True,
         start_new_session=True,
+        stdin=subprocess.PIPE if input_text is not None else None,
+        env=env,
     )
     try:
-        stdout, stderr = proc.communicate(timeout=timeout_secs)
+        stdout, stderr = proc.communicate(input=input_text, timeout=timeout_secs)
         return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
     except subprocess.TimeoutExpired:
         try:
@@ -386,6 +393,7 @@ class VideoRequest(BaseModel):
     key_points: Optional[Any] = None  # list[str] or a comma/newline/semicolon string
     tone: Optional[str] = None
     background_music: Optional[bool] = False
+    seed_sources: Optional[list[str]] = None
 
 
 JOB_ID_RE = re.compile(r"^job_[0-9a-f]{8}$")
@@ -504,6 +512,7 @@ def normalized_request_metadata(req: VideoRequest, topic: str, duration_minutes:
         "key_points": normalize_key_points(req.key_points),
         "tone": str(req.tone or "").strip()[:MAX_BRIEF_FIELD_CHARS],
         "background_music": bool(req.background_music),
+        "seed_sources": normalize_seed_sources(getattr(req, "seed_sources", None)),
     }
     return payload
 
@@ -1831,6 +1840,38 @@ def extract_source_text(url: str) -> str:
     return _research_get_text(JINA_READER_BASE + url, headers=headers, timeout=RESEARCH_TIMEOUT)
 
 
+def normalize_seed_sources(value) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > 8 or any(not isinstance(url, str) for url in value):
+        raise HTTPException(status_code=422, detail="seed_sources must contain at most eight public URLs")
+    try:
+        return list(dict.fromkeys(validate_source_url(url) for url in value))
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid seed source URL") from None
+
+
+def fetch_source_snapshot(url: str, *, allowed_domains=None) -> dict[str, Any]:
+    from .source_fetch import POLICY_VERSION
+    url = validate_source_url(url)
+    app_root = Path(__file__).resolve().parent.parent
+    # No inherited API keys, proxy variables, cookies, HOME or user site config.
+    child_env = {"PATH": os.defpath, "PYTHONPATH": str(app_root), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
+    request = {"url": url, "allowed_domains": RESEARCH_ALLOWLIST if allowed_domains is None else allowed_domains,
+               "excluded_domains": RESEARCH_EXCLUDE_DOMAINS}
+    result = run_subprocess([sys.executable, "-S", "-m", "video_factory.source_fetch"], RESEARCH_SOURCE_FETCH_TIMEOUT,
+                            cwd=app_root, env=child_env, input_text=json.dumps(request))
+    if result.returncode != 0:
+        raise RuntimeError("source_acquisition_failed")
+    try:
+        snapshot = json.loads(result.stdout)
+        if snapshot.get("ok") is not True or snapshot.get("network_policy") != POLICY_VERSION:
+            raise ValueError("Invalid source acquisition result")
+    except (ValueError, AttributeError):
+        raise RuntimeError("source_acquisition_failed") from None
+    return snapshot
+
+
 def _distill_research(topic: str, documents: list[dict[str, Any]], openai_api_key: str) -> dict[str, Any]:
     """Ask the model to extract factual claims grounded ONLY in the supplied sources.
 
@@ -1907,17 +1948,22 @@ def _research_query(topic: str) -> str:
 
 
 def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list[str]] = None,
-                    recency_days: Optional[int] = None, job_dir: Optional[Path] = None) -> Optional[dict[str, Any]]:
+                    recency_days: Optional[int] = None, job_dir: Optional[Path] = None,
+                    seed_sources: Optional[list[str]] = None) -> Optional[dict[str, Any]]:
     """Snapshot fetched text and check exact-excerpt provenance, not semantic truth.
 
     Disabled returns None. Provider/format failures leave an explicit ungrounded
     ledger; filesystem failures propagate rather than pretending evidence was saved.
-    Redirect/final URL metadata not reported by providers remains unknown. This
-    does not add seed fetching or qualify provider-side redirect/DNS enforcement.
+    Provider-managed final URLs remain unknown when unreported. Opt-in strict
+    acquisition records observed redirects and is required for caller seeds;
+    offline fixtures do not qualify production/browser egress.
     """
+    seeds = normalize_seed_sources(seed_sources)
+    if seeds and not (RESEARCH_ENABLED and RESEARCH_STRICT_FETCH):
+        raise RuntimeError("Seed sources require enabled strict research")
     if not RESEARCH_ENABLED:
         return None
-    domains = RESEARCH_ALLOWLIST if allowlist is None else allowlist
+    domains = [domain.strip().lower().rstrip(".") for domain in (RESEARCH_ALLOWLIST if allowlist is None else allowlist)]
     days = RESEARCH_RECENCY_DAYS if recency_days is None else recency_days
     query = _research_query(topic)
 
@@ -1925,7 +1971,8 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
         ledger = build_research_ledger(topic, query, documents, distilled,
                                       preferred_domains=RESEARCH_PREFERRED_DOMAINS,
                                       source_owners=RESEARCH_SOURCE_OWNERS,
-                                      min_corroboration=RESEARCH_MIN_CORROBORATION)
+                                      min_corroboration=RESEARCH_MIN_CORROBORATION,
+                                      required_network_policy="public-pinned-v1" if RESEARCH_STRICT_FETCH else None)
         ledger["errors"] = list(dict.fromkeys(errors))
         if "search_failed" in errors:
             ledger["status"] = "unavailable"
@@ -1933,10 +1980,14 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
             _atomic_write_json(job_dir / "research.json", ledger)
         return ledger
 
-    try:
-        results = search_sources(query, max_results=RESEARCH_MAX_RESULTS, include_domains=domains, recency_days=days)
-    except Exception:
-        return finish([], {}, ["search_failed"])
+    if seeds:
+        # Explicit seeds avoid an incidental paid discovery call.
+        results = [{"url": url} for url in seeds]
+    else:
+        try:
+            results = search_sources(query, max_results=RESEARCH_MAX_RESULTS, include_domains=domains, recency_days=days)
+        except Exception:
+            return finish([], {}, ["search_failed"])
     if not isinstance(results, list):
         return finish([], {}, ["search_failed"])
     eligible, errors = [], []
@@ -1960,7 +2011,17 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
     for item in ordered[:max(0, min(RESEARCH_MAX_EXTRACT, 20))]:
         text = item.get("raw_content")
         method = "tavily_raw_content"
-        if not isinstance(text, str) or not text.strip():
+        if RESEARCH_STRICT_FETCH:
+            try:
+                snapshot = fetch_source_snapshot(item["url"], allowed_domains=domains)
+                # Do not transfer publication claims across an observed redirect.
+                item = snapshot
+                text = snapshot["text"]
+                method = "public_http_text"
+            except (RuntimeError, KeyError, TypeError, ValueError):
+                errors.append("source_acquisition_failed")
+                continue
+        elif not isinstance(text, str) or not text.strip():
             # A search snippet, however long, is not a fetched source snapshot.
             try:
                 text = extract_source_text(item["url"])
@@ -3375,6 +3436,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
     request_meta = _read_json(job_dir / "request.json", default={})
     draft = bool(request_meta.get("draft", DRAFT_MODE))
     try:
+        if request_meta.get("seed_sources") and not (RESEARCH_ENABLED and RESEARCH_STRICT_FETCH):
+            raise RuntimeError("Seed sources require enabled strict research")
         with PIPELINE_LOCK:
             stage = "script"
             cached_script = script_artifact_is_valid(job_dir)
@@ -3402,7 +3465,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 if RESEARCH_ENABLED:
                     stage = "research"
                     update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
-                    research_brief = gather_research(topic, openai_api_key, job_dir=job_dir)
+                    research_brief = gather_research(topic, openai_api_key, job_dir=job_dir,
+                                                     seed_sources=request_meta.get("seed_sources"))
                     if research_brief:
                         # Grounded points join the user's brief so both the architect and
                         # the script are anchored to the gathered, cited material.
@@ -3657,7 +3721,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             research_data = _read_json(job_dir / "research.json", default={})
             research_sources = cited_source_urls(research_data, preferred_domains=RESEARCH_PREFERRED_DOMAINS,
                                                  source_owners=RESEARCH_SOURCE_OWNERS,
-                                                 min_corroboration=RESEARCH_MIN_CORROBORATION)
+                                                 min_corroboration=RESEARCH_MIN_CORROBORATION,
+                                                 required_network_policy="public-pinned-v1" if RESEARCH_STRICT_FETCH else None)
             if research_sources:
                 seo_metadata["youtube_description"] = _append_sources_to_description(
                     str(seo_metadata.get("youtube_description", "")), research_sources
@@ -3795,7 +3860,8 @@ def _submit_video(req: VideoRequest):
     execution_id = (execution_id or "").strip()
     key = (key or (f"n8n:{os.environ.get('VIDEO_FACTORY_INSTANCE_ID', 'local')}:legacy:{execution_id}" if execution_id else f"api:{uuid.uuid4().hex}")).strip()
     brief = normalized_request_metadata(req, topic, duration)
-    request_hash = digest({k: v for k, v in brief.items() if k not in {"requested_by", "request_channel"}})
+    request_hash = digest({k: v for k, v in brief.items() if k not in {"requested_by", "request_channel"}
+                           and not (k == "seed_sources" and not v)})
     try:
         with admission_lock(DATA_DIR):
             record = lookup_submission(DATA_DIR, key)
@@ -3817,6 +3883,8 @@ def _submit_video(req: VideoRequest):
                     raise StateError("Job status is missing; operator reconciliation required")
                 if job_dir and job_dir.exists() and any(p.name not in {"submission.json", "request.json", "delivery.json"} for p in job_dir.iterdir()):
                     raise StateError("Job has artifacts but no lifecycle state; operator reconciliation required")
+                if brief["seed_sources"] and not (RESEARCH_ENABLED and RESEARCH_STRICT_FETCH):
+                    raise HTTPException(status_code=422, detail="seed_sources require enabled strict research")
                 ensure_admission()
                 ensure_generation_credentials(req)
                 record = reserve_submission(DATA_DIR, key, request_hash)

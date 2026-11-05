@@ -91,6 +91,30 @@ class RealAsgiTest(unittest.TestCase):
                 changed = {**payloads[0], name: value}
                 self.assertEqual(409, self.client.post("/generate", json=changed, headers=self.headers).status_code)
 
+    def test_seed_sources_require_strict_research_and_remain_discoverable_after_disable(self):
+        seeds = ["https://docs.example.com/a"]
+        with patch.object(self.server, "RESEARCH_ENABLED", False), patch.object(self.server, "RESEARCH_STRICT_FETCH", False):
+            self.assertEqual(422, self.post(seed_sources=seeds).status_code)
+        with patch.object(self.server, "RESEARCH_ENABLED", True), patch.object(self.server, "RESEARCH_STRICT_FETCH", True):
+            first = self.post(seed_sources=seeds)
+            self.assertEqual(200, first.status_code, first.text)
+            job = self.server.DATA_DIR / first.json()["job_id"]
+            self.assertEqual(seeds, json.loads((job / "request.json").read_text())["seed_sources"])
+            self.assertEqual(409, self.post(seed_sources=["https://example.org/b"]).status_code)
+        with patch.object(self.server, "RESEARCH_ENABLED", False), patch.object(self.server, "RESEARCH_STRICT_FETCH", False):
+            self.assertEqual(first.json()["job_id"], self.post(seed_sources=seeds).json()["job_id"])
+
+    def test_empty_seeds_preserve_legacy_request_hash_and_invalid_seeds_are_rejected(self):
+        self.assertEqual(422, self.post(seed_sources=["http://127.0.0.1/private"]).status_code)
+        first = self.post()
+        self.assertEqual(200, first.status_code, first.text)
+        job = self.server.DATA_DIR / first.json()["job_id"]
+        metadata = json.loads((job / "request.json").read_text())
+        old_hash = self.server.digest({k: v for k, v in metadata.items() if k not in
+                        {"job_id", "created_at", "n8n_execution_id", "requested_by", "request_channel", "seed_sources"}})
+        self.assertEqual(old_hash, json.loads((job / "submission.json").read_text())["request_hash"])
+        self.assertEqual(first.json()["job_id"], self.post(seed_sources=[]).json()["job_id"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -197,7 +197,38 @@ existing job artifacts is performed by this repository change.
 claim-ID preservation through rewrites, final spoken/on-screen/SEO validation and
 production upload-QC enforcement remain pending. URL checks here are structural,
 not a qualified DNS/redirect/subresource network boundary. No caller seed-URL
-fetching was added; that still requires the separate common network-policy work.
+fetching is accepted only through the opt-in strict acquisition path below.
+
+### Controlled source acquisition and seeds
+
+The repository's `VIDEO_FACTORY_RESEARCH_STRICT_FETCH` default is **false**;
+changing it in the repository does not alter live services. With both research
+and strict acquisition enabled, discovered and seed URLs use the same bounded
+public HTTP(S) reader instead of provider-managed text. Explicit seeds skip
+Tavily discovery; source distillation still uses the configured script provider.
+
+Set `seed_sources` to at most eight public URL strings in Video Inputs, the
+bridge body or CLI `--brief-json`. Empty/omitted seeds preserve legacy request
+identity. Nonempty seeds require enabled strict research before a new job is
+created, participate in idempotency/reuse, and never fall back to provider text.
+Existing job identities remain discoverable if strict mode is later disabled.
+
+The static reader runs with Python site customization disabled in a child
+process without service credentials, proxy variables or cookies. A 35-second
+process deadline covers DNS as well as sockets. Every DNS answer must be public;
+the connection pins a numeric address while retaining hostname/certificate TLS
+verification. Up to three redirects are rechecked for URL/domain/DNS policy,
+loops and TLS downgrades. Responses require supported text/HTML types, identity
+encoding and at most 512 KiB; extracted text is bounded to 20000 characters before
+the research snapshot limit. Scripts, frames, images and other subresources are
+not executed or fetched. Access challenges fail closed, not bypassed.
+
+Controlled snapshots record the observed final URL/redirect chain, body hash and
+`public-pinned-v1` policy; strict attribution rejects provider-managed caches.
+No live acquisition or production/browser qualification is implied by the offline
+fixtures. Browser capture needs the separate D2 isolation/egress tests. Provider
+mode remains available but does not accept caller seeds; rollout and paid/live
+provider qualification remain separately approved operations.
 
 ## Timing and offline verification
 

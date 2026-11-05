@@ -67,6 +67,12 @@
               "value": []
             },
             {
+              "id": "44990125-24eb-4ff4-ac8c-c6f253143107",
+              "name": "seed_sources",
+              "type": "array",
+              "value": []
+            },
+            {
               "id": "6d582117-b4b2-456d-a480-a1e1e32fd15e",
               "name": "render_drawio_diagrams",
               "type": "boolean",
@@ -153,7 +159,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ topic: $json.topic, duration_minutes: $json.duration_minutes, audience: $json.audience, key_points: $json.key_points, tone: $json.tone, draft: $json.draft, background_music: $json.background_music, delivery_targets: $json.delivery_targets, render_drawio_diagrams: $json.render_drawio_diagrams, telegram_chat_id: $json.telegram_chat_id, n8n_execution_id: $json.n8n_execution_id, n8n_workflow_id: $workflow.id }) }}",
+        "jsonBody": "={{ JSON.stringify({ topic: $json.topic, duration_minutes: $json.duration_minutes, audience: $json.audience, key_points: $json.key_points, tone: $json.tone, draft: $json.draft, background_music: $json.background_music, delivery_targets: $json.delivery_targets, seed_sources: $json.seed_sources, render_drawio_diagrams: $json.render_drawio_diagrams, telegram_chat_id: $json.telegram_chat_id, n8n_execution_id: $json.n8n_execution_id, n8n_workflow_id: $workflow.id }) }}",
         "options": {
           "timeout": 30000,
           "allowUnauthorizedCerts": false,

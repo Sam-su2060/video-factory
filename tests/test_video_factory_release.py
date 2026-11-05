@@ -29,6 +29,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("app/video_factory/server.py", manifest["files"])
         self.assertIn("app/video_factory/stages/__init__.py", manifest["files"])
         self.assertIn("app/video_factory/stages/research.py", manifest["files"])
+        self.assertIn("app/video_factory/source_fetch.py", manifest["files"])
         self.assertIn("remotion/src/fonts/manifest.json", manifest["files"])
         self.assertFalse(any("node_modules" in p or p.startswith("data/") or ".env" in p and p != "runtime.env" for p in manifest["files"]))
         self.assertEqual(release, self.stage())

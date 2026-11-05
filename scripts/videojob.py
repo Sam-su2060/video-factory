@@ -22,7 +22,7 @@ import uuid
 BASE_URL = "http://127.0.0.1:50090"
 STATE_FILE = os.path.join(tempfile.gettempdir(), f"videojob_last_job_{os.getuid()}.json")
 MAX_WAIT_SECS = 3600
-CREATIVE_BRIEF_FIELDS = {"audience", "key_points", "tone", "draft", "background_music", "delivery_targets"}
+CREATIVE_BRIEF_FIELDS = {"audience", "key_points", "tone", "draft", "background_music", "delivery_targets", "seed_sources"}
 
 
 def _build_request_headers() -> dict[str, str]:
@@ -456,7 +456,7 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--drawio-diagrams", action="store_true")
     start.add_argument("--n8n-execution-id", default="")
     start.add_argument("--idempotency-key", default="", help="Stable retry identity; use a new key for an intentional new generation")
-    start.add_argument("--brief-json", default="{}", help="Creative brief JSON: audience, key_points, tone, draft, background_music, delivery_targets")
+    start.add_argument("--brief-json", default="{}", help="Creative brief JSON: audience, key_points, tone, draft, background_music, delivery_targets, seed_sources")
     start.set_defaults(func=cmd_start)
 
     wait = sub.add_parser("wait", help="Wait for job completion")

@@ -35,7 +35,7 @@ HOSTED_CONTENT_DOMAINS = (
     "github.com", "github.io", "gitlab.com", "huggingface.co", "arxiv.org",
     "medium.com", "substack.com", "wordpress.com", "blogspot.com", "readthedocs.io",
 )
-RETRIEVAL_METHODS = {"tavily_raw_content", "jina_reader"}
+RETRIEVAL_METHODS = {"tavily_raw_content", "jina_reader", "public_http_text"}
 MAX_SNAPSHOT_CHARS = 20000
 MAX_CLAIMS = 24
 MAX_SUPPORTS = 12
@@ -94,8 +94,24 @@ def _source_policy(url, preferred_domains, source_owners):
         return None, "secondary"
     matching = [domain for domain in source_owners if _matches(host, [domain])]
     owner = source_owners[max(matching, key=len)] if matching else None
-    primary = bool(owner) and _matches(host, preferred_domains)
+    primary = bool(owner) and urlsplit(url).scheme == "https" and _matches(host, preferred_domains)
     return owner, "primary" if primary else "secondary"
+
+
+def _acquisition_metadata(item, url, final_url):
+    chain = item.get("redirect_chain")
+    body_hash = item.get("body_sha256")
+    if (item.get("network_policy") != "public-pinned-v1" or not isinstance(chain, list) or
+            not 1 <= len(chain) <= 4 or chain[0] != url or chain[-1] != final_url or
+            type(item.get("subresources_fetched")) is not int or item["subresources_fetched"] != 0 or
+            not isinstance(body_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", body_hash)):
+        raise ValueError("Missing controlled source acquisition provenance")
+    if any(validate_source_url(hop) != hop for hop in chain) or len(set(chain)) != len(chain):
+        raise ValueError("Invalid source redirect chain")
+    if any(urlsplit(a).scheme == "https" and urlsplit(b).scheme != "https" for a, b in zip(chain, chain[1:])):
+        raise ValueError("Source TLS downgrade")
+    return {"network_policy": "public-pinned-v1", "redirect_chain": list(chain), "body_sha256": body_hash,
+            "final_url_basis": "observed_redirect_chain", "subresources_fetched": 0}
 
 
 def make_source_document(item, text, *, retrieval_method, retrieved_at, preferred_domains,
@@ -110,7 +126,7 @@ def make_source_document(item, text, *, retrieval_method, retrieved_at, preferre
     truncated = len(text) > limit
     text = text[:limit]
     content_hash = _sha256(text)
-    return {
+    record = {
         "source_id": _source_id(url, final_url, content_hash),
         "url": url, "final_url": final_url,
         "title": str(item.get("title") or "")[:300],
@@ -123,9 +139,14 @@ def make_source_document(item, text, *, retrieval_method, retrieved_at, preferre
         "owner_id": owner, "owner_basis": "provider_final_url" if final_url else "reported_source_url",
         "tier": tier,
     }
+    if retrieval_method == "public_http_text":
+        record.update(_acquisition_metadata(item, url, final_url),
+                      text_truncated=truncated or bool(item.get("text_truncated")))
+        record["owner_basis"] = "observed_final_url"
+    return record
 
 
-def _checked_documents(documents, preferred_domains, source_owners):
+def _checked_documents(documents, preferred_domains, source_owners, required_network_policy=None):
     checked = {}
     for document in documents if isinstance(documents, list) else []:
         if not isinstance(document, dict):
@@ -142,6 +163,14 @@ def _checked_documents(documents, preferred_domains, source_owners):
         source_id = _source_id(url, final, content_hash)
         if document.get("source_id") != source_id or document.get("content_sha256") != content_hash or document.get("retrieval_method") not in RETRIEVAL_METHODS:
             continue
+        if required_network_policy and (document.get("network_policy") != required_network_policy or
+                                        document.get("retrieval_method") != "public_http_text"):
+            continue
+        if document.get("retrieval_method") == "public_http_text":
+            try:
+                _acquisition_metadata(document, url, final)
+            except (TypeError, ValueError):
+                continue
         # Re-evaluate ownership/tier, never trust cached self-asserted authority.
         owner, tier = _source_policy(final or url, preferred_domains, source_owners)
         checked[source_id] = {**document, "url": url, "final_url": final, "owner_id": owner, "tier": tier}
@@ -172,8 +201,9 @@ def _checked_support(support, documents):
 
 
 def build_research_ledger(topic, query, documents, distilled, *, preferred_domains=(),
-                          source_owners=DEFAULT_SOURCE_OWNERS, min_corroboration=2):
-    documents = _checked_documents(documents, preferred_domains, source_owners)
+                          source_owners=DEFAULT_SOURCE_OWNERS, min_corroboration=2,
+                          required_network_policy=None):
+    documents = _checked_documents(documents, preferred_domains, source_owners, required_network_policy)
     raw_claims = distilled.get("claims") if isinstance(distilled, dict) else None
     candidates = {}
     for raw in raw_claims[:MAX_CLAIMS] if isinstance(raw_claims, list) else []:
@@ -241,11 +271,12 @@ def build_research_ledger(topic, query, documents, distilled, *, preferred_domai
 
 
 def cited_source_urls(ledger, *, preferred_domains=(), source_owners=DEFAULT_SOURCE_OWNERS,
-                      min_corroboration=2):
+                      min_corroboration=2, required_network_policy=None):
     """Recheck snapshots/supports; legacy/all-source and self-declared lists fail closed."""
     if not isinstance(ledger, dict) or ledger.get("schema_version") != 2 or ledger.get("status") != "grounded" or ledger.get("validation") != "excerpt_provenance_only":
         return []
     checked = build_research_ledger("", "", ledger.get("documents"), {"claims": ledger.get("claims")},
                                     preferred_domains=preferred_domains, source_owners=source_owners,
-                                    min_corroboration=min_corroboration)
+                                    min_corroboration=min_corroboration,
+                                    required_network_policy=required_network_policy)
     return checked["cited_sources"]

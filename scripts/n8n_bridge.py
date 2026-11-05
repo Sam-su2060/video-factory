@@ -171,7 +171,7 @@ def _append_generation_identity(cmd: list[str], body: dict[str, Any]) -> None:
 def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
     # Allowlist creative fields; never copy credentials or request identity into
     # the brief. Membership, not truthiness, preserves explicit []/False/null.
-    fields = ("audience", "key_points", "tone", "draft", "background_music", "delivery_targets")
+    fields = ("audience", "key_points", "tone", "draft", "background_music", "delivery_targets", "seed_sources")
     brief = {name: body[name] for name in fields if name in body}
     if brief:
         cmd.extend(["--brief-json", json.dumps(brief)])

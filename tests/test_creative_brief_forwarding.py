@@ -22,6 +22,7 @@ BRIEF = {
     "draft": False,
     "background_music": False,
     "delivery_targets": [],
+    "seed_sources": [],
 }
 
 
