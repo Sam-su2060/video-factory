@@ -4,5 +4,7 @@ After=local-fs.target
 
 [Service]
 Type=oneshot
-User=user3
-ExecStart=/usr/bin/python3 /home/user3/n8n_srv/scripts/prune_video_factory_jobs.py --execute --max-age-days 14
+User=openclawsvc
+Group=openclawsvc
+UMask=0077
+ExecStart=/usr/bin/python3 /var/lib/video-factory/current/helpers/prune_video_factory_jobs.py --data-dir /home/user3/n8n_srv/video-factory/data --execute --max-age-days 14

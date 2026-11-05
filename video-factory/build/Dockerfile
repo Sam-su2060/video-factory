@@ -1,4 +1,4 @@
-FROM node:20-bullseye
+FROM node:24-bookworm@sha256:e7add2a490bb17d97b485b8641bd88455fff7839ade0f5eba493c3508124d413
 
 # Install Python and FFmpeg
 RUN apt-get update && apt-get install -y \
@@ -31,19 +31,23 @@ RUN python3 -m venv $VIRTUAL_ENV
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
 # Install Python dependencies
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.lock /app/requirements.lock
+RUN pip install --no-cache-dir --require-hashes -r /app/requirements.lock
 
 # Copy Remotion project and install Node dependencies
-COPY remotion ./remotion
-RUN cd remotion && npm ci \
-    && npm install --save-exact @remotion/noise@4.0.424 @remotion/shapes@4.0.424 @remotion/paths@4.0.424 @remotion/transitions@4.0.424 @remotion/google-fonts@4.0.424 lucide-react@1.14.0 \
-    && npx remotion browser ensure \
-    && npm cache clean --force \
-    && rm -rf /root/.npm
+COPY remotion/package.json remotion/package-lock.json /app/remotion/
+RUN cd /app/remotion && npm ci --no-audit --no-fund
+COPY build/ensure-browser.cjs /app/build/ensure-browser.cjs
+WORKDIR /app/remotion
+RUN node /app/build/ensure-browser.cjs
+COPY remotion/ /app/remotion/
+RUN cd /app/remotion && npm run typecheck
 
 # Copy server code
-COPY server.py .
+COPY app/ /app/
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1
+RUN mkdir -p /app/data /tmp/opencode && python -c "from video_factory.server import app; assert app"
 
 EXPOSE 50090
 CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "50090"]

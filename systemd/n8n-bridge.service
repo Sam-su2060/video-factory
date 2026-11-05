@@ -11,9 +11,11 @@ EnvironmentFile=-/run/zeroclaw/zeroclaw.env
 EnvironmentFile=-/etc/n8n/n8n.env
 Environment=VIDEO_FACTORY_BASE_URL=http://127.0.0.1:50090
 Environment=VIDEO_FACTORY_DATA_ROOT=/home/user3/n8n_srv/video-factory/data
-Environment=DRAWIO_DIAGRAM_BIN=/home/user3/n8n_srv/scripts/drawio_diagram.py
+Environment=DRAWIO_DIAGRAM_BIN=/var/lib/video-factory/current/helpers/drawio_diagram.py
 Environment=DRAWIO_OUTPUT_ROOT=/var/lib/n8n-bridge/diagrams
-ExecStart=/usr/bin/python3 /usr/local/bin/n8n-bridge
+Environment=VIDEOJOB_BIN=/var/lib/video-factory/current/helpers/videojob.py
+Environment=YOUTUBE_UPLOAD_BIN=/var/lib/video-factory/current/helpers/youtube-upload
+ExecStart=/usr/bin/python3 /var/lib/video-factory/current/helpers/n8n_bridge.py
 Restart=always
 RestartSec=5
 NoNewPrivileges=yes

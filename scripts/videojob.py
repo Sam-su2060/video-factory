@@ -16,6 +16,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 
 BASE_URL = "http://127.0.0.1:50090"
@@ -82,6 +83,7 @@ def _same_reuse_scope(
     telegram_chat_id: str,
     render_drawio_diagrams: bool,
     n8n_execution_id: str,
+    idempotency_key: str = "",
 ) -> bool:
     return (
         state.get("topic") == topic
@@ -89,6 +91,7 @@ def _same_reuse_scope(
         and _normalize_chat_id(state.get("telegram_chat_id", "")) == telegram_chat_id
         and _to_bool(state.get("render_drawio_diagrams", False)) == render_drawio_diagrams
         and str(state.get("n8n_execution_id", "") or "").strip() == n8n_execution_id
+        and (not idempotency_key or state.get("idempotency_key") == idempotency_key)
     )
 
 
@@ -113,6 +116,7 @@ def start_job(
     telegram_chat_id: str = "",
     render_drawio_diagrams: bool = False,
     n8n_execution_id: str = "",
+    idempotency_key: str = "",
 ) -> dict[str, object]:
     payload: dict[str, object] = {
         "topic": topic,
@@ -127,6 +131,8 @@ def start_job(
         payload["delivery_targets"] = ["telegram"]
     if n8n_execution_id:
         payload["n8n_execution_id"] = n8n_execution_id
+    if idempotency_key:
+        payload["idempotency_key"] = idempotency_key
     return request_json(
         "POST",
         "/generate",
@@ -144,7 +150,9 @@ def start_job_with_retries(
     n8n_execution_id: str = "",
     retries: int = 3,
     backoff_secs: float = 1.0,
+    idempotency_key: str = "",
 ) -> dict[str, object]:
+    idempotency_key = idempotency_key or (f"n8n:local:legacy:{n8n_execution_id}" if n8n_execution_id else f"cli:{uuid.uuid4().hex}")
     last_exc: Exception | None = None
     for attempt in range(max(1, retries)):
         try:
@@ -155,8 +163,11 @@ def start_job_with_retries(
                 telegram_chat_id=telegram_chat_id,
                 render_drawio_diagrams=render_drawio_diagrams,
                 n8n_execution_id=n8n_execution_id,
+                idempotency_key=idempotency_key,
             )
-        except Exception as e:  # noqa: BLE001
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+            if isinstance(e, urllib.error.HTTPError) and e.code not in {408, 429, 500, 502, 503, 504}:
+                raise
             last_exc = e
             if attempt + 1 < max(1, retries):
                 time.sleep(backoff_secs * (2**attempt))
@@ -220,18 +231,19 @@ def cmd_start(args: argparse.Namespace) -> int:
     chat_id = (args.telegram_chat_id or os.environ.get("ZEROCLAW_TELEGRAM_CHAT_ID", "")).strip()
     execution_id = str(getattr(args, "n8n_execution_id", "") or "").strip()
     try:
-        started = start_job(
+        started = start_job_with_retries(
             args.topic,
             args.duration,
             key,
             telegram_chat_id=chat_id,
             render_drawio_diagrams=bool(args.drawio_diagrams),
             n8n_execution_id=execution_id,
+            idempotency_key=str(getattr(args, "idempotency_key", "") or ""),
         )
         return emit({"ok": True, **started})
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")
-        return emit({"ok": False, "error": f"http {e.code}", "detail": detail}, 3)
+        return emit({"ok": False, "error": f"http {e.code}", "status_code": e.code, "detail": detail}, 3)
     except Exception as e:  # noqa: BLE001
         return emit({"ok": False, "error": str(e)}, 3)
 
@@ -319,6 +331,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             chat_id,
             bool(args.drawio_diagrams),
             execution_id,
+            str(getattr(args, "idempotency_key", "") or ""),
         )
         if same_topic:
             candidate = str(state.get("job_id", ""))
@@ -340,6 +353,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 render_drawio_diagrams=bool(args.drawio_diagrams),
                 n8n_execution_id=execution_id,
                 retries=3,
+                idempotency_key=str(getattr(args, "idempotency_key", "") or ""),
             )
             job_id_obj = started.get("job_id")
             job_id = str(job_id_obj) if job_id_obj is not None else ""
@@ -353,6 +367,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     "telegram_chat_id": chat_id,
                     "render_drawio_diagrams": bool(args.drawio_diagrams),
                     "n8n_execution_id": execution_id,
+                    "idempotency_key": str(getattr(args, "idempotency_key", "") or ""),
                     "created_at": int(time.time()),
                 }
             )
@@ -361,7 +376,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         return _emit_wait_result(job_id, status)
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")
-        return emit({"ok": False, "error": f"http {e.code}", "detail": detail}, 3)
+        return emit({"ok": False, "error": f"http {e.code}", "status_code": e.code, "detail": detail}, 3)
     except Exception as e:  # noqa: BLE001
         msg = str(e)
         if candidate and ("timed out" in msg.lower() or "timeout" in msg.lower()):
@@ -391,6 +406,7 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--telegram-chat-id", default="")
     start.add_argument("--drawio-diagrams", action="store_true")
     start.add_argument("--n8n-execution-id", default="")
+    start.add_argument("--idempotency-key", default="", help="Stable retry identity; use a new key for an intentional new generation")
     start.set_defaults(func=cmd_start)
 
     wait = sub.add_parser("wait", help="Wait for job completion")
@@ -407,6 +423,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--telegram-chat-id", default="")
     run.add_argument("--drawio-diagrams", action="store_true")
     run.add_argument("--n8n-execution-id", default="")
+    run.add_argument("--idempotency-key", default="")
     run.set_defaults(func=cmd_run)
 
     status = sub.add_parser("status", help="Check current job status")

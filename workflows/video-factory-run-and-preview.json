@@ -46,7 +46,7 @@
               "id": "f566cbcf-5a91-4490-a663-595ff0d597f5",
               "name": "n8n_execution_id",
               "type": "string",
-              "value": "={{ $exec.id }}"
+              "value": "={{ $execution.id }}"
             },
             {
               "id": "2e1f52ec-acee-4f86-a712-89ebc7ad5b7a",
@@ -70,7 +70,7 @@
               "id": "ca1d6c6e-34e1-41d0-ae26-3bfd57f56c0d",
               "name": "youtube_privacy_status",
               "type": "string",
-              "value": "unlisted"
+              "value": "private"
             },
             {
               "id": "82a7f6a1-ee74-4afc-b26d-6d24c767a49a",
@@ -117,7 +117,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ topic: $json.topic, duration_minutes: $json.duration_minutes, render_drawio_diagrams: $json.render_drawio_diagrams, telegram_chat_id: $json.telegram_chat_id, n8n_execution_id: $json.n8n_execution_id }) }}",
+        "jsonBody": "={{ JSON.stringify({ topic: $json.topic, duration_minutes: $json.duration_minutes, render_drawio_diagrams: $json.render_drawio_diagrams, telegram_chat_id: $json.telegram_chat_id, n8n_execution_id: $json.n8n_execution_id, n8n_workflow_id: $workflow.id }) }}",
         "options": {
           "timeout": 30000,
           "allowUnauthorizedCerts": false,
@@ -281,7 +281,7 @@
               "id": "ec4d0f84-0c6f-4fa3-b7f7-36cc4ac70518",
               "name": "n8n_execution_id",
               "type": "string",
-              "value": "={{ $node[\"Start Video Job\"].json[\"n8n_execution_id\"] || $exec.id }}"
+              "value": "={{ $node[\"Start Video Job\"].json[\"n8n_execution_id\"] || $execution.id }}"
             },
             {
               "id": "2c4db03e-151e-4783-aa60-6b8a40a14072",
@@ -393,7 +393,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ job_id: $node[\"Start Video Job\"].json[\"job_id\"], title: $node[\"Check Status\"].json[\"seo\"]?.youtube_title || $node[\"Video Inputs\"].json[\"youtube_title\"] || $node[\"Video Inputs\"].json[\"topic\"] || \"Video Factory Render\", description: $node[\"Check Status\"].json[\"seo\"]?.youtube_description || $node[\"Video Inputs\"].json[\"youtube_description\"], privacy_status: $node[\"Video Inputs\"].json[\"youtube_privacy_status\"] || \"unlisted\", tags: $node[\"Check Status\"].json[\"seo\"]?.youtube_tags || $node[\"Video Inputs\"].json[\"youtube_tags\"], made_for_kids: $node[\"Video Inputs\"].json[\"youtube_made_for_kids\"], dry_run: $node[\"Video Inputs\"].json[\"youtube_dry_run\"], timeout: 600 }) }}",
+        "jsonBody": "={{ JSON.stringify({ job_id: $node[\"Start Video Job\"].json[\"job_id\"], title: $node[\"Check Status\"].json[\"seo\"]?.youtube_title || $node[\"Video Inputs\"].json[\"youtube_title\"] || $node[\"Video Inputs\"].json[\"topic\"] || \"Video Factory Render\", description: $node[\"Check Status\"].json[\"seo\"]?.youtube_description || $node[\"Video Inputs\"].json[\"youtube_description\"], privacy_status: $node[\"Video Inputs\"].json[\"youtube_privacy_status\"] || \"private\", tags: $node[\"Check Status\"].json[\"seo\"]?.youtube_tags || $node[\"Video Inputs\"].json[\"youtube_tags\"], made_for_kids: $node[\"Video Inputs\"].json[\"youtube_made_for_kids\"], dry_run: $node[\"Video Inputs\"].json[\"youtube_dry_run\"], timeout: 600 }) }}",
         "options": {
           "timeout": 900000,
           "allowUnauthorizedCerts": false,

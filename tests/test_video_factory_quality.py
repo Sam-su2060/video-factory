@@ -692,8 +692,9 @@ class SeoMetadataTest(unittest.TestCase):
             "title": "Scaling n8n Workflows",
             "subtitle": "Automation at scale",
             "sections": [
-                {"section_title": "Intro", "duration_seconds": 20},
-                {"section_title": "Architecture", "duration_seconds": 40},
+                {"section_title": "Intro", "text": "Frame the problem.", "duration_seconds": 20},
+                {"section_title": "Architecture", "text": "Show the system.", "duration_seconds": 40},
+                {"section_title": "Example", "text": "Walk through the example.", "duration_seconds": 20},
             ],
         }
 

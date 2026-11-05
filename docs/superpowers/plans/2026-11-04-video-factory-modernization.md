@@ -1,0 +1,415 @@
+# Video Factory Modernization — Implementation Plan
+
+**Date:** 2026-11-04
+
+**Status:** A1–A5 and B1/B2 repository/candidate implementation complete. Operational follow-ups, production migration/legacy restore, capacity and provider approvals remain gated. C1 is the next code batch.
+
+**Tracking:** `td-bbb8a4` (planning); `td-167bb5` (A0–A2); `td-3f0208` (A3); `td-26a897` (A4–A5); `td-3c42e5` (B1); `td-641bff` (B2).
+
+**Input:** [`review_2026-11-04.md`](../../../review_2026-11-04.md).
+**Goal:** Produce credible, phone-legible technical videos, deliver them privately for human review, then introduce a conservative topic scout.
+
+This plan governs the November work. The June plan remains historical context, not a new checklist to rerun. Preserve existing hardening, authentication, source-quality protections, original-master YouTube export, and single-render concurrency.
+
+## 1. Assessment and corrections to the review
+
+The editorial-first direction is correct. Keep n8n, FastAPI, Remotion, FFmpeg, OpenRouter, and Tavily/Jina. Add capabilities in small vertical slices instead of replacing the orchestration stack.
+
+Source checks confirmed the timing, grounding, upload, pruning, brief-forwarding, and runtime findings. Important implementation qualifications:
+
+1. **Frame math, not seconds-only offsets.** The actual renderer uses 7 lead-in and 10 tail frames at 30 fps: 0.233333 s and 0.333333 s, not 0.21 s and 0.33 s. Each section duration is rounded separately in TypeScript. The quick fix must mirror that rounding and derive total frames from the same boundaries, including `Root.tsx` duration handling and the render range. Simply adding the intro to existing float cursors still drifts.
+2. **YouTube chapters are not frame-accurate metadata.** Description timestamps have whole-second resolution. YouTube requires a first timestamp at 00:00, at least three chapters, and a minimum 10-second chapter. Do not emit a 3-second Intro chapter. Merge the intro with the first substantive chapter, coalesce short chapters, and omit the chapter block when ineligible. Keep internal scene boundaries frame-exact; tolerate up to one second in exported chapter timestamps.
+3. **The TTS deadline is verified.** The official OpenAI deprecations page currently specifies January 6, 2027 for the existing Speech models and January 14 for the cited GPT-4 snapshots. Realtime is a different integration, not a model-string substitution. OpenRouter route availability must be checked separately. Target a qualified replacement by **November 27**, leaving December for contingency.
+4. **Retries already happen below n8n.** `scripts/videojob.py:start_job_with_retries()` can duplicate jobs even with workflow retries disabled. Persist the identity before allowing retries; do not equate disabling n8n retries with idempotency.
+5. **Upload deduplication needs crash/concurrency handling.** A stored video ID prevents ordinary repeats, not duplicate simultaneous uploads or a lost final success response. Use a per-job lock, persisted resumable session, status reconciliation, and an explicit uncertain state. Do not claim exactly-once remote delivery.
+6. **`delivery.json` already exists.** It has nested `telegram` and `youtube` objects, including `youtube.video_id`. Extend it compatibly; do not create a competing top-level `youtube_video_id` authority or overwrite Telegram state.
+7. **Research corroboration currently counts URLs, not independent owners.** Two pages from one vendor are not two independent sources. Persist document text/hash and ownership metadata, and distinguish a search snippet from a fetched primary document. An excerpt match proves provenance, not the truth of an interpretation.
+8. **Rootless capture is necessary, not sufficient SSRF protection.** Block private/link-local/metadata destinations, IPv6 equivalents, redirects, and subresources at an enforced network boundary; test DNS rebinding. Do not rely solely on initial URL validation or the absence of host-loopback forwarding.
+9. **Telegram callbacks have a connectivity dependency.** The documented tailnet URL on port 51443 is not a Telegram-compatible public webhook. Start with outbound digest + Studio review; choose a protected tailnet review link or separately approved webhook/polling integration later. Never expose the n8n editor as an incidental part of this task.
+10. **Automated QA is not certification.** A critic or OCR pass cannot guarantee factual accuracy, human legibility, rights clearance, or monetization eligibility. Keep human review; calibrate subjective checks before making them hard gates. A private review checkbox alone does not satisfy YouTube's originality policies.
+11. **Avoid unsupported performance promises.** 2560×1440 has about 21% fewer pixels than 2880×1620, but not necessarily 21% shorter renders. A particular YouTube codec is not guaranteed. JPEG can introduce text artifacts; benchmark before changing that default. ELK still needs label-size and routing checks.
+12. **Capture readiness and timing need bounds.** Prefer DOM/locator readiness and bounded font/image loading over a mandatory `networkidle` wait. Preserve original evidence pixels; never hide a paywall/challenge to make it appear to pass. Rebase alignment after measured trimming and any duration-changing processing, not from a guessed silence offset.
+
+## 2. Scope and proposed defaults
+
+- One render worker on the current 4-vCPU host; screenshot capture concurrency 1, scheduled to avoid overlapping heavy rendering where possible.
+- Automatic delivery means **private upload**, never automatic public publishing. The standard generation workflow should reject public/unlisted requests; publishing is a separate authorized action.
+- YouTube SRT track on by default; burned-in kinetic captions off until the operator selects them.
+- Evaluate ElevenLabs timestamped speech first; do not purchase, change the primary voice, or assume a particular model is compatible without approval and an account-level check.
+- Edge TTS can remain a clearly marked draft/emergency fallback. A fallback that lacks qualified alignment or approved production rights cannot silently pass the production gate.
+- Keep Tavily/Jina; do not add another research vendor before fixing provenance.
+- New screenshots are an optional enhancement with a sourced native-card fallback. Missing credible research is an upload blocker, not an excuse to generate confident unsupported narration.
+- Drafts may render with failed quality checks for diagnosis, but cannot enter the production upload path. Preview links remain authenticated/tailnet-only; no bridge token in a URL.
+- PostgreSQL, Redis queue mode, Temporal, S3, tracing infrastructure, and photorealistic B-roll remain deferred.
+
+## 3. Milestones and dependency order
+
+Estimates are **focused engineering days for one implementer**, not calendar promises. Provider approval, credentials, privileged deployment, listening/visual review, and render queues can extend elapsed time. Approximately **6–8 engineering weeks**, plus the scout's two-week observation period, is more credible than completing every review item in five weeks.
+
+| Milestone | Estimate | Outcome / exit gate |
+|---|---:|---|
+| A — Safe, cheaper baseline | 4–6 d | Private-only generation delivery; frame-based timing patch; durable request/upload dedupe; safe retention; unnecessary compression skipped |
+| B — Small module boundary + reproducible runtime | 2–3 d | Canonical source packaged and mounted correctly; locked build on supported Node; unchanged fixture render |
+| C — Credibility + narration + authoritative timeline | 6–9 d | Claim ledger survives edits; qualified voice and timestamps; validated per-section cache; timeline drives outputs |
+| D — Publishable reference episode | 6–9 d | Better writing, phone layout, visual beats, source receipts, and a measured final audio mix |
+| E — Complete private review loop | 4–6 d | Thumbnail/SRT attached, QC gate enforced, secure review decisions, optional publish/schedule capability |
+| F — Trend scout MVP | 4–6 d + 14 calendar days shadow | Ranked digest with evidence and operator selection; auto-generation remains opt-in |
+| G — Profile-driven depth | Backlog | Advanced code/terminal scenes, ELK, render caching, and analytics justified by measurements |
+
+**Critical path:** A → B → C → D → E → F. Provider evaluation may start during A using approved short samples; it need not wait for visual polish. Within C, research and narration are independent until timeline/script integration. If time slips, reduce D–G scope, not the narration migration buffer.
+
+**First deliverable:** a short, deterministic offline fixture exercising captions, chapters, code, diagram, evidence card, and original-master export. It becomes the comparison baseline for every architectural/runtime change.
+
+## 4. Work packages
+
+Each package is a separately reviewable change with targeted tests. Do not mix a mechanical move with behavior changes in the same change. Open implementation `td` tasks from these packages only after plan approval; the planning task is not an implementation epic.
+
+### A0 — Establish the execution baseline
+
+**Paths:** `tests/`, `video-factory/build/remotion/`, deployment scripts, rolling handoffs.
+
+- [x] Record current branch/diff and preserve the already-modified handoffs and untracked review. Do not auto-commit or clean them.
+- [ ] Recheck free space, current jobs, deployed-file parity and workflow IDs at implementation start; review observations are not perpetual live facts. Disk/jobs/override parity checked; live workflow refresh is blocked by read-only SQLite access.
+- [ ] Pin the current comparison job and obtain approval before deleting any existing artifact.
+- [x] Add synthetic/offline media + script fixtures; freeze a five-topic evaluation corpus: how-it-works, CLI walkthrough, comparison, release explainer, incident/advisory.
+- [x] Record the frozen fixture's render wall time, RSS, dimensions, duration, synthetic mix loudness, and phone-sized contact sheet in `tests/fixtures/video_factory/README.md`. Real narration/production benchmarks still require an approved provider test budget.
+
+**Verify:** existing Python suite, Remotion typecheck and memory validator pass; fixture inputs and output expectations are documented. No live service change in this package.
+
+### A1 — Private delivery defaults and small render savings
+
+**Paths:** `workflows/video-factory-run-and-preview.json`, `scripts/n8n_bridge.py`, `scripts/youtube-upload`, both existing server copies, workflow/quality tests.
+
+- [x] Change every repository generation-upload default/fallback to private; bridge rejects non-private and invalid values. Live copies remain unchanged until deployment.
+- [x] Keep direct operator CLI privacy behavior explicit and documented; public release is never an implicit retry/default.
+- [x] Default media delivery targets to empty when no Telegram video delivery is requested. Explicit `[]` disables media even with a chat ID; legacy chat-only requests remain compatible. Review-notification plumbing is deferred to E1 rather than adding an unused field now.
+- [x] Run compression only for an explicit Telegram media target; preserve original-master YouTube export and dual-target behavior.
+- [x] Use the precise `4 / 3` render scale representation and assert the **probed output** is 2560×1440; keep PNG initially.
+
+**Verify:** missing/invalid privacy fails closed; absent Telegram target makes zero compression calls; explicit Telegram still works; a short actual render probes to 2560×1440. Patch both live video workflow copies only in the approved deployment step, preserving OAuth credential attachments and inactivity.
+
+### A2 — Frame-based timing compatibility patch
+
+**Paths:** existing server copies; `AgentSkillsVideo.tsx` and `Root.tsx` copies as needed; `tests/test_remotion_visual_contract.py`, new timing tests.
+
+- [x] Calculate intro, section start/audio start/end, tail, outro and total duration in integer frames with the existing TypeScript rounding convention.
+- [x] Keep measured speech duration separate from visual hold duration. Match the renderer's filtering of empty sections and fallback behavior.
+- [x] Generate phrase-sized SRT cues (at most two 42-character lines), with positive durations, no overlaps, and a configurable reading-speed warning limit. Persist `subtitles.json` and status provenance as `estimated`, not word-accurate.
+- [x] Derive description chapters from those boundaries, folding the short intro into chapter 1 at 00:00, coalescing sub-10-second chapters, and omitting ineligible chapter lists.
+- [x] Eliminate independent total-duration/frame-range calculations that can cut off the outro. Root metadata uses the composition helper; the server refuses an over-limit render instead of silently truncating it.
+
+**Verify:** fractional-duration, many-section, empty-narration and short-video fixtures match rendered boundaries without cumulative drift; SRT never exceeds audio/video bounds. Do not claim <250 ms word alignment until C3.
+
+### A3 — Durable job creation identity
+
+**Paths:** `VideoRequest`, `/generate`, request persistence, bridge, `scripts/videojob.py`, both workflow templates, idempotency tests.
+
+- [x] Add bounded `idempotency_key` and `n8n_execution_id`; namespace workflow-derived keys with instance/workflow/execution identity. The CLI generates one stable key before its retry loop when none is supplied.
+- [x] Hash the normalized requested brief, excluding secrets, timestamps and execution metadata. Do not hash later architect mutations as if they were the original request.
+- [x] Serialize lookup/create with a lock and atomic persistent index. Persist recovery metadata in the job directory so restart recovery closes an index-write crash window.
+- [x] Same key + same request returns the original job and current state; same key + different request returns 409. Failed/expired jobs are returned as such, never silently rerun. A deliberate new attempt uses a new key/revision.
+- [x] Preserve authenticated access; resolve an existing request before new-job disk admission or paid work. Retry only transient errors, not validation/auth/conflict responses.
+
+**Verify:** simultaneous duplicate requests, helper retry after lost response, process restart, interrupted persistence, conflicting briefs and expired job all behave deterministically. Keep n8n POST retries disabled until the full chain passes.
+
+### A4 — Durable upload state and deduplication
+
+**Paths:** `scripts/youtube-upload`, bridge upload path, existing `delivery.json` writer/readers, new uploader tests.
+
+- [x] Lock each job across upload processes and preserve nested `delivery.youtube` / `delivery.telegram` state. Use an atomic read-modify-write protocol compatible with both host and container writers.
+- [x] Persist selected media hash, size, channel identity, upload attempt, session location, and progress **before** sending video bytes. Store runtime state with restrictive permissions; resumable URLs are sensitive and never appear in logs, status responses, digests or memory.
+- [x] Return an existing `youtube.video_id` without opening another upload, including when local media has since expired. Changed media is a new revision, not an invisible overwrite.
+- [x] Probe and resume interrupted sessions. If success may have happened but cannot be reconciled, mark `needs_reconciliation` and stop; do not automatically call `videos.insert` again.
+- [x] Persist the remote video ID immediately on success. Dry-run performs no remote or delivery-state mutation. Thumbnail/caption substeps and their independent retry state remain E1; they are not implemented here.
+- [x] Re-upload override requires an explicit operator action and warning; retain prior attempt IDs/history.
+
+**Verify:** two concurrent callers create one upload session; repeat returns the same ID; lost final response is recovered via session status; expired/ambiguous sessions do not blindly duplicate; malformed delivery state fails closed; unrelated state survives updates.
+
+### A5 — Safe retention, admission and deploy drain
+
+**Paths:** pruner, server generate/requeue/download routes, bridge status mapping, prune units, deploy script, pruner/checkpoint tests.
+
+- [x] Skip queued/running/processing, recently updated, pinned (`.keep` or `pinned`), upload-in-progress, and awaiting-review jobs. Treat unknown/malformed state conservatively.
+- [x] Coordinate prune, requeue and delivery with per-job locking; recheck state immediately before deletion. Enforce path containment and do not follow symlinks outside job storage.
+- [x] Dry-run reports protected/skipped jobs and exact candidate bytes without modifying metadata. Execute reports actual deleted bytes and preserves research, source excerpts, scripts, quality, timeline and delivery records.
+- [x] Mark expired artifacts explicitly and return a distinguishable 410 on expired downloads; do not leave stale paths pretending media exists. Requeue must regenerate missing artifacts or clearly refuse.
+- [x] Add configurable free-space admission (initial 5 GiB floor) at enqueue/requeue and before expensive stages. Re-evaluate against measured peak temporary space; a fixed threshold is not a reservation system.
+- [x] Add a drain/admission lock so deployment cannot race new submissions on the new runtime; handle existing queue deliberately and clear only the owned drain when healthy. Old-runtime bootstrap requires paused clients. Add an outer bridge helper deadline sized by operation, with process-group cleanup and structured errors.
+- [ ] Review prune policy/dry-run and reference pins with the operator before enabling the timer. The repo prune unit now uses `openclawsvc`; verify live lock/delete/update ownership in the approved rollout, without broad root access.
+
+**Verify:** active/pending-review/racing requeue jobs are never deleted; corrupt/symlink fixtures are protected; exact bytes and 410 tested; generate during drain is rejected; helper timeout leaves no running upload/render child. Timer enablement is a separate operator-approved privileged step, not permission to prune all old jobs immediately.
+
+**A3–A5 implementation checkpoint (2026-11-04):** Shared stdlib state lives at `video-factory/build/video_factory_state.py`; server/build copies remain identical. New ledgers are versioned, and legacy jobs without a reliable upload record require reconciliation or explicit operator force. Request-specific keys are registered before queue visibility; worker check/start is serialized for executor-thread submissions. The lease spans rendering, error handling and cleanup. Corrupt status reads return 503, not fictional queued state. See [`docs/operations/video-factory-a3-a5-rollout.md`](../../operations/video-factory-a3-a5-rollout.md) for coordinated module/helper/unit deployment and complete-release rollback requirements. Real ASGI/container/OAuth qualification and restore rehearsal remain open; no live rollout, paid calls, upload, production deletion or timer activation was performed.
+
+**Offline verification:** 347 Python tests pass, including real filesystem/process-lock/timeout fixtures, mocked remote upload/recovery scenarios and deploy refusal paths. Remotion typecheck, memory validator, Python/shell syntax, build/override parity, workflow identity/JSON and diff-whitespace checks pass. FastAPI/Pydantic/OpenAI/httpx are absent from host Python, so route tests still use dependency stubs rather than a real ASGI stack. The A0–A2 Chromium smoke remains the latest actual render benchmark; this reliability batch did not rerender it.
+
+### B1 — Canonical source and minimal module seam
+
+**Paths:** `video-factory/app/`, `video-factory/remotion/`, Dockerfile/build context, systemd mounts, deploy script, import/parity tests.
+
+- [x] Move existing code mechanically into one canonical Python package and one canonical Remotion tree. Preserve the pipeline; expose only stdlib artifact/state and frame-timing seams in this batch.
+- [x] Point tests at canonical imports. Retain a temporary `server:app` shim for image compatibility; prove host helpers do not import provider SDKs merely to upload.
+- [x] Move build consumption to the canonical tree by explicitly changing the container build context/COPY paths. Exclude data, secrets, node_modules and generated media via `.dockerignore`.
+- [x] Replace individual Python file mounts in repo units with the package directory; mount the complete Remotion **source** tree separately. Image/mounted-source execution is tested without hiding dependencies, data or public assets. No live unit replacement.
+- [x] Implement immutable source/image/dependency manifests, private unit/helper snapshots, guarded activation and one-command **managed-release** rollback; test selection/rollback in disposable fixtures.
+- [ ] Rehearse the first legacy-layout restore, preserve genuine pre-migration units/helpers, promote the image into the service account's store, and perform an approved paused-client directory-release activation. The initial legacy rollback is manual, not covered by a managed-pointer test.
+- [x] Replace duplicate-source parity tests after build/repo deployment consume canonical source. Retire legacy repo source copies explicitly; preserve ignored installed dependencies and all live deployed files.
+
+**Verify:** image-only and mounted-source execution both import and render the fixture identically; rollback to the previous layout is rehearsed; no provider call or API behavior changes in the mechanical move.
+
+### B2 — Reproducible runtime
+
+- [x] Qualify Node 24.22.2 on Bookworm and pin the tested base digest. Retain every Remotion package at exact 4.0.424.
+- [x] Add versioned Node/Python lockfiles; install through `npm ci` and hash-locked Python 3.11 dependencies only. Remove post-install version changes, pin build-time Chrome 144.0.7559.20 and bundle licensed local fonts. Files remain uncommitted pending review; no automatic Git commit.
+- [x] Add SHA-pinned CI for locked install/typecheck/unit/real-ASGI/build/network-none image/mounted smoke. Qualify an isolated immutable candidate ID without replacing production `latest`. Hosted CI execution is still unobserved.
+- [x] Keep capture/browser and new provider adapters outside this runtime slice. Lock existing direct SDK requirements; actual voice/provider changes remain C2 and separately approved.
+
+**Verify:** clean build from lockfiles, real import/decode checks and deterministic smoke render pass. Record intentional OS/browser font differences. n8n upgrade is a separate maintenance operation with SQLite-consistent DB + encryption-key backup and a tested restore path, not bundled with the video runtime migration.
+
+**B1/B2 candidate checkpoint (2026-11-05):** Canonical `app/video_factory` + `remotion` sources, explicit parent build context, stdlib state/timing imports, immutable release tooling, exact Node/Remotion/Python inputs, local OFL fonts and build-time browser pin are implemented. Candidate image `sha256:981bc8b117c2e757b652bb36d77727fa1a9df938a3842e24f58c5755c28c2079` built successfully in the development user's store. Real ASGI tests passed both in an isolated locked venv and in the network-none image. Image/mounted renders passed source/browser/hash and five exact lossless-still comparisons, 2560×1440 / 566 frames / 18.866667s, full decode, minimum frame SSIM 0.998766 / mean 0.999943. Render times: 75.662s image, 76.449s mounted. Report: `/tmp/opencode/video-factory-container-0o4vw_w0/qualification.json`. Strict full-video hash equality initially failed on tiny lossy differences despite identical source/lossless frames; qualification now retains exact source/still gates plus tight per-frame/mean SSIM bounds rather than claiming bit-identical encodes. Debian repositories are not snapshot-pinned, so preserve the qualified immutable image. Source staging/managed selection rollback passed in temporary fixtures; production legacy restore/activation remains gated. See [`canonical rollout guide`](../../operations/video-factory-b1-b2-rollout.md). No live helper/unit/workflow/image-tag replacement, provider calls, uploads, publishing or production pruning; root storage is now tight after development image builds and needs an approved capacity/cleanup decision before more large builds.
+
+**Verification:** 361 tests pass with `VIDEO_FACTORY_REAL_ASGI_TESTS=1` on locked Python 3.11 / Node 24, with no skips. Node 24 typecheck, Python/shell syntax, Node lock consistency, memory and whitespace checks pass. Candidate build and image-only real-ASGI tests also pass. The older locked FastAPI/Starlette/httpx stack emits deprecation/resource warnings; no broad SDK migration was mixed into this slice. Hosted CI has not been run from this uncommitted workspace.
+
+### C1 — Structured briefs, claim ledger and final-script checks
+
+**Paths after B:** `app/video_factory/schemas.py`, `stages/research.py`, `stages/critic.py`, bridge/CLI/workflows, research tests and fixtures.
+
+- [ ] Forward audience, key_points, tone, draft, background_music, delivery targets, seed_sources and spine_template end-to-end. Add internal target_duration_seconds while retaining legacy minute/auto behavior.
+- [ ] Prefer server-side credentials; introduce an explicit OpenRouter key field only if required, retaining the old alias temporarily. Never persist credentials in briefs or artifact hashes.
+- [ ] Persist source documents/excerpts with source ID, URL/final URL, retrieval method, timestamp, version/date, content hash, tier and independent owner. Validate caller seed URLs using the same network policy as discovered sources.
+- [ ] Accept only fetched-document source IDs and verified excerpt spans. Remove raw-URL acceptance, unverified-to-grounded fallback, blanket GitHub/GitLab trust and description fallback to all uncited sources.
+- [ ] Persist stable claim IDs with **a list of supports**, so multi-source claims are not flattened into one source. Official repo ownership is curated/project-scoped; an official issue comment is not automatically an official fact.
+- [ ] Preserve claim IDs through expansion/polish. Separate explanatory/illustrative examples from factual assertions; labeling a real-world allegation illustrative is not an acceptable substitute for evidence.
+- [ ] Validate the final spoken script plus onscreen stats/quotes, titles, thumbnail hooks and description. Deterministic checks catch missing references/numeric mismatches; a critic flags semantic overreach for review. No claim of mathematically proving all narration true.
+- [ ] Missing research/verification blocks production upload but can leave a clearly failed-QC draft. Re-fit duration at sentence boundaries and recheck after all rewrites; cap corrective LLM passes and cost.
+
+**Verify:** unfetched URLs and arbitrary-owner repo claims fail; two same-owner URLs do not satisfy independent corroboration; hallucinated polish numbers are flagged; cached source provenance remains reproducible.
+
+### C2 — Narration qualification and provider adapters
+
+**Paths:** `providers/tts.py`, `providers/llm.py`, audio artifacts/provenance, secrets wiring and evaluation fixtures.
+
+- [ ] Define a small speech result contract: audio, raw/normalized alignment, approved spoken text hash, provider/model/voice/settings and timing capability. Adapt current providers before adding a candidate.
+- [ ] Run approved short A/B samples on the corpus: ElevenLabs native character timestamps first; supported OpenAI replacement second if useful. Check actual account/model compatibility, commercial rights, cost/minute, latency, pronunciation, script fidelity and alignment errors.
+- [ ] Aggregate character timing into words with explicit normalization mapping. Store exact display text, spoken text and pronunciation mappings; captions describe actual speech without corrupting code labels.
+- [ ] Check omissions/substitutions with independent transcript/listening samples, especially if a generative Realtime path is evaluated. Forced alignment alone does not prove the model read every approved word.
+- [ ] Select one qualified primary and a qualified fallback policy. Lock provider/model/voice for a job; a mid-job switch fails or regenerates all narration under a new revision, never mixes voices silently.
+- [ ] Evaluate current OpenRouter routes on structured-output validity, supported claims, style rubric, latency and cost. Confirm route/model IDs in the live catalog; do not select defaults from names in a document alone.
+
+**Verify:** saved section audio/alignment/provenance reproduce the brief; operator approves voice; production has a supported narration route by November 27 target. Credential acquisition and paid tests are explicit operator dependencies.
+
+### C3 — Authoritative timeline and reliable checkpoints
+
+**Paths:** `stages/timeline.py`, artifact validation, Remotion props/composition metadata, subtitle/chapter generation, checkpoint tests.
+
+- [ ] Freeze the final spoken script before TTS. Persist raw audio and the trim/speed transform; align to final processed narration or apply the measured transform and verify it. Do not infer the trim amount from a filter string.
+- [ ] Build `timeline.json` with integer frame boundaries, audio-relative high-resolution word times and audio placement. Use exclusive end frames; define one rounding rule and sample/frame conversion at boundaries.
+- [ ] Drive render props, total frames, SRT, chapter export and visual beat anchors from it. Caption alignment uses high-resolution speech timing rather than losing precision to frame quantization.
+- [ ] Validate cached audio per section using input hashes, provider settings, stream/duration checks and a decode pass. Reuse valid sections, restore original provenance, and regenerate only invalidated sections within the locked voice policy.
+- [ ] Invalidate downstream artifacts transitively when script, audio, alignment, beats, theme or renderer changes. Unversioned legacy artifacts may be previewed but do not satisfy a new checkpoint contract without validation/regeneration.
+- [ ] Before completed status, ffprobe verifies streams/dimensions/duration and FFmpeg decodes the output; metadata-only probing is not a full decode check.
+- [ ] Persist per-stage duration, provider usage, estimated cost with pricing version and periodic heartbeat during long subprocesses. Mark unavailable costs unknown, not zero; serialize status writers to avoid lost heartbeat/stage updates.
+
+**Verify:** forced interruption resumes valid sections without new TTS calls; altered inputs invalidate the correct descendants; corrupt media never completes; scene cuts are frame-exact; manually checked caption boundaries reach p95 <250 ms on the labeled evaluation set.
+
+### D1 — Writing and phone-first visual beats
+
+**Paths:** style guide/config, `stages/beats.py`, critic, Remotion theme/components/scenes.
+
+- [ ] Add house style, bounded banned-prose lint, one substantive anchor per section, and at most one critic/rewrite pass. Exact source quotations and code identifiers are not automatically rewritten because they contain a banned word.
+- [ ] Add distinct narrative spines and a payoff-first cold open within the first 8 seconds; optional ≤1-second stinger is part of the timeline, never a new hardcoded timing offset.
+- [ ] Plan beats using stable token/word ranges, not ambiguous repeated cue strings. Target 3–8 seconds, median ≤6 seconds; longer code-reading holds require an explicit review reason rather than frantic meaningless cuts.
+- [ ] Introduce typography tokens (body ≥36 px, secondary ≥28 px on the 1080p design canvas), compact headings and a primary visual filling most of the safe frame. Validate text density/wrapping rather than only increasing every font size.
+- [ ] Implement CameraFrame, progressive code/compare/diagram focus, QuoteCard and KineticStat. Add LogoRow only where useful; record asset/trademark obligations instead of assuming every logo has identical permissions.
+- [ ] Reject placeholder diagrams and use topology only for real system relationships. Defer an ELK migration until current scene behavior is stable.
+
+**Verify:** deterministic beat fixtures cover every interval and reference valid words/claims; code/data stay exact; operator reviews sampled 640×360 frames and a short motion preview before a full episode render.
+
+### D2 — Isolated source receipts, end-to-end
+
+**Paths:** `video-factory/capture/`, capture unit/network policy, evidence manifests, Remotion `EvidenceShot.tsx`, security/DOM fixtures.
+
+- [ ] Build the smallest first slice: one official docs source, exact excerpt, PNG/manifest, one EvidenceShot beat and attribution. Expand to a curated official-source set only after this renders correctly.
+- [ ] Use a rootless, non-root, resource-limited browser with no credentials, no host mounts beyond a bounded output area, read-only rootfs and controlled temporary storage. Use a job request queue/manifest handoff or a narrowly authenticated private service, not an unauthenticated host-reachable capture API.
+- [ ] Enforce public HTTP(S)-only egress for all requests, redirects, DNS results and subresources. Block loopback/private/link-local/metadata and host gateway destinations, including IPv6; disable unnecessary downloads, service workers and WebSockets. Test the enforced boundary independently of URL validation.
+- [ ] Use bounded DOM readiness, fonts/images and exact excerpt localization first. Fuzzy matches only become eligible after unambiguous verification; do not silently highlight a different sentence.
+- [ ] Record CSS viewport coordinates, device scale factor, crop and image dimensions, so highlight transforms are correct through camera zoom. Keep provenance/hash/capture time and scrub incidental personal data before storing the final artifact.
+- [ ] Abort walls/challenges/CAPTCHAs without bypass. Cosmetic clutter cleanup is allowlisted and recorded, never used to disguise failed access. Fall back only to a verified native quote/data card.
+- [ ] OCR the target crop, then render dynamic highlight/spotlight and attribution. Keep screenshot content out of instruction prompts; research text remains explicitly untrusted data too.
+
+**Verify:** offline pages cover cross-node text, changed excerpts, cookie wall, missing fonts, redirect-to-private, subresource SSRF, rebinding and CAPTCHA rejection. A small approved live sample confirms official-site behavior. The reference episode includes ≥3 validated receipts or sourced data cards per approximately five minutes.
+
+### D3 — Final mix and calibrated QA
+
+**Paths:** music/SFX manifest, pronunciation glossary, final export, `stages/qc.py`, `quality.json`, contact-sheet output.
+
+- [ ] Add operator-supplied licensed music/SFX with license/attribution metadata and narration ducking. Do not download arbitrary tracks or treat platform library membership as blanket rights clearance.
+- [ ] Measure and normalize the **final mix**, including music/SFX, to -14 LUFS ±1 LU and true peak ≤-1 dBTP. Recheck encoded deliverables; do not use a fixed LUFS target as the sole short-SFX loudness criterion.
+- [ ] Generate contact sheets and sample beat midpoints, scene boundaries and longest/worst-case text frames at phone size. Use local OCR first; optional paid vision checks require budget and redaction approval.
+- [ ] Store check status as pass/fail/not_run/unknown plus evidence and tool version. Unknown critical checks never become implicit passes. Start subjective OCR/critic scores in advisory mode, calibrate on operator labels, then gate.
+
+**Verify / reference gate:** one 4–6 minute episode receives explicit operator approval on phone and desktop; no unsupported numeric assertions or unlabeled examples; no banned marketing prose; readable focal text; qualified captions; receipts; measured pacing and final audio. A machine score alone cannot declare it publishable.
+
+### E1 — Delivery attachments and operator review
+
+**Paths:** host uploader/delivery code, `ThumbnailStill.tsx`, workflow templates, QC/review endpoints, review state tests.
+
+- [ ] Keep OAuth delivery on the host/bridge side where it currently belongs. New factory modules must not force a wholesale OAuth relocation or duplicate uploader implementation; retain `scripts/youtube-upload` as a thin CLI when its logic is extracted.
+- [ ] Render the dedicated thumbnail; use safe text inputs rather than interpolating arbitrary titles into FFmpeg filters. Record thumbnail and SRT hashes.
+- [ ] Verify OAuth grants before use: captions insertion requires broader permission than upload-only credentials. Reauthorization, channel custom-thumbnail eligibility and processing readiness are explicit preflights.
+- [ ] Set synthetic-media decision plus reason explicitly; unknown/realistic-asset cases require review. Upload private, persist ID, then attach thumbnail and captions with independent resumable/reconcilable substep state, including caption track IDs.
+- [ ] Enforce QC in the delivery entry point as well as n8n so direct bridge calls cannot bypass it. Existing test/draft behavior is explicit and cannot publish.
+- [ ] Make MP4 download optional; carry job ID, authenticated preview location and sanitized QC/SEO summaries through n8n, not the master binary or capture/session secrets.
+- [ ] Send Studio URL, alternative titles, thumbnail text, pinned-comment draft, sources/receipts, QC failures and disclosure decision in an outbound Telegram digest. Private Studio access remains owner-authorized, not a shareable public preview.
+- [ ] Model decisions durably: awaiting_review → approved / rejected / scheduled / published, with actor/time/job revision. Rejection stores notes; targeted rebuild invalidates descendants and requires a new review revision, without deleting the old uploaded video.
+- [ ] Initial approval is manual in Studio or an authenticated tailnet review page. Interactive Telegram callbacks require separately approved connectivity and installed-version compatibility, allowlisted operator/chat IDs, expiring one-use actions and replay protection. A URL GET must not publish; use explicit confirmation + authorized POST.
+- [ ] Add API publish/schedule only after scoped credential preflight and operator approval on a **disposable test video**, never an existing real upload. Validate future timezone-aware publishAt; past timestamps can publish immediately. Preserve other mutable status settings when updating, and verify the remote result.
+
+**Verify:** failed/missing QC blocks upload; an attachment failure does not re-upload video; unauthorized/replayed/stale-revision callbacks fail; rejection stays private; schedule rejects past/naive dates. A private upload works without any new public webhook; automated public publishing remains disabled until its separate test is authorized.
+
+### F1 — Trend scout, digest first
+
+**Paths:** a separate `Video Factory - Trend Scout` workflow, small collector/scoring module, topic ledger, sanitized feed fixtures.
+
+- [ ] Confirm topic pillars and curated watchlist. Start with official vendor/project RSS/releases, GitHub API and HN; use existing Tavily for enrichment. Keep advisories manual-only; defer arXiv, YouTube competition queries and Trends until needed.
+- [ ] Normalize URLs, cluster topic/entity/version, track source owners, freshness, request budgets/rate limits and channel history. Star velocity needs stored observations; current star counts alone are not velocity. HN attention is not T1 corroboration.
+- [ ] Use deterministic scoring first with a versioned rubric and explanations; SQLite is sufficient for the small transactional topic ledger. Do not install a vector database for initial niche matching.
+- [ ] Deliver top-five proposals with evidence and predicted auto-selection. Authorized selection calls `/generate` with the same rich brief/seed sources and a stable topic-attempt idempotency key.
+- [ ] Operate digest-only for 14 days; compare proposed picks with operator decisions, duplicates and actual costs before changing thresholds.
+- [ ] Enable auto-generation only by explicit operator opt-in: score ≥75, niche fit ≥0.70, ≥2 independent authoritative owners, hard safety gates, a transactional ≤1/day limit, daily budget, available disk/worker capacity and kill switch. Single-owner announcements remain valid manual suggestions, not silently weakened auto-gates.
+- [ ] All generated outputs still stop at private review. No scout path can approve or publish its own video.
+
+**Verify:** replayed schedules/collector partial failures/operator double-clicks do not duplicate jobs; budget/day-boundary tests are deterministic; excluded topics never auto-start; shadow-mode evidence supports threshold selection.
+
+### G1 — Optional, measured follow-ups
+
+- [ ] Benchmark PNG vs JPEG 92 and concurrency 2 vs 3 on frozen text/diagram fixtures; record wall time, peak RSS, text artifacts and n8n latency before changing production settings.
+- [ ] Profile slow frames and simplify static effects; trial bundle caching keyed by source/lockfile/browser hashes without capturing stale per-job public assets.
+- [ ] Combine compatible export/mix/metadata passes only after proving source, faststart, loudness and quality parity; two-pass loudness analysis may still require a separate analysis pass.
+- [ ] Add Shiki precomputed tokens and diff/line focus, then maintained deterministic terminal recordings. Never execute arbitrary generated commands; sandbox approved commands without host secrets, network or Docker/Podman socket access.
+- [ ] Trial ELK with measured labels and collision checks; preserve node identity for progressive reveal.
+- [ ] Add channel analytics only with appropriate grants and minimum sample size; do not tune scout weights from a handful of low-view videos.
+
+Revisit PostgreSQL/multiple workers at a second render host or >1 active render worker; object storage at cross-host asset sharing/archival need; queue mode at actual n8n traffic pressure; Temporal/tracing only for demonstrated distributed-workflow problems.
+
+## 5. Target structure and artifact contract
+
+```text
+video-factory/
+  app/video_factory/
+    server.py                 # HTTP/worker assembly; existing pipeline shrinks incrementally
+    schemas.py
+    artifacts.py              # version/hash/atomic I/O; explicit writer/lock ownership
+    providers/{tts,llm}.py
+    stages/{research,critic,beats,timeline,qc}.py
+  remotion/                   # one package.json + lockfile + canonical src
+    src/compositions/{AgentSkillsVideo,ThumbnailStill}.tsx
+    src/scenes/               # EvidenceShot, CodeTerminal, Diagram, QuoteCard, KineticStat
+    src/components/           # CameraFrame, optional KineticCaptions
+    src/theme/tokens.ts
+  capture/                    # separate image, bounded egress, no secrets
+  build/                      # image recipe/locked Python dependencies, not mirrored app source
+scripts/
+  youtube-upload              # compatible host CLI; delivery logic extracted only once
+  video_factory_delivery.py   # proposed stdlib host delivery module; no factory SDK dependency
+  n8n_bridge.py
+  videojob.py
+tests/
+  fixtures/                   # small source/media/timing/capture inputs, no paid dependency
+```
+
+Artifact dependencies are a graph, not just an ordered list:
+
+```text
+brief → source documents/research → blueprint → final script
+research + final claim selection → evidence
+final script → raw speech/alignment → processed audio/alignment
+final script + evidence → beats
+processed speech/alignment + beats → timeline
+timeline + scene/assets/theme hashes → props/render → final mix/master
+script/research + timeline + final master → quality + SEO + thumbnail/SRT
+QC-approved master + attachments → private delivery → human review decision
+```
+
+Every new artifact records `schema_version`, input/content hashes, creation time and producer version. Use relative artifact paths and explicit section/claim/word IDs. Preserve high-resolution audio timing as well as frame timing; validation rejects negative/non-monotonic/out-of-range intervals and dangling references. Hash relevant configuration/prompts/models/glossary/assets as stage inputs. Credentials and resumable URLs are never part of public artifact payloads.
+
+`request.json` remains a compatibility input during migration; introduce `brief.json` only with a defined conversion, not two competing mutable requests. `quality.json` contains machine evidence and the remaining human checks. Delivery readiness and render completion are separate states: a completed render may still fail QC or await attachments/review. `delivery.json` retains its existing nested provider structure and adds revision-specific state; publish approval is bound to the exact uploaded revision.
+
+## 6. Verification and rollout policy
+
+For every implementation package:
+
+1. Add a focused regression test for the new behavior; preserve existing tests unless replacing an explicitly retired contract.
+2. Run targeted tests, then `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover tests`; run Remotion typecheck for TypeScript changes and memory validation for memory updates.
+3. Use real short audio/video fixtures for duration, full decode, SRT and mix checks. Add a real FastAPI integration seam so dependency stubs do not hide request validation/auth/idempotency bugs.
+4. Keep provider/live-upload tests opt-in with bounded cost and explicit consent. Fixture success is not evidence of live credentials or provider quality.
+5. Stage a release without restarting production; enter drain, verify no active/queued work is lost, snapshot the existing unit/helpers/workflow configuration and preserve credential references.
+6. Operator runs privileged deployment after approval. Verify image/source manifest, service health/auth, short offline render and relevant workflow behavior; rollback the complete compatible release on failure.
+7. Only then run an approved production-sized reference job/private upload. Do not publish, activate schedules, enable a destructive prune timer, expose public ingress, or upgrade live n8n without the corresponding operator gate.
+
+Keep `CLAUDE.md`, README, PROJECT_MEMORY and rolling handoffs accurate as each change actually lands. In particular, fix the bridge description to `ThreadingHTTPServer`, and retire obsolete model/privacy/render statements without rewriting unrelated historical entries. Do not record proposed choices as deployed facts.
+
+## 7. Review coverage / backlog map
+
+| Review items | Work packages |
+|---|---|
+| F1 | C2; B2 for runtime/provider dependencies |
+| F2, P2 | A2 → C3; optional burned captions in D1 |
+| F3 | C1; D2 for visual evidence |
+| F4 | A3, A4 |
+| F5 | C3; A5 retention/requeue coordination |
+| F6 | A5 |
+| F7 | B1, B2 |
+| P1, P3, P4, P5, P8 | D1, D2 |
+| P6 / F8, P9 / F9 | D1 diagram honesty now; G1 advanced scenes/layout |
+| P7 / F10 | C2 pronunciation mapping; D3 mix |
+| P10 | D3; E1 enforcement |
+| P11, O11 | E1 |
+| O1, O4 | A1; G1 format benchmark |
+| O2, O3, O5 | G1 (measure before optimizing) |
+| O6, O7, O8 | C1; C3 duration validation |
+| O9, O12 | E1 |
+| O10, O15 | A5 |
+| O13 | A0 and package-level tests throughout |
+| O14 | C3 |
+| O16 | A/B rollout documentation; ongoing memory updates |
+| Review §7 publish loop | A1/A4 → E1 |
+| Review §8 restructuring | B1/B2 and artifact contracts |
+| Review §9 scout | F1; G1 analytics later |
+
+## 8. Operator decisions and approval checkpoints
+
+Recommended defaults, **not yet confirmed**:
+
+1. Private-only generation upload; publish remains a separate human action.
+2. ElevenLabs-first evaluation using approved sample spend; choose a monthly/per-video budget and approved primary/fallback voice before C2 production rollout.
+3. Pillars: Kubernetes/cloud-native, SRE/observability, DevOps automation, AI infrastructure/agents, Linux troubleshooting. Confirm/refine before house-style finalization and scout scoring.
+4. Clean uploaded SRT first; optional burned captions later.
+5. Telegram outbound digest + Studio/manual publishing first. Confirm bot/chat ownership and whether a protected review page, polling receiver or public webhook is wanted later.
+6. Confirm retention window and protected reference/pending-review jobs before A5 execution/timer enablement. Recommended starting policy: 14 days for unpinned terminal intermediates, retain pending-review masters until an explicit decision/expiry policy exists.
+
+**Recommended first implementation batch:** A0 + A1 + A2, followed immediately by A3–A5. Start provider evaluation early after budget approval. Review each batch before deployment; do not interpret approval of the roadmap as blanket authorization for paid APIs, deletion, public ingress or publishing.
+
+## 9. Planning verification and sources
+
+This session inspected the review, repository guidance, server/composition timing, host helpers, retention units, deploy script, workflow tests and prior plan. It did not perform a new live service/storage audit, paid provider call, container build, render, upload, publish test or deletion.
+
+Fresh checks on the unchanged application baseline:
+
+- Python regression suite: **257 passed**.
+- Remotion `npm run typecheck`: **passed**.
+- Memory validator and tracked diff whitespace check: **passed** after saving the plan/handoff updates.
+- Plan coverage check: **passed** for all 34 primary review IDs (F1–F7, P1–P11, O1–O16); relative review link resolves.
+
+Documentation consulted on 2026-11-04 (recheck at implementation/provider selection):
+
+- [OpenAI deprecations](https://developers.openai.com/api/docs/deprecations) — confirmed Speech and GPT-4 snapshot deadlines; Context7 also confirms the non-drop-in Realtime migration.
+- [YouTube chapters](https://support.google.com/youtube/answer/9884579?hl=en) — first 00:00, at least three, minimum ten seconds.
+- [YouTube insert](https://developers.google.com/youtube/v3/docs/videos/insert), [video status](https://developers.google.com/youtube/v3/docs/videos), [update](https://developers.google.com/youtube/v3/docs/videos/update), [captions insert](https://developers.google.com/youtube/v3/docs/captions/insert) — explicit privacy/disclosure, grants, schedule restrictions, update preservation.
+- [YouTube resumable protocol](https://developers.google.com/youtube/v3/guides/using_resumable_upload_protocol) — probe/resume/recover final responses; session expiry needs deliberate handling.
+- [ElevenLabs timestamp endpoint](https://elevenlabs.io/docs/api-reference/text-to-speech/convert-with-timestamps) — character alignment and normalized alignment are separate arrays measured in seconds.
+- [Remotion performance](https://www.remotion.dev/docs/performance), [quality](https://www.remotion.dev/docs/quality) — scale and JPEG/PNG tradeoffs; output must be measured on the pinned runtime.
+- [Playwright Python page API](https://playwright.dev/python/docs/api/class-page) — discouraged networkidle dependence and bounded explicit readiness.
+- [n8n Wait](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.wait/), [Telegram message operations](https://docs.n8n.io/integrations/builtin/app-nodes/n8n-nodes-base.telegram/message-operations/) — per-execution resume URLs and public HTTPS callback prerequisites. Current docs may describe features newer than installed n8n 2.11.2; compatibility must be checked.
+
+**Tools/Skills Used:** read, grep, glob, shell (git/td/tests), Context7, webfetch, patch; disclosing-tool-and-skill-use, karpathy-guidelines. No delegated agents or live mutations.

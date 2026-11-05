@@ -205,11 +205,11 @@ class DeployScriptGuardTest(unittest.TestCase):
         result = subprocess.run(["bash", "-n", str(self.SCRIPT)], capture_output=True, text=True)
         self.assertEqual(0, result.returncode, result.stderr)
 
-    def test_script_guards_in_flight_jobs_and_parity(self):
+    def test_script_guards_in_flight_jobs_and_release_integrity(self):
         source = self.SCRIPT.read_text(encoding="utf-8")
         self.assertIn("in-flight", source)
         self.assertIn("FORCE", source)
-        self.assertIn("cmp -s", source)
+        self.assertIn('"${TOOL}" verify', source)
         self.assertIn("typecheck", source)
 
 

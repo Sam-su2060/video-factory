@@ -9,8 +9,9 @@ from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVER_PATH = ROOT / "video-factory" / "overrides" / "server.py"
-BUILD_SERVER_PATH = ROOT / "video-factory" / "build" / "server.py"
+sys.path.insert(0, str(ROOT / "video-factory/app"))
+SERVER_PATH = ROOT / "video-factory/app/video_factory/server.py"
+BUILD_SERVER_PATH = SERVER_PATH
 STUBBED_MODULES = (
     "fastapi",
     "fastapi.responses",
@@ -113,7 +114,7 @@ def server_dependency_stubs():
 
 
 def load_server_module():
-    spec = importlib.util.spec_from_file_location("video_factory_server_under_test", SERVER_PATH)
+    spec = importlib.util.spec_from_file_location("video_factory.server_under_test", SERVER_PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     original_mkdir = Path.mkdir
@@ -133,11 +134,11 @@ def load_server_module():
 
 
 class VideoStyleServerTest(unittest.TestCase):
-    def test_section_pause_padding_is_reduced_by_40_percent(self):
+    def test_section_pause_padding_matches_exact_frame_durations(self):
         server = load_server_module()
 
-        self.assertEqual(0.21, server.SECTION_AUDIO_LEAD_IN_SECONDS)
-        self.assertEqual(0.33, server.SECTION_VISUAL_TAIL_SECONDS)
+        self.assertEqual(7 / 30, server.SECTION_AUDIO_LEAD_IN_SECONDS)
+        self.assertEqual(10 / 30, server.SECTION_VISUAL_TAIL_SECONDS)
 
     def test_build_seo_metadata_aligns_with_script_context(self):
         server = load_server_module()
@@ -145,8 +146,9 @@ class VideoStyleServerTest(unittest.TestCase):
             "title": "AI Incident Response for SRE Teams",
             "subtitle": "Faster triage with controlled automation",
             "sections": [
-                {"section_title": "Alert Triage", "text": "AI clusters noisy alerts and ranks likely causes."},
-                {"section_title": "Safe Rollback", "text": "Operators review suggested rollback commands before execution."},
+                {"section_title": "Alert Triage", "text": "AI clusters noisy alerts and ranks likely causes.", "duration_seconds": 20},
+                {"section_title": "Safe Rollback", "text": "Operators review suggested rollback commands before execution.", "duration_seconds": 20},
+                {"section_title": "Verify", "text": "Check the service after the change.", "duration_seconds": 20},
             ],
         }
 

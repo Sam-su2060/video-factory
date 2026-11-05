@@ -8,9 +8,8 @@ WORKFLOW_PATH = ROOT / "workflows" / "video-factory-run-and-preview.json"
 
 
 class YouTubeUploadWorkflowTest(unittest.TestCase):
-    def test_workflow_uploads_unlisted_by_default(self):
-        # Desired default: upload runs automatically but ALWAYS unlisted (the safety
-        # gate is privacy=unlisted + manual review before going public, NOT upload-off).
+    def test_workflow_uploads_private_by_default(self):
+        # Generation uploads privately; publishing is a separate operator action.
         workflow = json.loads(WORKFLOW_PATH.read_text(encoding="utf-8"))
         nodes = {node["name"]: node for node in workflow["nodes"]}
 
@@ -33,7 +32,7 @@ class YouTubeUploadWorkflowTest(unittest.TestCase):
             }.issubset(assignment_names)
         )
         self.assertIs(True, assignments_by_name["upload_to_youtube"]["value"])
-        self.assertEqual("unlisted", assignments_by_name["youtube_privacy_status"]["value"])
+        self.assertEqual("private", assignments_by_name["youtube_privacy_status"]["value"])
         self.assertIs(False, assignments_by_name["youtube_made_for_kids"]["value"])
         self.assertIs(False, assignments_by_name["youtube_dry_run"]["value"])
 
@@ -61,6 +60,8 @@ class YouTubeUploadWorkflowTest(unittest.TestCase):
         self.assertIn('$node["Check Status"].json["seo"]?.youtube_tags', upload["parameters"]["jsonBody"])
         self.assertIn('$node["Video Inputs"].json["youtube_title"]', upload["parameters"]["jsonBody"])
         self.assertIn('$node["Video Inputs"].json["youtube_privacy_status"]', upload["parameters"]["jsonBody"])
+        self.assertIn('|| "private"', upload["parameters"]["jsonBody"])
+        self.assertNotIn('"unlisted"', upload["parameters"]["jsonBody"])
         self.assertIn('$node["Video Inputs"].json["youtube_dry_run"]', upload["parameters"]["jsonBody"])
 
         connections = workflow["connections"]
@@ -76,6 +77,14 @@ class YouTubeUploadWorkflowTest(unittest.TestCase):
         # n8n must not retry these nodes on transient response failures.
         for name in ("Start Video Job", "Upload to YouTube"):
             self.assertFalse(nodes[name].get("retryOnFail", False), name)
+
+    def test_both_workflows_forward_execution_and_workflow_identity_without_post_retries(self):
+        for name in ("video-factory-start-render.json", "video-factory-run-and-preview.json"):
+            workflow = json.loads((ROOT / "workflows" / name).read_text())
+            self.assertNotIn("$exec.id", json.dumps(workflow))
+            start = next(n for n in workflow["nodes"] if n["name"] == "Start Video Job")
+            self.assertFalse(start.get("retryOnFail"))
+            self.assertIn("n8n_workflow_id: $workflow.id", start["parameters"]["jsonBody"])
 
 
 if __name__ == "__main__":

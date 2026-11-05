@@ -1,4 +1,7 @@
 import os
+import json
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -27,6 +30,9 @@ def _touch(path: Path, content: str = ""):
 
 def _age_directory(path: Path, days: float):
     ts = time.time() - days * 86400
+    for child in path.rglob("*"):
+        if not child.is_symlink():
+            os.utime(child, (ts, ts))
     os.utime(path, (ts, ts))
 
 
@@ -143,6 +149,106 @@ class PruneJobArtifactsTest(unittest.TestCase):
         job = self._make_job("job_boundary1", age_days=13.99)
         self.mod.prune_jobs(self.data_dir, max_age_days=14, dry_run=False)
         self.assertTrue((job / "output.mp4").exists())
+
+    def test_active_and_pinned_jobs_are_protected(self):
+        for name, status in (("job_active", {"status": "running"}), ("job_queued", {"status": "queued"}),
+                             ("job_pinned", {"status": "completed", "pinned": True})):
+            job = self._make_job(name)
+            (job / "status.json").write_text(json.dumps(status))
+            _age_directory(job, 30)
+        self.mod.prune_jobs(self.data_dir, dry_run=False)
+        self.assertTrue(all((job / "output.mp4").exists() for job in self.data_dir.glob("job_*")))
+
+    def test_keep_marker_and_pending_review_are_protected(self):
+        pin = self._make_job("job_keep")
+        (pin / ".keep").touch()
+        review = self._make_job("job_review")
+        (review / "delivery.json").write_text('{"youtube":{"status":"uploaded","review_state":"awaiting_review"}}')
+        for job in (pin, review):
+            _age_directory(job, 30)
+        result = self.mod.prune_jobs(self.data_dir, dry_run=False)
+        self.assertEqual(0, result["files_deleted"])
+
+    def test_corrupt_status_is_never_assumed_completed(self):
+        job = self._make_job("job_corrupt")
+        (job / "status.json").write_text("invalid")
+        _age_directory(job, 30)
+        result = self.mod.prune_jobs(self.data_dir, dry_run=False)
+        self.assertEqual(0, result["files_deleted"])
+
+    def test_symlink_artifacts_do_not_escape_job_storage(self):
+        job = self._make_job("job_links")
+        outside = self.data_dir / "outside.mp4"
+        outside.write_bytes(b"do not delete")
+        (job / "linked.mp4").symlink_to(outside)
+        _age_directory(job, 30)
+        self.mod.prune_jobs(self.data_dir, dry_run=False)
+        self.assertTrue(outside.exists())
+        self.assertTrue((job / "output.mp4").exists())
+
+    def test_dry_run_reports_exact_bytes_and_does_not_create_lock_files(self):
+        job = self._make_job("job_bytes")
+        (job / "output.mp4").write_bytes(b"1234567")
+        _age_directory(job, 30)
+        before = {str(p): p.read_bytes() for p in job.rglob("*") if p.is_file()}
+        result = self.mod.prune_jobs(self.data_dir)
+        self.assertEqual(7, result["bytes_to_delete"])
+        self.assertEqual(0, result["bytes_deleted"])
+        self.assertFalse((self.data_dir / ".locks").exists())
+        self.assertEqual(before, {str(p): p.read_bytes() for p in job.rglob("*") if p.is_file()})
+
+    def test_expiration_is_recorded_and_metadata_preserved(self):
+        job = self._make_job("job_expire")
+        (job / "output.mp4").write_bytes(b"1234567")
+        _age_directory(job, 30)
+        result = self.mod.prune_jobs(self.data_dir, dry_run=False)
+        self.assertEqual(7, result["bytes_deleted"])
+        state = json.loads((job / "status.json").read_text())
+        self.assertTrue(state["artifacts_expired"])
+        self.assertIsNone(state["output_path"])
+
+    def test_recent_status_update_protects_old_directory(self):
+        job = self._make_job("job_recent_status")
+        os.utime(job / "status.json", None)
+        self.mod.prune_jobs(self.data_dir, dry_run=False)
+        self.assertTrue((job / "output.mp4").exists())
+
+    def test_resumable_and_uncertain_uploads_are_protected(self):
+        for index, status in enumerate(("initializing", "uploading", "resumable", "needs_reconciliation")):
+            job = self._make_job(f"job_upload_{index}")
+            (job / "delivery.json").write_text(json.dumps({"youtube": {"status": status}}))
+            _age_directory(job, 30)
+        result = self.mod.prune_jobs(self.data_dir, dry_run=False)
+        self.assertEqual(0, result["files_deleted"])
+
+    def test_corrupt_delivery_state_is_protected(self):
+        job = self._make_job("job_bad_delivery")
+        (job / "delivery.json").write_text("bad JSON")
+        _age_directory(job, 30)
+        result = self.mod.prune_jobs(self.data_dir, dry_run=False)
+        self.assertEqual(0, result["files_deleted"])
+        self.assertTrue(result["errors"])
+
+    def test_unknown_or_malformed_delivery_states_are_protected(self):
+        for index, youtube in enumerate(({"status": "unknown-state"}, {"status": []},
+                                         {"status": "uploaded", "review_state": "unknown-state"},
+                                         {"status": "pending", "session_uri": "fixture-session"})):
+            job = self._make_job(f"job_unknown_{index}")
+            (job / "delivery.json").write_text(json.dumps({"youtube": youtube}))
+            _age_directory(job, 30)
+        result = self.mod.prune_jobs(self.data_dir, dry_run=False)
+        self.assertEqual(0, result["files_deleted"])
+        self.assertEqual(4, len(result["skipped"]))
+
+    def test_cli_dry_run_lists_protection_reasons(self):
+        job = self._make_job("job_pinned_cli")
+        (job / ".keep").touch()
+        result = subprocess.run([sys.executable, str(ROOT / "scripts/prune_video_factory_jobs.py"),
+                                 "--data-dir", str(self.data_dir)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("job_pinned_cli", result.stdout)
+        self.assertIn("pinned", result.stdout)
+        self.assertFalse((self.data_dir / ".locks").exists())
 
 
 if __name__ == "__main__":

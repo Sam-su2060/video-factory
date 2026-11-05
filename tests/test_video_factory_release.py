@@ -1,0 +1,123 @@
+"""Release staging/selection is exercised only in disposable directories."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import shutil
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from video_factory_release import release_sources, stage_release, verify_release, select_release
+
+
+class ReleaseTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory(dir="/tmp/opencode"))
+        self.root = Path(self.tmp)
+
+    def stage(self, image="a"):
+        return stage_release(ROOT, self.root / "releases", "sha256:" + image * 64)
+
+    def test_manifest_binds_source_image_and_dependencies_without_runtime_data(self):
+        release = self.stage()
+        manifest = verify_release(release)
+        self.assertEqual("sha256:" + "a" * 64, manifest["image"])
+        self.assertEqual({"requirements.lock", "remotion/package-lock.json"}, set(manifest["dependency_hashes"]))
+        self.assertIn("app/video_factory/server.py", manifest["files"])
+        self.assertIn("remotion/src/fonts/manifest.json", manifest["files"])
+        self.assertFalse(any("node_modules" in p or p.startswith("data/") or ".env" in p and p != "runtime.env" for p in manifest["files"]))
+        self.assertEqual(release, self.stage())
+        self.assertEqual(0o444, (release / "app/video_factory/server.py").stat().st_mode & 0o777)
+
+    def test_modified_sources_fail_verification(self):
+        release = self.stage()
+        file = release / "app/video_factory/server.py"
+        file.chmod(0o644)
+        file.write_text("tampered")
+        with self.assertRaisesRegex(ValueError, "hash mismatch"):
+            verify_release(release)
+
+    def test_extra_files_fail_verification(self):
+        release = self.stage()
+        release.chmod(0o755)
+        (release / "unexpected.txt").write_text("unreviewed")
+        with self.assertRaisesRegex(ValueError, "file set"):
+            verify_release(release)
+
+    def test_nested_credentials_generated_media_and_dependencies_are_excluded(self):
+        repo = self.root / "fixture-repo"
+        for path in release_sources(ROOT).values():
+            target = repo / path.relative_to(ROOT)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+        src = repo / "video-factory/remotion/src"
+        for relative in (".env", "ignored.mp4", "node_modules/fake/package.json"):
+            target = src / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("fixture-only-excluded-content")
+        release = stage_release(repo, self.root / "releases", "sha256:" + "a" * 64)
+        files = verify_release(release)["files"]
+        self.assertNotIn("remotion/src/.env", files)
+        self.assertNotIn("remotion/src/ignored.mp4", files)
+        self.assertNotIn("remotion/src/node_modules/fake/package.json", files)
+
+    def test_mutable_image_tags_are_rejected(self):
+        for image in ("localhost/video-factory:latest", "localhost/video-factory:test", "sha256:bad"):
+            with self.assertRaises(ValueError):
+                stage_release(ROOT, self.root / "releases", image)
+
+    def test_switch_and_managed_rollback_restore_whole_release_and_image(self):
+        first, second = self.stage("a"), self.stage("b")
+        self.assertIsNone(select_release(self.root, first))
+        self.assertEqual(first, select_release(self.root, second))
+        previous = (self.root / "previous").resolve()
+        self.assertEqual(first, previous)
+        select_release(self.root, previous)
+        self.assertEqual(first, (self.root / "current").resolve())
+        self.assertIn("sha256:" + "a" * 64, (self.root / "current/runtime.env").read_text())
+
+    def test_host_helper_imports_need_no_provider_dependencies(self):
+        release = self.stage()
+        script = """
+import runpy,sys
+from pathlib import Path
+root=Path(sys.argv[1])
+for name in ('youtube-upload','n8n_bridge.py','prune_video_factory_jobs.py'):
+    runpy.run_path(str(root/'helpers'/name),run_name='helper_import_test')
+assert not any(n in sys.modules for n in ('fastapi','pydantic','openai','google.auth'))
+from video_factory.timing import build_composition_timing
+assert build_composition_timing([])['total_duration_frames'] == 437
+"""
+        result = subprocess.run([sys.executable, "-S", "-c", script, str(release)], env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_font_manifest_matches_vendored_assets_and_licenses(self):
+        import hashlib
+        fonts = ROOT / "video-factory/remotion/src/fonts"
+        for name, info in json.loads((fonts / "manifest.json").read_text()).items():
+            self.assertEqual(info["sha256"], hashlib.sha256((fonts / name).read_bytes()).hexdigest())
+
+    def test_selection_preserves_unrelated_pointer_files(self):
+        release = self.stage()
+        pointer = self.root / "previous"
+        pointer.write_text("unrelated operator work")
+        with self.assertRaises(ValueError):
+            select_release(self.root, release)
+        self.assertEqual("unrelated operator work", pointer.read_text())
+        self.assertFalse((self.root / "current").exists())
+
+    def test_selection_rejects_release_outside_managed_storage(self):
+        release = self.stage()
+        other = self.root / "other"
+        other.mkdir()
+        with self.assertRaises(ValueError):
+            select_release(other, release)
+        self.assertFalse((other / "current").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

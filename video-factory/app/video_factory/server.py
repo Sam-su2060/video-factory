@@ -1,0 +1,3941 @@
+import asyncio
+import json
+import math
+import os
+import random
+import re
+import shutil
+import signal
+import subprocess
+import textwrap
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from .state import (
+    StateError, StateConflict, admission_lock, job_lock, status_lock,
+    atomic_write_json, read_json as read_state_json, digest,
+    lookup_submission, reserve_submission, complete_submission,
+)
+from .timing import (
+    FPS, INTRO_SECONDS, OUTRO_SECONDS, SECTION_AUDIO_LEAD_IN_FRAMES,
+    SECTION_VISUAL_TAIL_FRAMES, SECTION_AUDIO_LEAD_IN_SECONDS,
+    SECTION_VISUAL_TAIL_SECONDS, build_composition_timing,
+)
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+from starlette.middleware.base import BaseHTTPMiddleware
+from openai import OpenAI
+from pydantic import BaseModel
+
+app = FastAPI(title="Video Factory API")
+
+# --- Rate Limiting ---
+_RATE_LIMIT_WINDOW = 60
+_RATE_LIMIT_MAX_REQUESTS = 10
+_TRUSTED_RATE_LIMIT_CLIENTS = {"127.0.0.1", "::1", "10.0.2.2"}
+_rate_limit_store: dict[str, list[float]] = {}
+
+def _prune_rate_limit_store(window_start: float) -> None:
+    for ip in list(_rate_limit_store):
+        recent_requests = [t for t in _rate_limit_store[ip] if t > window_start]
+        if recent_requests:
+            _rate_limit_store[ip] = recent_requests
+        else:
+            _rate_limit_store.pop(ip, None)
+
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        if request.url.path == "/health":
+            return await call_next(request)
+        client_ip = request.client.host if request.client else "unknown"
+        now = __import__("time").time()
+        window_start = now - _RATE_LIMIT_WINDOW
+        _prune_rate_limit_store(window_start)
+        if client_ip in _TRUSTED_RATE_LIMIT_CLIENTS:
+            return await call_next(request)
+        client_requests = _rate_limit_store.setdefault(client_ip, [])
+        if len(client_requests) >= _RATE_LIMIT_MAX_REQUESTS:
+            from fastapi.responses import JSONResponse
+            return JSONResponse(status_code=429, content={"ok": False, "error": "rate limit exceeded"})
+        client_requests.append(now)
+        return await call_next(request)
+
+app.add_middleware(RateLimitMiddleware)
+
+
+class AuthMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        if self._is_exempt(request):
+            return await call_next(request)
+        if not self._check_auth(request):
+            from fastapi.responses import JSONResponse
+            return JSONResponse(status_code=401, content={"ok": False, "error": "unauthorized"})
+        return await call_next(request)
+
+    def _is_exempt(self, request: Request) -> bool:
+        return request.url.path == "/health"
+
+    def _check_auth(self, request: Request) -> bool:
+        if not N8N_BRIDGE_TOKEN:
+            # Fail closed: a missing token must not expose the API; only an
+            # explicit development override may disable auth.
+            return ALLOW_INSECURE_NO_TOKEN
+        provided = ""
+        if hasattr(request, "headers") and isinstance(request.headers, dict):
+            provided = request.headers.get("X-N8N-Bridge-Token", "").strip()
+        elif hasattr(request, "headers"):
+            provided = str(request.headers.get("x-n8n-bridge-token", "") or "").strip()
+        return provided == N8N_BRIDGE_TOKEN
+
+
+app.add_middleware(AuthMiddleware)
+
+DATA_DIR = Path(os.environ.get("VIDEO_FACTORY_DATA_DIR", "/app/data"))
+DATA_DIR.mkdir(exist_ok=True)
+REMOTION_DIR = Path(os.environ.get("VIDEO_FACTORY_REMOTION_DIR", "/app/remotion"))
+REQUEST_TIMEOUT = 90.0
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
+OPENROUTER_SCRIPT_MODEL = os.environ.get("VIDEO_FACTORY_OPENROUTER_MODEL", "openai/gpt-4o")
+OPENROUTER_POLISH_MODEL = os.environ.get("VIDEO_FACTORY_POLISH_MODEL", "openai/gpt-4o-mini")
+RENDER_CONCURRENCY = os.environ.get("VIDEO_FACTORY_RENDER_CONCURRENCY", "2")
+RENDER_GL_MODE = os.environ.get("VIDEO_FACTORY_RENDER_GL", "swiftshader")
+RENDER_SCALE = os.environ.get("VIDEO_FACTORY_RENDER_SCALE", str(4 / 3))
+DRAFT_RENDER_SCALE = os.environ.get("VIDEO_FACTORY_DRAFT_SCALE", "1.0")
+DRAFT_MODE = os.environ.get("VIDEO_FACTORY_DRAFT", "false").lower() in ("true", "1", "yes")
+MUSIC_DIR = Path(os.environ.get("VIDEO_FACTORY_MUSIC_DIR", "/app/music"))
+MUSIC_VOLUME = float(os.environ.get("VIDEO_FACTORY_MUSIC_VOLUME", "0.08"))
+SUBTITLE_GENERATION = os.environ.get("VIDEO_FACTORY_SUBTITLES", "true").lower() in ("true", "1", "yes")
+SUBTITLE_MAX_CHARS_PER_SECOND = float(os.environ.get("VIDEO_FACTORY_SUBTITLE_MAX_CPS", "21"))
+THUMBNAIL_GENERATION = os.environ.get("VIDEO_FACTORY_THUMBNAILS", "true").lower() in ("true", "1", "yes")
+YOUTUBE_BITRATE = os.environ.get("VIDEO_FACTORY_YOUTUBE_BITRATE", "8M")
+# Subtle professional color grade applied to the YouTube deliverable only (leaves the
+# raw/Telegram output untouched). Higher contrast/saturation + light sharpening.
+COLOR_GRADE_ENABLED = os.environ.get("VIDEO_FACTORY_COLOR_GRADE", "true").lower() in ("true", "1", "yes")
+COLOR_GRADE_FILTER = os.environ.get(
+    "VIDEO_FACTORY_COLOR_GRADE_FILTER",
+    "eq=contrast=1.06:saturation=1.10:brightness=0.01,unsharp=5:5:0.4:5:5:0.0",
+)
+# LLM-optimized SEO title/description/tags (falls back to deterministic template on failure).
+LLM_SEO_ENABLED = os.environ.get("VIDEO_FACTORY_LLM_SEO", "true").lower() in ("true", "1", "yes")
+# Source-grounding research stage (off by default). When enabled, a search pass over
+# credible/allowlisted sites gathers material that grounds the architect + script,
+# so the content is anchored to authentic sources instead of pure model recall.
+RESEARCH_ENABLED = os.environ.get("VIDEO_FACTORY_RESEARCH", "false").lower() in ("true", "1", "yes")
+RESEARCH_PROVIDER = os.environ.get("VIDEO_FACTORY_RESEARCH_PROVIDER", "tavily").strip().lower()
+TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "").strip()
+TAVILY_SEARCH_URL = os.environ.get("VIDEO_FACTORY_TAVILY_URL", "https://api.tavily.com/search")
+# Jina Reader turns any URL into clean reader text; keyless works, a key raises limits.
+JINA_READER_BASE = os.environ.get("VIDEO_FACTORY_JINA_BASE", "https://r.jina.ai/")
+JINA_API_KEY = os.environ.get("JINA_API_KEY", "").strip()
+def _domains_from_env(name: str, default: list[str]) -> list[str]:
+    """Parse a space/comma domain list. Unset → default; empty/'none' → []; else parsed."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return list(default)
+    if raw.strip().lower() in ("", "none"):
+        return []
+    return [d.strip().lower() for d in re.split(r"[\s,]+", raw) if d.strip()]
+
+
+# HARD gate: restrict search to ONLY these domains (space/comma). Empty = open web.
+# Reserve this for jobs where you KNOW the canonical sources; it limits discovery.
+RESEARCH_ALLOWLIST = [
+    d.strip() for d in re.split(r"[\s,]+", os.environ.get("VIDEO_FACTORY_RESEARCH_ALLOWLIST", "")) if d.strip()
+]
+# SOFT preference (not a gate): authoritative/primary domains for tech/AI/SWE/Ops/SRE.
+# These get ranked first for extraction and count as credible even single-source, but
+# the agent still searches the open web. Override with VIDEO_FACTORY_RESEARCH_PREFERRED.
+DEFAULT_RESEARCH_PREFERRED = [
+    # Official language / runtime / framework docs
+    "docs.python.org", "python.org", "go.dev", "rust-lang.org", "nodejs.org", "developer.mozilla.org",
+    "typescriptlang.org", "docs.oracle.com", "openjdk.org",
+    # Cloud, containers, orchestration, IaC
+    "kubernetes.io", "docs.docker.com", "cloud.google.com", "docs.aws.amazon.com", "learn.microsoft.com",
+    "developer.hashicorp.com", "docs.redhat.com", "docs.kernel.org", "kernel.org",
+    # Data stores / infra tools
+    "postgresql.org", "redis.io", "nginx.org", "kafka.apache.org", "etcd.io",
+    # Observability / SRE / CNCF
+    "prometheus.io", "grafana.com", "opentelemetry.io", "sre.google", "cncf.io", "landscape.cncf.io",
+    # Standards / specs / security
+    "datatracker.ietf.org", "rfc-editor.org", "w3.org", "nist.gov", "owasp.org", "iso.org",
+    # AI / ML primary sources
+    "pytorch.org", "tensorflow.org", "huggingface.co", "arxiv.org", "openai.com", "anthropic.com",
+    "ai.google.dev", "platform.openai.com", "docs.anthropic.com",
+    # Source / package registries
+    "github.com", "gitlab.com",
+]
+RESEARCH_PREFERRED_DOMAINS = _domains_from_env("VIDEO_FACTORY_RESEARCH_PREFERRED", DEFAULT_RESEARCH_PREFERRED)
+# Subtractive blocklist: drop known low-precision content farms / aggregators (removes
+# noise without limiting legitimate discovery). Override with VIDEO_FACTORY_RESEARCH_EXCLUDE.
+DEFAULT_RESEARCH_EXCLUDE = [
+    "w3schools.com", "tutorialspoint.com", "javatpoint.com", "geeksforgeeks.org",
+    "pinterest.com", "quora.com",
+]
+RESEARCH_EXCLUDE_DOMAINS = _domains_from_env("VIDEO_FACTORY_RESEARCH_EXCLUDE", DEFAULT_RESEARCH_EXCLUDE)
+RESEARCH_MAX_RESULTS = int(os.environ.get("VIDEO_FACTORY_RESEARCH_MAX_RESULTS", "6"))
+RESEARCH_MAX_EXTRACT = int(os.environ.get("VIDEO_FACTORY_RESEARCH_MAX_EXTRACT", "5"))
+# 0 = no recency filter; otherwise restrict search to the last N days (fresh material).
+RESEARCH_RECENCY_DAYS = int(os.environ.get("VIDEO_FACTORY_RESEARCH_RECENCY_DAYS", "0"))
+# A claim needs this many distinct sources to be treated as corroborated/credible.
+RESEARCH_MIN_CORROBORATION = int(os.environ.get("VIDEO_FACTORY_RESEARCH_MIN_CORROBORATION", "2"))
+RESEARCH_TIMEOUT = float(os.environ.get("VIDEO_FACTORY_RESEARCH_TIMEOUT", "30"))
+# Cap per-source text fed to the distiller so the prompt stays bounded.
+RESEARCH_DOC_CHARS = int(os.environ.get("VIDEO_FACTORY_RESEARCH_DOC_CHARS", "4000"))
+OPENAI_TTS_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
+OPENAI_TTS_MODEL = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_MODEL", "tts-1")
+OPENAI_TTS_VOICE = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_VOICE", "alloy")
+MAX_TOPIC_CHARS = 4000
+# Creative brief fields are clamped (not rejected) so oversized n8n inputs
+# cannot inflate prompts, logs, or job metadata.
+MAX_BRIEF_FIELD_CHARS = 600
+MAX_KEY_POINT_CHARS = 300
+
+MAX_RENDER_SECONDS = 660
+MIN_FREE_BYTES = int(os.environ.get("VIDEO_FACTORY_MIN_FREE_BYTES", str(5 * 1024 ** 3)))
+TELEGRAM_MAX_SIZE = 15 * 1024 * 1024
+# Keep the visible gap between sections near 1s total: kept mp3 silence
+# (~0.25s) + this cap + lead-in/tail padding (17 frames).
+SECTION_MAX_TRAILING_SILENCE_SECONDS = 0.25
+# Trim TTS leading/trailing silence before loudnorm: provider MP3s carry
+# 0.5-1.5s of dead air on each end, which stacks into long section gaps.
+TTS_SILENCE_TRIM_FILTER = (
+    "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.1,"
+    "areverse,"
+    "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.15,"
+    "areverse"
+)
+N8N_BRIDGE_TOKEN = os.environ.get("N8N_BRIDGE_TOKEN", "").strip()
+# Development-only escape hatch for running without a bridge token.
+ALLOW_INSECURE_NO_TOKEN = os.environ.get("VIDEO_FACTORY_ALLOW_INSECURE", "").strip().lower() in {"1", "true", "yes"}
+
+# Stage-specific subprocess timeouts. The pipeline runs under a global lock,
+# so one hung ffmpeg/Remotion process would otherwise block every queued job
+# until manual intervention.
+FFPROBE_TIMEOUT_SECONDS = int(os.environ.get("VIDEO_FACTORY_FFPROBE_TIMEOUT", "120"))
+FFMPEG_TIMEOUT_SECONDS = int(os.environ.get("VIDEO_FACTORY_FFMPEG_TIMEOUT", "3600"))
+RENDER_TIMEOUT_SECONDS = int(os.environ.get("VIDEO_FACTORY_RENDER_TIMEOUT", "7200"))
+SUBPROCESS_TIMEOUT_RC = 124
+
+
+def run_subprocess(
+    cmd: list[str],
+    timeout_secs: int,
+    *,
+    cwd: Optional[Path] = None,
+) -> "subprocess.CompletedProcess[str]":
+    """subprocess.run with a hard timeout that kills the whole process group.
+
+    Remotion and ffmpeg spawn children (Chrome, demuxers); a plain
+    subprocess.run timeout only kills the direct child and can leave orphans
+    running. A timeout surfaces as returncode 124 so every existing
+    "returncode != 0" failure path applies unchanged.
+    """
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_secs)
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            proc.kill()
+        stdout, stderr = proc.communicate()
+        message = f"command timed out after {timeout_secs}s: {' '.join(cmd[:3])}"
+        return subprocess.CompletedProcess(cmd, SUBPROCESS_TIMEOUT_RC, stdout or "", f"{message}\n{stderr or ''}")
+VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS = [
+    url.strip().rstrip("/")
+    for url in os.environ.get("VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS", "http://host.containers.internal:50092,http://10.0.2.2:50092").split(",")
+    if url.strip()
+]
+HOST_VIDEO_FACTORY_DATA_DIR = Path(os.environ.get("HOST_VIDEO_FACTORY_DATA_DIR", "/var/lib/video-factory/data"))
+CONTAINER_VIDEO_FACTORY_DATA_DIR = Path("/app/data")
+NARRATION_WORDS_PER_SECOND = 2.0
+
+
+def tts_speed_multiplier() -> float:
+    """Global narration pace multiplier applied over per-section pacing."""
+    raw = os.environ.get("VIDEO_FACTORY_TTS_SPEED_MULTIPLIER", "1.1").strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 1.1
+    return max(0.8, min(1.4, value))
+
+
+def effective_narration_wps() -> float:
+    """Words per second the TTS voice actually delivers at the configured pace."""
+    return NARRATION_WORDS_PER_SECOND * tts_speed_multiplier()
+
+VALID_VISUAL_HINTS = {
+    "code",
+    "diagram",
+    "architecture",
+    "terminal",
+    "concept",
+    "comparison",
+    "list",
+    "demo",
+    "workflow",
+    "config",
+    "timeline",
+    "table",
+}
+
+VISUAL_HINT_ALIASES = {
+    "flow": "workflow",
+    "flowchart": "workflow",
+    "system": "architecture",
+    "topology": "architecture",
+    "cli": "terminal",
+    "commands": "terminal",
+    "yaml": "config",
+    "json": "config",
+    "manifest": "config",
+}
+
+# 'diagram', 'architecture', and 'workflow' all render as a diagram panel, so
+# diversity rules must operate on render families, not raw hint strings.
+DIAGRAM_FAMILY_HINTS = {"diagram", "architecture", "workflow"}
+SNIPPET_FAMILY_HINTS = {"code", "config"}
+
+ARCHITECT_ENABLED = os.environ.get("VIDEO_FACTORY_ARCHITECT", "true").lower() in ("true", "1", "yes")
+
+# Component kinds the LLM can tag diagram nodes with; each maps to a draw.io
+# shape so rendered diagrams read as real infrastructure, not uniform boxes.
+NODE_KIND_SHAPES = {
+    "database": "cylinder",
+    "storage": "cylinder",
+    "cache": "cylinder",
+    "queue": "hexagon",
+    "broker": "hexagon",
+    "stream": "hexagon",
+    "scheduler": "hexagon",
+    "cloud": "cloud",
+    "external": "cloud",
+    "saas": "cloud",
+    "internet": "cloud",
+    "user": "ellipse",
+    "client": "ellipse",
+    "team": "ellipse",
+    "actor": "ellipse",
+    "decision": "diamond",
+    "gateway": "diamond",
+    "service": "rounded",
+    "api": "rounded",
+    "app": "rounded",
+    "model": "rounded",
+    "monitor": "process",
+    "security": "process",
+    "control": "process",
+}
+
+
+def _visual_family(hint: str) -> str:
+    value = str(hint or "concept").strip().lower()
+    if value in DIAGRAM_FAMILY_HINTS:
+        return "diagram"
+    if value in SNIPPET_FAMILY_HINTS:
+        return "snippet"
+    if value == "terminal":
+        return "terminal"
+    if value == "table":
+        return "table"
+    if value == "comparison":
+        return "comparison"
+    return "concept"
+
+
+class VideoRequest(BaseModel):
+    topic: str
+    # None or <=0 means "auto": derive from an explicit duration mentioned in
+    # the topic text, else let the architect pass pick one for the material.
+    duration_minutes: Optional[int] = None
+    openai_api_key: Optional[str] = None
+    idempotency_key: Optional[str] = None
+    n8n_execution_id: Optional[str] = None
+    telegram_chat_id: Optional[str] = None
+    request_channel: Optional[str] = None
+    requested_by: Optional[str] = None
+    delivery_targets: Optional[list[str]] = None
+    render_drawio_diagrams: Optional[bool] = False
+    draft: Optional[bool] = None
+    # Optional creative brief — steers WHAT the script covers (the server already
+    # owns HOW it is structured/formatted via build_prompt). All optional.
+    audience: Optional[str] = None
+    key_points: Optional[Any] = None  # list[str] or a comma/newline/semicolon string
+    tone: Optional[str] = None
+    background_music: Optional[bool] = False
+
+
+JOB_ID_RE = re.compile(r"^job_[0-9a-f]{8}$")
+PIPELINE_LOCK = threading.Lock()
+WORKER_WAKE_EVENT = threading.Event()
+WORKER_STOP_EVENT = threading.Event()
+WORKER_STATE_LOCK = threading.Lock()
+WORKER_THREAD: Optional[threading.Thread] = None
+JOB_API_KEYS: dict[str, str] = {}
+# NOTE (Task 3.2 limitation): JOB_API_KEYS is process memory only. A requeued job
+# can only resume if: (a) JOB_API_KEYS still holds the key (process hasn't restarted),
+# OR (b) the environment OPENROUTER_API_KEY covers it. If neither is available,
+# script generation and LLM-dependent stages will fail on re-run.
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    atomic_write_json(path, data)
+
+
+def _read_json(path: Path, default: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    if not path.exists():
+        return {} if default is None else default
+    raw = path.read_text().strip()
+    if not raw:
+        return {} if default is None else default
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return {} if default is None else default
+    if isinstance(data, dict):
+        return data
+    return {} if default is None else default
+
+
+def ensure_storage_space(path: Path) -> None:
+    if shutil.disk_usage(path).free < MIN_FREE_BYTES:
+        raise HTTPException(status_code=507, detail="Insufficient free disk space for video generation")
+
+
+def ensure_admission() -> None:
+    if (DATA_DIR / ".draining").exists():
+        raise HTTPException(status_code=503, detail="Generation admission is drained")
+    ensure_storage_space(DATA_DIR)
+
+
+def _update_status_unlocked(
+    job_dir: Path,
+    status: Optional[str] = None,
+    stage: Optional[str] = None,
+    error: Optional[str] = None,
+    extra: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    status_file = job_dir / "status.json"
+    data = _read_json(status_file, default={})
+    if status == "running" and stage and stage != data.get("stage"):
+        ensure_storage_space(job_dir)
+    now = _utc_now()
+
+    if "created_at" not in data:
+        data["created_at"] = now
+    data["updated_at"] = now
+
+    if status is not None:
+        data["status"] = status
+        if status == "running" and not data.get("started_at"):
+            data["started_at"] = now
+        if status in {"completed", "failed"}:
+            data["completed_at"] = now
+
+    if stage is not None:
+        data["stage"] = stage
+
+    if error:
+        data["error"] = error
+    elif status == "completed":
+        data.pop("error", None)
+
+    if extra:
+        data.update(extra)
+
+    _atomic_write_json(status_file, data)
+    return data
+
+
+def update_status(job_dir: Path, status=None, stage=None, error=None, extra=None) -> dict[str, Any]:
+    with status_lock(job_dir):
+        return _update_status_unlocked(job_dir, status, stage, error, extra)
+
+
+def resolve_delivery_targets(req: VideoRequest) -> list[str]:
+    # Preserve legacy chat-only callers, but an explicit [] opts out of media
+    # delivery so a future review notification does not require compression.
+    if req.delivery_targets is None:
+        return ["telegram"] if (req.telegram_chat_id or "").strip() else []
+    return _unique_preserve_order([str(t).strip().lower() for t in req.delivery_targets if str(t).strip()])
+
+
+def normalized_request_metadata(req: VideoRequest, topic: str, duration_minutes: Optional[int]) -> dict[str, Any]:
+    targets = resolve_delivery_targets(req)
+    chat_id = (req.telegram_chat_id or "").strip()
+
+    payload = {
+        "topic": topic,
+        "duration_minutes": int(duration_minutes) if duration_minutes else 0,
+        "request_channel": (req.request_channel or "api").strip() or "api",
+        "requested_by": (req.requested_by or "unknown").strip() or "unknown",
+        "telegram_chat_id": chat_id,
+        "delivery_targets": targets,
+        "render_drawio_diagrams": bool(req.render_drawio_diagrams),
+        "draft": resolve_draft_mode(req),
+        "audience": str(req.audience or "").strip()[:MAX_BRIEF_FIELD_CHARS],
+        "key_points": normalize_key_points(req.key_points),
+        "tone": str(req.tone or "").strip()[:MAX_BRIEF_FIELD_CHARS],
+        "background_music": bool(req.background_music),
+    }
+    return payload
+
+
+def write_request_metadata(job_dir: Path, job_id: str, req: VideoRequest, topic: str, duration_minutes: Optional[int]) -> None:
+    payload = normalized_request_metadata(req, topic, duration_minutes)
+    payload.update(job_id=job_id, created_at=_utc_now(), n8n_execution_id=getattr(req, "n8n_execution_id", "") or "")
+    _atomic_write_json(job_dir / "request.json", payload)
+
+
+def initialize_delivery_metadata(job_dir: Path, req: VideoRequest) -> None:
+    chat_id = (req.telegram_chat_id or "").strip()
+    enabled = bool(chat_id) and "telegram" in resolve_delivery_targets(req)
+    payload = {
+        "schema_version": 1,
+        "telegram": {
+            "enabled": enabled,
+            "chat_id": chat_id,
+            "status": "pending" if enabled else "disabled",
+            "attempt_count": 0,
+            "last_attempt_at": None,
+            "last_error": None,
+            "sent_at": None,
+            "message_id": None,
+        },
+        "youtube": {
+            "enabled": False,
+            "status": "disabled",
+            "video_id": None,
+            "url": None,
+            "last_error": None,
+        },
+    }
+    _atomic_write_json(job_dir / "delivery.json", payload)
+
+
+def validate_job_id(job_id: str) -> str:
+    if not JOB_ID_RE.match(job_id):
+        raise HTTPException(status_code=400, detail="Invalid job_id")
+    return job_id
+
+
+def iter_job_dirs() -> list[Path]:
+    if not DATA_DIR.exists():
+        return []
+    jobs = [p for p in DATA_DIR.iterdir() if p.is_dir() and not p.is_symlink() and JOB_ID_RE.match(p.name)]
+    jobs.sort(key=lambda p: p.stat().st_mtime)
+    return jobs
+
+
+def pick_selected_output(job_dir: Path, status: Optional[dict[str, Any]] = None) -> Optional[Path]:
+    status_data = status if status is not None else _read_json(job_dir / "status.json", default={})
+    selected_path = str(status_data.get("selected_output_path", "")).strip()
+    if selected_path:
+        candidate = Path(selected_path)
+        if not candidate.is_absolute():
+            candidate = job_dir / candidate
+        if candidate.exists():
+            return candidate
+
+    compressed_path = job_dir / "output_compressed.mp4"
+    if compressed_path.exists():
+        return compressed_path
+
+    output_path = job_dir / "output.mp4"
+    if output_path.exists():
+        return output_path
+
+    return None
+
+
+def reconcile_incomplete_jobs() -> None:
+    reconciled_at = _utc_now()
+    for job_dir in iter_job_dirs():
+        try:
+            status = _read_json(job_dir / "status.json", default={})
+            lifecycle = str(status.get("status", "")).strip().lower()
+            if lifecycle != "running":
+                continue
+
+            stage = str(status.get("stage", "queue")).strip() or "queue"
+            if stage == "queue":
+                reason = "Job was left queued when video-factory restarted before work began"
+            else:
+                reason = f"Job was interrupted during {stage} when video-factory restarted"
+
+            update_status(
+                job_dir,
+                status="failed",
+                stage=stage,
+                error=reason,
+                extra={
+                    "reconciled_at": reconciled_at,
+                    "reconciled_from_status": lifecycle,
+                },
+            )
+        except Exception:
+            continue
+
+
+def remember_job_api_key(job_id: str, api_key: str, req: VideoRequest) -> None:
+    if not api_key:
+        return
+    with WORKER_STATE_LOCK:
+        JOB_API_KEYS[job_id] = api_key
+
+
+def forget_job_api_key(job_id: str) -> None:
+    with WORKER_STATE_LOCK:
+        JOB_API_KEYS.pop(job_id, None)
+
+
+def resolve_worker_api_key(job_id: str) -> str:
+    with WORKER_STATE_LOCK:
+        return JOB_API_KEYS.get(job_id, "")
+
+
+def next_queued_job() -> Optional[Path]:
+    for job_dir in iter_job_dirs():
+        status = _read_json(job_dir / "status.json", default={})
+        if str(status.get("status", "")).strip().lower() == "queued":
+            return job_dir
+    return None
+
+
+def load_queued_job_request(job_dir: Path) -> tuple[str, Optional[int]]:
+    request = _read_json(job_dir / "request.json", default={})
+    topic = str(request.get("topic", "")).strip()
+    if not topic:
+        raise RuntimeError("queued job is missing topic metadata")
+    try:
+        duration = int(request.get("duration_minutes", 0))
+    except Exception as exc:
+        raise RuntimeError("queued job has invalid duration metadata") from exc
+    if duration <= 0:
+        # 0 = auto: resolved by the architect stage in run_pipeline.
+        return topic, None
+    if duration > 10:
+        raise RuntimeError("queued job duration is out of range")
+    return topic, duration
+
+
+def should_render_drawio_diagrams(job_dir: Path) -> bool:
+    request = _read_json(job_dir / "request.json", default={})
+    return bool(request.get("render_drawio_diagrams", False)) or _topic_requests_diagrams(str(request.get("topic", "")))
+
+
+def should_mix_background_music(job_dir: Path) -> bool:
+    request = _read_json(job_dir / "request.json", default={})
+    return bool(request.get("background_music", False))
+
+
+def _topic_requests_diagrams(topic: str) -> bool:
+    text = topic.lower()
+    patterns = (
+        r"\bdiagram(?:s|ming)?\b",
+        r"\barchitecture\b",
+        r"\bworkflow(?:s)?\b",
+        r"\bflowchart(?:s)?\b",
+        r"\bbefore\s*/\s*after\b",
+        r"\bbefore\s+and\s+after\b",
+        r"\bbefore-after\b",
+    )
+    return any(re.search(pattern, text) for pattern in patterns)
+
+
+def _slugify_fragment(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", value.strip().lower())
+    return slug.strip("-") or "section"
+
+
+SEO_STOP_WORDS = {
+    "a", "an", "and", "are", "as", "for", "from", "how", "in", "into", "of", "on", "or", "the", "to", "use", "using", "with",
+}
+
+
+def _seo_words(text: str) -> list[str]:
+    words = re.findall(r"[A-Za-z][A-Za-z0-9+.-]{1,}", text)
+    return [word for word in words if word.lower() not in SEO_STOP_WORDS]
+
+
+def _unique_preserve_order(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for value in values:
+        cleaned = str(value).strip()
+        key = cleaned.lower()
+        if cleaned and key not in seen:
+            seen.add(key)
+            result.append(cleaned)
+    return result
+
+
+def _format_chapter_time(seconds: float) -> str:
+    total = max(0, int(seconds))
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def _youtube_chapters(timing: dict[str, Any]) -> list[str]:
+    chapters: list[tuple[int, str]] = []
+    for index, entry in enumerate(timing["sections"]):
+        section = entry["section"]
+        seconds = 0 if index == 0 else entry["start_frame"] // FPS
+        title = str(section.get("section_title") or section.get("id") or f"Part {index + 1}").strip()
+        if not chapters or seconds - chapters[-1][0] >= 10:
+            chapters.append((seconds, title))
+    end_seconds = timing["total_duration_frames"] // FPS
+    while chapters and end_seconds - chapters[-1][0] < 10:
+        chapters.pop()
+    if len(chapters) < 3:
+        return []
+    return [f"{_format_chapter_time(seconds)} {title}" for seconds, title in chapters]
+
+
+def _build_seo_metadata(script_data: dict[str, Any], topic: str, duration_minutes: int) -> dict[str, Any]:
+    title = str(script_data.get("title") or topic or "Video Factory Render").strip()
+    subtitle = str(script_data.get("subtitle") or "").strip()
+    sections = script_data.get("sections") if isinstance(script_data.get("sections"), list) else []
+    title_words = _seo_words(title)
+    thumbnail_text = " ".join(title_words[:3]) or title[:48]
+    base_text = " ".join(
+        [
+            title,
+            subtitle,
+            str(topic or ""),
+            " ".join(str(section.get("section_title", "")) for section in sections if isinstance(section, dict)),
+        ]
+    )
+    keyword_candidates = _unique_preserve_order(_seo_words(base_text))
+    tags = _unique_preserve_order(keyword_candidates[:10] + ["AI", "Automation", "Video Production", "n8n", "DevOps", "SRE"])[:15]
+    hashtags = [f"#{re.sub(r'[^A-Za-z0-9]', '', tag)}" for tag in tags[:5]]
+    hashtags = [tag for tag in hashtags if len(tag) > 1]
+    chapters = _youtube_chapters(build_composition_timing(sections))
+    search_keywords = _unique_preserve_order(
+        [" ".join(title_words[:3]).lower(), title.lower(), str(topic or "").strip().lower()] + [tag.lower() for tag in tags]
+    )
+    description_parts = [subtitle or f"A {duration_minutes}-minute generated explainer about {topic}."]
+    if chapters:
+        description_parts.extend(["", "Chapters", *chapters])
+    if hashtags:
+        description_parts.extend(["", " ".join(hashtags)])
+    return {
+        "youtube_title": title[:95],
+        "youtube_description": "\n".join(description_parts).strip(),
+        "youtube_tags": tags,
+        "hashtags": hashtags,
+        "chapters": chapters,
+        "pinned_comment": f"Which part of {title} should we expand next?",
+        "thumbnail_text": thumbnail_text[:48],
+        "search_keywords": search_keywords[:12],
+    }
+
+
+def _llm_seo_overrides(script_data: dict[str, Any], topic: str, duration_minutes: int, api_key: str) -> dict[str, Any]:
+    """Ask the editorial model for CTR-optimized title/description/tags/thumbnail.
+
+    Returns {} on any failure so callers fall back to the deterministic template.
+    """
+    if not LLM_SEO_ENABLED or not (api_key or "").strip():
+        return {}
+    title = str(script_data.get("title") or topic or "").strip()
+    subtitle = str(script_data.get("subtitle") or "").strip()
+    sections = script_data.get("sections") if isinstance(script_data.get("sections"), list) else []
+    section_titles = [str(s.get("section_title", "")).strip() for s in sections if isinstance(s, dict)]
+    outline = "; ".join(t for t in section_titles if t)[:600]
+    prompt = (
+        "You are a YouTube growth strategist optimizing metadata for a professional "
+        "technical explainer video.\n"
+        f"Working title: {title}\n"
+        f"Subtitle: {subtitle}\n"
+        f"Topic: {topic}\n"
+        f"Section outline: {outline}\n\n"
+        "Produce click-optimized, accurate, non-clickbait metadata. Return ONLY valid JSON:\n"
+        '{"youtube_title": "compelling, keyword-front-loaded, max 70 chars", '
+        '"youtube_description": "2-3 sentence value hook, no chapter list", '
+        '"youtube_tags": ["8-15 lowercase search tags"], '
+        '"thumbnail_text": "2-4 punchy words"}'
+    )
+    try:
+        client = make_openrouter_client(api_key)
+        response = client.chat.completions.create(
+            model=OPENROUTER_POLISH_MODEL,
+            response_format={"type": "json_object"},
+            messages=[{"role": "user", "content": prompt}],
+            timeout=REQUEST_TIMEOUT,
+        )
+        raw = (response.choices[0].message.content or "").strip()
+        data = json.loads(raw)
+        if isinstance(data, str):
+            data = json.loads(data)
+        return data if isinstance(data, dict) else {}
+    except Exception as exc:
+        print(f"Warning: LLM SEO optimization failed: {exc}")
+        return {}
+
+
+def _merge_seo_metadata(baseline: dict[str, Any], llm: dict[str, Any]) -> dict[str, Any]:
+    """Overlay LLM SEO fields on the deterministic baseline.
+
+    Timing-derived chapters and hashtags always come from the baseline (the LLM cannot
+    know exact section timings); the LLM contributes the hook, title, tags, thumbnail.
+    """
+    if not llm:
+        return baseline
+    merged = dict(baseline)
+    llm_title = str(llm.get("youtube_title") or "").strip()
+    if llm_title:
+        merged["youtube_title"] = llm_title[:95]
+    llm_thumb = str(llm.get("thumbnail_text") or "").strip()
+    if llm_thumb:
+        merged["thumbnail_text"] = llm_thumb[:48]
+    llm_tags = llm.get("youtube_tags")
+    if isinstance(llm_tags, list) and llm_tags:
+        merged["youtube_tags"] = _unique_preserve_order(
+            [str(t).strip() for t in llm_tags if str(t).strip()] + list(baseline.get("youtube_tags", []))
+        )[:15]
+    llm_desc = str(llm.get("youtube_description") or "").strip()
+    if llm_desc:
+        parts = [llm_desc]
+        chapters = baseline.get("chapters") or []
+        if chapters:
+            parts.extend(["", "Chapters", *chapters])
+        hashtags = baseline.get("hashtags") or []
+        if hashtags:
+            parts.extend(["", " ".join(hashtags)])
+        merged["youtube_description"] = "\n".join(parts).strip()
+    merged["seo_source"] = "llm"
+    return merged
+
+
+def build_seo_metadata(
+    script_data: dict[str, Any], topic: str, duration_minutes: int, api_key: str = "", use_llm: bool = True
+) -> dict[str, Any]:
+    """Deterministic SEO baseline, optionally enriched by an LLM pass (CTR-optimized)."""
+    baseline = _build_seo_metadata(script_data, topic, duration_minutes)
+    baseline.setdefault("seo_source", "template")
+    if not use_llm:
+        return baseline
+    return _merge_seo_metadata(baseline, _llm_seo_overrides(script_data, topic, duration_minutes, api_key))
+
+
+def _format_srt_time(seconds: float) -> str:
+    total_ms = max(0, math.floor(seconds * 1000 + 0.5))
+    total_seconds, ms = divmod(total_ms, 1000)
+    h, remainder = divmod(total_seconds, 3600)
+    m, s = divmod(remainder, 60)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def _subtitle_chunks(text: str, duration: float) -> list[str]:
+    text = " ".join(text.split())
+    # Aim for five-second phrases, never more than two 42-character lines.
+    width = max(12, min(83, int(len(text) * 5 / duration)))
+    chunks = []
+    for phrase in textwrap.wrap(text, width=width, break_on_hyphens=False):
+        lines = textwrap.wrap(phrase, width=42, break_on_hyphens=False)
+        chunks.extend("\n".join(lines[i:i + 2]) for i in range(0, len(lines), 2))
+    return chunks
+
+
+def generate_subtitles(sections: list[dict[str, Any]], job_dir: Path) -> Optional[Path]:
+    if not SUBTITLE_GENERATION or not sections:
+        return None
+    srt_lines: list[str] = []
+    cues = []
+    for entry in build_composition_timing(sections)["sections"]:
+        section = entry["section"]
+        text = str(section.get("text", "")).strip()
+        duration = section.get("audio_duration_seconds", entry["duration_seconds"])
+        if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0:
+            duration = entry["duration_seconds"]
+        start = entry["audio_start_frame"] / FPS
+        duration = min(duration, entry["end_frame"] / FPS - start)
+        chunks = _subtitle_chunks(text, duration)
+        weights = [len(chunk.replace("\n", " ")) for chunk in chunks]
+        total_weight = sum(weights)
+        cursor = 0
+        for chunk, weight in zip(chunks, weights):
+            cue_start = start + duration * cursor / total_weight
+            cursor += weight
+            cue_end = min(start + duration * cursor / total_weight, cue_start + 6)
+            cps = weight / (cue_end - cue_start)
+            cues.append({"text": chunk, "start_seconds": cue_start, "end_seconds": cue_end, "chars_per_second": cps})
+            srt_lines.extend([str(len(cues)), f"{_format_srt_time(cue_start)} --> {_format_srt_time(cue_end)}", chunk, ""])
+    srt_path = job_dir / "subtitles.srt"
+    srt_path.write_text("\n".join(srt_lines), encoding="utf-8")
+    _atomic_write_json(job_dir / "subtitles.json", {
+        "schema_version": 1,
+        "timing": "estimated",
+        "max_chars_per_second": SUBTITLE_MAX_CHARS_PER_SECOND,
+        "reading_speed_exceeded": any(c["chars_per_second"] > SUBTITLE_MAX_CHARS_PER_SECOND for c in cues),
+        "cues": cues,
+    })
+    return srt_path
+
+def generate_thumbnail(job_dir: Path, output_mp4: Path, title: str, subtitle: str) -> Optional[Path]:
+    if not THUMBNAIL_GENERATION or not output_mp4.exists():
+        return None
+    thumb_path = job_dir / "thumbnail.png"
+    try:
+        probe_cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(output_mp4)]
+        result = run_subprocess(probe_cmd, FFPROBE_TIMEOUT_SECONDS)
+        duration = max(1.0, float(result.stdout.strip())) if result.returncode == 0 else 10.0
+        seek_time = duration * 0.1
+        frame_path = job_dir / "thumb_frame.png"
+        run_subprocess(["ffmpeg", "-y", "-ss", str(seek_time), "-i", str(output_mp4), "-vframes", "1", "-vf", "scale=1280:720", str(frame_path)], FFMPEG_TIMEOUT_SECONDS)
+        if not frame_path.exists():
+            return None
+        safe_title = title.replace("'", "").replace('"', "")[:60]
+        safe_sub = subtitle.replace("'", "").replace('"', "")[:40]
+        draw_text = f"drawtext=text='{safe_title}':fontsize=48:fontcolor=white:x=(w-text_w)/2:y=h-160:shadowcolor=black:shadowx=3:shadowy=3:borderw=2:bordercolor=black"
+        if safe_sub:
+            draw_text += f",drawtext=text='{safe_sub}':fontsize=28:fontcolor=white:x=(w-text_w)/2:y=h-100:shadowcolor=black:shadowx=2:shadowy=2"
+        run_subprocess(["ffmpeg", "-y", "-i", str(frame_path), "-vf", draw_text, str(thumb_path)], FFMPEG_TIMEOUT_SECONDS)
+        frame_path.unlink(missing_ok=True)
+        if thumb_path.exists() and thumb_path.stat().st_size > 0:
+            return thumb_path
+    except Exception:
+        pass
+    return None
+
+def build_youtube_export_command(input_path: Path, output_path: Path) -> list[str]:
+    cmd = ["ffmpeg", "-y", "-i", str(input_path), "-c:v", "libx264", "-b:v", YOUTUBE_BITRATE, "-preset", "slow", "-pix_fmt", "yuv420p"]
+    if COLOR_GRADE_ENABLED and COLOR_GRADE_FILTER.strip():
+        cmd += ["-vf", COLOR_GRADE_FILTER.strip()]
+    cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", str(output_path)]
+    return cmd
+
+
+def export_youtube_version(input_path: Path, output_path: Path) -> bool:
+    cmd = build_youtube_export_command(input_path, output_path)
+    result = run_subprocess(cmd, FFMPEG_TIMEOUT_SECONDS)
+    return result.returncode == 0 and output_path.exists()
+
+
+def select_youtube_source(original_output: Path, _selected_output: Path) -> Path:
+    """Keep YouTube exports sourced from the original render, not Telegram delivery."""
+    return original_output
+
+
+def prepare_youtube_export_source(
+    original_output: Path,
+    selected_output: Path,
+    job_dir: Path,
+    sections: list[dict],
+    music_applied: bool,
+) -> tuple[Optional[Path], Path]:
+    youtube_source = select_youtube_source(original_output, selected_output)
+    youtube_premix = job_dir / "output_youtube_premix.mp4"
+    if not music_applied:
+        return youtube_source, youtube_premix
+    if not mix_background_music(youtube_source, youtube_premix, sections):
+        return None, youtube_premix
+    return youtube_premix, youtube_premix
+
+
+def export_youtube_deliverable(input_path: Optional[Path], output_path: Path, premix_path: Path) -> bool:
+    try:
+        if not input_path:
+            return False
+        return export_youtube_version(input_path, output_path)
+    finally:
+        if premix_path.exists():
+            premix_path.unlink()
+
+
+def mix_background_music(video_path: Path, output_path: Path, sections: list[dict]) -> bool:
+    if not MUSIC_DIR.exists():
+        return False
+    music_files = sorted(MUSIC_DIR.glob("*.mp3")) + sorted(MUSIC_DIR.glob("*.wav"))
+    if not music_files:
+        return False
+    music_file = music_files[0]
+    try:
+        probe = run_subprocess(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(video_path)], FFPROBE_TIMEOUT_SECONDS)
+        video_duration = float(probe.stdout.strip()) if probe.returncode == 0 else 120.0
+        volume = MUSIC_VOLUME
+        cmd = ["ffmpeg", "-y", "-i", str(video_path), "-stream_loop", "-1", "-i", str(music_file), "-filter_complex", f"[1:a]volume={volume},afade=t=in:st=0:d=3,afade=t=out:st={max(0, video_duration - 3)}:d=3[music];[0:a][music]amix=inputs=2:duration=first:dropout_transition=3[aout]", "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-t", str(video_duration), str(output_path)]
+        result = run_subprocess(cmd, FFMPEG_TIMEOUT_SECONDS)
+        return result.returncode == 0 and output_path.exists()
+    except Exception:
+        return False
+
+def build_metadata_embed_command(video_path: Path, tmp_path: Path, title: str, description: str, topic: str) -> list[str]:
+    safe_title = title[:200].replace("\\", "/")
+    safe_desc = description[:500].replace("\\", "/")
+    safe_topic = topic[:100].replace("\\", "/")
+    # This is the final pass on the delivered file, so it must re-assert +faststart
+    # (a bare `-c copy` remux otherwise relocates the moov atom back to the end,
+    # undoing the faststart applied by the YouTube export / compression steps).
+    return ["ffmpeg", "-y", "-i", str(video_path), "-metadata", f"title={safe_title}", "-metadata", f"description={safe_desc}", "-metadata", f"comment=Generated by Video Factory - {safe_topic}", "-metadata", "copyright=Video Factory", "-metadata", "encoder=Video Factory + Remotion", "-c", "copy", "-movflags", "+faststart", str(tmp_path)]
+
+
+def embed_video_metadata(video_path: Path, title: str, description: str, topic: str) -> None:
+    tmp_path = video_path.with_suffix(".meta.mp4")
+    cmd = build_metadata_embed_command(video_path, tmp_path, title, description, topic)
+    result = run_subprocess(cmd, FFMPEG_TIMEOUT_SECONDS)
+    if result.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
+        tmp_path.replace(video_path)
+    elif tmp_path.exists():
+        tmp_path.unlink()
+
+def request_bridge_json(
+    method: str, path: str, body: Optional[dict[str, object]] = None, timeout: int = 120
+) -> dict[str, Any]:
+    data = None
+    headers: dict[str, str] = {}
+    if N8N_BRIDGE_TOKEN:
+        headers["X-N8N-Bridge-Token"] = N8N_BRIDGE_TOKEN
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+
+    last_error = "diagram bridge is unavailable"
+    for base_url in VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS:
+        req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            last_error = f"{base_url}{path} returned HTTP {exc.code}: {detail[:240]}"
+        except Exception as exc:
+            last_error = f"{base_url}{path} failed: {exc}"
+
+    raise RuntimeError(last_error)
+
+
+def translate_host_path_to_container(path_text: str) -> Optional[Path]:
+    value = str(path_text or "").strip()
+    if not value:
+        return None
+    if value.startswith(str(CONTAINER_VIDEO_FACTORY_DATA_DIR) + "/"):
+        return Path(value)
+
+    host_prefix = str(HOST_VIDEO_FACTORY_DATA_DIR).rstrip("/")
+    if value == host_prefix:
+        return CONTAINER_VIDEO_FACTORY_DATA_DIR
+    if value.startswith(host_prefix + "/"):
+        rel = value[len(host_prefix) + 1 :]
+        return CONTAINER_VIDEO_FACTORY_DATA_DIR / rel
+    return None
+
+
+def _shape_for_tone(tone: str) -> str:
+    if tone == "control":
+        return "rounded"
+    if tone == "infra":
+        return "process"
+    return "rectangle"
+
+
+def build_drawio_spec_for_section(section: dict[str, Any]) -> Optional[dict[str, Any]]:
+    raw_nodes = section.get("diagram_nodes")
+    if not isinstance(raw_nodes, list):
+        return None
+    nodes = []
+    for idx, node in enumerate(raw_nodes):
+        if not isinstance(node, dict):
+            continue
+        label = str(node.get("label", "")).strip()
+        node_id = str(node.get("id", f"n{idx+1}")).strip() or f"n{idx+1}"
+        if not label:
+            continue
+        kind = str(node.get("kind", "")).strip().lower()
+        shape = NODE_KIND_SHAPES.get(kind) or _shape_for_tone(str(node.get("tone", "")).strip().lower())
+        nodes.append(
+            {
+                "id": node_id,
+                "label": label[:32],
+                "shape": shape,
+            }
+        )
+    if len(nodes) < 2:
+        return None
+
+    valid_ids = {node["id"] for node in nodes}
+    raw_edges = section.get("diagram_edges")
+    edges = []
+    if isinstance(raw_edges, list):
+        for edge in raw_edges:
+            if not isinstance(edge, dict):
+                continue
+            src = str(edge.get("from", "")).strip()
+            dst = str(edge.get("to", "")).strip()
+            if not src or not dst or src not in valid_ids or dst not in valid_ids:
+                continue
+            data = {"from": src, "to": dst, "style": "orthogonal"}
+            label = str(edge.get("label", "")).strip()
+            if label:
+                data["label"] = label[:28]
+            edges.append(data)
+
+    return {
+        "title": str(section.get("section_title", "Diagram")).strip() or "Diagram",
+        "preset": "16:9",
+        "nodes": nodes,
+        "edges": edges,
+    }
+
+
+def generate_drawio_assets(
+    job_id: str,
+    job_dir: Path,
+    script_sections: list[dict[str, Any]],
+    public_diagram_dir: Path,
+) -> tuple[dict[str, str], list[str]]:
+    candidates: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    for index, section in enumerate(script_sections):
+        visual_hint = str(section.get("visual_hint", "")).strip().lower()
+        if visual_hint not in {"diagram", "architecture", "workflow"}:
+            continue
+        spec = build_drawio_spec_for_section(section)
+        if spec is None:
+            continue
+        candidates.append((index, section, spec))
+
+    if not candidates:
+        return {}, []
+
+    public_diagram_dir.mkdir(parents=True, exist_ok=True)
+    asset_map: dict[str, str] = {}
+    warnings: list[str] = []
+    update_status(
+        job_dir,
+        status="running",
+        stage="diagram",
+        extra={"diagram_total": len(candidates), "diagram_completed": 0, "diagram_warning_count": 0},
+    )
+
+    for completed, (index, section, spec) in enumerate(candidates, start=1):
+        section_id = str(section.get("id", f"section_{index+1}")).strip() or f"section_{index+1}"
+        section_title = str(section.get("section_title", section_id)).strip() or section_id
+        base_name = f"section-{index+1:02d}-{_slugify_fragment(section_title)}"
+        try:
+            response = request_bridge_json(
+                "POST",
+                "/diagram/render",
+                {
+                    "job_id": job_id,
+                    "base_name": base_name,
+                    "export_formats": ["png", "svg"],
+                    "output_scope": "video_factory_job",
+                    "diagram_spec": spec,
+                },
+                timeout=180,
+            )
+            if not bool(response.get("ok", False)):
+                raise RuntimeError(str(response.get("error", "diagram render failed")))
+
+            exports = response.get("exports", {})
+            if not isinstance(exports, dict):
+                raise RuntimeError("diagram render returned invalid exports")
+
+            svg_path = translate_host_path_to_container(str(exports.get("svg", "")))
+            if svg_path is not None and svg_path.exists():
+                public_name = f"{base_name}.svg"
+                public_target = public_diagram_dir / public_name
+                shutil.copy2(svg_path, public_target)
+                asset_map[section_id] = f"generated/{job_id}/diagrams/{public_name}"
+            else:
+                png_path = translate_host_path_to_container(str(exports.get("png", "")))
+                if png_path is None or not png_path.exists():
+                    raise RuntimeError("diagram render did not produce a readable SVG or PNG export")
+                public_name = f"{base_name}.png"
+                public_target = public_diagram_dir / public_name
+                shutil.copy2(png_path, public_target)
+                asset_map[section_id] = f"generated/{job_id}/diagrams/{public_name}"
+        except Exception as exc:
+            warnings.append(f"{section_title}: {exc}")
+
+        update_status(
+            job_dir,
+            status="running",
+            stage="diagram",
+            extra={
+                "diagram_total": len(candidates),
+                "diagram_completed": completed,
+                "diagram_warning_count": len(warnings),
+            },
+        )
+
+    if asset_map or warnings:
+        _atomic_write_json(
+            job_dir / "diagram_assets.json",
+            {
+                "job_id": job_id,
+                "generated_at": _utc_now(),
+                "assets": asset_map,
+                "warnings": warnings,
+            },
+        )
+
+    return asset_map, warnings
+
+
+def restore_cached_diagram_assets(job_dir: Path, assets: dict[str, str]) -> bool:
+    """Re-stage cached diagram assets into the Remotion public dir.
+
+    Cached asset paths point under public/generated/{job_id}, which is deleted
+    after every render, so a requeued job would reference missing files. The
+    durable copies live in job_dir/diagrams; return False if any asset cannot
+    be restored so the caller regenerates instead of rendering blank panels.
+    """
+    for rel in assets.values():
+        rel_path = str(rel).strip()
+        if not rel_path or rel_path.startswith("/") or ".." in rel_path:
+            return False
+        target = REMOTION_DIR / "public" / rel_path
+        if target.exists():
+            continue
+        source = job_dir / "diagrams" / Path(rel_path).name
+        if not source.exists():
+            return False
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    return True
+
+
+def script_artifact_is_valid(job_dir: Path) -> bool:
+    """Return True if script.json exists, parses, and has at least one section."""
+    script_path = job_dir / "script.json"
+    if not script_path.exists():
+        return False
+    data = _read_json(script_path, default=None)
+    if not data:
+        return False
+    sections = data.get("sections")
+    if not isinstance(sections, list) or not sections:
+        return False
+    return True
+
+
+def audio_artifacts_are_complete(job_dir: Path, section_count: int) -> bool:
+    """Return True if all section_N.mp3 files exist and are non-empty."""
+    if section_count < 1:
+        return False
+    audio_dir = job_dir / "audio"
+    if not audio_dir.exists():
+        return False
+    for i in range(section_count):
+        audio_path = audio_dir / f"section_{i}.mp3"
+        if not audio_path.exists() or audio_path.stat().st_size == 0:
+            return False
+    return True
+
+
+def wake_worker() -> None:
+    WORKER_WAKE_EVENT.set()
+
+
+def worker_loop() -> None:
+    while not WORKER_STOP_EVENT.is_set():
+        # The whole iteration is guarded: an exception outside the per-job
+        # handler (e.g. while scanning the queue) must not kill the worker
+        # thread, or queued jobs would sit forever with no error surfaced.
+        try:
+            job_dir = next_queued_job()
+            if job_dir is None:
+                WORKER_WAKE_EVENT.wait(timeout=2.0)
+                WORKER_WAKE_EVENT.clear()
+                continue
+
+            job_id = job_dir.name
+            try:
+                topic, duration = load_queued_job_request(job_dir)
+                api_key = resolve_worker_api_key(job_id)
+                run_pipeline(job_id, job_dir, topic, duration, api_key)
+            except Exception as exc:
+                status = _read_json(job_dir / "status.json", default={})
+                stage = str(status.get("stage", "queue")).strip() or "queue"
+                update_status(job_dir, status="failed", stage=stage, error=str(exc))
+            finally:
+                forget_job_api_key(job_id)
+        except Exception:
+            time.sleep(2.0)
+
+
+def ensure_worker_thread() -> None:
+    global WORKER_THREAD
+    # /generate runs in executor threads; serialize the check/start so duplicate
+    # callers cannot create workers that each select the same queued job.
+    with WORKER_STATE_LOCK:
+        if WORKER_THREAD is None or not WORKER_THREAD.is_alive():
+            WORKER_STOP_EVENT.clear()
+            WORKER_WAKE_EVENT.clear()
+            WORKER_THREAD = threading.Thread(target=worker_loop, name="video-factory-worker", daemon=True)
+            WORKER_THREAD.start()
+    wake_worker()
+
+
+def _requeue_job_locked(job_id: str) -> dict[str, Any]:
+    """Re-queue a failed job so the worker picks it up again, resuming from the first missing artifact."""
+    validate_job_id(job_id)
+    job_dir = DATA_DIR / job_id
+    status_file = job_dir / "status.json"
+    if not status_file.exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+    status = _read_json(status_file, default={})
+    if status.get("artifacts_expired"):
+        raise HTTPException(status_code=409, detail="Job artifacts have expired; submit a new request with a new idempotency key")
+    current = str(status.get("status", "")).strip().lower()
+    if current not in {"failed"}:
+        raise HTTPException(status_code=409, detail=f"Cannot requeue job with status '{current}'; only 'failed' jobs can be requeued")
+    status.pop("error", None)
+    _atomic_write_json(status_file, status)
+    return update_status(
+        job_dir,
+        status="queued",
+        stage="queue",
+        extra={"requeued_at": _utc_now(), "requeued_from_status": current},
+    )
+
+
+def requeue_job(job_id: str) -> dict[str, Any]:
+    validate_job_id(job_id)
+    with admission_lock(DATA_DIR):
+        ensure_admission()
+        try:
+            with job_lock(DATA_DIR / job_id, blocking=False):
+                return _requeue_job_locked(job_id)
+        except BlockingIOError as exc:
+            raise HTTPException(status_code=409, detail="Job artifacts are in use") from exc
+
+
+def stop_worker_thread() -> None:
+    WORKER_STOP_EVENT.set()
+    wake_worker()
+    thread = WORKER_THREAD
+    if thread is not None and thread.is_alive():
+        thread.join(timeout=5.0)
+
+
+def resolve_api_key(req: VideoRequest) -> str:
+    return (req.openai_api_key or "").strip() or OPENROUTER_API_KEY
+
+
+def resolve_draft_mode(req: VideoRequest) -> bool:
+    """Per-request draft flag overrides the VIDEO_FACTORY_DRAFT env default."""
+    if req.draft is None:
+        return DRAFT_MODE
+    return bool(req.draft)
+
+
+def build_render_command(output_mp4: Path, props_file: Path, frame_range: str, draft: bool = False) -> list[str]:
+    """Assemble the Remotion render command.
+
+    Draft renders trade fidelity for speed: lower scale and JPEG frames so a full
+    pipeline can be previewed quickly before committing to the high-quality pass.
+    """
+    scale = DRAFT_RENDER_SCALE if draft else RENDER_SCALE
+    image_format = "jpeg" if draft else "png"
+    render_concurrency = str(min(int(RENDER_CONCURRENCY), os.cpu_count() or int(RENDER_CONCURRENCY)))
+    cmd = [
+        "npx",
+        "remotion",
+        "render",
+        "AgentSkillsVideo",
+        str(output_mp4),
+        "--props",
+        str(props_file),
+        "--frames",
+        frame_range,
+        "--codec",
+        "h264",
+        "--concurrency",
+        render_concurrency,
+        "--gl",
+        RENDER_GL_MODE,
+        "--timeout",
+        "120000",
+        "--enable-multiprocess-on-linux",
+        "--image-format",
+        image_format,
+        "--scale",
+        scale,
+    ]
+    if draft:
+        cmd += ["--jpeg-quality", "80"]
+    return cmd
+
+
+def ensure_generation_credentials(req: VideoRequest) -> None:
+    if OPENROUTER_API_KEY or (req.openai_api_key or "").strip():
+        return
+    raise HTTPException(status_code=422, detail="OPENROUTER_API_KEY or openai_api_key is required")
+
+
+def make_openrouter_client(api_key: str) -> OpenAI:
+    return OpenAI(
+        api_key=api_key,
+        base_url=OPENROUTER_BASE_URL,
+        timeout=REQUEST_TIMEOUT,
+        default_headers={
+            "HTTP-Referer": "https://github.com/sam2060/video-factory",
+            "X-Title": "Video Factory",
+        },
+    )
+
+def get_script_candidates(openai_api_key: str) -> list[tuple[OpenAI, str, str]]:
+    """Return AI clients to try for script generation.
+
+    OpenRouter is the sole provider for video scripts.
+    """
+    candidates: list[tuple[OpenAI, str, str]] = []
+    api_key = (openai_api_key or "").strip() or OPENROUTER_API_KEY
+    if api_key:
+        candidates.append((make_openrouter_client(api_key), OPENROUTER_SCRIPT_MODEL, "openrouter"))
+    if not candidates:
+        raise RuntimeError("No AI provider configured for script generation (need OPENROUTER_API_KEY or openai_api_key)")
+    return candidates
+
+
+def tts_speed_for_section(section: dict) -> float:
+    """Subtle pacing variation by content type for a more natural, professional read.
+
+    Slower for conceptual/summary emphasis, slightly faster for dense enumerations
+    (tables/comparisons), marginally slower for command/config clarity. Clamped to a
+    narrow band so narration stays consistent.
+    """
+    hint = str(section.get("visual_hint", "")).strip().lower()
+    if hint in ("concept", "intro", "summary", "overview"):
+        speed = 0.96
+    elif hint in ("table", "comparison", "list"):
+        speed = 1.05
+    elif hint in ("terminal", "config", "code"):
+        speed = 0.98
+    else:
+        speed = 1.0
+    speed = max(0.85, min(1.15, speed)) * tts_speed_multiplier()
+    return max(0.8, min(1.35, speed))
+
+
+def _edge_rate_from_speed(speed: float) -> str:
+    return f"{int(round((speed - 1.0) * 100)):+d}%"
+
+
+async def _edge_tts_async(text: str, output_path: Path, voice: str, rate: str = "+0%") -> None:
+    import edge_tts
+    communicate = edge_tts.Communicate(text, voice, rate=rate)
+    await communicate.save(str(output_path))
+
+
+def synthesize_edge_tts(text: str, output_path: Path, speed: float = 1.0) -> tuple[str, str]:
+    voice = os.environ.get("VIDEO_FACTORY_TTS_VOICE", "en-US-GuyNeural")
+    asyncio.run(_edge_tts_async(text, output_path, voice, rate=_edge_rate_from_speed(speed)))
+    return "edge-tts", voice
+
+
+def synthesize_speech(
+    text: str,
+    output_path: Path,
+    openai_api_key: str,
+    speed: float = 1.0,
+    required_provider: str = "",
+    on_tts_error=None,
+) -> tuple[str, str]:
+    """Try OpenAI TTS first, fall back to edge-tts. `speed` paces narration per section."""
+    if required_provider == "edge-tts":
+        return synthesize_edge_tts(text, output_path, speed=speed)
+
+    request_key = (openai_api_key or "").strip()
+    api_key = request_key if request_key.startswith("sk-") and not request_key.startswith("sk-or-") else OPENAI_TTS_API_KEY
+    if api_key and api_key.startswith("sk-"):
+        last_exc: Optional[Exception] = None
+        for attempt in range(1, 4):
+            try:
+                client = OpenAI(api_key=api_key, timeout=60.0)
+                response = client.audio.speech.create(
+                    model=OPENAI_TTS_MODEL,
+                    voice=OPENAI_TTS_VOICE,  # type: ignore[arg-type]
+                    input=text,
+                    response_format="mp3",
+                    speed=speed,
+                )
+                with open(output_path, "wb") as f:
+                    for chunk in response.iter_bytes(chunk_size=8192):
+                        f.write(chunk)
+                return "openai", OPENAI_TTS_MODEL
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 3:
+                    time.sleep((2 ** (attempt - 1)) + random.uniform(0.0, 0.5))
+
+        if last_exc is not None:
+            error = {
+                "provider": "openai",
+                "exception_type": type(last_exc).__name__,
+                "message": str(last_exc),
+                "attempts": 3,
+            }
+            if on_tts_error:
+                on_tts_error(error)
+            if required_provider == "openai":
+                raise RuntimeError(
+                    f"OpenAI TTS failed after 3 attempts: {type(last_exc).__name__}: {last_exc}"
+                ) from last_exc
+    elif required_provider == "openai":
+        raise RuntimeError("OpenAI TTS required but no OpenAI TTS API key is configured")
+
+    return synthesize_edge_tts(text, output_path, speed=speed)
+
+
+DEFAULT_AUTO_DURATION_MINUTES = 4
+
+# Decimals are captured (e.g. "2.5 minutes") so "2.5" is not misread as "5"; the value
+# is rounded to the nearest supported integer minute.
+_TOPIC_DURATION_RE = re.compile(
+    r"\b(\d{1,2}(?:\.\d+)?)(?:\s*(?:-|–|—|\bto\b)\s*(\d{1,2}(?:\.\d+)?))?\s*(?:minutes?|mins?|min)\b",
+    re.IGNORECASE,
+)
+
+
+def _duration_from_topic(topic: str) -> Optional[int]:
+    """Parse an explicit duration request out of the topic prompt ("6 minute", "2.5 min", "4-8 min")."""
+    match = _TOPIC_DURATION_RE.search(topic or "")
+    if not match:
+        return None
+    low = float(match.group(1))
+    high = float(match.group(2)) if match.group(2) else low
+    if high < low:
+        low, high = high, low
+    minutes = int((low + high) / 2 + 0.5)  # round half up to the nearest minute
+    return max(1, min(10, minutes))
+
+
+def validate_request(req: VideoRequest) -> tuple[str, Optional[int]]:
+    topic = req.topic.strip()
+    if not topic:
+        raise HTTPException(status_code=422, detail="topic must be non-empty")
+    if len(topic) > MAX_TOPIC_CHARS:
+        raise HTTPException(status_code=422, detail=f"topic is too long (max {MAX_TOPIC_CHARS} chars)")
+
+    duration: Optional[int] = req.duration_minutes
+    if duration is not None and int(duration) <= 0:
+        duration = None
+    if duration is not None:
+        duration = int(duration)
+        if duration < 1 or duration > 10:
+            raise HTTPException(status_code=422, detail="duration_minutes must be between 1 and 10")
+    else:
+        # No explicit duration: honour one written into the topic prompt
+        # ("a 6 minute explainer", "4-8 minute video"); otherwise leave it to
+        # the architect pass to size the video for the material.
+        duration = _duration_from_topic(topic)
+
+    return topic, duration
+
+
+def audio_duration_seconds(path: Path) -> float:
+    probe_cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        str(path),
+    ]
+    result = run_subprocess(probe_cmd, FFPROBE_TIMEOUT_SECONDS)
+    if result.returncode != 0:
+        return 5.0
+    try:
+        return max(1.0, float(result.stdout.strip()))
+    except Exception:
+        return 5.0
+
+
+def normalize_audio_loudness(path: Path) -> None:
+    normalized_path = path.with_suffix(f".normalized{path.suffix}")
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(path),
+        "-af",
+        f"{TTS_SILENCE_TRIM_FILTER},loudnorm=I=-14:TP=-1:LRA=11",
+        "-ar",
+        "48000",
+        str(normalized_path),
+    ]
+    result = run_subprocess(cmd, FFMPEG_TIMEOUT_SECONDS)
+    if result.returncode == 0 and normalized_path.exists() and normalized_path.stat().st_size > 0:
+        normalized_path.replace(path)
+    elif normalized_path.exists():
+        normalized_path.unlink()
+
+
+def compress_video(input_path: Path, output_path: Path, target_size: int, job_dir: Optional[Path] = None) -> bool:
+    probe_cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        str(input_path),
+    ]
+    result = run_subprocess(probe_cmd, FFPROBE_TIMEOUT_SECONDS)
+    if result.returncode != 0:
+        return False
+    try:
+        duration = float(result.stdout.strip())
+    except Exception:
+        return False
+
+    target_bitrate = int((target_size * 8 * 0.90) / max(1.0, duration))
+
+    passlog_dir = str(job_dir) if job_dir else "."
+    cmd_pass1 = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(input_path),
+        "-c:v",
+        "libx264",
+        "-b:v",
+        str(target_bitrate),
+        "-preset",
+        "slow",
+        "-passlogfile",
+        os.path.join(passlog_dir, "ffmpeg2pass"),
+        "-pass",
+        "1",
+        "-f",
+        "mp4",
+        "/dev/null",
+    ]
+    pass1 = run_subprocess(cmd_pass1, FFMPEG_TIMEOUT_SECONDS)
+    if pass1.returncode != 0:
+        return False
+
+    cmd_pass2 = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(input_path),
+        "-c:v",
+        "libx264",
+        "-b:v",
+        str(target_bitrate),
+        "-preset",
+        "slow",
+        "-passlogfile",
+        os.path.join(passlog_dir, "ffmpeg2pass"),
+        "-pass",
+        "2",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        str(output_path),
+    ]
+    pass2 = run_subprocess(cmd_pass2, FFMPEG_TIMEOUT_SECONDS)
+    if pass2.returncode != 0:
+        return False
+
+    return output_path.exists() and output_path.stat().st_size <= target_size
+
+
+def prepare_telegram_output(output_mp4: Path, job_dir: Path) -> Path:
+    targets = _read_json(job_dir / "request.json").get("delivery_targets", [])
+    if not isinstance(targets, list) or "telegram" not in targets or output_mp4.stat().st_size <= TELEGRAM_MAX_SIZE:
+        return output_mp4
+    update_status(job_dir, status="running", stage="compress")
+    compressed_mp4 = job_dir / "output_compressed.mp4"
+    if compress_video(output_mp4, compressed_mp4, TELEGRAM_MAX_SIZE, job_dir=job_dir):
+        return compressed_mp4
+    fallback_compress = [
+        "ffmpeg", "-y", "-i", str(output_mp4), "-c:v", "libx264",
+        "-crf", "23", "-preset", "medium", "-c:a", "aac", "-b:a", "128k", str(compressed_mp4),
+    ]
+    run_command(fallback_compress, stage="compress")
+    if compressed_mp4.exists() and compressed_mp4.stat().st_size <= TELEGRAM_MAX_SIZE:
+        return compressed_mp4
+    return output_mp4
+
+
+def run_command(
+    cmd: list[str],
+    stage: str,
+    cwd: Optional[Path] = None,
+    timeout: Optional[int] = None,
+) -> subprocess.CompletedProcess[str]:
+    if timeout is None:
+        timeout = RENDER_TIMEOUT_SECONDS if stage == "render" else FFMPEG_TIMEOUT_SECONDS
+    result = run_subprocess(cmd, timeout, cwd=cwd)
+    if result.returncode != 0:
+        stderr_tail = (result.stderr or "").strip()[-4000:]
+        raise RuntimeError(f"{stage} command failed (rc={result.returncode}): {stderr_tail}")
+    return result
+
+
+def normalize_key_points(value: Any) -> list[str]:
+    """Coerce key_points into a clean list, tolerating an n8n string field.
+
+    Accepts a list, or a single string separated by newlines, semicolons, or commas
+    (bullet markers stripped). Trims, dedupes order-preserving, caps at 8 items.
+    """
+    items: list[str] = []
+    if isinstance(value, (list, tuple)):
+        items = [str(v) for v in value]
+    elif isinstance(value, str):
+        items = re.split(r"[\n;,]+", value)
+    elif value is not None:
+        items = [str(value)]
+    cleaned = [re.sub(r"^[\s\-*••]+", "", s).strip()[:MAX_KEY_POINT_CHARS] for s in items]
+    return _unique_preserve_order([s for s in cleaned if s])[:8]
+
+
+def _format_brief(audience: str = "", key_points: Any = None, tone: str = "") -> str:
+    """Render the optional creative brief into a prompt fragment (empty if none).
+
+    This steers content/scope; it deliberately does NOT restate structure or format,
+    which build_prompt already mandates.
+    """
+    parts: list[str] = []
+    aud = str(audience or "").strip()
+    if aud:
+        parts.append(f"TARGET AUDIENCE: {aud}. Pitch depth, vocabulary, and examples for this audience.")
+    kp = normalize_key_points(key_points)
+    if kp:
+        parts.append(
+            "MUST-COVER POINTS (weave these into the narrative naturally, do not just list them, and do not invent scope beyond the topic): "
+            + "; ".join(kp)
+            + "."
+        )
+    tn = str(tone or "").strip()
+    if tn:
+        parts.append(f"TONE/BRAND: {tn} — while still obeying the tone rules above.")
+    return (" ".join(parts) + " ") if parts else ""
+
+
+def _research_post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float) -> dict[str, Any]:
+    """POST JSON and parse a JSON response (urllib; no third-party HTTP dep)."""
+    data = json.dumps(payload).encode("utf-8")
+    merged = {"Content-Type": "application/json", "Accept": "application/json"}
+    merged.update(headers)
+    req = urllib.request.Request(url, data=data, headers=merged, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _research_get_text(url: str, headers: dict[str, str], timeout: float) -> str:
+    """GET a URL and return the response body as text."""
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def _host_of(url: str) -> str:
+    try:
+        return (urllib.parse.urlsplit(url).hostname or "").lower()
+    except Exception:
+        return ""
+
+
+def _domain_matches(url: str, domains: list[str]) -> bool:
+    """True if the URL's host equals or is a subdomain of any listed domain."""
+    host = _host_of(url)
+    if not host:
+        return False
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def search_sources(query: str, *, max_results: int, include_domains: list[str], recency_days: int) -> list[dict[str, Any]]:
+    """Return [{title, url, content}] from the configured search provider.
+
+    Swappable by VIDEO_FACTORY_RESEARCH_PROVIDER; tavily is the only one wired today.
+    """
+    if RESEARCH_PROVIDER == "tavily":
+        return _tavily_search(query, max_results=max_results, include_domains=include_domains, recency_days=recency_days)
+    raise RuntimeError(f"Unknown research provider: {RESEARCH_PROVIDER}")
+
+
+def _tavily_search(query: str, *, max_results: int, include_domains: list[str], recency_days: int) -> list[dict[str, Any]]:
+    if not TAVILY_API_KEY:
+        raise RuntimeError("TAVILY_API_KEY not configured")
+    payload: dict[str, Any] = {
+        "api_key": TAVILY_API_KEY,
+        "query": query,
+        "search_depth": "advanced",
+        "max_results": max_results,
+        "include_raw_content": True,
+    }
+    if include_domains:
+        payload["include_domains"] = include_domains
+    if RESEARCH_EXCLUDE_DOMAINS:
+        payload["exclude_domains"] = RESEARCH_EXCLUDE_DOMAINS
+    if recency_days > 0:
+        payload["topic"] = "news"
+        payload["days"] = recency_days
+    data = _research_post_json(TAVILY_SEARCH_URL, payload, headers={}, timeout=RESEARCH_TIMEOUT)
+    results: list[dict[str, Any]] = []
+    for item in data.get("results", []) or []:
+        url = str(item.get("url") or "").strip()
+        if not url:
+            continue
+        results.append(
+            {
+                "title": str(item.get("title") or "").strip(),
+                "url": url,
+                "content": str(item.get("raw_content") or item.get("content") or "").strip(),
+            }
+        )
+    return results
+
+
+def extract_source_text(url: str) -> str:
+    """Fetch clean reader text for a URL via Jina Reader (keyless; key raises limits)."""
+    headers = {"Accept": "text/plain"}
+    if JINA_API_KEY:
+        headers["Authorization"] = f"Bearer {JINA_API_KEY}"
+    return _research_get_text(JINA_READER_BASE + url, headers=headers, timeout=RESEARCH_TIMEOUT)
+
+
+def _distill_research(topic: str, documents: list[dict[str, Any]], openai_api_key: str) -> dict[str, Any]:
+    """Ask the model to extract factual claims grounded ONLY in the supplied sources.
+
+    Each claim cites the source tags ([S1], [S2], ...) that support it, so callers can
+    enforce corroboration. Returns {} on any failure.
+    """
+    corpus = "\n\n".join(
+        f"[S{i + 1}] {d.get('title') or d['url']} ({d['url']})\n{str(d.get('text') or '')[:RESEARCH_DOC_CHARS]}"
+        for i, d in enumerate(documents)
+    )
+    prompt = (
+        "You are a meticulous research editor preparing grounding material for a technical "
+        f"explainer video about '{topic}'. Below are numbered sources.\n\n"
+        f"{corpus}\n\n"
+        "Extract the key factual claims that are DIRECTLY SUPPORTED by these sources. "
+        "Do NOT add outside knowledge, do NOT speculate, and do NOT include anything the sources do not state. "
+        "For each claim, list the source tags (e.g. \"S1\") that support it. "
+        "Prefer claims supported by more than one source, and prefer primary/official "
+        "documentation over secondary commentary. "
+        "Return ONLY valid JSON: "
+        "{\"claims\":[{\"text\":\"one concise factual sentence\",\"sources\":[\"S1\",\"S2\"]}]}."
+    )
+    for client, model, _provider in get_script_candidates(openai_api_key):
+        try:
+            response = client.chat.completions.create(
+                model=model,
+                response_format={"type": "json_object"},
+                messages=[{"role": "user", "content": prompt}],
+                timeout=REQUEST_TIMEOUT,
+            )
+            data = json.loads((response.choices[0].message.content or "{}").strip())
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            continue
+    return {}
+
+
+_RESEARCH_DIRECTIVE_RE = re.compile(
+    r"^\s*(?:create|make|produce|generate|design|build|write|record|craft)\b.*?\b"
+    r"(?:explainer|video|walkthrough|tutorial|guide|short|clip|reel)\b\s*"
+    r"(?:titled|about|on|covering|for|:)?\s*",
+    re.IGNORECASE,
+)
+
+
+def _research_query(topic: str) -> str:
+    """Reduce a creative prompt to the actual SUBJECT to search for.
+
+    The topic field often carries production directives ("Create a stunning 2 minute
+    YouTube explainer titled ...") plus an audience/tone trailer. Searching that whole
+    string pulls in video-marketing noise, so we extract the subject: a quoted title if
+    present, else the topic with the directive + duration + brief trailer stripped.
+    """
+    text = str(topic or "").strip()
+    # Drop the creative-brief trailer (audience/tone/brand/...).
+    text = re.split(r"\b(?:audience|tone|brand|style|format|voice)\s*:", text, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+    # Prefer an explicit quoted title.
+    match = re.search(r'titled\s*["“]([^"”]+)["”]', text, re.IGNORECASE) or re.search(
+        r'["“]([^"”]{3,})["”]', text
+    )
+    if match:
+        return match.group(1).strip()
+    # Otherwise strip the production directive and any duration phrase.
+    text = _RESEARCH_DIRECTIVE_RE.sub("", text)
+    text = _TOPIC_DURATION_RE.sub("", text)
+    text = re.sub(r'^[\s"“”:.\-]+', "", text).strip()
+    return text or str(topic or "").strip()
+
+
+def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list[str]] = None, recency_days: Optional[int] = None) -> Optional[dict[str, Any]]:
+    """Search credible sources, extract them, and distill a corroborated, cited brief.
+
+    Returns a dict {topic, key_points, claims, unverified, sources} or None when the
+    stage is disabled or yields nothing usable. Never raises — research must not be
+    able to break a render, so any failure degrades to ungrounded generation.
+    """
+    if not RESEARCH_ENABLED:
+        return None
+    domains = RESEARCH_ALLOWLIST if allowlist is None else allowlist
+    days = RESEARCH_RECENCY_DAYS if recency_days is None else recency_days
+    query = _research_query(topic)
+    try:
+        results = search_sources(query, max_results=RESEARCH_MAX_RESULTS, include_domains=domains, recency_days=days)
+    except Exception as exc:
+        print(f"Warning: research search failed: {exc}")
+        return None
+    if not results:
+        return None
+
+    # Soft preference: float authoritative/primary domains to the front so they get
+    # extracted and distilled first (stable sort preserves the provider's ranking
+    # within each group). This biases toward credibility without gating discovery.
+    ordered = sorted(
+        results, key=lambda r: 0 if _domain_matches(str(r.get("url", "")), RESEARCH_PREFERRED_DOMAINS) else 1
+    )
+
+    documents: list[dict[str, Any]] = []
+    for item in ordered[:RESEARCH_MAX_EXTRACT]:
+        text = str(item.get("content") or "").strip()
+        if len(text) < 400:  # thin snippet — try a full reader extraction
+            try:
+                full = extract_source_text(item["url"]).strip()
+                if len(full) > len(text):
+                    text = full
+            except Exception:
+                pass
+        if text:
+            documents.append({"title": item.get("title", ""), "url": item["url"], "text": text})
+    if not documents:
+        return None
+
+    distilled = _distill_research(query, documents, openai_api_key)
+    url_by_tag = {f"S{i + 1}": d["url"] for i, d in enumerate(documents)}
+    verified: list[dict[str, Any]] = []
+    unverified: list[dict[str, Any]] = []
+    for claim in distilled.get("claims") or []:
+        if not isinstance(claim, dict):
+            continue
+        text = str(claim.get("text") or "").strip()
+        if not text:
+            continue
+        srcs: list[str] = []
+        for tag in claim.get("sources") or []:
+            key = str(tag).strip().upper().lstrip("[").rstrip("]")
+            url = url_by_tag.get(key) or (str(tag) if str(tag).startswith("http") else None)
+            if url and url not in srcs:
+                srcs.append(url)
+        # A claim is credible if multiple independent sources corroborate it OR it comes
+        # from an authoritative/primary source (official docs need no second opinion).
+        from_authoritative = any(_domain_matches(s, RESEARCH_PREFERRED_DOMAINS) for s in srcs)
+        entry = {"text": text, "sources": srcs, "authoritative": from_authoritative}
+        if len(srcs) >= RESEARCH_MIN_CORROBORATION or from_authoritative:
+            verified.append(entry)
+        else:
+            unverified.append(entry)
+
+    # Corroborated claims are the trusted grounding. If none cleared the bar (common for
+    # niche topics with few sources), fall back to the single-source claims — they still
+    # come from the allowlisted/credible sources, just without cross-confirmation.
+    grounded = verified or unverified
+    if not grounded:
+        return None
+    # Only the sources that actually back a grounded claim are "cited" — these are what
+    # get attributed publicly, so fetched-but-unused noise never appears in the video.
+    cited_sources = _unique_preserve_order([u for c in grounded for u in c.get("sources", [])])
+    return {
+        "topic": topic,
+        "query": query,
+        "key_points": [c["text"] for c in grounded][:8],
+        "claims": verified,
+        "unverified": unverified,
+        "sources": _unique_preserve_order([d["url"] for d in documents]),
+        "cited_sources": cited_sources,
+    }
+
+
+def _append_sources_to_description(description: str, sources: list[str]) -> str:
+    """Append a 'Sources' block (credibility + attribution) to a YouTube description."""
+    clean = _unique_preserve_order([str(s).strip() for s in sources if str(s).strip()])[:8]
+    if not clean:
+        return description
+    block = "\n".join(["", "Sources", *clean])
+    return (description.rstrip() + "\n" + block).strip()
+
+
+def build_architect_prompt(topic: str, duration_minutes: Optional[int], audience: str = "", key_points: Any = None, tone: str = "") -> str:
+    """Storyboard/design pass: a director plans structure and visuals before any narration is written."""
+    brief = _format_brief(audience, key_points, tone)
+    section_count = _target_section_count(duration_minutes or DEFAULT_AUTO_DURATION_MINUTES)
+    max_diagrams = max(1, int(section_count * 0.4 + 0.5))
+    if duration_minutes:
+        duration_clause = f"planning a {duration_minutes}-minute "
+        duration_field = ""
+    else:
+        duration_clause = "planning a "
+        duration_field = (
+            "No target duration was requested: choose one yourself. Decide how many minutes (2-8) this topic "
+            "and its material genuinely deserve — enough to teach it properly, never padded — and return it as "
+            "a top-level integer field \"target_duration_minutes\". "
+        )
+    return (
+        f"You are a senior video director and information designer {duration_clause}"
+        f"technical YouTube explainer about '{topic}'. Design the storyboard ONLY — no narration text. "
+        f"{brief}"
+        f"{duration_field}"
+        "Think like a professional studio: every section needs a deliberate visual treatment that best teaches "
+        "that section's idea, and the video as a whole must feel visually varied and cinematic. "
+        f"Return ONLY valid JSON: {{\"title\":\"...\",\"subtitle\":\"...\",\"narrative_arc\":\"one-sentence story spine\","
+        "\"sections\":[{\"section_title\":\"2-5 words\",\"objective\":\"one sentence: what the viewer learns\","
+        "\"visual_hint\":\"diagram|architecture|workflow|terminal|config|code|table|comparison|concept\","
+        "\"visual_reason\":\"why this visual teaches this section best\","
+        "\"diagram_archetype\":\"layered-architecture|request-flow|pipeline|feedback-loop|hub-and-spoke\"}]}. "
+        f"Plan exactly {max(4, section_count - 1)}-{section_count} sections. "
+        "VISUAL SELECTION RULES (MANDATORY): "
+        "'diagram', 'architecture', and 'workflow' all render as a diagram on screen — treat them as ONE visual family. "
+        f"At most {max_diagrams} sections may be diagram-family, and no two consecutive sections may both be diagram-family. "
+        "Use a diagram ONLY where spatial structure (components, data flow, feedback) is the lesson itself. "
+        "Use 'table' for criteria/feature/option matrices, 'comparison' for before/after or trade-off contrasts, "
+        "'terminal' for hands-on command walkthroughs, 'config' or 'code' for files a practitioner would write, "
+        "'concept' for big-idea framing with key bullets. "
+        "For technical software/AI topics include at least two of: terminal, config, code. "
+        "Include 'diagram_archetype' only for diagram-family sections, and vary archetypes across the video. "
+        "Order sections as a coherent narrative: hook/problem first, then mechanics, then practice, then payoff."
+    )
+
+
+def _sanitize_blueprint(data: Any, duration_minutes: Optional[int]) -> Optional[dict[str, Any]]:
+    if not isinstance(data, dict):
+        return None
+    raw_sections = data.get("sections")
+    if not isinstance(raw_sections, list):
+        return None
+    architect_minutes: Optional[int] = None
+    if duration_minutes is None:
+        try:
+            raw_minutes = int(data.get("target_duration_minutes", 0))
+        except Exception:
+            raw_minutes = 0
+        if 1 <= raw_minutes <= 10:
+            architect_minutes = raw_minutes
+    max_sections = _target_section_count(duration_minutes or architect_minutes or DEFAULT_AUTO_DURATION_MINUTES)
+    plan: list[dict[str, str]] = []
+    for idx, sec in enumerate(raw_sections[:max_sections]):
+        if not isinstance(sec, dict):
+            continue
+        hint = str(sec.get("visual_hint", "concept")).strip().lower()
+        hint = VISUAL_HINT_ALIASES.get(hint, hint)
+        if hint not in VALID_VISUAL_HINTS:
+            hint = "concept"
+        entry: dict[str, str] = {
+            "section_title": str(sec.get("section_title", "")).strip()[:60] or f"Part {idx + 1}",
+            "visual_hint": hint,
+            "objective": str(sec.get("objective", "")).strip()[:240],
+        }
+        archetype = str(sec.get("diagram_archetype", "")).strip().lower()[:40]
+        if archetype and _visual_family(hint) == "diagram":
+            entry["diagram_archetype"] = archetype
+        plan.append(entry)
+    if len(plan) < 3:
+        return None
+    _enforce_plan_visual_diversity(plan)
+    blueprint: dict[str, Any] = {
+        "title": str(data.get("title", "")).strip()[:120],
+        "subtitle": str(data.get("subtitle", "")).strip()[:160],
+        "narrative_arc": str(data.get("narrative_arc", "")).strip()[:400],
+        "sections": plan,
+    }
+    if architect_minutes is not None:
+        blueprint["target_duration_minutes"] = architect_minutes
+    return blueprint
+
+
+def _preferred_alternate_hint(plan: list[dict[str, str]]) -> str:
+    counts = {hint: 0 for hint in ("comparison", "config", "terminal", "table", "concept")}
+    for entry in plan:
+        hint = entry.get("visual_hint", "")
+        if hint in counts:
+            counts[hint] += 1
+    return min(counts, key=lambda h: (counts[h], ("comparison", "config", "terminal", "table", "concept").index(h)))
+
+
+def _enforce_plan_visual_diversity(plan: list[dict[str, str]]) -> None:
+    """Cap diagram-family sections at 40% and forbid adjacent diagram-family pairs."""
+    cap = max(1, int(len(plan) * 0.4 + 0.5))
+    kept = 0
+    prev_family = ""
+    for entry in plan:
+        family = _visual_family(entry.get("visual_hint", "concept"))
+        if family == "diagram":
+            if kept >= cap or prev_family == "diagram":
+                entry["visual_hint"] = _preferred_alternate_hint(plan)
+                entry.pop("diagram_archetype", None)
+                family = _visual_family(entry["visual_hint"])
+            else:
+                kept += 1
+        prev_family = family
+
+
+def generate_video_blueprint(
+    job_dir: Path,
+    topic: str,
+    duration_minutes: Optional[int],
+    openai_api_key: str,
+    audience: str = "",
+    key_points: Any = None,
+    tone: str = "",
+) -> Optional[dict[str, Any]]:
+    """Run the architect pass. Returns None (single-pass fallback) on any failure."""
+    if not ARCHITECT_ENABLED:
+        return None
+    prompt = build_architect_prompt(topic, duration_minutes, audience=audience, key_points=key_points, tone=tone)
+    for client, model, _provider in get_script_candidates(openai_api_key):
+        try:
+            response = client.chat.completions.create(
+                model=model,
+                response_format={"type": "json_object"},
+                messages=[{"role": "user", "content": prompt}],
+                timeout=REQUEST_TIMEOUT,
+            )
+            data = json.loads((response.choices[0].message.content or "").strip())
+            blueprint = _sanitize_blueprint(data, duration_minutes)
+            if blueprint:
+                (job_dir / "blueprint.json").write_text(json.dumps(blueprint, indent=2), encoding="utf-8")
+                return blueprint
+        except Exception:
+            continue
+    return None
+
+
+def _format_blueprint_plan(
+    blueprint: Optional[dict[str, Any]],
+    min_section_words: int = 0,
+    max_section_words: int = 0,
+) -> str:
+    if not blueprint or not blueprint.get("sections"):
+        return ""
+    words_note = (
+        f" — write {min_section_words}-{max_section_words} narration words" if min_section_words else ""
+    )
+    lines = []
+    for idx, entry in enumerate(blueprint["sections"], start=1):
+        line = f"Section {idx}: '{entry['section_title']}' — visual_hint '{entry['visual_hint']}'"
+        if entry.get("diagram_archetype"):
+            line += f" (diagram archetype: {entry['diagram_archetype']})"
+        if entry.get("objective"):
+            line += f" — objective: {entry['objective']}"
+        line += words_note
+        lines.append(line)
+    arc = str(blueprint.get("narrative_arc", "")).strip()
+    arc_text = f" Narrative arc: {arc}." if arc else ""
+    return (
+        "STORYBOARD (MANDATORY): A video director has already designed this video's structure."
+        + arc_text
+        + " Produce EXACTLY these sections in this order, with these section_title and visual_hint values, "
+        "and supply the matching visual payload fields for each: "
+        + " | ".join(lines)
+        + ". Do not add, drop, merge, or reorder sections, and do not change any visual_hint. "
+    )
+
+
+def build_prompt(
+    topic: str,
+    duration_minutes: int,
+    audience: str = "",
+    key_points: Any = None,
+    tone: str = "",
+    blueprint: Optional[dict[str, Any]] = None,
+) -> str:
+    planned_sections = len(blueprint["sections"]) if blueprint and blueprint.get("sections") else 0
+    section_count = planned_sections or _target_section_count(duration_minutes)
+    target_seconds = _target_narration_seconds(duration_minutes)
+    target_words = int(target_seconds * effective_narration_wps())
+    words_per_section = max(24, target_words // max(1, section_count))
+    min_section_words = max(24, int(words_per_section * 0.9))
+    max_section_words = max(min_section_words + 10, int(words_per_section * 1.2))
+    section_seconds = max(8, target_seconds // max(1, section_count))
+    section_range = f"exactly {section_count} sections" if planned_sections else f"{max(4, section_count - 1)}-{section_count} sections"
+    brief = _format_brief(audience, key_points, tone) + _format_blueprint_plan(
+        blueprint, min_section_words, max_section_words
+    )
+    return (
+        f"Write a polished, authoritative technical YouTube script for a {duration_minutes}-minute video about '{topic}'. "
+        "Write like a senior engineer briefing an informed audience: confident, precise, and high-signal. "
+        "Sound natural and engaging, but never hyped, salesy, or theatrical. Avoid rhetorical padding, exaggerated reactions, and empty enthusiasm. "
+        "Do NOT sound academic, robotic, or dry. Keep the narration smooth, grounded, and professional so the 'onyx' TTS voice sounds clear and credible. "
+        "TONE (ZERO TOLERANCE): NEVER start any section with conversational filler or affirmation words. "
+        "Banned openers include: 'Exactly', 'Absolutely', 'Sure', 'Alright', 'Well', 'Great', 'Right', 'So', 'Now', 'Next', 'Then', 'Finally', 'Furthermore', 'Moreover', 'Ultimately', 'OK', 'Okay', 'Indeed', 'Certainly', 'Of course', 'Definitely'. "
+        "Every section MUST begin with a direct, declarative statement about the topic. Imagine you are a narrator describing what is happening on screen — go straight into the substance. "
+        "SECTION OPENER VARIETY (MANDATORY): No two sections may start with the same word or phrase. Vary your openers across the entire script. Do NOT start multiple sections with the topic keyword (e.g. if the topic is 'AI', do NOT start sections with 'AI' repeatedly). Use diverse entry points: action, observation, contrast, question, statistic, scenario, mechanism, consequence. "
+        "TRANSITIONS: Each section should flow naturally into the next. Use subtle connective tissue (adversatives like 'but', 'however', 'yet'; additions like 'beyond that', 'additionally'; progressions like 'once X is in place', 'with that handled') — but NEVER start with banned filler words. "
+        "WHOLE-SCRIPT COHERENCE: Write as one continuous narrative, not isolated paragraphs. The reader should feel a single voice guiding them through a coherent story. "
+        "TEXT FIELD RULES: The 'text' field is narration read aloud by TTS. Write it in natural, readable English prose. "
+        "Do NOT phoneticize or space-separate acronyms. Write 'HTTP', 'HTTPS', 'IP', 'TCP', 'UDP', 'DNS', 'TLS', 'SSL', 'SSH', 'API', 'CPU', 'GPU', 'SQL', 'CLI', 'VPN', 'URL', 'VIP' as normal uppercase acronyms — the TTS engine handles them correctly. "
+        "Do NOT write 'soo doo' for sudo, 'w get' for wget, 'ch mod' for chmod, or 'slash etsy' for /etc. Write command names normally (sudo, wget, chmod, /etc) — the TTS voice pronounces them fine. "
+        "Do NOT use raw code symbols (!, -, --, /, :, =) in the text field. Instead, describe them in words if needed: 'the dash r f flag', 'the /etc directory'. "
+        "FIELD SEPARATION: For 'command_list', 'code', and 'config_snippet', always use real executable syntax with literal symbols. These are displayed on screen, not spoken. "
+        f"CRITICAL: Even if the topic is just a short headline, you must deeply enrich it. Add fascinating context, advanced tips, underlying architecture, or practical deep-dives to make the content truly rich and captivating. Do not just summarize the headline. "
+        f"{brief}"
+        f"Return ONLY valid JSON with schema: "
+        "{\"title\":\"...\",\"subtitle\":\"...\",\"sections\":[{\"id\":\"s1\",\"text\":\"...\",\"code\":\"...\",\"config_snippet\":\"...\",\"command_list\":[\"...\"],\"key_points\":[\"...\"],\"table_headers\":[\"Area\",\"Before\",\"After\"],\"table_rows\":[[\"Triage\",\"Manual\",\"AI-assisted\"]],\"comparison_items\":[{\"label\":\"Before\",\"value\":\"Manual\",\"detail\":\"Raw alert review\"}],\"diagram_nodes\":[{\"id\":\"n1\",\"label\":\"...\",\"kind\":\"service\",\"tone\":\"control\"}],\"diagram_edges\":[{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"...\"}],\"visual_hint\":\"code\",\"visual_icon\":\"terminal\",\"section_title\":\"Short Title\",\"duration_seconds\":15}]}. "
+        f"Use {section_range}. Hard duration budget: total narration must fit within {target_seconds} seconds, leaving room for transitions and outro. "
+        f"Target narration words: about {target_words} words total. "
+        f"NARRATION LENGTH (MANDATORY): each section's 'text' must contain {min_section_words}-{max_section_words} words of narration. "
+        f"Set each section's 'duration_seconds' to approximately {section_seconds} seconds — the narration words above genuinely fill that time; do NOT lowball it. "
+        f"Too-short narration leaves silent dead air on screen, which is unacceptable; fill each section's duration with substantive spoken content. "
+        f"The 'code' field is optional. If the topic involves programming, scripts, or technical tutorials, include a 'code' field with the relevant code snippet to display alongside the narration text. "
+        f"If the topic is non-technical, omit the 'code' field. Do not force code snippets if they aren't relevant. "
+        f"VISUAL FIELDS (REQUIRED for every section): "
+        f"- 'section_title': A short 2-5 word title for this section (displayed on screen while narrator speaks). "
+        f"- 'visual_hint': One of: 'code', 'diagram', 'architecture', 'terminal', 'concept', 'comparison', 'list', 'demo', 'workflow', 'config', 'timeline', 'table'. "
+        f"  Choose the most fitting hint for each section and vary hints across sections instead of repeating one style. "
+        f"  Use 'architecture' or 'diagram' when explaining systems/components, 'workflow' for step-by-step flows, 'terminal' for commands, 'config' for YAML/JSON/TOML snippets. "
+        f"PROFESSIONAL VISUAL MIX (MANDATORY): Use at least 3 different visual_hint values across the video. "
+        f"'diagram', 'architecture', and 'workflow' ALL render as a diagram on screen — they count as ONE visual family. "
+        f"No more than 40% of sections may be diagram-family in total, and no two consecutive sections may both be diagram-family. "
+        f"Reserve diagrams for sections where spatial structure (components, data flow, feedback) is itself the lesson; "
+        f"elsewhere prefer tables, comparisons, terminal walkthroughs, config/code files, or concept bullets. "
+        f"For technical topics, at least 2 sections must use 'terminal', 'config', or 'code' with realistic examples. "
+        f"Never make every section a diagram. "
+        f"If visual_hint is 'table', provide table_headers with 2-4 headers and table_rows with 2-5 rows. "
+        f"If visual_hint is 'comparison', provide comparison_items with 2-4 objects containing label, value, and detail. "
+        f"DIAGRAM QUALITY: Never use only 2 nodes. Diagram, architecture, and workflow sections should have 4-5 concrete nodes (minimum 3). "
+        f"- 'visual_icon': A single keyword for the section's icon (e.g. 'server', 'database', 'lock', 'code', 'terminal', 'cloud', 'cpu', 'network', 'file', 'shield', 'rocket', 'settings', 'layers', 'zap', 'globe', 'git-branch'). Must be a valid lucide icon name. "
+        f"- 'key_points': 2-4 short on-screen bullets (2-6 words each) that make the scene clearer and more concrete. "
+        f"TOPIC ALIGNMENT (MANDATORY): every section's visuals must match that exact section's topic and narrative. "
+        f"Do NOT use Kubernetes, Docker, SQL, or any other domain defaults unless the section explicitly discusses them. "
+        f"If visual_hint is 'terminal', provide 'command_list' with 3-6 realistic copy-paste executable commands with real flags and arguments specifically for that section topic. "
+        f"If visual_hint is 'config' or 'code', provide 'config_snippet' (or 'code') tailored to the section topic. "
+        f"SNIPPET DEPTH (MANDATORY): 'config_snippet' and 'code' must be 6-14 lines of realistic, production-grade content with real keys, values, and structure, using real JSON newline escapes (never a literal backslash-n sequence). "
+        f"Never emit a 2-3 line stub — tiny snippets look empty on screen. Show what a practitioner would actually write. "
+        f"If visual_hint is 'diagram'/'architecture'/'workflow', provide 'diagram_nodes' (4-5 items preferred, minimum 3) and 'diagram_edges' (2-8 items). Keep diagrams readable and concrete. "
+        f"DIAGRAM TOPOLOGY: vary diagram shapes across the video — include at least one branching, fan-in, or feedback edge where the system allows. Do NOT default every diagram to a linear three-box chain. "
+        f"Each diagram node must include id, label, a 'kind', and optional tone ('control'|'infra'|'workload'). "
+        f"NODE KINDS (MANDATORY for diagram nodes): set 'kind' to the real component type so the renderer draws true "
+        f"infrastructure shapes: 'service'|'api'|'app'|'model' (services), 'database'|'storage'|'cache' (data stores), "
+        f"'queue'|'broker'|'stream'|'scheduler' (async/messaging), 'gateway'|'decision' (routing), 'cloud'|'external'|'saas' "
+        f"(third-party/cloud), 'user'|'client'|'team' (actors), 'monitor'|'security'|'control' (cross-cutting). "
+        f"A realistic infra diagram mixes kinds — e.g. client -> gateway -> service -> database with a queue branch — "
+        f"never five identical generic boxes. "
+        f"Each diagram edge must include from, to, and optional label. Node ids in edges must exist in diagram_nodes. "
+        f"DIAGRAM LABELS: Write diagram node labels and edge labels using normal acronyms (HTTP, API, DNS, etc.), not spaced-out letters. Labels must be short (max 3-4 words). "
+        f"For technical topics, include at least one genuinely concrete section using real examples: commands, config, code, or architecture details that practitioners would recognize. "
+        f"Sections should be 10-45 seconds, and shorter videos must prefer fewer, denser sections over long lists."
+    )
+
+
+_FILLER_OPENERS_RE = re.compile(
+    r"^(?:Exactly|Absolutely|Sure|Alright|Well|Great|Right|So|Now|Next|Then|Finally|Furthermore|Moreover|Ultimately|OK|Okay|Indeed|Certainly|Of course|Definitely)"
+    r"[,\.!\s]*",
+    re.IGNORECASE,
+)
+
+_SPACED_CAPS_RE = re.compile(
+    r"\b([A-Z])(?:\s([A-Z])){1,7}\b",
+)
+
+COMMAND_PRONUNCIATIONS = {
+    "kubectl": "Kubernetes CLI",
+    "journalctl": "systemd journal",
+    "systemctl": "system control",
+    "etcdctl": "E T C D control",
+    "iptables": "I P tables",
+    "ufw": "U F W",
+    "ssh": "S S H",
+    "scp": "S C P",
+    "rsync": "R sync",
+    "npm": "N P M",
+    "npx": "N P X",
+    "yaml": "YAML",
+}
+
+
+def _rejoin_spaced_acronyms(text: str) -> str:
+    """Rejoin space-separated capital letters (H T T P -> HTTP)."""
+    def _rejoin_match(m: re.Match) -> str:
+        return m.group(0).replace(" ", "")
+    return _SPACED_CAPS_RE.sub(_rejoin_match, text)
+
+
+def _sanitize_tts_text(text: str) -> str:
+    """Post-process LLM narration text to remove filler openers and fix phoneticizations."""
+    if not text:
+        return text
+
+    # Strip filler word openers (Exactly, Absolutely, Sure, ...)
+    text = _FILLER_OPENERS_RE.sub("", text).strip()
+    # Capitalize the first letter after stripping
+    if text and text[0].islower():
+        text = text[0].upper() + text[1:]
+
+    # Rejoin space-separated capital letters (H T T P -> HTTP, T L S -> TLS)
+    text = _rejoin_spaced_acronyms(text)
+
+    # Fix common phoneticizations that the LLM may still produce
+    text = re.sub(r"\bsoo\s+doo\b", "sudo", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bw\s+get\b", "wget", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bch\s+mod\b", "chmod", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bslash\s+etsy\b", "/etc", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bslash\s+etc\b", "/etc", text, flags=re.IGNORECASE)
+
+    return text
+
+
+def _describe_inline_shell_command(command: str) -> Optional[str]:
+    command = " ".join(command.strip().split())
+    command = re.sub(r"^(?:[$#>]\s*)+", "", command).strip()
+    lower = command.lower()
+    if lower.startswith("kubectl get events"):
+        return "Kubernetes events command"
+    if lower.startswith("kubectl "):
+        return "Kubernetes command"
+    if lower.startswith("journalctl "):
+        if "app.service" in lower and "--since" in lower:
+            return "systemd journal command for recent app service logs"
+        return "systemd journal command"
+    if lower.startswith("systemctl "):
+        return "system control command"
+    if lower.startswith("curl "):
+        return "HTTP request command"
+    return None
+
+
+def _summarize_inline_shell_commands_for_tts(text: str) -> str:
+    """Replace backtick shell commands with spoken summaries while preserving visual text elsewhere."""
+    def _replace_action(m: re.Match) -> str:
+        label = _describe_inline_shell_command(m.group(2))
+        if not label:
+            return m.group(0)
+        return f"{m.group(1)} the {label}"
+
+    def _replace_command_noun(m: re.Match) -> str:
+        label = _describe_inline_shell_command(m.group(2))
+        if not label:
+            return m.group(0)
+        return f"{m.group(1)} {label}"
+
+    def _replace_remaining(m: re.Match) -> str:
+        label = _describe_inline_shell_command(m.group(1))
+        return f"the {label}" if label else m.group(0)
+
+    text = re.sub(r"\b([Rr]unning|[Uu]sing|[Ee]xecuting) the command\s+`([^`]+)`", _replace_action, text)
+    text = re.sub(r"\b([Tt]he) command\s+`([^`]+)`", _replace_command_noun, text)
+    return re.sub(r"`([^`]+)`", _replace_remaining, text)
+
+
+def _summarize_quoted_shell_commands_for_tts(text: str) -> str:
+    quoted_command_pattern = r"(?P<quote>[`'\"])(?P<command>(?:[$#>]\s*)?(?:kubectl|journalctl|systemctl|curl)\b[^`'\"]{0,160})(?P=quote)"
+
+    def _replace_action(m: re.Match) -> str:
+        label = _describe_inline_shell_command(m.group("command"))
+        if not label:
+            return m.group(0)
+        return f"{m.group('verb')} the {label}"
+
+    def _replace_command_noun(m: re.Match) -> str:
+        label = _describe_inline_shell_command(m.group("command"))
+        if not label:
+            return m.group(0)
+        return f"{m.group('article')} {label}"
+
+    def _replace(m: re.Match) -> str:
+        label = _describe_inline_shell_command(m.group("command"))
+        return f"the {label}" if label else m.group(0)
+
+    text = re.sub(
+        rf"\b(?P<verb>[Rr]unning|[Uu]sing|[Ee]xecuting) the command\s+{quoted_command_pattern}",
+        _replace_action,
+        text,
+    )
+    text = re.sub(
+        rf"\b(?P<article>[Tt]he) command\s+{quoted_command_pattern}",
+        _replace_command_noun,
+        text,
+    )
+    return re.sub(
+        quoted_command_pattern,
+        _replace,
+        text,
+        flags=re.IGNORECASE,
+    )
+
+
+def _summarize_plain_shell_commands_for_tts(text: str) -> str:
+    text = re.sub(
+        r"\bkubectl\s+get\s+events(?:\s+--sort-by[=\s][^\s,;]+)?",
+        "the Kubernetes events command",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"\bjournalctl\s+-u\s+app\.service\s+--since\s+[^\s,;]+",
+        "the systemd journal command for recent app service logs",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"\bsystemctl\s+status\s+[^\s,;]+",
+        "the system control status command",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return text
+
+
+def _prepare_tts_text(text: str) -> str:
+    """Convert CLI spellings to speech-friendly forms without changing visual text."""
+    text = _sanitize_tts_text(text)
+    text = _summarize_inline_shell_commands_for_tts(text)
+    text = _summarize_quoted_shell_commands_for_tts(text)
+    text = _summarize_plain_shell_commands_for_tts(text)
+
+    def _replace_command(m: re.Match) -> str:
+        token = m.group(0)
+        replacement = COMMAND_PRONUNCIATIONS.get(token.lower())
+        if replacement:
+            return replacement
+        if token.lower().endswith("ctl") and len(token) > 3:
+            return f"{token[:-3]} control"
+        return token
+
+    command_pattern = r"\b(?:" + "|".join(re.escape(cmd) for cmd in COMMAND_PRONUNCIATIONS) + r"|[A-Za-z][A-Za-z0-9_-]*ctl)\b"
+    return re.sub(command_pattern, _replace_command, text, flags=re.IGNORECASE)
+
+
+def composition_section_duration(section: dict[str, Any], measured_duration: float) -> float:
+    requested_duration = section.get("duration_seconds", measured_duration)
+    try:
+        requested_duration = float(requested_duration)
+    except Exception:
+        requested_duration = measured_duration
+    if measured_duration <= 0:
+        return max(3.0, min(120.0, requested_duration))
+    # The requested duration acts as a visual floor, but only up to a short
+    # trailing pause; stretching further leaves dead air between sections.
+    silence_cap = measured_duration + SECTION_MAX_TRAILING_SILENCE_SECONDS
+    return max(3.0, min(120.0, max(measured_duration, min(requested_duration, silence_cap))))
+
+
+def _sanitize_label_text(text: str) -> str:
+    """Clean up diagram labels: rejoin spaced acronyms and fix phoneticizations."""
+    if not text:
+        return text
+    text = _rejoin_spaced_acronyms(text)
+    text = re.sub(r"\bsoo\s+doo\b", "sudo", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bw\s+get\b", "wget", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bch\s+mod\b", "chmod", text, flags=re.IGNORECASE)
+    return text
+
+
+def _sanitize_command_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    cleaned: list[str] = []
+    for item in value:
+        text = _normalize_command(str(item).strip())
+        if text:
+            cleaned.append(text)
+        if len(cleaned) >= 6:
+            break
+    return cleaned
+
+
+def _normalize_command(command: str) -> str:
+    value = _normalize_command_text(command)
+    if not value:
+        return ""
+
+    lower = value.lower()
+    if lower in {"obsidian sync", "markdown readme.md"}:
+        return ""
+    if re.search(r"\bgit\s+clone\s+github-copilot\b", value, flags=re.IGNORECASE):
+        return ""
+    if re.search(r"\bollama\s+run\s+\S+\s+--input\b", value, flags=re.IGNORECASE):
+        return ""
+
+    value = value.replace("$HOME/.cfg/--work-tree", "$HOME/.cfg --work-tree")
+    value = re.sub(r"\bgit\s+add\.$", "git add .", value, flags=re.IGNORECASE)
+    if re.match(r"^rg\s+", value) and value.endswith("."):
+        value = value[:-1].rstrip()
+    value = re.sub(r"\b(feat|fix|docs|chore|refactor|test|perf):(?=\S)", r"\1: ", value)
+    return value
+
+
+def _normalize_command_text(command: str) -> str:
+    value = " ".join(command.strip().split())
+    if not value:
+        return ""
+
+    value = re.sub(r"\bsoo\s+doo\b", "sudo", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bw\s+get\b", "wget", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bch\s+mod\b", "chmod", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bexclamation\s+mark\b", "bang", value, flags=re.IGNORECASE)
+
+    tools = {
+        "kubectl",
+        "docker",
+        "podman",
+        "git",
+        "npm",
+        "pnpm",
+        "yarn",
+        "python",
+        "pip",
+        "pip3",
+        "psql",
+        "mysql",
+        "sqlite3",
+        "curl",
+        "terraform",
+        "ansible",
+        "aws",
+        "gcloud",
+        "az",
+        "make",
+        "go",
+        "cargo",
+        "mvn",
+        "gradle",
+        "node",
+        "deno",
+        "helm",
+    }
+    stop_words = {
+        "to",
+        "and",
+        "or",
+        "with",
+        "for",
+        "from",
+        "into",
+        "on",
+        "in",
+        "the",
+        "a",
+        "an",
+        "then",
+        "while",
+    }
+
+    tokens = value.split()
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        low = tok.lower()
+
+        if low in {"dash", "minus"}:
+            long_opt = False
+            if i + 1 < len(tokens) and tokens[i + 1].lower() in {"dash", "minus"}:
+                long_opt = True
+                i += 1
+            i += 1
+
+            opt_parts: list[str] = []
+            while i < len(tokens):
+                nxt = tokens[i].strip().strip(",.;:!?")
+                nl = nxt.lower()
+                if not nxt:
+                    i += 1
+                    continue
+                if nl in stop_words or nl in {"dash", "minus", "slash", "bang", "dot", "colon", "equals", "underscore"}:
+                    break
+                if nl in tools and opt_parts:
+                    break
+
+                cleaned = re.sub(r"[^A-Za-z0-9_-]", "", nxt)
+                if not cleaned:
+                    break
+
+                if len(cleaned) == 1 and cleaned.isalnum():
+                    opt_parts.append(cleaned.lower())
+                    i += 1
+                    continue
+
+                if not opt_parts:
+                    opt_parts.append(cleaned)
+                    i += 1
+                break
+
+            prefix = "--" if long_opt else "-"
+            out.append(prefix + ("".join(opt_parts) if opt_parts else ""))
+            continue
+
+        if low == "slash":
+            out.append("/")
+            i += 1
+            continue
+        if low in {"bang", "exclamation"}:
+            out.append("!")
+            i += 1
+            continue
+        if low == "dot":
+            out.append(".")
+            i += 1
+            continue
+        if low == "colon":
+            out.append(":")
+            i += 1
+            continue
+        if low in {"equals", "equal"}:
+            out.append("=")
+            i += 1
+            continue
+        if low == "underscore":
+            out.append("_")
+            i += 1
+            continue
+
+        out.append(tok)
+        i += 1
+
+    result = " ".join(out)
+    result = re.sub(r"\s*:\s*", ":", result)
+    result = re.sub(r"\s*=\s*", "=", result)
+    result = re.sub(r"\s*\.\s*", ".", result)
+    result = re.sub(r"/\s+([A-Za-z0-9._-])", r"/\1", result)
+    prev = None
+    while prev != result:
+        prev = result
+        result = re.sub(r"/([A-Za-z0-9._-]+)\s*/\s*([A-Za-z0-9._-]+)", r"/\1/\2", result)
+    result = result.replace("/ /", "//")
+    result = re.sub(r"\s{2,}", " ", result).strip()
+    return result
+
+
+def _extract_inline_commands(text: str) -> list[str]:
+    tools = {
+        "kubectl",
+        "docker",
+        "podman",
+        "git",
+        "npm",
+        "pnpm",
+        "yarn",
+        "python",
+        "pip",
+        "pip3",
+        "psql",
+        "mysql",
+        "sqlite3",
+        "curl",
+        "terraform",
+        "ansible",
+        "aws",
+        "gcloud",
+        "az",
+        "make",
+        "go",
+        "cargo",
+        "mvn",
+        "gradle",
+        "node",
+        "deno",
+        "helm",
+    }
+    stop_words = {
+        "to",
+        "and",
+        "or",
+        "with",
+        "for",
+        "from",
+        "into",
+        "on",
+        "in",
+        "the",
+        "a",
+        "an",
+        "then",
+        "while",
+    }
+
+    def _normalize_candidate(candidate: str) -> str:
+        parts = candidate.strip().split()
+        if len(parts) < 2:
+            return ""
+        out = [parts[0]]
+        for token in parts[1:]:
+            t = token.strip().strip(",.;:!?")
+            low = t.lower()
+            if not t:
+                continue
+            if low in stop_words:
+                break
+            if low in tools and len(out) > 1:
+                break
+            out.append(t)
+            if len(out) >= 6:
+                break
+        return " ".join(out) if len(out) >= 2 else ""
+
+    pattern = re.compile(
+        r"\b(kubectl|docker|podman|git|npm|pnpm|yarn|python|pip|pip3|psql|mysql|sqlite3|curl|terraform|ansible|aws|gcloud|az|make|go|cargo|mvn|gradle|node|deno|helm)\b(?:\s+[a-zA-Z0-9_./:=@%+\-]+){1,7}",
+        re.IGNORECASE,
+    )
+    normalized = text.replace('"', " ").replace("'", " ")
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in pattern.finditer(normalized):
+        cmd = _normalize_candidate(m.group(0))
+        cmd = _normalize_command_text(cmd)
+        if cmd and cmd not in seen:
+            seen.add(cmd)
+            out.append(cmd)
+        if len(out) >= 6:
+            break
+    return out
+
+
+def _sanitize_diagram_nodes(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    cleaned: list[dict[str, str]] = []
+    for idx, node in enumerate(value):
+        if not isinstance(node, dict):
+            continue
+        node_id = str(node.get("id", f"n{idx+1}")).strip() or f"n{idx+1}"
+        label = _sanitize_label_text(str(node.get("label", "")).strip())
+        tone = str(node.get("tone", "")).strip().lower()
+        kind = str(node.get("kind", "")).strip().lower()
+        if not label:
+            continue
+        data: dict[str, str] = {"id": node_id, "label": label}
+        if tone in {"control", "infra", "workload"}:
+            data["tone"] = tone
+        if kind in NODE_KIND_SHAPES:
+            data["kind"] = kind
+        cleaned.append(data)
+        if len(cleaned) >= 5:
+            break
+    return cleaned
+
+
+def _sanitize_diagram_edges(value: Any, valid_node_ids: set[str]) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    cleaned: list[dict[str, str]] = []
+    for edge in value:
+        if not isinstance(edge, dict):
+            continue
+        src = str(edge.get("from", "")).strip()
+        dst = str(edge.get("to", "")).strip()
+        label = _sanitize_label_text(str(edge.get("label", "")).strip())
+        if not src or not dst:
+            continue
+        if valid_node_ids and (src not in valid_node_ids or dst not in valid_node_ids):
+            continue
+        data: dict[str, str] = {"from": src, "to": dst}
+        if label:
+            data["label"] = label
+        cleaned.append(data)
+        if len(cleaned) >= 8:
+            break
+    return cleaned
+
+
+def _sanitize_key_points(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    cleaned: list[str] = []
+    for item in value:
+        text = str(item).strip()
+        if not text:
+            continue
+        cleaned.append(text[:48])
+        if len(cleaned) >= 4:
+            break
+    return cleaned
+
+
+def _sanitize_table_headers(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    headers: list[str] = []
+    for item in value:
+        text = str(item).strip()
+        if text:
+            headers.append(text[:28])
+        if len(headers) >= 4:
+            break
+    return headers
+
+
+def _sanitize_table_rows(value: Any, column_count: int) -> list[list[str]]:
+    if not isinstance(value, list) or column_count <= 0:
+        return []
+    rows: list[list[str]] = []
+    for raw_row in value:
+        if not isinstance(raw_row, list):
+            continue
+        row = [str(cell).strip()[:40] for cell in raw_row[:column_count]]
+        if len(row) < column_count:
+            row.extend([""] * (column_count - len(row)))
+        if any(cell for cell in row):
+            rows.append(row)
+        if len(rows) >= 5:
+            break
+    return rows
+
+
+def _sanitize_comparison_items(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    items: list[dict[str, str]] = []
+    for raw_item in value:
+        if not isinstance(raw_item, dict):
+            continue
+        label = str(raw_item.get("label", "")).strip()[:28]
+        item_value = str(raw_item.get("value", "")).strip()[:36]
+        detail = str(raw_item.get("detail", "")).strip()[:80]
+        if label and (item_value or detail):
+            items.append({"label": label, "value": item_value, "detail": detail})
+        if len(items) >= 4:
+            break
+    return items
+
+
+TECHNICAL_TOPIC_RE = re.compile(
+    r"\b(ai|infra|infrastructure|ops|devops|sre|cloud|kubernetes|docker|api|database|security|"
+    r"terraform|ansible|server|network|linux|python|javascript|typescript|ci/cd|pipeline)\b",
+    re.IGNORECASE,
+)
+
+BUSINESS_TOPIC_RE = re.compile(
+    r"\b(benefit|benefits|roi|cost|saving|savings|metric|metrics|business|leadership|impact|efficiency)\b",
+    re.IGNORECASE,
+)
+
+REQUESTS_DIAGRAM_RE = re.compile(r"\b(architecture|workflow|diagram|flow)\b", re.IGNORECASE)
+REQUESTS_CONFIG_RE = re.compile(r"\b(config|configuration|policy|yaml|manifest|code snippet|code scene)\b", re.IGNORECASE)
+REQUESTS_COMPARISON_RE = re.compile(r"\b(before\s*/\s*after|before and after|comparison|compare)\b", re.IGNORECASE)
+
+
+def _is_technical_topic(topic: str) -> bool:
+    return bool(TECHNICAL_TOPIC_RE.search(topic or ""))
+
+
+def _is_business_topic(topic: str) -> bool:
+    return bool(BUSINESS_TOPIC_RE.search(topic or ""))
+
+
+def _next_concept_section(sections: list[dict], used: set[int]) -> tuple[Optional[int], Optional[dict]]:
+    for index, section in enumerate(sections):
+        if index not in used and section.get("visual_hint") == "concept":
+            used.add(index)
+            return index, section
+    return None, None
+
+
+def _next_visual_replacement(sections: list[dict], used: set[int], protected_hints: set[str]) -> tuple[Optional[int], Optional[dict]]:
+    index, section = _next_concept_section(sections, used)
+    if section:
+        return index, section
+    for index, section in enumerate(sections):
+        if index not in used and str(section.get("visual_hint", "concept")) not in protected_hints:
+            used.add(index)
+            return index, section
+    for index, section in enumerate(sections):
+        if index not in used:
+            used.add(index)
+            return index, section
+    return None, None
+
+
+def _clear_visual_payload(section: dict) -> None:
+    for key in (
+        "command_list",
+        "code",
+        "config_snippet",
+        "diagram_nodes",
+        "diagram_edges",
+        "table_headers",
+        "table_rows",
+        "comparison_items",
+    ):
+        section.pop(key, None)
+
+
+def _convert_diagram_section(section: dict) -> None:
+    """Re-home an over-quota diagram section onto its best non-diagram payload."""
+    if section.get("config_snippet"):
+        hint, icon = "config", "settings"
+    elif section.get("code"):
+        hint, icon = "code", "code"
+    elif section.get("command_list"):
+        hint, icon = "terminal", "terminal"
+    elif section.get("table_headers") and section.get("table_rows"):
+        hint, icon = "table", "table"
+    elif section.get("comparison_items"):
+        hint, icon = "comparison", "git-compare"
+    else:
+        hint, icon = "concept", section.get("visual_icon", "layers") or "layers"
+    section["visual_hint"] = hint
+    section["visual_icon"] = icon
+    # The composition renders a diagram whenever nodes are present, regardless
+    # of hint, so the payload must go too.
+    section.pop("diagram_nodes", None)
+    section.pop("diagram_edges", None)
+
+
+def _enforce_visual_family_diversity(sections: list[dict]) -> list[dict]:
+    """Hard server-side cap: diagram-family sections ≤ 40% and never adjacent."""
+    if len(sections) < 4:
+        return sections
+    cap = max(1, int(len(sections) * 0.4 + 0.5))
+    kept = 0
+    prev_family = ""
+    for section in sections:
+        family = _visual_family(section.get("visual_hint", "concept"))
+        if family == "diagram":
+            if kept >= cap or prev_family == "diagram":
+                _convert_diagram_section(section)
+                family = _visual_family(section["visual_hint"])
+            else:
+                kept += 1
+        prev_family = family
+    return sections
+
+
+def _apply_professional_visual_balance(sections: list[dict], topic: str) -> list[dict]:
+    if len(sections) < 3:
+        return sections
+
+    for section in sections:
+        hint = str(section.get("visual_hint", "concept"))
+        if hint in {"diagram", "architecture", "workflow"} and len(section.get("diagram_nodes", [])) < 3:
+            section.pop("diagram_nodes", None)
+            section.pop("diagram_edges", None)
+            section["visual_hint"] = "concept"
+        elif _visual_family(hint) != "diagram" and section.get("diagram_nodes"):
+            # The composition renders a diagram whenever nodes exist, so stray
+            # nodes on a non-diagram section would override the planned visual.
+            section.pop("diagram_nodes", None)
+            section.pop("diagram_edges", None)
+        if hint == "table" and (not section.get("table_headers") or not section.get("table_rows")):
+            section["visual_hint"] = "concept"
+        if hint == "comparison" and len(section.get("comparison_items", [])) < 2:
+            section["visual_hint"] = "concept"
+
+    technical = _is_technical_topic(topic)
+    business = _is_business_topic(topic)
+    used_replacements: set[int] = set()
+    concrete_hints = {"terminal", "config", "code"}
+    existing_concrete = [s for s in sections if s.get("visual_hint") in concrete_hints]
+    if technical and len(existing_concrete) < 2:
+        replacements = [s for index, s in enumerate(sections) if index not in used_replacements and s.get("visual_hint") == "concept"]
+        if replacements:
+            used_replacements.add(sections.index(replacements[0]))
+            replacements[0]["visual_hint"] = "terminal"
+            replacements[0]["visual_icon"] = "terminal"
+            replacements[0]["command_list"] = ["journalctl -u app.service --since 15m", "kubectl get events --sort-by=.lastTimestamp"]
+        if len(replacements) > 1:
+            used_replacements.add(sections.index(replacements[1]))
+            replacements[1]["visual_hint"] = "config"
+            replacements[1]["visual_icon"] = "settings"
+            replacements[1]["config_snippet"] = "policy:\n  review_required: true\n  rollback_window: 15m"
+
+    if business and not any(s.get("visual_hint") == "table" for s in sections):
+        target = next((s for s in sections if s.get("visual_hint") == "concept"), None)
+        if target:
+            used_replacements.add(sections.index(target))
+            target["visual_hint"] = "table"
+            target["visual_icon"] = "table"
+            target["table_headers"] = ["Area", "Before", "After"]
+            target["table_rows"] = [
+                ["Triage", "Manual", "Ranked signals"],
+                ["Capacity", "Static", "Predictive"],
+                ["Review", "Reactive", "Proactive"],
+            ]
+
+    if REQUESTS_DIAGRAM_RE.search(topic or "") and not any(s.get("visual_hint") in {"diagram", "architecture", "workflow"} for s in sections):
+        _, target = _next_visual_replacement(sections, used_replacements, {"config", "code", "comparison", "table"})
+        if target:
+            _clear_visual_payload(target)
+            target["visual_hint"] = "architecture"
+            target["visual_icon"] = "network"
+            target["diagram_nodes"] = [
+                {"id": "signals", "label": "Signals", "tone": "infra"},
+                {"id": "ai", "label": "AI Correlation", "tone": "control"},
+                {"id": "action", "label": "Operator Action", "tone": "workload"},
+            ]
+            target["diagram_edges"] = [
+                {"from": "signals", "to": "ai", "label": "ranked"},
+                {"from": "ai", "to": "action", "label": "guided"},
+            ]
+
+    if REQUESTS_CONFIG_RE.search(topic or "") and not any(s.get("visual_hint") in {"config", "code"} for s in sections):
+        _, target = _next_visual_replacement(sections, used_replacements, {"diagram", "architecture", "workflow", "comparison", "table"})
+        if target:
+            _clear_visual_payload(target)
+            target["visual_hint"] = "config"
+            target["visual_icon"] = "settings"
+            target["config_snippet"] = "policy:\n  signal_correlation: enabled\n  rollback_window: 15m\n  human_approval: required"
+
+    if REQUESTS_COMPARISON_RE.search(topic or "") and not any(s.get("visual_hint") == "comparison" for s in sections):
+        _, target = _next_visual_replacement(sections, used_replacements, {"diagram", "architecture", "workflow", "config", "code", "table"})
+        if target:
+            _clear_visual_payload(target)
+            target["visual_hint"] = "comparison"
+            target["visual_icon"] = "git-compare"
+            target["comparison_items"] = [
+                {"label": "Before", "value": "Manual", "detail": "Engineers inspect raw alerts and logs"},
+                {"label": "After", "value": "AI-assisted", "detail": "Signals are clustered and ranked"},
+            ]
+
+    sections = _enforce_visual_family_diversity(sections)
+
+    target_unique_count = min(3, len(sections))
+    if len({str(s.get("visual_hint", "concept")) for s in sections}) < target_unique_count:
+        fallback_cycle = ["concept", "comparison", "terminal", "config"]
+        for index, section in enumerate(sections):
+            if index < len(fallback_cycle):
+                section["visual_hint"] = fallback_cycle[index]
+                if section["visual_hint"] == "comparison":
+                    section["comparison_items"] = [
+                        {"label": "Before", "value": "Manual", "detail": "Humans inspect raw signals"},
+                        {"label": "After", "value": "Assisted", "detail": "AI ranks likely causes"},
+                    ]
+
+    return sections
+
+
+def _target_section_count(target_minutes: int) -> int:
+    return max(4, min(14, int(target_minutes) * 2))
+
+
+def _target_narration_seconds(target_minutes: int) -> int:
+    return max(45, int(target_minutes) * 60 - 10)
+
+
+def _max_words_for_section(section_seconds: float) -> int:
+    return max(24, int(section_seconds * effective_narration_wps()))
+
+
+def _trim_text_to_word_budget(text: str, max_words: int) -> str:
+    words = text.split()
+    if len(words) <= max_words:
+        return text
+    trimmed = " ".join(words[:max_words]).rstrip(" ,;:")
+    if not trimmed.endswith(('.', '!', '?')):
+        trimmed += "."
+    return trimmed
+
+
+def _fit_sections_to_duration_budget(sections: list[dict], target_minutes: int) -> list[dict]:
+    if not sections:
+        return sections
+
+    max_sections = _target_section_count(target_minutes)
+    fitted = sections[:max_sections]
+    target_seconds = _target_narration_seconds(target_minutes)
+    section_budget = target_seconds / max(1, len(fitted))
+
+    for section in fitted:
+        text = str(section.get("text", ""))
+        # The LLM routinely lowballs duration_seconds; sizing from the actual
+        # narration keeps a short claimed duration from truncating real content.
+        spoken_seconds = len(text.split()) / max(0.1, effective_narration_wps())
+        duration = float(section.get("duration_seconds", section_budget))
+        duration = max(8.0, min(max(duration, spoken_seconds), section_budget))
+        section["duration_seconds"] = duration
+        section["text"] = _trim_text_to_word_budget(text, _max_words_for_section(section_budget))
+
+    return fitted
+
+
+def _normalize_snippet_text(value: str) -> str:
+    """Fix double-escaped whitespace from LLM JSON so snippets render multi-line."""
+    text = value.replace("\r\n", "\n")
+    if "\\n" in text:
+        text = text.replace("\\n", "\n")
+    if "\\t" in text:
+        text = text.replace("\\t", "  ")
+    return text.strip("\n")
+
+
+def normalize_sections(raw_sections: list[dict], target_minutes: int, topic: str = "") -> list[dict]:
+    sections = []
+    for idx, section in enumerate(raw_sections):
+        text = str(section.get("text", "")).strip()
+        if not text:
+            continue
+        duration = section.get("duration_seconds", 12)
+        try:
+            duration = float(duration)
+        except Exception:
+            duration = 12.0
+        duration = max(3.0, min(120.0, duration))
+        raw_hint = str(section.get("visual_hint", "concept")).strip().lower()
+        visual_hint = VISUAL_HINT_ALIASES.get(raw_hint, raw_hint)
+        if visual_hint not in VALID_VISUAL_HINTS:
+            visual_hint = "concept"
+        text = _sanitize_tts_text(text)
+        sec_data = {
+            "id": str(section.get("id", f"section_{idx+1}")),
+            "text": text,
+            "duration_seconds": duration,
+            "section_title": str(section.get("section_title", "")).strip() or f"Part {idx+1}",
+            "visual_hint": visual_hint,
+            "visual_icon": str(section.get("visual_icon", "zap")).strip(),
+        }
+        key_points = _sanitize_key_points(section.get("key_points"))
+        if key_points:
+            sec_data["key_points"] = key_points
+        if "code" in section and section["code"]:
+            sec_data["code"] = _normalize_snippet_text(str(section["code"]))
+        if "config_snippet" in section and section["config_snippet"]:
+            sec_data["config_snippet"] = _normalize_snippet_text(str(section["config_snippet"]))
+
+        table_headers = _sanitize_table_headers(section.get("table_headers"))
+        table_rows = _sanitize_table_rows(section.get("table_rows"), len(table_headers))
+        if table_headers and table_rows:
+            sec_data["table_headers"] = table_headers
+            sec_data["table_rows"] = table_rows
+
+        comparison_items = _sanitize_comparison_items(section.get("comparison_items"))
+        if comparison_items:
+            sec_data["comparison_items"] = comparison_items
+
+        command_list = _sanitize_command_list(section.get("command_list"))
+        if not command_list and visual_hint == "terminal":
+            source_text = f"{text}\n{_normalize_snippet_text(str(section.get('code', '')))}"
+            command_list = _extract_inline_commands(source_text)
+        if command_list:
+            sec_data["command_list"] = command_list
+        elif visual_hint == "terminal" and not sec_data.get("code"):
+            sec_data["visual_hint"] = "concept"
+
+        diagram_nodes = _sanitize_diagram_nodes(section.get("diagram_nodes"))
+        if diagram_nodes:
+            sec_data["diagram_nodes"] = diagram_nodes
+            node_ids = {n["id"] for n in diagram_nodes}
+            diagram_edges = _sanitize_diagram_edges(section.get("diagram_edges"), node_ids)
+            if diagram_edges:
+                sec_data["diagram_edges"] = diagram_edges
+        elif visual_hint in {"diagram", "architecture", "workflow", "comparison", "list", "timeline"} and not command_list and not sec_data.get("config_snippet") and not sec_data.get("code") and not sec_data.get("comparison_items"):
+            sec_data["visual_hint"] = "concept"
+
+        sections.append(sec_data)
+    if not sections:
+        sections = [
+            {
+                "id": "intro",
+                "text": f"Welcome! Today we explore {target_minutes} minutes of insights on the requested topic.",
+                "duration_seconds": 8.0,
+                "section_title": "Introduction",
+                "visual_hint": "concept",
+                "visual_icon": "rocket",
+            }
+        ]
+
+    sections = _fit_sections_to_duration_budget(sections, target_minutes)
+    return _apply_professional_visual_balance(sections, topic)
+
+
+def _polish_narration(sections: list[dict], topic: str, api_key: str) -> list[dict]:
+    if not sections:
+        return sections
+
+    script_payload = []
+    for sec in sections:
+        script_payload.append({
+            "id": sec["id"],
+            "text": sec["text"],
+        })
+    script_json = json.dumps({"sections": script_payload}, indent=2)
+    count = len(sections)
+
+    polish_prompt = (
+        f"You are a senior script editor polishing a technical explainer video narration.\n"
+        f"The topic is: {topic}\n\n"
+        f"Below is the full script with {count} sections. Each section has an id, text (narration), and other metadata.\n\n"
+        f'YOUR TASK: Polish ONLY the "text" fields for flow, variety, and professional delivery. Do NOT change any other fields.\n\n'
+        f"RULES:\n"
+        f'1. VARIETY: No two sections may start with the same word or phrase. If multiple sections start with the topic keyword "{topic}", rewrite their openers to use different entry points (action, observation, contrast, mechanism, scenario, consequence).\n'
+        f'2. TRANSITIONS: Add subtle connective tissue between sections so the script reads as one continuous narrative. Use adversatives, progressions, or additions inside sentences — but NEVER start a section with stage-direction openers like "Next", "Then", "Finally", "Furthermore", "Moreover", "Ultimately", "So", "Now", "Well", "Right", "OK".\n'
+        f"3. TONE: Keep it confident, precise, and professional. Sound like a senior engineer briefing an informed audience.\n"
+        f"4. PRESERVE: Keep all technical content, examples, and facts accurate. Do NOT add or remove sections. Do NOT change section IDs.\n"
+        f"5. LENGTH: Keep each section's text approximately the same length (within 20%) so TTS timing stays valid.\n\n"
+        f"Return ONLY valid JSON with this exact schema:\n"
+        f'{{"sections": [{{"id": "...", "text": "polished narration text"}}]}}\n\n'
+        f"Here is the current script:\n"
+        f"{script_json}"
+    )
+
+    try:
+        client = make_openrouter_client(api_key)
+        response = client.chat.completions.create(
+            model=OPENROUTER_POLISH_MODEL,
+            response_format={"type": "json_object"},
+            messages=[{"role": "user", "content": polish_prompt}],
+            timeout=REQUEST_TIMEOUT,
+        )
+        raw_content = (response.choices[0].message.content or "").strip()
+        polished_data = json.loads(raw_content)
+        if isinstance(polished_data, str):
+            polished_data = json.loads(polished_data)
+        if not isinstance(polished_data, dict):
+            print(f"Warning: polish response root is not a dict, skipping polish")
+            return sections
+        polished_sections = polished_data.get("sections", [])
+        if not isinstance(polished_sections, list) or len(polished_sections) != count:
+            print(f"Warning: polish response section count mismatch ({len(polished_sections) if isinstance(polished_sections, list) else 'none'} vs {count}), skipping polish")
+            return sections
+
+        id_to_text = {}
+        for ps in polished_sections:
+            if isinstance(ps, dict) and "id" in ps and "text" in ps:
+                id_to_text[str(ps["id"])] = str(ps["text"]).strip()
+
+        updated = []
+        for sec in sections:
+            sec_copy = dict(sec)
+            sid = str(sec_copy.get("id", ""))
+            if sid in id_to_text:
+                sec_copy["text"] = _sanitize_tts_text(id_to_text[sid])
+            updated.append(sec_copy)
+        return updated
+    except Exception as exc:
+        print(f"Warning: narration polish failed: {exc}")
+        return sections
+
+
+def _build_composition_section_payload(
+    section: dict,
+    *,
+    job_id: str,
+    section_index: int,
+    duration: float,
+    cursor: float,
+    measured_duration: Optional[float] = None,
+) -> dict:
+    sec_data = {
+        "id": section["id"],
+        "text": section["text"],
+        "audio_path": f"generated/{job_id}/section_{section_index}.mp3",
+        "duration_seconds": duration,
+        "audio_duration_seconds": measured_duration if measured_duration is not None else duration,
+        "start_time": round(cursor, 2),
+        "section_title": section.get("section_title", f"Part {section_index+1}"),
+        "visual_hint": section.get("visual_hint", "concept"),
+        "visual_icon": section.get("visual_icon", "zap"),
+    }
+    for key in (
+        "key_points",
+        "code",
+        "config_snippet",
+        "command_list",
+        "diagram_nodes",
+        "diagram_edges",
+        "table_headers",
+        "table_rows",
+        "comparison_items",
+    ):
+        if key in section:
+            sec_data[key] = section[key]
+    return sec_data
+
+
+def _resolve_auto_duration(job_dir: Path, blueprint: Optional[dict[str, Any]], request_meta: dict[str, Any]) -> int:
+    """Pick the video duration when the request left it to the pipeline."""
+    minutes = 0
+    if blueprint:
+        try:
+            minutes = int(blueprint.get("target_duration_minutes", 0))
+        except Exception:
+            minutes = 0
+    source = "architect" if 1 <= minutes <= 10 else "default"
+    if source == "default":
+        minutes = DEFAULT_AUTO_DURATION_MINUTES
+    # Persist the decision so requeues reuse it and status reports it.
+    request_meta["duration_minutes"] = minutes
+    try:
+        request_file = job_dir / "request.json"
+        stored = _read_json(request_file, default={})
+        stored["duration_minutes"] = minutes
+        request_file.write_text(json.dumps(stored, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    update_status(
+        job_dir,
+        status="running",
+        stage="architect",
+        extra={"duration_minutes": minutes, "duration_source": source},
+    )
+    return minutes
+
+
+def _expand_underfilled_narration(
+    sections: list[dict],
+    topic: str,
+    duration_minutes: int,
+    openai_api_key: str,
+) -> tuple[list[dict], bool]:
+    """One corrective pass when the script model underfills the word budget.
+
+    The duration fitter only ever trims long narration; without this pass a
+    short script silently shrinks the whole video below the requested length.
+    """
+    if not sections:
+        return sections, False
+    target_seconds = _target_narration_seconds(duration_minutes)
+    target_words = int(target_seconds * effective_narration_wps())
+    total_words = sum(len(str(s.get("text", "")).split()) for s in sections)
+    if total_words >= int(target_words * 0.85):
+        return sections, False
+
+    per_section = max(24, target_words // max(1, len(sections)))
+    min_words = max(24, int(per_section * 0.9))
+    max_words = max(min_words + 10, int(per_section * 1.2))
+    payload = [
+        {"id": s["id"], "section_title": s.get("section_title", ""), "text": s.get("text", "")}
+        for s in sections
+    ]
+    prompt = (
+        f"You are a senior script editor. The narration below for a {duration_minutes}-minute video about "
+        f"'{topic}' is too short: {total_words} words total, but the video needs about {target_words} words "
+        f"to fill its runtime without dead air.\n\n"
+        f"Expand EVERY section's 'text' to {min_words}-{max_words} words by deepening the substance: add "
+        f"concrete mechanisms, examples, trade-offs, or practitioner detail that fits that section's title. "
+        f"Keep the existing voice, claims, and order. Do not add filler, hype, or restatements. "
+        f"Do not change ids or titles. Keep the narration TTS-friendly prose (no code symbols).\n\n"
+        f"Sections:\n{json.dumps({'sections': payload}, indent=2)}\n\n"
+        f"Return ONLY valid JSON: {{\"sections\":[{{\"id\":\"...\",\"text\":\"...\"}}]}}"
+    )
+    for client, model, _provider in get_script_candidates(openai_api_key):
+        try:
+            response = client.chat.completions.create(
+                model=model,
+                response_format={"type": "json_object"},
+                messages=[{"role": "user", "content": prompt}],
+                timeout=REQUEST_TIMEOUT,
+            )
+            data = json.loads((response.choices[0].message.content or "").strip())
+            if isinstance(data, str):
+                data = json.loads(data)
+            items = data.get("sections") if isinstance(data, dict) else None
+            if not isinstance(items, list):
+                continue
+            by_id = {
+                str(item.get("id", "")): str(item.get("text", "")).strip()
+                for item in items
+                if isinstance(item, dict)
+            }
+            changed = False
+            for section in sections:
+                new_text = by_id.get(str(section.get("id", "")))
+                if new_text and len(new_text.split()) > len(str(section.get("text", "")).split()):
+                    section["text"] = _sanitize_tts_text(new_text)
+                    changed = True
+            return sections, changed
+        except Exception:
+            continue
+    return sections, False
+
+
+def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minutes: Optional[int], openai_api_key: str):
+    stage = "queue"
+    public_audio_dir: Optional[Path] = None
+    public_diagram_dir: Optional[Path] = None
+    request_meta = _read_json(job_dir / "request.json", default={})
+    draft = bool(request_meta.get("draft", DRAFT_MODE))
+    try:
+        with PIPELINE_LOCK:
+            stage = "script"
+            cached_script = script_artifact_is_valid(job_dir)
+            if cached_script:
+                script_data = _read_json(job_dir / "script.json", default={})
+                script_sections = script_data.get("sections", [])
+                if duration_minutes is None:
+                    total_seconds = sum(
+                        float(s.get("duration_seconds", 0) or 0)
+                        for s in script_sections
+                        if isinstance(s, dict)
+                    )
+                    duration_minutes = (
+                        max(1, min(10, int(round(total_seconds / 60.0))))
+                        if total_seconds
+                        else DEFAULT_AUTO_DURATION_MINUTES
+                    )
+                update_status(
+                    job_dir,
+                    status="running",
+                    stage=stage,
+                    extra={"topic": topic, "script_cached": True, "section_total": len(script_sections)},
+                )
+            else:
+                if RESEARCH_ENABLED:
+                    stage = "research"
+                    update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
+                    research_brief = gather_research(topic, openai_api_key)
+                    if research_brief:
+                        (job_dir / "research.json").write_text(
+                            json.dumps(research_brief, indent=2), encoding="utf-8"
+                        )
+                        # Grounded points join the user's brief so both the architect and
+                        # the script are anchored to the gathered, cited material.
+                        merged_points = _unique_preserve_order(
+                            normalize_key_points(request_meta.get("key_points"))
+                            + research_brief.get("key_points", [])
+                        )[:8]
+                        request_meta["key_points"] = merged_points
+                        update_status(
+                            job_dir,
+                            status="running",
+                            stage=stage,
+                            extra={
+                                "topic": topic,
+                                "research_sources": len(research_brief.get("sources", [])),
+                                "research_claims": len(research_brief.get("claims", [])),
+                                "research_unverified": len(research_brief.get("unverified", [])),
+                            },
+                        )
+
+                stage = "architect"
+                update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
+                blueprint = generate_video_blueprint(
+                    job_dir,
+                    topic,
+                    duration_minutes,
+                    openai_api_key,
+                    audience=str(request_meta.get("audience", "")),
+                    key_points=request_meta.get("key_points"),
+                    tone=str(request_meta.get("tone", "")),
+                )
+
+                if duration_minutes is None:
+                    duration_minutes = _resolve_auto_duration(job_dir, blueprint, request_meta)
+
+                stage = "script"
+                prompt = build_prompt(
+                    topic,
+                    duration_minutes,
+                    audience=str(request_meta.get("audience", "")),
+                    key_points=request_meta.get("key_points"),
+                    tone=str(request_meta.get("tone", "")),
+                    blueprint=blueprint,
+                )
+
+                script_response = None
+                script_provider = ""
+                script_model = ""
+                script_errors: list[str] = []
+                for script_client, candidate_model, candidate_provider in get_script_candidates(openai_api_key):
+                    update_status(
+                        job_dir,
+                        status="running",
+                        stage=stage,
+                        extra={
+                            "topic": topic,
+                            "script_provider": candidate_provider,
+                            "script_model": candidate_model,
+                            "architect_planned": bool(blueprint),
+                        },
+                    )
+                    try:
+                        script_response = script_client.chat.completions.create(
+                            model=candidate_model,
+                            response_format={"type": "json_object"},
+                            messages=[{"role": "user", "content": prompt}],
+                            timeout=REQUEST_TIMEOUT,
+                        )
+                        script_provider = candidate_provider
+                        script_model = candidate_model
+                        break
+                    except Exception as exc:
+                        script_errors.append(f"{candidate_provider} script failed: {exc}")
+
+                if script_response is None:
+                    raise RuntimeError("; ".join(script_errors) or "script generation failed")
+
+                raw_content = (script_response.choices[0].message.content or "").strip()
+                try:
+                    script_data = json.loads(raw_content)
+                except Exception as exc:
+                    raise RuntimeError(f"script JSON parse failed: {exc}") from exc
+
+                if isinstance(script_data, str):
+                    try:
+                        script_data = json.loads(script_data)
+                    except Exception as exc:
+                        raise RuntimeError(f"script JSON wrapped string parse failed: {exc}") from exc
+                if not isinstance(script_data, dict):
+                    raise RuntimeError("script JSON root must be an object")
+
+                script_sections = normalize_sections(script_data.get("sections", []), duration_minutes, topic=topic)
+                script_sections, narration_expanded = _expand_underfilled_narration(
+                    script_sections, topic, duration_minutes, openai_api_key
+                )
+                if narration_expanded:
+                    script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes)
+                script_data["sections"] = script_sections
+
+                stage = "polish"
+                update_status(
+                    job_dir,
+                    status="running",
+                    stage=stage,
+                    extra={"section_total": len(script_sections), "narration_expanded": narration_expanded},
+                )
+                script_sections = _polish_narration(script_sections, topic, openai_api_key)
+                script_data["sections"] = script_sections
+                (job_dir / "script.json").write_text(json.dumps(script_data, indent=2), encoding="utf-8")
+
+            stage = "audio"
+            audio_dir = job_dir / "audio"
+            audio_dir.mkdir(exist_ok=True)
+            public_audio_dir = REMOTION_DIR / "public" / "generated" / job_id
+            public_audio_dir.mkdir(parents=True, exist_ok=True)
+            tts_voice_consistent = True
+            first_tts_provider = ""
+            tts_errors: list[dict[str, Any]] = []
+
+            composition_data = {
+                "title": script_data.get("title", topic),
+                "subtitle": script_data.get("subtitle", f"{duration_minutes}-minute generated explainer"),
+                "presenter": "Video Factory",
+                "callToAction": "Thanks for watching",
+                "sections": [],
+                "total_duration_seconds": 0,
+            }
+
+            audio_cached = audio_artifacts_are_complete(job_dir, len(script_sections))
+            update_status(
+                job_dir,
+                status="running",
+                stage=stage,
+                extra={
+                    "section_total": len(script_sections),
+                    "section_completed": len(script_sections) if audio_cached else 0,
+                    "tts_provider": "edge-tts",
+                    "audio_cached": audio_cached,
+                },
+            )
+
+            cursor = 0.0
+            for idx, section in enumerate(script_sections):
+                audio_path = audio_dir / f"section_{idx}.mp3"
+
+                if audio_cached:
+                    measured_duration = audio_duration_seconds(audio_path)
+                    duration = composition_section_duration(section, measured_duration)
+                    sec_data = _build_composition_section_payload(
+                        section,
+                        job_id=job_id,
+                        section_index=idx,
+                        duration=duration,
+                        cursor=cursor,
+                        measured_duration=measured_duration,
+                    )
+                    composition_data["sections"].append(sec_data)
+                    cursor += duration
+                    public_audio_path = public_audio_dir / f"section_{idx}.mp3"
+                    if not public_audio_path.exists():
+                        shutil.copy2(audio_path, public_audio_path)
+                    continue
+
+                def record_tts_error(error: dict[str, Any]) -> None:
+                    entry = dict(error)
+                    entry["section_index"] = idx
+                    entry["section_title"] = str(section.get("section_title", f"Part {idx + 1}"))
+                    tts_errors.append(entry)
+                    update_status(job_dir, status="running", stage=stage, extra={"tts_errors": tts_errors})
+
+                tts_provider, tts_model = synthesize_speech(
+                    _prepare_tts_text(section["text"]),
+                    audio_path,
+                    openai_api_key,
+                    speed=tts_speed_for_section(section),
+                    required_provider=first_tts_provider,
+                    on_tts_error=record_tts_error,
+                )
+                if not first_tts_provider:
+                    first_tts_provider = tts_provider
+                elif tts_provider != first_tts_provider:
+                    raise RuntimeError(f"TTS provider changed from {first_tts_provider} to {tts_provider} mid-pipeline")
+                normalize_audio_loudness(audio_path)
+
+                public_audio_path = public_audio_dir / f"section_{idx}.mp3"
+                shutil.copy2(audio_path, public_audio_path)
+
+                measured_duration = audio_duration_seconds(audio_path)
+                duration = composition_section_duration(section, measured_duration)
+                sec_data = _build_composition_section_payload(
+                    section,
+                    job_id=job_id,
+                    section_index=idx,
+                    duration=duration,
+                    cursor=cursor,
+                    measured_duration=measured_duration,
+                )
+                composition_data["sections"].append(sec_data)
+                cursor += duration
+
+                update_status(
+                    job_dir,
+                    status="running",
+                    stage=stage,
+                    extra={
+                        "section_completed": idx + 1,
+                        "tts_provider": tts_provider,
+                        "tts_model": tts_model,
+                        "tts_errors": tts_errors,
+                    },
+                )
+
+            timing = build_composition_timing(composition_data["sections"])
+            frames = timing["total_duration_frames"]
+            if frames > MAX_RENDER_SECONDS * FPS:
+                raise RuntimeError("Measured composition exceeds the render limit; refusing to truncate narration or outro")
+            total_duration = frames / FPS
+            composition_data["total_duration_seconds"] = total_duration
+            composition_data["total_duration_frames"] = frames
+
+            diagram_assets: dict[str, str] = {}
+            diagram_warnings: list[str] = []
+            cached_diagram_data = _read_json(job_dir / "diagram_assets.json", default=None)
+            if should_render_drawio_diagrams(job_dir):
+                if (
+                    cached_diagram_data
+                    and isinstance(cached_diagram_data.get("assets"), dict)
+                    and restore_cached_diagram_assets(job_dir, cached_diagram_data["assets"])
+                ):
+                    diagram_assets = cached_diagram_data["assets"]
+                    diagram_warnings = cached_diagram_data.get("warnings", [])
+                else:
+                    public_diagram_dir = REMOTION_DIR / "public" / "generated" / job_id / "diagrams"
+                    diagram_assets, diagram_warnings = generate_drawio_assets(job_id, job_dir, script_sections, public_diagram_dir)
+                if diagram_assets:
+                    for section_payload in composition_data["sections"]:
+                        section_key = str(section_payload.get("id", "")).strip()
+                        if section_key in diagram_assets:
+                            section_payload["diagram_asset_path"] = diagram_assets[section_key]
+                if diagram_warnings:
+                    composition_data["diagram_warnings"] = diagram_warnings
+
+            props_file = job_dir / "props.json"
+            props_file.write_text(json.dumps(composition_data), encoding="utf-8")
+
+            seo_metadata = build_seo_metadata(
+                composition_data, topic, duration_minutes, api_key=openai_api_key, use_llm=not draft
+            )
+            # Attribute the grounding sources in the description (credibility + reach).
+            research_data = _read_json(job_dir / "research.json", default={})
+            research_sources = research_data.get("cited_sources") or research_data.get("sources") or []
+            if research_sources:
+                seo_metadata["youtube_description"] = _append_sources_to_description(
+                    str(seo_metadata.get("youtube_description", "")), research_sources
+                )
+                seo_metadata["research_sources"] = research_sources
+            (job_dir / "seo.json").write_text(json.dumps(seo_metadata, ensure_ascii=True), encoding="utf-8")
+
+            stage = "render"
+            update_status(
+                job_dir,
+                status="running",
+                stage=stage,
+                extra={"total_duration_seconds": total_duration, "total_duration_frames": frames, "draft": draft},
+            )
+
+            output_mp4 = job_dir / "output.mp4"
+            frame_range = f"0-{max(1, frames - 1)}"
+
+            render_cmd = build_render_command(output_mp4, props_file, frame_range, draft=draft)
+            run_command(render_cmd, stage=stage, cwd=REMOTION_DIR)
+
+            compressed_mp4 = job_dir / "output_compressed.mp4"
+            stage = "compress"
+            selected_output = prepare_telegram_output(output_mp4, job_dir)
+
+            # --- Post-render enhancements ---
+            stage = "enhance"
+            update_status(job_dir, status="running", stage=stage)
+
+            # Subtitles are cheap and useful for previews, so generate them in draft too.
+            subtitle_path = generate_subtitles(composition_data.get("sections", []), job_dir)
+
+            music_applied = False
+            thumbnail_path: Optional[Path] = None
+            youtube_output = job_dir / "output_youtube.mp4"
+            youtube_exported = False
+            youtube_source_label = "original"
+
+            if draft:
+                # Draft mode skips the expensive polish passes (music mix, thumbnail,
+                # YouTube re-encode, metadata embed) to keep iteration fast.
+                update_status(job_dir, status="running", stage=stage, extra={"draft_skipped_enhancements": True})
+            else:
+                # Background music mixing
+                if should_mix_background_music(job_dir) and MUSIC_DIR.exists():
+                    music_output = job_dir / "output_with_music.mp4"
+                    if mix_background_music(selected_output, music_output, composition_data.get("sections", [])):
+                        selected_output = music_output
+                        music_applied = True
+
+                youtube_export_source, youtube_premix = prepare_youtube_export_source(
+                    output_mp4,
+                    selected_output,
+                    job_dir,
+                    composition_data.get("sections", []),
+                    music_applied,
+                )
+
+                # Thumbnail generation
+                thumbnail_path = generate_thumbnail(
+                    job_dir, selected_output,
+                    str(composition_data.get("title", topic)),
+                    str(composition_data.get("subtitle", "")),
+                )
+
+                # YouTube-specific export (higher quality, faststart, color grade)
+                youtube_exported = export_youtube_deliverable(youtube_export_source, youtube_output, youtube_premix)
+
+                # Embed MP4 metadata
+                embed_video_metadata(
+                    selected_output,
+                    str(seo_metadata.get("youtube_title", topic)),
+                    str(seo_metadata.get("youtube_description", "")),
+                    topic,
+                )
+            if youtube_exported and youtube_output.exists():
+                embed_video_metadata(
+                    youtube_output,
+                    str(seo_metadata.get("youtube_title", topic)),
+                    str(seo_metadata.get("youtube_description", "")),
+                    topic,
+                )
+
+            stage = "finalize"
+            selected_size = selected_output.stat().st_size if selected_output.exists() else 0
+            update_status(
+                job_dir,
+                status="completed",
+                stage=stage,
+                extra={
+                    "output_path": str(output_mp4),
+                    "compressed_output_path": str(compressed_mp4) if compressed_mp4.exists() else None,
+                    "youtube_output_path": str(youtube_output) if youtube_exported and youtube_output.exists() else None,
+                    "selected_output_path": selected_output.name,
+                    "output_size_bytes": selected_size,
+                    "download_endpoint": f"/download/{job_id}",
+                    "diagram_generated_count": len(diagram_assets),
+                    "diagram_warning_count": len(diagram_warnings),
+                    "seo": seo_metadata,
+                    "music_applied": music_applied,
+                    "subtitle_path": str(subtitle_path) if subtitle_path else None,
+                    "subtitle_timing": "estimated" if subtitle_path else None,
+                    "subtitle_reading_speed_exceeded": _read_json(job_dir / "subtitles.json").get("reading_speed_exceeded") if subtitle_path else None,
+                    "thumbnail_path": str(thumbnail_path) if thumbnail_path else None,
+                    "youtube_exported": youtube_exported,
+                    "youtube_source": youtube_source_label,
+                    "draft": draft,
+                },
+            )
+
+    except Exception as e:
+        update_status(job_dir, status="failed", stage=stage, error=str(e))
+    finally:
+        if public_audio_dir and public_audio_dir.exists():
+            shutil.rmtree(public_audio_dir, ignore_errors=True)
+        if public_diagram_dir and public_diagram_dir.exists():
+            shutil.rmtree(public_diagram_dir, ignore_errors=True)
+
+
+def run_pipeline(job_id: str, job_dir: Path, topic: str, duration_minutes: Optional[int], openai_api_key: str):
+    # Keep the artifact lease through error reporting and public-asset cleanup,
+    # not just rendering; a requeue must not race the previous run's cleanup.
+    with job_lock(job_dir):
+        return _run_pipeline_locked(job_id, job_dir, topic, duration_minutes, openai_api_key)
+
+
+def _submit_video(req: VideoRequest):
+    topic, duration = validate_request(req)
+    execution_id = getattr(req, "n8n_execution_id", None)
+    key = getattr(req, "idempotency_key", None)
+    for name, value, limit in (("idempotency_key", key, 240), ("n8n_execution_id", execution_id, 160)):
+        if value is not None and (not isinstance(value, str) or len(value) > limit or (name == "idempotency_key" and not value.strip())):
+            raise HTTPException(status_code=400, detail=f"Invalid {name}")
+    # Old execution-only callers remain scoped to this single factory instance.
+    execution_id = (execution_id or "").strip()
+    key = (key or (f"n8n:{os.environ.get('VIDEO_FACTORY_INSTANCE_ID', 'local')}:legacy:{execution_id}" if execution_id else f"api:{uuid.uuid4().hex}")).strip()
+    brief = normalized_request_metadata(req, topic, duration)
+    request_hash = digest({k: v for k, v in brief.items() if k not in {"requested_by", "request_channel"}})
+    try:
+        with admission_lock(DATA_DIR):
+            record = lookup_submission(DATA_DIR, key)
+            if record and record["request_hash"] != request_hash:
+                raise StateConflict("Idempotency key already belongs to a different request")
+            job_dir = DATA_DIR / record["job_id"] if record else None
+            existing = read_state_json(job_dir / "status.json") if job_dir else {}
+            if existing:
+                if existing.get("status") not in {"queued", "running", "processing", "completed", "failed"}:
+                    raise StateError("Invalid job lifecycle; operator reconciliation required")
+                if record["phase"] != "ready":
+                    complete_submission(DATA_DIR, record)
+                result = {"job_id": record["job_id"], "status": existing["status"], "reused": True,
+                          "artifacts_expired": bool(existing.get("artifacts_expired")),
+                          "n8n_execution_id": existing.get("n8n_execution_id", ""),
+                          "status_endpoint": f"/status/{record['job_id']}"}
+            else:
+                if record and record["phase"] == "ready":
+                    raise StateError("Job status is missing; operator reconciliation required")
+                if job_dir and job_dir.exists() and any(p.name not in {"submission.json", "request.json", "delivery.json"} for p in job_dir.iterdir()):
+                    raise StateError("Job has artifacts but no lifecycle state; operator reconciliation required")
+                ensure_admission()
+                ensure_generation_credentials(req)
+                record = reserve_submission(DATA_DIR, key, request_hash)
+                job_dir = DATA_DIR / record["job_id"]
+                job_dir.mkdir(exist_ok=True, mode=0o700)
+                _atomic_write_json(job_dir / "submission.json", record)
+                write_request_metadata(job_dir, record["job_id"], req, topic, duration)
+                initialize_delivery_metadata(job_dir, req)
+                remember_job_api_key(record["job_id"], resolve_api_key(req), req)
+                update_status(job_dir, status="queued", stage="queue", extra={
+                    "job_id": record["job_id"], "topic": topic, "section_total": 0, "section_completed": 0,
+                    "n8n_execution_id": execution_id,
+                })
+                complete_submission(DATA_DIR, record)
+                result = {"job_id": record["job_id"], "status": "queued", "reused": False,
+                          "n8n_execution_id": execution_id, "status_endpoint": f"/status/{record['job_id']}"}
+        if result["status"] == "queued":
+            ensure_worker_thread()
+        return result
+    except StateConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except StateError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/generate")
+async def generate_video(req: VideoRequest):
+    return await asyncio.to_thread(_submit_video, req)
+
+
+@app.get("/status/{job_id}")
+async def get_status(job_id: str):
+    validate_job_id(job_id)
+    status_file = DATA_DIR / job_id / "status.json"
+    if not status_file.exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+    try:
+        status = read_state_json(status_file)
+        if not status.get("status"):
+            raise StateError("Job lifecycle is missing; operator reconciliation required")
+        return status
+    except StateError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/jobs/{job_id}/requeue")
+async def requeue_job_endpoint(job_id: str):
+    result = requeue_job(job_id)
+    ensure_worker_thread()
+    return {"job_id": job_id, "status": "queued", "requeued_at": result.get("requeued_at")}
+
+
+def _require_completed_status(job_dir: Path, job_id: str) -> dict[str, Any]:
+    status_file = job_dir / "status.json"
+    if not status_file.exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+    try:
+        status = read_state_json(status_file)
+    except StateError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if status.get("artifacts_expired"):
+        raise HTTPException(status_code=410, detail="Job artifacts have expired")
+    state = str(status.get("status", "")).strip()
+    if state != "completed":
+        # Failed or in-flight jobs may have stale/partial output files on disk;
+        # never serve those as finished renders.
+        raise HTTPException(status_code=409, detail=f"Job {job_id} is not completed (status={state or 'unknown'})")
+    return status
+
+
+@app.get("/download/{job_id}")
+async def download_video(job_id: str):
+    validate_job_id(job_id)
+    job_dir = DATA_DIR / job_id
+    status = _require_completed_status(job_dir, job_id)
+    selected_output = pick_selected_output(job_dir, status)
+    if selected_output is not None:
+        return FileResponse(path=selected_output, media_type="video/mp4", filename=f"{job_id}.mp4")
+    raise HTTPException(status_code=404, detail="Video not found")
+
+
+@app.get("/youtube/{job_id}")
+async def download_youtube_version(job_id: str):
+    validate_job_id(job_id)
+    job_dir = DATA_DIR / job_id
+    _require_completed_status(job_dir, job_id)
+    youtube_path = job_dir / "output_youtube.mp4"
+    if youtube_path.exists():
+        return FileResponse(path=youtube_path, media_type="video/mp4", filename=f"{job_id}_youtube.mp4")
+    raise HTTPException(status_code=404, detail="YouTube version not found")
+
+
+@app.get("/thumbnail/{job_id}")
+async def download_thumbnail(job_id: str):
+    validate_job_id(job_id)
+    job_dir = DATA_DIR / job_id
+    thumb_path = job_dir / "thumbnail.png"
+    if thumb_path.exists():
+        return FileResponse(path=thumb_path, media_type="image/png", filename=f"{job_id}_thumbnail.png")
+    raise HTTPException(status_code=404, detail="Thumbnail not found")
+
+
+@app.get("/subtitles/{job_id}")
+async def download_subtitles(job_id: str):
+    validate_job_id(job_id)
+    job_dir = DATA_DIR / job_id
+    srt_path = job_dir / "subtitles.srt"
+    if srt_path.exists():
+        return FileResponse(path=srt_path, media_type="text/srt", filename=f"{job_id}.srt")
+    raise HTTPException(status_code=404, detail="Subtitles not found")
+
+
+@app.get("/health")
+async def health() -> dict[str, Any]:
+    worker_alive = WORKER_THREAD is not None and WORKER_THREAD.is_alive()
+    return {"status": "ok", "worker_alive": worker_alive, "drain_supported": True,
+            "draining": (DATA_DIR / ".draining").exists()}
+
+
+@app.on_event("startup")
+async def reconcile_jobs_on_startup() -> None:
+    try:
+        reconcile_incomplete_jobs()
+    except Exception:
+        pass
+    ensure_worker_thread()
+
+
+@app.on_event("shutdown")
+async def stop_worker_on_shutdown() -> None:
+    stop_worker_thread()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="0.0.0.0", port=50090)

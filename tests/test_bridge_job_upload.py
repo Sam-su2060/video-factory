@@ -111,6 +111,27 @@ class BridgeJobUploadResolutionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.bridge._build_youtube_upload({"title": "No File"})
 
+    def test_bridge_upload_defaults_to_private(self):
+        cmd, _ = self.bridge._build_youtube_upload({"file": "/tmp/render.mp4", "title": "Render"})
+        self.assertEqual("private", cmd[cmd.index("--privacy-status") + 1])
+
+    def test_bridge_rejects_non_private_and_invalid_privacy(self):
+        for privacy in ("public", "unlisted", "", None, "invalid"):
+            with self.subTest(privacy=privacy), self.assertRaisesRegex(ValueError, "private"):
+                self.bridge._build_youtube_upload({"file": "/tmp/render.mp4", "title": "Render", "privacy_status": privacy})
+
+    def test_existing_upload_can_be_reused_after_local_media_expiration(self):
+        job = self._make_job("job_expired", files=(), extra_status={"artifacts_expired": True})
+        (job / "delivery.json").write_text('{"youtube":{"video_id":"existing-video","status":"uploaded"}}')
+        cmd, _ = self.bridge._build_youtube_upload({"job_id": job.name})
+        self.assertEqual(str(job), cmd[cmd.index("--job-dir") + 1])
+
+    def test_expired_media_without_upload_returns_410(self):
+        self._make_job("job_expired", files=(), extra_status={"artifacts_expired": True})
+        with self.assertRaises(ValueError) as error:
+            self.bridge._build_youtube_upload({"job_id": "job_expired"})
+        self.assertEqual(410, error.exception.status_code)
+
 
 if __name__ == "__main__":
     unittest.main()

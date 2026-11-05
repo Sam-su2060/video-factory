@@ -1,0 +1,19 @@
+# Explicit build context allowlist; never send jobs, credentials or dependencies.
+**
+!build/
+!build/Dockerfile
+!build/ensure-browser.cjs
+!requirements.lock
+!app/
+!app/**
+!remotion/
+!remotion/package.json
+!remotion/package-lock.json
+!remotion/remotion.config.ts
+!remotion/tsconfig.json
+!remotion/src/
+!remotion/src/**
+**/__pycache__/**
+**/*.pyc
+**/.env*
+**/node_modules/**

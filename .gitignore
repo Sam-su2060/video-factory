@@ -5,6 +5,9 @@ __pycache__/
 
 # Node dependencies and build caches
 node_modules/
+video-factory/remotion/browser.json
+video-factory/remotion/.cache/
+video-factory/remotion/out/
 .opencode/node_modules/
 .opencode/package.json
 .opencode/package-lock.json

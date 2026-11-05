@@ -1,0 +1,126 @@
+"""Real local media/export and JS/Python timing checks, without paid APIs.
+
+No browser is downloaded. This is not a substitute for the separate Remotion
+smoke render; the JS test executes timing/metadata, not Chromium layout.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_video_style_server import load_server_module
+
+ROOT = Path(__file__).resolve().parents[1]
+REMOTION = ROOT / "video-factory/remotion"
+FIXTURES = Path(__file__).parent / "fixtures" / "video_factory"
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg/ffprobe not installed")
+class OfflineMediaTest(unittest.TestCase):
+    def test_real_original_master_export_has_valid_1440p_streams_and_decodes(self):
+        server = load_server_module()
+        with tempfile.TemporaryDirectory(prefix="video-factory-media-") as tmp:
+            job = Path(tmp)
+            original = job / "output.mp4"
+            output = job / "output_youtube.mp4"
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=2560x1440:r=30",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "0.2",
+                "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", str(original),
+            ], check=True, capture_output=True, timeout=30)
+            # A nonexistent compressed derivative must never become the source.
+            source = server.select_youtube_source(original, job / "output_compressed.mp4")
+            self.assertEqual(original, source)
+            self.assertTrue(server.export_youtube_version(source, output))
+            probe = subprocess.run([
+                "ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(output),
+            ], check=True, capture_output=True, text=True, timeout=30)
+            media = json.loads(probe.stdout)
+            video = next(s for s in media["streams"] if s["codec_type"] == "video")
+            self.assertEqual((2560, 1440), (video["width"], video["height"]))
+            self.assertEqual("h264", video["codec_name"])
+            self.assertTrue(any(s["codec_type"] == "audio" for s in media["streams"]))
+            self.assertEqual(6, int(video["nb_frames"]))
+            subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(output), "-f", "null", "-"],
+                           check=True, capture_output=True, timeout=30)
+            content = output.read_bytes()
+            self.assertLess(content.index(b"moov"), content.index(b"mdat"))
+
+
+@unittest.skipUnless(shutil.which("node") and (REMOTION / "node_modules/typescript").is_dir(), "Node/TypeScript dependencies not installed")
+class CrossLanguageTimingTest(unittest.TestCase):
+    def test_actual_typescript_duration_and_root_metadata_match_python(self):
+        fixture = json.loads((FIXTURES / "baseline_script.json").read_text())
+        cases = [fixture["sections"], [], [{"text": " ", "duration_seconds": 30}],
+                 [{"text": "Frame tie.", "duration_seconds": 3.05}] * 100,
+                 [{"text": "Default duration."}, {"text": "Short.", "duration_seconds": 1}]]
+        # Evaluate the actual TSX through TypeScript. Only fonts and imported
+        # components are stubbed; execute the real duration and Root metadata.
+        script = r"""
+const fs = require('fs');
+const path = require('path');
+const Module = require('module');
+const ts = require('typescript');
+function load(relative, extra = {}) {
+  const filename = path.resolve(relative);
+  const compiled = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: {module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true}
+  }).outputText;
+  const m = new Module(filename, module);
+  m.paths = module.paths;
+  m.require = (id) => {
+    if (id in extra) return extra[id];
+    if (id.startsWith('@remotion/google-fonts/')) return {loadFont: () => ({fontFamily: 'sans-serif'})};
+    return require(id);
+  };
+  m._compile(compiled, filename);
+  return m.exports;
+}
+const composition = load('src/compositions/AgentSkillsVideo.tsx', {
+  '../fonts': {dmSansFontFamily: 'DM Sans', jetBrainsFontFamily: 'JetBrains Mono'},
+});
+const root = load('src/Root.tsx', {
+  './compositions/AgentSkillsVideo': composition,
+  './compositions/MainVideo': {MainVideo: () => null},
+  './data/narration_timeline.json': {},
+});
+const element = root.Root().props.children.find(c => c.props.id === 'AgentSkillsVideo');
+const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
+console.log(JSON.stringify(cases.map(sections => ({
+  duration: composition.getAgentSkillsDurationInFrames(sections),
+  metadata: element.props.calculateMetadata({props: {sections, total_duration_seconds: 999}}).durationInFrames,
+}))));
+"""
+        result = subprocess.run(["node", "-e", script], input=json.dumps(cases), cwd=REMOTION,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stderr)
+        server = load_server_module()
+        for sections, actual in zip(cases, json.loads(result.stdout)):
+            expected = server.build_composition_timing(sections)["total_duration_frames"]
+            self.assertEqual(expected, actual["duration"])
+            self.assertEqual(expected, actual["metadata"])
+
+
+class UploaderPrivacyTest(unittest.TestCase):
+    def test_cli_default_is_private_but_explicit_operator_privacy_is_supported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "fixture.mp4"
+            video.write_bytes(b"dry-run fixture only")
+            for extra, expected in (([], "private"), (["--privacy-status", "unlisted"], "unlisted")):
+                result = subprocess.run([
+                    sys.executable, str(ROOT / "scripts/youtube-upload"), "--file", str(video),
+                    "--title", "Fixture", "--dry-run", *extra,
+                ], env={**os.environ, "YOUTUBE_UPLOAD_ALLOWED_DIRS": tmp}, check=True,
+                    capture_output=True, text=True, timeout=10)
+                self.assertEqual(expected, json.loads(result.stdout)["metadata"]["status"]["privacyStatus"])
+
+
+if __name__ == "__main__":
+    unittest.main()

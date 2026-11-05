@@ -76,12 +76,14 @@ Upload a rendered MP4 to YouTube:
 ```json
 {
   "job_id": "job_ab12cd34",
-  "privacy_status": "unlisted",
+  "privacy_status": "private",
   "dry_run": false
 }
 ```
 
 Passing `job_id` is preferred: the bridge resolves the completed job's YouTube-ready output itself and falls back to the job's generated SEO metadata for `title`, `description`, and `tags` (any of which you can still override in the body). A direct `file` path is also accepted, but only for paths inside the uploader allowlist (`/tmp` by default).
+
+The repository bridge upload route accepts **private uploads only**; public or unlisted requests are rejected. Publishing is a separate operator action after review. The standalone uploader CLI also defaults to private, while retaining explicit operator-selected privacy options. Repository changes require deployment before live services adopt them.
 
 Example diagram response:
 
@@ -109,8 +111,8 @@ Example diagram response:
 6. Carry the returned job metadata and later status fields forward in workflow data.
 7. Use n8n `Wait` + `HTTP Request` to poll `GET http://10.0.2.2:50092/videojob/status/{job_id}`.
 8. When complete, call `POST http://10.0.2.2:50092/videojob/wait` once to download the MP4 to `/tmp`.
-9. Add an approval gate.
-10. Call `POST http://10.0.2.2:50092/youtube/upload` with the `job_id` after approval. Do not enable n8n retries on the start or upload nodes — they are not idempotent.
+9. Check quality before uploading.
+10. Call `POST http://10.0.2.2:50092/youtube/upload` with the `job_id` to upload privately for review. Keep n8n POST retries disabled until the deployed identity/delivery chain is live-qualified.
 11. Notify via Telegram, email, or another n8n node.
 
 Integrated draw.io rendering is now opt-in through `render_drawio_diagrams`. The video factory still falls back to its built-in diagram renderer if a draw.io export fails for a section.
@@ -121,12 +123,49 @@ Use `workflows/video-factory-run-and-preview.json` when you want the simplest po
 
 1. Edit `Video Inputs.topic` in the n8n portal.
 2. Run the workflow manually.
-3. `Start Video Job` queues the render, then a `Wait` + `Check Status` loop polls until the job completes (long renders are normal: with `--scale 1.5` and PNG frames a multi-minute video can take 30-40+ minutes).
+3. `Start Video Job` queues the render, then a `Wait` + `Check Status` loop polls until the job completes. Full renders use PNG frames at a default scale of `4/3` (2560×1440); multi-minute videos can still take tens of minutes on this CPU host.
 4. `Download MP4` fetches the final video as binary data through the authenticated n8n bridge.
 5. Open the binary `data` field from `Preview Summary` in the execution view to preview or download the MP4.
-6. Optionally set `upload_to_youtube` to `true` to push the result through the gated `Upload to YouTube` node, which posts the `job_id` to the bridge.
+6. `upload_to_youtube` defaults to `true`, sending the `job_id` through `Upload to YouTube` for a private upload. Set it to `false` to skip upload; public publishing always requires a separate review decision.
 
 Keep using `workflows/video-factory-start-render.json` if you want a lighter start-only workflow that returns quickly with a `job_id`.
+
+## Timing and offline verification
+
+Scene duration, caption offsets, chapters and the render range now use the same per-section frame arithmetic: a 3-second intro, 7 lead-in frames and 10 tail frames per section, and a 5-second outro at 30 fps. Short chapters are merged; description chapters are omitted unless at least three 10-second chapters fit.
+
+Captions are phrase-sized (up to two lines of 42 characters), but intra-section timing is still **estimated**, not word-aligned. `subtitles.json` records timing provenance and reading-speed warnings; `VIDEO_FACTORY_SUBTITLE_MAX_CPS` sets the warning limit (default 21). Timestamped provider alignment remains a later milestone.
+
+Telegram compression runs only for a Telegram media target. `delivery_targets: []` opts out even with a chat ID; legacy chat-only requests still request video delivery. New notification-only review flows should explicitly use an empty media-target list.
+
+See [`tests/fixtures/video_factory/README.md`](tests/fixtures/video_factory/README.md) for deterministic fixtures, local media checks and the opt-in real Chromium smoke render.
+
+## Retry safety and retention
+
+Use one stable `idempotency_key` per intended generation. Identical retries return the same job; changing the brief under that key returns 409. The CLI keeps its key across bounded transient retries, and the workflow templates pass workflow/execution identity. Keep n8n POST retries disabled until the deployed chain is qualified.
+
+Uploads now persist a private, versioned `delivery.json`, serialize per job and resume interrupted sessions rather than creating a fresh upload. Existing recorded IDs are returned without uploading again. **Historical factory jobs without a reliable upload ledger require reconciliation**—a null old ID does not prove they were never uploaded. Uncertain outcomes never auto-reinsert; CLI `--force` is an explicit duplicate-risk override.
+
+Retention remains dry-run by default. Active/pinned/review-pending/upload-pending jobs are protected, byte totals are reported, expired downloads return 410, and new generation checks a configurable 5 GiB free-space floor. No prune timer is enabled by editing repository files.
+
+The shared state package and service mounts must ship with the helpers/API. See the [canonical B1/B2 release guide](docs/operations/video-factory-b1-b2-rollout.md) before any deployment; the first old-layout transition needs a separately approved quiet window and legacy restore rehearsal. Offline ASGI/container qualification does not establish live OAuth grants or production ownership/rollback readiness.
+
+## Canonical development and candidate builds
+
+- Python source: `video-factory/app/video_factory/` (`state`/`timing` imports require no provider SDKs).
+- Remotion source: `video-factory/remotion/`, with exact dependencies and licensed local fonts.
+- Build context: `video-factory/`; Dockerfile: `video-factory/build/Dockerfile`. Legacy duplicate source trees are retired.
+- Runtime: digest-pinned Node 24/Bookworm, hash-locked Python 3.11, Remotion 4.0.424 and pinned build-time Chrome acquisition.
+
+```bash
+npm ci --prefix video-factory/remotion
+npm run typecheck --prefix video-factory/remotion
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover tests
+podman build --iidfile /tmp/opencode/video-factory.iid -t localhost/video-factory:candidate -f video-factory/build/Dockerfile video-factory
+python3 tests/run_video_factory_container_check.py --image "$(cat /tmp/opencode/video-factory.iid)"
+```
+
+Use the Node version in `.node-version`; install Python from `requirements.lock` into an isolated 3.11 environment for opt-in real-ASGI tests. Candidate images never replace production `latest`. `scripts/video_factory_release.py` stages immutable manifests/releases; the deploy entry point now activates whole releases, not individual overrides. See the guide for qualification limits and approval gates.
 
 ## Recommended LLM prompt for diagram planning
 
@@ -187,7 +226,7 @@ Supplemental continuity tools:
 - Local editor access remains on `127.0.0.1:5678`.
 - External GUI access is available through Caddy at `https://clawsrv.tail6629b1.ts.net:51443`.
 - Telegram trigger nodes in n8n will need a public `WEBHOOK_URL` later.
-- The bridge reuses `/usr/local/bin/videojob` and `/usr/local/bin/youtube-upload`.
+- The legacy live bridge may still use `/usr/local/bin` helpers; canonical repo units use versioned helpers under `/var/lib/video-factory/current/helpers/`.
 - Local diagram rendering uses `scripts/drawio_diagram.py` and writes under `DRAWIO_OUTPUT_ROOT` which defaults to `/tmp/n8n-diagrams`.
 - If `drawio` is installed and the host is headless, the renderer will try `xvfb-run -a drawio ...` automatically.
 - The systemd service is pinned to `docker.io/n8nio/n8n:2.11.2` so upgrades are explicit.

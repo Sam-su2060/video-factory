@@ -52,7 +52,7 @@
               "id": "7d5777d6-43ae-4b39-9630-e7cc78d54a08",
               "name": "n8n_execution_id",
               "type": "string",
-              "value": "={{ $exec.id }}"
+              "value": "={{ $execution.id }}"
             }
           ]
         }
@@ -81,7 +81,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ topic: $json.topic, duration_minutes: $json.duration_minutes, telegram_chat_id: $json.telegram_chat_id, render_drawio_diagrams: $json.render_drawio_diagrams, n8n_execution_id: $json.n8n_execution_id }) }}",
+        "jsonBody": "={{ JSON.stringify({ topic: $json.topic, duration_minutes: $json.duration_minutes, telegram_chat_id: $json.telegram_chat_id, render_drawio_diagrams: $json.render_drawio_diagrams, n8n_execution_id: $json.n8n_execution_id, n8n_workflow_id: $workflow.id }) }}",
         "options": {
           "timeout": 1800000,
           "allowUnauthorizedCerts": false,
@@ -106,7 +106,7 @@
         780,
         300
       ],
-      "retryOnFail": true,
+      "retryOnFail": false,
       "maxTries": 3,
       "waitBetweenTries": 2000
     },
@@ -180,7 +180,7 @@
               "id": "d4ef4e4d-91d5-4248-b051-225a933f2eca",
               "name": "n8n_execution_id",
               "type": "string",
-              "value": "={{ $node[\"Start Video Job\"].json[\"n8n_execution_id\"] || $exec.id }}"
+              "value": "={{ $node[\"Start Video Job\"].json[\"n8n_execution_id\"] || $execution.id }}"
             },
             {
               "id": "b2c3d4e5-f6a7-8901-bcde-f23456789012",

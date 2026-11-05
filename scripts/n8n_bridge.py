@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -16,6 +17,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+_source_root = Path(__file__).resolve().parents[1]
+for _app in (_source_root / "video-factory/app", _source_root / "app"):
+    if _app.is_dir():
+        sys.path.insert(0, str(_app))
+        break
+from video_factory.state import read_json as read_state_json
 
 
 HOST = os.environ.get("N8N_BRIDGE_HOST", "127.0.0.1").strip() or "127.0.0.1"
@@ -31,6 +39,7 @@ DRAWIO_DIAGRAM_BIN = os.environ.get("DRAWIO_DIAGRAM_BIN", "/home/user3/n8n_srv/s
 DRAWIO_OUTPUT_ROOT = os.environ.get("DRAWIO_OUTPUT_ROOT", "/tmp/n8n-diagrams").strip() or "/tmp/n8n-diagrams"
 VIDEO_FACTORY_DATA_ROOT = os.environ.get("VIDEO_FACTORY_DATA_ROOT", "/var/lib/video-factory/data").strip() or "/var/lib/video-factory/data"
 VIDEO_FACTORY_BASE_URL = os.environ.get("VIDEO_FACTORY_BASE_URL", "http://127.0.0.1:50090").strip().rstrip("/") or "http://127.0.0.1:50090"
+N8N_INSTANCE_ID = os.environ.get("N8N_INSTANCE_ID", "local").strip() or "local"
 
 
 def _json_response(handler: BaseHTTPRequestHandler, status: int, payload: dict[str, Any]) -> None:
@@ -53,13 +62,30 @@ def _read_json_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
     return payload
 
 
-def _run_json_command(cmd: list[str], extra_env: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
+def _command_timeout(cmd: list[str]) -> int:
+    if cmd[0] == YOUTUBE_UPLOAD_BIN:
+        return 780  # Inside the workflow's 900-second upload request deadline.
+    if "--wait-secs" in cmd:
+        return max(1, min(int(cmd[cmd.index("--wait-secs") + 1]), 3600)) + 90
+    return 120
+
+
+def _run_json_command(cmd: list[str], extra_env: dict[str, str] | None = None, *, timeout: float | None = None) -> tuple[int, dict[str, Any]]:
     run_env = None
     if extra_env:
         run_env = {**os.environ, **extra_env}
-    result = subprocess.run(cmd, capture_output=True, text=True, check=False, env=run_env)
-    stdout = (result.stdout or "").strip()
-    stderr = (result.stderr or "").strip()
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=run_env, start_new_session=True)
+    try:
+        stdout, stderr = process.communicate(timeout=_command_timeout(cmd) if timeout is None else timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.communicate()
+        return 124, {"ok": False, "error": "helper timed out", "status_code": 504, "exit_code": 124}
+    stdout = (stdout or "").strip()
+    stderr = (stderr or "").strip()
     payload: dict[str, Any]
 
     if stdout:
@@ -72,19 +98,19 @@ def _run_json_command(cmd: list[str], extra_env: dict[str, str] | None = None) -
         else:
             payload = {"ok": False, "error": "command returned non-object JSON", "stdout": stdout}
     else:
-        payload = {"ok": result.returncode == 0}
+        payload = {"ok": process.returncode == 0}
 
     if stderr:
         payload.setdefault("stderr", stderr)
-    payload.setdefault("exit_code", result.returncode)
-    return result.returncode, payload
+    payload.setdefault("exit_code", process.returncode)
+    return process.returncode, payload
 
 
 def _command_http_status(path: str, exit_code: int, payload: dict[str, Any]) -> HTTPStatus:
     if exit_code == 0:
         return HTTPStatus.OK
-    if path == "/youtube/upload" and payload.get("status_code") == 401:
-        return HTTPStatus.UNAUTHORIZED
+    if payload.get("status_code") in {400, 401, 403, 404, 409, 410, 429, 503, 504, 507}:
+        return HTTPStatus(payload["status_code"])
     return HTTPStatus.BAD_GATEWAY
 
 
@@ -125,6 +151,23 @@ def _require_auth(handler: BaseHTTPRequestHandler) -> bool:
     return False
 
 
+def _append_generation_identity(cmd: list[str], body: dict[str, Any]) -> None:
+    execution = str(body.get("n8n_execution_id") or "").strip()
+    workflow = str(body.get("n8n_workflow_id") or "legacy").strip()
+    key = body.get("idempotency_key")
+    if key is not None and (not isinstance(key, str) or not key.strip() or len(key) > 240):
+        raise ValueError("invalid idempotency_key")
+    if execution:
+        if len(execution) > 160 or len(workflow) > 80:
+            raise ValueError("invalid execution/workflow identity")
+        cmd.extend(["--n8n-execution-id", execution])
+        key = key or f"n8n:{N8N_INSTANCE_ID}:{workflow}:{execution}"
+    if key:
+        if len(key) > 240:
+            raise ValueError("idempotency_key is too long")
+        cmd.extend(["--idempotency-key", key])
+
+
 def _build_videojob_start(body: dict[str, Any]) -> list[str]:
     topic = str(body.get("topic", "")).strip()
     if not topic:
@@ -133,9 +176,7 @@ def _build_videojob_start(body: dict[str, Any]) -> list[str]:
     # architect pass size the video for the material.
     duration = int(body.get("duration_minutes", body.get("duration", 0)))
     cmd = [VIDEOJOB_BIN, "start", "--topic", topic, "--duration", str(duration)]
-    execution_id = str(body.get("n8n_execution_id", "")).strip()
-    if execution_id:
-        cmd.extend(["--n8n-execution-id", execution_id])
+    _append_generation_identity(cmd, body)
     if bool(body.get("render_drawio_diagrams", False)):
         cmd.append("--drawio-diagrams")
     chat_id = str(body.get("telegram_chat_id", "")).strip()
@@ -165,9 +206,7 @@ def _build_videojob_run(body: dict[str, Any]) -> list[str]:
         "--poll-interval",
         str(poll_interval),
     ]
-    execution_id = str(body.get("n8n_execution_id", "")).strip()
-    if execution_id:
-        cmd.extend(["--n8n-execution-id", execution_id])
+    _append_generation_identity(cmd, body)
     if bool(body.get("render_drawio_diagrams", False)):
         cmd.append("--drawio-diagrams")
     chat_id = str(body.get("telegram_chat_id", "")).strip()
@@ -198,11 +237,18 @@ CONTAINER_DATA_PREFIX = "/app/data/"
 JOB_UPLOAD_STATUS_FIELDS = ("youtube_output_path", "selected_output_path", "compressed_output_path")
 JOB_UPLOAD_FALLBACK_NAMES = ("output_youtube.mp4", "output_compressed.mp4", "output.mp4")
 
+class BridgeRequestError(ValueError):
+    def __init__(self, message, status_code=400):
+        super().__init__(message)
+        self.status_code = status_code
+
 
 def _job_dir_for(job_id: str) -> Path:
     if not job_id or not all(char.isalnum() or char in "_-" for char in job_id):
         raise ValueError("invalid job_id")
     data_root = Path(VIDEO_FACTORY_DATA_ROOT).resolve()
+    if (data_root / job_id).is_symlink():
+        raise ValueError("job directory symlinks are not allowed")
     job_dir = (data_root / job_id).resolve()
     if job_dir.parent != data_root:
         raise ValueError("invalid job_id")
@@ -215,9 +261,19 @@ def _resolve_job_upload_file(job_id: str) -> tuple[Path, dict[str, Any]]:
     status_path = job_dir / "status.json"
     if not status_path.exists():
         raise ValueError(f"unknown job_id {job_id}")
-    status = json.loads(status_path.read_text(encoding="utf-8"))
+    status = read_state_json(status_path)
     if str(status.get("status", "")).strip() != "completed":
         raise ValueError(f"job {job_id} is not completed (status={status.get('status')})")
+    delivery = read_state_json(job_dir / "delivery.json")
+    youtube = delivery.get("youtube", {})
+    if not isinstance(youtube, dict):
+        raise ValueError("invalid delivery state")
+    if youtube.get("video_id") and not (status.get("seo") or {}).get("youtube_title"):
+        status = {**status, "seo": {**(status.get("seo") or {}), "youtube_title": "Previously uploaded video"}}
+    if status.get("artifacts_expired"):
+        if youtube.get("video_id"):
+            return job_dir / "output_youtube.mp4", status  # CLI returns the durable ID without opening media.
+        raise BridgeRequestError("Job artifacts have expired", 410)
 
     candidates: list[str] = []
     for field in JOB_UPLOAD_STATUS_FIELDS:
@@ -237,10 +293,15 @@ def _resolve_job_upload_file(job_id: str) -> tuple[Path, dict[str, Any]]:
         candidate = (job_dir / raw).resolve()
         if candidate.is_file() and candidate.is_relative_to(job_dir):
             return candidate, status
+    if youtube.get("video_id"):
+        return job_dir / "output_youtube.mp4", status
     raise ValueError(f"no uploadable output found for job {job_id}")
 
 
 def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tuple[list[str], dict[str, str]]:
+    privacy = body.get("privacy_status", "private")
+    if privacy != "private":
+        raise ValueError("Generation uploads must be private; publish separately after operator review")
     job_id = str(body.get("job_id", "")).strip()
     file_path = str(body.get("file", body.get("path", ""))).strip()
     title = str(body.get("title", "")).strip()
@@ -270,12 +331,14 @@ def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tu
         "--description",
         str(body.get("description") or seo.get("youtube_description") or ""),
         "--privacy-status",
-        str(body.get("privacy_status", "unlisted")),
+        privacy,
         "--category-id",
         str(body.get("category_id", "28")),
         "--timeout",
         str(body.get("timeout", 120)),
     ]
+    if job_id:
+        cmd.extend(["--job-dir", str(_job_dir_for(job_id))])
 
     tags = body.get("tags") or seo.get("youtube_tags") or ""
     if isinstance(tags, list):
@@ -364,7 +427,7 @@ class Handler(BaseHTTPRequestHandler):
                 _json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "job_id is required"})
                 return
             exit_code, payload = _run_json_command([VIDEOJOB_BIN, "status", "--job-id", job_id])
-            http_status = HTTPStatus.OK if exit_code == 0 else HTTPStatus.BAD_GATEWAY
+            http_status = _command_http_status(parsed.path, exit_code, payload)
             _json_response(self, http_status, payload)
             return
 
@@ -416,7 +479,7 @@ class Handler(BaseHTTPRequestHandler):
                 _json_response(self, HTTPStatus.NOT_FOUND, {"ok": False, "error": "not found"})
                 return
         except Exception as exc:
-            _json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            _json_response(self, getattr(exc, "status_code", HTTPStatus.BAD_REQUEST), {"ok": False, "error": str(exc)})
             return
 
         exit_code, payload = _run_json_command(cmd, extra_env=extra_env or None)

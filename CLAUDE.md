@@ -45,12 +45,13 @@ n8n reaches the host via `10.0.2.2` (slirp4netns allow_host_loopback). External 
 
 | Path | Purpose |
 |---|---|
-| `scripts/n8n_bridge.py` | FastAPI bridge — all bridge endpoints live here |
+| `scripts/n8n_bridge.py` | Python `ThreadingHTTPServer` bridge — all bridge endpoints live here |
 | `scripts/drawio_diagram.py` | Builds draw.io diagrams from structured JSON specs |
 | `scripts/import_video_factory_workflow.py` | Injects `N8N_BRIDGE_TOKEN` into workflow JSON before import |
-| `video-factory/build/Dockerfile` | Container build (Node 20 + Python + Remotion + FFmpeg) |
-| `video-factory/build/remotion/` | Remotion project (React/TypeScript compositions) |
-| `video-factory/overrides/` | Runtime overrides mounted into the container at startup |
+| `video-factory/build/Dockerfile` | Digest-pinned Node 24/Bookworm + locked Python/Remotion/FFmpeg build |
+| `video-factory/app/video_factory/` | Canonical Python package; server assembly plus stdlib state/timing seams |
+| `video-factory/remotion/` | Canonical Remotion project, lockfile and licensed local fonts |
+| `scripts/video_factory_release.py` | Immutable source/image/dependency manifests and atomic release selection |
 | `workflows/` | n8n workflow JSON templates |
 | `systemd/` | systemd service units for all three services |
 
@@ -69,23 +70,25 @@ All authenticated with `N8N_BRIDGE_TOKEN` header.
 - `POST /videojob/wait` — wait + download
 - `POST /youtube/upload` — upload completed video to YouTube
 
+The repository upload route requires private privacy; publishing is a separate operator action. Deployed helpers and workflow copies must be updated together before live behavior changes. Full-quality repository renders default to 2560×1440 (scale `4/3`); frame-based timing and estimated caption provenance are covered by the fixtures in `tests/fixtures/video_factory/README.md`.
+
+Generation supports stable idempotency keys and original-brief hash conflicts. Upload state is durable/private and legacy jobs require reconciliation before re-upload. Host helpers import `video_factory.state`, never the API/provider SDKs. Follow `docs/operations/video-factory-b1-b2-rollout.md` for canonical release migration, and retain the A3–A5 operational gates; do not deploy new server code alone or enable retention without reviewing protected jobs.
+
 ## Video Factory
 
-**Building the container** (run from `video-factory/build/`):
+**Building an isolated candidate** (run from the repository root; never replace production `latest` for qualification):
 ```bash
-podman build -t localhost/video-factory:latest .
+podman build --iidfile /tmp/opencode/video-factory.iid -t localhost/video-factory:candidate -f video-factory/build/Dockerfile video-factory
 ```
 
-**Remotion development** (run from `video-factory/build/remotion/`):
+**Remotion development** (Node version in `.node-version`; run from `video-factory/remotion/`):
 ```bash
 npm run studio       # interactive preview
 npm run typecheck    # TypeScript check only
 npm run render       # render to out/
 ```
 
-The container mounts overrides at runtime — edit files under `video-factory/overrides/` to change server or composition behavior without rebuilding the image.
-
-Current deployed video-factory runtime uses `/var/lib/video-factory/overrides/server.py` and Remotion override files mounted into the container. After changing repo override files, sync the deployed override path and restart `video-factory.service` when the live service must pick up changes.
+Edit canonical source only. Legacy repo build/override source copies are retired. The repo unit mounts the package directory and complete Remotion source tree from an immutable release, without hiding installed dependencies/public assets. The currently deployed old layout is unchanged until the separately approved migration; consult rolling handoffs rather than assuming repository units are live.
 
 ## Service Management
 
@@ -102,7 +105,7 @@ sudo cp systemd/n8n-bridge.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl restart n8n-bridge
 ```
 
-The live bridge runs a deployed copy of `scripts/n8n_bridge.py` at `/usr/local/bin/n8n-bridge`; after changing the repo script, copy it there and restart the service.
+The live bridge may still run the legacy `/usr/local/bin/n8n-bridge` copy. The canonical repo unit uses `/var/lib/video-factory/current/helpers/n8n_bridge.py`; migrate helpers, units and package together, not one file at a time.
 
 Auth fails closed: with no `N8N_BRIDGE_TOKEN` configured, the bridge and video-factory reject all non-`/health` requests. The development-only overrides are `N8N_BRIDGE_ALLOW_INSECURE=1` (bridge) and `VIDEO_FACTORY_ALLOW_INSECURE=1` (video-factory).
 

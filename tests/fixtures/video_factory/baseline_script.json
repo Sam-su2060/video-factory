@@ -1,0 +1,47 @@
+{
+  "title": "Offline Pipeline Baseline",
+  "subtitle": "Synthetic comparison fixture — not a researched production episode",
+  "sections": [
+    {
+      "id": "code",
+      "section_title": "Inspect the command",
+      "text": "Read the command before running it. This fixture prints a version without changing your system.",
+      "audio_path": "",
+      "duration_seconds": 3.017,
+      "audio_duration_seconds": 2.85,
+      "visual_hint": "code",
+      "visual_icon": "code",
+      "code": "python3 --version\nprintf '%s\\n' 'offline fixture'"
+    },
+    {
+      "id": "diagram",
+      "section_title": "Follow the artifact",
+      "text": "The fixture sends a brief to a worker and stores the output. These are illustrative components, not a deployment diagram.",
+      "audio_path": "",
+      "duration_seconds": 3.05,
+      "audio_duration_seconds": 2.9,
+      "visual_hint": "diagram",
+      "visual_icon": "workflow",
+      "diagram_nodes": [
+        {"id": "brief", "label": "Fixture brief"},
+        {"id": "worker", "label": "Offline worker"},
+        {"id": "artifact", "label": "Local artifact"}
+      ],
+      "diagram_edges": [
+        {"from": "brief", "to": "worker", "label": "input"},
+        {"from": "worker", "to": "artifact", "label": "output"}
+      ]
+    },
+    {
+      "id": "evidence",
+      "section_title": "Read the evidence card",
+      "text": "A production evidence card must name its source. This synthetic card only tests layout and timing, not factual verification.",
+      "audio_path": "",
+      "duration_seconds": 3.083,
+      "audio_duration_seconds": 2.95,
+      "visual_hint": "concept",
+      "visual_icon": "file-text",
+      "key_points": ["Synthetic excerpt for layout testing", "No external source was fetched", "Never publish this fixture"]
+    }
+  ]
+}

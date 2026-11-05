@@ -1,0 +1,233 @@
+import importlib.machinery
+import importlib.util
+from concurrent.futures import ThreadPoolExecutor
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+import urllib.error
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_uploader():
+    loader = importlib.machinery.SourceFileLoader("youtube_delivery_test", str(ROOT / "scripts/youtube-upload"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+class YoutubeDeliveryTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.job = Path(self.tmp.name) / "job_12345678"
+        self.job.mkdir()
+        self.file = self.job / "output_youtube.mp4"
+        self.file.write_bytes(b"0123456789")
+        (self.job / "status.json").write_text('{"status":"completed"}')
+        (self.job / "delivery.json").write_text('{"schema_version":1,"telegram":{"status":"sent","message_id":7},"youtube":{"status":"disabled","video_id":null}}')
+        self.uploader = load_uploader()
+        self.metadata = {"snippet": {"title": "Fixture"}, "status": {"privacyStatus": "private"}}
+        self.token = Mock(return_value="test-token")
+        self.calls = []
+
+    def request(self, url, *, method, token, data=None, headers=None, timeout_secs=120):
+        self.calls.append((method, url, headers, data))
+        if method == "GET":
+            return 200, {"items": [{"id": "channel-test"}]}, {}
+        if method == "POST":
+            return 200, {}, {"location": "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=fixture-session"}
+        if headers.get("Content-Range", "").startswith("bytes */"):
+            return 200, {"id": "video-test"}, {}
+        state = json.loads((self.job / "delivery.json").read_text())
+        self.assertTrue(state["youtube"]["session_uri"])
+        self.assertEqual("channel-test", state["youtube"]["channel_id"])
+        self.assertEqual(0o600, (self.job / "delivery.json").stat().st_mode & 0o777)
+        return 200, {"id": "video-test"}, {}
+
+    def upload(self, **kwargs):
+        return self.uploader.upload_video(self.job, self.file, self.metadata, self.token, **kwargs)
+
+    def test_success_persists_identity_and_preserves_telegram_state(self):
+        with patch.object(self.uploader, "youtube_request", side_effect=self.request):
+            result = self.upload()
+        state = json.loads((self.job / "delivery.json").read_text())
+        self.assertEqual("video-test", result["video_id"])
+        self.assertEqual(7, state["telegram"]["message_id"])
+        self.assertEqual("awaiting_review", state["youtube"]["review_state"])
+        self.assertNotIn("session_uri", state["youtube"])
+        self.assertNotIn("test-token", json.dumps(state))
+
+    def test_repeated_upload_returns_existing_id_even_when_media_expired(self):
+        with patch.object(self.uploader, "youtube_request", side_effect=self.request):
+            self.upload()
+        self.file.unlink()
+        self.token.reset_mock()
+        with patch.object(self.uploader, "youtube_request") as request:
+            result = self.upload()
+            request.assert_not_called()
+        self.token.assert_not_called()
+        self.assertTrue(result["reused"])
+
+    def test_concurrent_uploaders_create_one_session(self):
+        with patch.object(self.uploader, "youtube_request", side_effect=self.request):
+            with ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(lambda _: self.upload(), range(2)))
+        self.assertEqual(1, sum(method == "POST" for method, *_ in self.calls))
+        self.assertEqual({"video-test"}, {r["video_id"] for r in results})
+
+    def test_lost_final_response_is_reconciled_not_uploaded_again(self):
+        def interrupted(url, **kwargs):
+            if kwargs["method"] == "PUT":
+                raise urllib.error.URLError("lost response")
+            return self.request(url, **kwargs)
+
+        with patch.object(self.uploader, "youtube_request", side_effect=interrupted):
+            with self.assertRaises(self.uploader.UploadError):
+                self.upload()
+        self.calls.clear()
+        with patch.object(self.uploader, "youtube_request", side_effect=self.request):
+            result = self.upload()
+        self.assertEqual("video-test", result["video_id"])
+        self.assertFalse(any(method == "POST" for method, *_ in self.calls))
+        self.assertEqual(1, sum(method == "PUT" for method, *_ in self.calls))
+
+    def test_partial_upload_resumes_only_remaining_bytes(self):
+        def interrupted(url, **kwargs):
+            if kwargs["method"] == "PUT":
+                raise urllib.error.URLError("interrupted")
+            return self.request(url, **kwargs)
+        with patch.object(self.uploader, "youtube_request", side_effect=interrupted):
+            with self.assertRaises(self.uploader.UploadError):
+                self.upload()
+        remaining = []
+
+        def resumed(url, **kwargs):
+            if kwargs["method"] == "PUT":
+                if kwargs["headers"].get("Content-Range", "").startswith("bytes */"):
+                    return 308, {}, {"range": "bytes=0-2"}
+                remaining.append(kwargs["data"].read())
+                self.assertEqual("bytes 3-9/10", kwargs["headers"]["Content-Range"])
+                return 200, {"id": "resumed-video"}, {}
+            return self.request(url, **kwargs)
+        with patch.object(self.uploader, "youtube_request", side_effect=resumed):
+            self.assertEqual("resumed-video", self.upload()["video_id"])
+        self.assertEqual([b"3456789"], remaining)
+
+    def test_expired_or_unknown_session_never_starts_another_insert(self):
+        state = {"youtube": {"status": "resumable", "session_uri": "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=old",
+                             "channel_id": "channel-test", "size_bytes": 10, "media_sha256": self.uploader.file_sha256(self.file)}}
+        (self.job / "delivery.json").write_text(json.dumps(state))
+        expired = urllib.error.HTTPError("https://www.googleapis.com", 404, "Expired", {}, io.BytesIO(b"{}"))
+        self.addCleanup(expired.close)
+
+        def request(url, **kwargs):
+            if kwargs["method"] == "PUT":
+                raise expired
+            return self.request(url, **kwargs)
+        with patch.object(self.uploader, "youtube_request", side_effect=request):
+            with self.assertRaises(self.uploader.UploadError):
+                self.upload()
+        self.assertFalse(any(m == "POST" for m, *_ in self.calls))
+        self.assertEqual("needs_reconciliation", json.loads((self.job / "delivery.json").read_text())["youtube"]["status"])
+
+    def test_changed_media_requires_explicit_new_upload(self):
+        with patch.object(self.uploader, "youtube_request", side_effect=self.request):
+            self.upload()
+            self.file.write_bytes(b"different revision")
+            with self.assertRaises(self.uploader.StateConflict):
+                self.upload()
+
+    def test_force_retains_prior_upload_history(self):
+        with patch.object(self.uploader, "youtube_request", side_effect=self.request):
+            self.upload()
+            self.upload(force=True)
+        state = json.loads((self.job / "delivery.json").read_text())
+        self.assertEqual("video-test", state["youtube"]["history"][0]["video_id"])
+        self.assertEqual(2, sum(m == "POST" for m, *_ in self.calls))
+
+    def test_corrupt_delivery_state_does_not_create_upload(self):
+        (self.job / "delivery.json").write_text("invalid")
+        with patch.object(self.uploader, "youtube_request") as request:
+            with self.assertRaises(self.uploader.StateError):
+                self.upload()
+            request.assert_not_called()
+
+    def test_bad_session_host_never_receives_credentials(self):
+        (self.job / "delivery.json").write_text('{"youtube":{"status":"resumable","session_uri":"http://127.0.0.1/private"}}')
+        with patch.object(self.uploader, "youtube_request") as request:
+            with self.assertRaises(self.uploader.UploadError):
+                self.upload()
+            request.assert_not_called()
+
+    def test_unknown_channel_blocks_insert(self):
+        with patch.object(self.uploader, "youtube_request", return_value=(200, {"items": []}, {})) as request:
+            with self.assertRaises(self.uploader.UploadError):
+                self.upload()
+        self.assertEqual(1, request.call_count)
+        self.assertEqual("GET", request.call_args.kwargs["method"])
+
+    def test_exception_details_do_not_leak_tokens_or_session_urls(self):
+        def interrupted(url, **kwargs):
+            if kwargs["method"] == "PUT":
+                raise urllib.error.URLError("private-token-value https://example.invalid/session-secret")
+            return self.request(url, **kwargs)
+        with patch.object(self.uploader, "youtube_request", side_effect=interrupted):
+            with self.assertRaises(self.uploader.UploadError) as error:
+                self.upload()
+        self.assertNotIn("private-token-value", str(error.exception))
+        self.assertNotIn("session-secret", (self.job / "delivery.json").read_text())
+
+    def test_new_upload_refused_during_drain_without_remote_call(self):
+        (self.job.parent / ".draining").touch()
+        with patch.object(self.uploader, "youtube_request") as request:
+            with self.assertRaises(self.uploader.UploadError) as error:
+                self.upload()
+            request.assert_not_called()
+        self.assertEqual(503, error.exception.status_code)
+
+    def test_low_level_status_probe_handles_urllib_308(self):
+        response = urllib.error.HTTPError("https://www.googleapis.com", 308, "Incomplete", {"Range": "bytes=0-2"}, io.BytesIO(b""))
+        with patch.object(self.uploader.urllib.request, "urlopen", side_effect=response):
+            code, payload, headers = self.uploader.youtube_request("https://www.googleapis.com/upload/youtube/v3/videos", method="PUT", token="fixture", data=b"")
+        self.assertEqual(308, code)
+        self.assertEqual("bytes=0-2", headers["range"])
+
+    def test_lost_insert_response_requires_reconciliation_before_another_insert(self):
+        def interrupted(url, **kwargs):
+            if kwargs["method"] == "POST":
+                raise urllib.error.URLError("lost session location")
+            return self.request(url, **kwargs)
+        with patch.object(self.uploader, "youtube_request", side_effect=interrupted):
+            with self.assertRaises(self.uploader.UploadError):
+                self.upload()
+        with patch.object(self.uploader, "youtube_request") as request:
+            with self.assertRaises(self.uploader.UploadError) as error:
+                self.upload()
+            request.assert_not_called()
+        self.assertEqual("needs_reconciliation", error.exception.state)
+
+    def test_legacy_factory_job_is_not_blindly_reuploaded(self):
+        (self.job / "delivery.json").write_text('{"youtube":{"status":"disabled","video_id":null}}')
+        with patch.object(self.uploader, "youtube_request") as request:
+            with self.assertRaises(self.uploader.UploadError) as error:
+                self.upload()
+            request.assert_not_called()
+        self.assertEqual(409, error.exception.status_code)
+
+    def test_missing_factory_lifecycle_does_not_start_an_upload(self):
+        (self.job / "status.json").unlink()
+        with patch.object(self.uploader, "youtube_request") as request:
+            with self.assertRaises(self.uploader.UploadError) as error:
+                self.upload()
+            request.assert_not_called()
+        self.assertEqual(503, error.exception.status_code)
+
+
+if __name__ == "__main__":
+    unittest.main()

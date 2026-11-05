@@ -1,0 +1,46 @@
+# Video factory baseline fixtures
+
+- `baseline_script.json`: frozen synthetic code, illustrative diagram and native evidence-layout card. This is not a researched episode, and deliberately fast placeholder prose should trigger caption reading-speed warnings.
+- `evaluation_corpus.json`: five fixed evaluation briefs. Release/advisory versions must be selected and fetched before real evaluations. Unit tests never fetch these seed URLs.
+- `test_video_factory_timing.py`: expected integer scene boundaries, estimated caption formatting and eligible YouTube chapters.
+- `test_video_factory_offline_media.py`: local synthetic H.264/AAC export, full decode, faststart, CLI privacy dry-run, and execution of the real TSX timing/Root metadata through TypeScript. Font loading is stubbed for this last check; this is not a browser rendering test.
+
+Run the default tests without paid providers:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover tests
+```
+
+Opt-in real 18.867-second Chromium smoke, using an already-installed browser:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 tests/run_video_factory_smoke.py
+```
+
+The smoke uses current PNG/1440p render settings, synthetic tone audio and an isolated public asset directory. It never calls research, script, TTS or upload services, never downloads a browser, and never writes into live job data. Fonts are now bundled in canonical source, with original OFL licenses and source/hash metadata. It writes the video, phone-size contact sheet, SRT/estimated timing metadata, render log and measured report to a new directory under `/tmp/opencode` (or a new `--output-dir`). A missing browser/fonts or render error is a failed smoke, not a passing unit-test substitute.
+
+The fixture has **566 frames**: 90 intro + (91 + 17) + (92 + 17) + (92 + 17) + 150 outro. YouTube chapters are omitted because fewer than three eligible 10-second chapters fit. Narration word alignment, source screenshots and final production-mix targets are later milestones, not claims made by this fixture.
+
+## First measured fixture baseline — 2026-11-04
+
+Local Remotion 4.0.424 / cached Chromium 144 / Node 24.13, full PNG profile, scale `4/3`, default render concurrency 2:
+
+- Video: 2560×1440, 566 frames at 30 fps, 18.866667 seconds; format duration 18.922667 seconds (audio/container duration differs slightly).
+- Render: 51.503 seconds; maximum child RSS 1,101,644 KiB (about 1.05 GiB).
+- Synthetic audio only: -22.22 LUFS input, -21.03 dBTP. These tones are not narration and are not evidence of the later production-mix release gate.
+- Full decode and contact-sheet generation passed. The sheet confirms scene transitions/outro, not phone legibility; current code text remains too small, as expected before D1.
+- Report/media remain outside the repository at `/tmp/opencode/video-factory-smoke-0_e81k9g/`. This temporary location is not a durable checkpoint.
+
+## B1/B2 local rerender — 2026-11-04
+
+Canonical source, Node 24.22.2, Remotion 4.0.424 and cached Chrome 144: same 2560×1440, 566 frames / 18.866667 seconds and successful full decode. Render wall time 63.459 seconds, peak child RSS 1,101,988 KiB. Synthetic loudness remains -22.22 LUFS / -21.03 dBTP. The longer wall time is an observation, not a controlled performance regression verdict. Assets/report: `/tmp/opencode/video-factory-smoke-3fqqn9jb/`.
+
+For image-only versus mounted-source qualification with **network disabled**:
+
+```bash
+python3 tests/run_video_factory_container_check.py --image sha256:<immutable-local-image-id>
+```
+
+This checks streams/dimensions/frame count, full decode, identical source/browser hashes, five exactly matching lossless stills and bounded H.264 variance across every decoded frame (minimum SSIM ≥0.995 and mean ≥0.9999). Decoded hashes are recorded, not assumed identical: initial same-source runs measured minimum 0.998328 / mean 0.999983 despite an exactly matching lossless code frame. It accepts neither mutable tags nor production data paths.
+
+Qualified candidate pair: 75.662s image-only / 76.449s mounted, identical five lossless stills, minimum SSIM 0.998766 / mean 0.999943. Both ran Node 24.22.2, Python 3.11.2 and the same pinned Chrome binary with no network. Report: `/tmp/opencode/video-factory-container-0o4vw_w0/qualification.json`. This is a source/layout comparison, not a production narration or speed benchmark.

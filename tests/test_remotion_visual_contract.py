@@ -3,25 +3,22 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPOSITION_PATH = ROOT / "video-factory" / "overrides" / "remotion" / "src" / "compositions" / "AgentSkillsVideo.tsx"
+COMPOSITION_PATH = ROOT / "video-factory/remotion/src/compositions/AgentSkillsVideo.tsx"
 
 
-class BuildOverrideParityTest(unittest.TestCase):
-    """The container build and the runtime overrides must not drift: a rebuild
-    or missing mount would otherwise silently change live behavior."""
+class CanonicalSourceTest(unittest.TestCase):
+    def test_legacy_source_copies_are_retired(self):
+        for rel in ("build/server.py", "overrides/server.py", "build/remotion/src/Root.tsx", "overrides/remotion/src/Root.tsx"):
+            self.assertFalse((ROOT / "video-factory" / rel).exists(), rel)
 
-    MIRRORED_FILES = (
-        "server.py",
-        "remotion/src/Root.tsx",
-        "remotion/src/compositions/AgentSkillsVideo.tsx",
-    )
-
-    def test_build_and_override_copies_are_identical(self):
-        base = ROOT / "video-factory"
-        for rel in self.MIRRORED_FILES:
-            build_copy = (base / "build" / rel).read_text(encoding="utf-8")
-            override_copy = (base / "overrides" / rel).read_text(encoding="utf-8")
-            self.assertEqual(build_copy, override_copy, f"build/ and overrides/ copies of {rel} differ")
+    def test_build_and_mounts_consume_canonical_package_and_source(self):
+        dockerfile = (ROOT / "video-factory/build/Dockerfile").read_text()
+        unit = (ROOT / "systemd/video-factory.service").read_text()
+        self.assertIn("COPY app/ /app/", dockerfile)
+        self.assertIn("COPY remotion/", dockerfile)
+        self.assertIn("/app/video_factory:ro", unit)
+        self.assertIn("/app/remotion/src:ro", unit)
+        self.assertNotIn("/app/remotion:ro", unit)
 
 
 class RemotionVisualContractTest(unittest.TestCase):
@@ -72,28 +69,28 @@ class RemotionVisualContractTest(unittest.TestCase):
 
     def test_section_padding_frames_match_server_budget(self):
         import re
+        from test_video_style_server import load_server_module
 
         source = COMPOSITION_PATH.read_text(encoding="utf-8")
-        server_source = (ROOT / "video-factory" / "overrides" / "server.py").read_text(encoding="utf-8")
+        server = load_server_module()
 
         lead_frames = int(re.search(r"SECTION_AUDIO_LEAD_IN_FRAMES = (\d+)", source).group(1))
         tail_frames = int(re.search(r"SECTION_VISUAL_TAIL_FRAMES = (\d+)", source).group(1))
-        lead_seconds = float(re.search(r"SECTION_AUDIO_LEAD_IN_SECONDS = ([\d.]+)", server_source).group(1))
-        tail_seconds = float(re.search(r"SECTION_VISUAL_TAIL_SECONDS = ([\d.]+)", server_source).group(1))
-
-        self.assertLessEqual(abs(lead_frames - lead_seconds * 30), 1.0)
-        self.assertLessEqual(abs(tail_frames - tail_seconds * 30), 1.0)
+        self.assertEqual(lead_frames, server.SECTION_AUDIO_LEAD_IN_FRAMES)
+        self.assertEqual(tail_frames, server.SECTION_VISUAL_TAIL_FRAMES)
+        self.assertEqual(lead_frames / server.FPS, server.SECTION_AUDIO_LEAD_IN_SECONDS)
+        self.assertEqual(tail_frames / server.FPS, server.SECTION_VISUAL_TAIL_SECONDS)
 
     def test_intro_outro_seconds_match_server(self):
         import re
 
         source = COMPOSITION_PATH.read_text(encoding="utf-8")
-        server_source = (ROOT / "video-factory" / "overrides" / "server.py").read_text(encoding="utf-8")
+        from video_factory import timing
 
         tsx_intro = int(re.search(r"const INTRO_SECONDS = (\d+)", source).group(1))
         tsx_outro = int(re.search(r"const OUTRO_SECONDS = (\d+)", source).group(1))
-        srv_intro = float(re.search(r"^INTRO_SECONDS = ([\d.]+)", server_source, re.MULTILINE).group(1))
-        srv_outro = float(re.search(r"^OUTRO_SECONDS = ([\d.]+)", server_source, re.MULTILINE).group(1))
+        srv_intro = timing.INTRO_SECONDS
+        srv_outro = timing.OUTRO_SECONDS
 
         self.assertEqual(tsx_intro, srv_intro)
         self.assertEqual(tsx_outro, srv_outro)

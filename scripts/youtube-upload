@@ -4,15 +4,24 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import mimetypes
 import os
 import sys
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+_source_root = Path(__file__).resolve().parents[1]
+for _app in (_source_root / "video-factory/app", _source_root / "app"):
+    if _app.is_dir():
+        sys.path.insert(0, str(_app))
+        break
+from video_factory.state import StateError, StateConflict, atomic_write_json, job_lock, read_json, utc_now
 
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -63,22 +72,6 @@ def _is_allowed_video_path(video_path: Path, allowed_dirs: list[Path]) -> bool:
     return False
 
 
-def http_json_request(
-    url: str,
-    *,
-    method: str,
-    headers: dict[str, str],
-    body: bytes,
-    timeout_secs: int,
-) -> tuple[dict[str, Any], dict[str, str]]:
-    req = urllib.request.Request(url, data=body, method=method, headers=headers)
-    with urllib.request.urlopen(req, timeout=max(5, timeout_secs)) as resp:
-        raw = resp.read().decode("utf-8", errors="replace")
-        payload: dict[str, Any] = json.loads(raw) if raw.strip() else {}
-        resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-        return payload, resp_headers
-
-
 def get_access_token(
     timeout_secs: int,
     *,
@@ -123,16 +116,194 @@ def get_access_token_from_env() -> str:
     return os.environ.get("YOUTUBE_ACCESS_TOKEN", "").strip()
 
 
+class UploadError(RuntimeError):
+    def __init__(self, message, status_code=502, state="resumable"):
+        super().__init__(message)
+        self.status_code = status_code
+        self.state = state
+
+
+def file_sha256(path):
+    value = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            value.update(chunk)
+    return value.hexdigest()
+
+
+def youtube_request(url, *, method, token, data=None, headers=None, timeout_secs=120):
+    request = urllib.request.Request(url, data=data, method=method,
+                                     headers={"Authorization": f"Bearer {token}", **(headers or {})})
+    try:
+        response = urllib.request.urlopen(request, timeout=max(5, timeout_secs))
+    except urllib.error.HTTPError as exc:
+        if exc.code != 308:
+            raise
+        with exc:
+            return 308, {}, {k.lower(): v for k, v in exc.headers.items()}
+    with response:
+        raw = response.read().decode("utf-8")
+        return response.status, json.loads(raw) if raw.strip() else {}, {k.lower(): v for k, v in response.headers.items()}
+
+
+def _validate_session_uri(uri):
+    parsed = urllib.parse.urlsplit(uri)
+    if (parsed.scheme != "https" or parsed.hostname not in {"www.googleapis.com", "youtube.googleapis.com"}
+            or parsed.port not in {None, 443} or parsed.username or parsed.password
+            or not parsed.path.startswith("/upload/youtube/")):
+        raise UploadError("Invalid resumable session location; operator reconciliation required", 503, "needs_reconciliation")
+
+
+def _upload_result(youtube, *, reused=False):
+    return {"ok": True, "status": "completed", "video_id": youtube["video_id"],
+            "url": f"https://www.youtube.com/watch?v={youtube['video_id']}",
+            "privacy_status": youtube.get("privacy_status", "private"), "reused": reused}
+
+
+def upload_video(job_dir, video_path, metadata, token_factory, *, timeout_secs=120, force=False):
+    """At-most-one active upload attempt per job; uncertain completion never reinserts.
+
+    Session URLs live only in private delivery state, never in returned payloads.
+    Thumbnail/caption substeps will extend this same state in E1.
+    """
+    job_dir, video_path = Path(job_dir), Path(video_path)
+    job_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with job_lock(job_dir):
+        delivery = read_json(job_dir / "delivery.json")
+        youtube = delivery.get("youtube", {})
+        if not isinstance(youtube, dict):
+            raise StateError("Invalid YouTube delivery state")
+        if youtube.get("session_uri"):
+            _validate_session_uri(youtube["session_uri"])
+        current_hash = file_sha256(video_path) if video_path.is_file() else None
+        if youtube.get("video_id") and not force:
+            if current_hash and youtube.get("media_sha256") and current_hash != youtube["media_sha256"]:
+                raise StateConflict("Media changed after upload; use a new revision or explicit operator force")
+            return _upload_result(youtube, reused=True)
+        lifecycle = read_json(job_dir / "status.json")
+        if job_dir.name.startswith("job_") and not lifecycle:
+            raise UploadError("Factory job lifecycle is missing; operator reconciliation required", 503, "needs_reconciliation")
+        if lifecycle.get("artifacts_expired"):
+            raise UploadError("Job artifacts have expired", 410, "failed")
+        if lifecycle and lifecycle.get("status") != "completed":
+            raise UploadError("Job is not completed", 409, "pending")
+        if lifecycle and not force and delivery.get("schema_version") != 1 and not youtube.get("session_uri"):
+            raise UploadError("Legacy job has no reliable upload ledger; reconcile its YouTube ID before uploading", 409, "needs_reconciliation")
+        if (job_dir.parent / ".draining").exists():
+            raise UploadError("Upload admission is drained", 503, "pending")
+        if not current_hash:
+            raise UploadError("Video file is missing or expired", 410, "failed")
+        if not force and youtube.get("status") not in {None, "disabled", "pending"} and not youtube.get("session_uri"):
+            raise UploadError("Upload outcome requires operator reconciliation; refusing another insert", 409, "needs_reconciliation")
+        if not force and youtube.get("media_sha256") and current_hash != youtube["media_sha256"]:
+            raise StateConflict("Media changed during an upload; operator reconciliation required")
+        if not isinstance(youtube.get("history", []), list):
+            raise StateError("Invalid upload attempt history")
+        history = list(youtube.get("history", []))
+        if force:
+            history.append({k: v for k, v in youtube.items() if k not in {"session_uri", "history"}})
+            youtube = {}
+        try:
+            token = token_factory()
+            _, channel_data, _ = youtube_request("https://www.googleapis.com/youtube/v3/channels?part=id&mine=true",
+                                                 method="GET", token=token, timeout_secs=timeout_secs)
+            if len(channel_data.get("items", [])) != 1:
+                raise ValueError("Channel must be unambiguous")
+            channel_id = channel_data["items"][0]["id"]
+            if not isinstance(channel_id, str) or not channel_id.strip():
+                raise ValueError("Channel identity is missing")
+        except Exception as exc:
+            raise UploadError("Unable to verify the authorized upload channel; check OAuth grants", getattr(exc, "code", 502)) from None
+        if youtube.get("channel_id") and youtube["channel_id"] != channel_id:
+            raise StateConflict("Upload session belongs to another channel")
+        size = video_path.stat().st_size
+        if youtube.get("size_bytes", size) != size:
+            raise StateConflict("Upload media size changed")
+        youtube.update(enabled=True, channel_id=channel_id, media_sha256=current_hash, size_bytes=size,
+                       privacy_status=youtube.get("privacy_status", metadata["status"]["privacyStatus"]), history=history)
+        delivery["schema_version"] = 1
+        delivery["youtube"] = youtube
+
+        def save():
+            atomic_write_json(job_dir / "delivery.json", delivery)
+
+        def finish(payload):
+            video_id = str(payload.get("id") or "").strip()
+            if not video_id:
+                raise UploadError("Upload response has no video ID; reconcile before retrying", 502, "needs_reconciliation")
+            returned_channel = (payload.get("snippet") or {}).get("channelId")
+            if returned_channel and returned_channel != channel_id:
+                raise UploadError("Upload channel response mismatch; reconcile before retrying", 502, "needs_reconciliation")
+            youtube.update(status="uploaded", video_id=video_id, url=f"https://www.youtube.com/watch?v={video_id}",
+                           uploaded_at=utc_now(), review_state="awaiting_review", last_error=None,
+                           privacy_status=(payload.get("status") or {}).get("privacyStatus", youtube["privacy_status"]))
+            youtube.pop("session_uri", None)
+            save()  # Commit remote identity before acknowledging success.
+            return _upload_result(youtube)
+
+        try:
+            offset = 0
+            uri = youtube.get("session_uri")
+            if uri:
+                code, payload, headers = youtube_request(uri, method="PUT", token=token, data=b"",
+                    headers={"Content-Length": "0", "Content-Range": f"bytes */{size}"}, timeout_secs=timeout_secs)
+                if code in {200, 201}:
+                    return finish(payload)
+                if code != 308:
+                    raise UploadError("Unknown upload session response", 502, "needs_reconciliation")
+                acknowledged = headers.get("range", "")
+                match = re.fullmatch(r"bytes=0-(\d+)", acknowledged) if acknowledged else None
+                if acknowledged and not match:
+                    raise UploadError("Invalid upload byte range", 502, "needs_reconciliation")
+                offset = int(match.group(1)) + 1 if match else 0
+                if not 0 <= offset < size:
+                    raise UploadError("Upload completion requires reconciliation", 409, "needs_reconciliation")
+                if headers.get("retry-after"):
+                    raise UploadError("Provider requested a later resume attempt", 503)
+            else:
+                youtube.update(status="initializing", attempt_count=int(youtube.get("attempt_count", 0)) + 1,
+                               last_attempt_at=utc_now())
+                save()
+                _, _, headers = youtube_request(UPLOAD_INIT_URL, method="POST", token=token,
+                    data=json.dumps(metadata).encode(), headers={"Content-Type": "application/json; charset=UTF-8",
+                    "X-Upload-Content-Type": "video/mp4", "X-Upload-Content-Length": str(size)}, timeout_secs=timeout_secs)
+                uri = headers.get("location", "").strip()
+                _validate_session_uri(uri)
+                youtube.update(session_uri=uri, status="resumable")
+                save()  # Must be durable before the first media byte leaves the host.
+            youtube.update(status="uploading", bytes_confirmed=offset)
+            save()
+            with video_path.open("rb") as stream:
+                stream.seek(offset)
+                code, payload, _ = youtube_request(uri, method="PUT", token=token, data=stream,
+                    headers={"Content-Type": "video/mp4", "Content-Length": str(size - offset),
+                             "Content-Range": f"bytes {offset}-{size - 1}/{size}"}, timeout_secs=max(120, timeout_secs))
+            if code not in {200, 201}:
+                raise UploadError("Upload is not complete; resume the persisted session")
+            return finish(payload)
+        except Exception as exc:
+            # Never include exception text/HTTP bodies: those can contain bearer
+            # credentials or resumable URLs. Preserve only a safe classification.
+            state = exc.state if isinstance(exc, UploadError) else ("resumable" if youtube.get("session_uri") else "needs_reconciliation")
+            if isinstance(exc, urllib.error.HTTPError) and exc.code in {404, 410}:
+                state = "needs_reconciliation"
+            youtube.update(status=state, last_error="Upload interrupted; resume or reconcile the saved attempt")
+            save()
+            raise UploadError(youtube["last_error"], getattr(exc, "status_code", getattr(exc, "code", 502)), state) from None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="youtube-upload", description="Upload MP4 to YouTube")
     parser.add_argument("--file", required=True, help="Path to mp4 file")
     parser.add_argument("--title", required=True)
     parser.add_argument("--description", default="")
-    parser.add_argument("--privacy-status", choices=["private", "unlisted", "public"], default="unlisted")
+    parser.add_argument("--privacy-status", choices=["private", "unlisted", "public"], default="private", help="Defaults to private; non-private uploads require an explicit operator choice")
     parser.add_argument("--category-id", default="28")
     parser.add_argument("--tags", default="", help="Comma-separated tags")
     parser.add_argument("--made-for-kids", action="store_true")
     parser.add_argument("--timeout", type=int, default=120)
+    parser.add_argument("--job-dir", type=Path, help="Validated job directory containing delivery.json")
+    parser.add_argument("--force", action="store_true", help="Explicit operator re-upload; may create a duplicate video")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--client-id", default="", help="OAuth client ID (overrides env)")
     parser.add_argument("--client-secret", default="", help="OAuth client secret (overrides env)")
@@ -141,11 +312,8 @@ def main() -> int:
     args = parser.parse_args()
 
     video_path = Path(args.file)
-    if not video_path.exists() or not video_path.is_file():
-        return fail("Video file does not exist", file=str(video_path))
-
     try:
-        video_path = video_path.resolve(strict=True)
+        video_path = video_path.resolve()
     except Exception:
         return fail("Unable to resolve video path", file=str(video_path))
 
@@ -160,7 +328,9 @@ def main() -> int:
             allowed_dirs=[str(p) for p in allowed_dirs],
         )
 
-    size = video_path.stat().st_size
+    if args.job_dir and (not _is_allowed_video_path(args.job_dir.resolve(), allowed_dirs) or not video_path.is_relative_to(args.job_dir.resolve())):
+        return fail("Job directory is outside the allowed scope")
+    size = video_path.stat().st_size if video_path.is_file() else None
     mime_type = mimetypes.guess_type(video_path.name)[0] or "video/mp4"
     tags = [t.strip() for t in args.tags.split(",") if t.strip()]
 
@@ -179,6 +349,8 @@ def main() -> int:
         metadata["snippet"]["tags"] = tags
 
     if args.dry_run:
+        if size is None:
+            return fail("Video file does not exist")
         emit(
             {
                 "ok": True,
@@ -192,71 +364,28 @@ def main() -> int:
         return 0
 
     try:
-        if args.access_token:
-            token = args.access_token
+        if args.job_dir:
+            job_dir = args.job_dir.resolve()
+        elif video_path.parent.name.startswith("job_"):
+            job_dir = video_path.parent
         else:
-            env_token = get_access_token_from_env()
-            if env_token:
-                token = env_token
-            else:
-                token = get_access_token(args.timeout, client_id_arg=args.client_id, client_secret_arg=args.client_secret, refresh_token_arg=args.refresh_token)
-
-        init_headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json; charset=UTF-8",
-            "X-Upload-Content-Type": mime_type,
-            "X-Upload-Content-Length": str(size),
-        }
-        init_body = json.dumps(metadata).encode("utf-8")
-        _, init_resp_headers = http_json_request(
-            UPLOAD_INIT_URL,
-            method="POST",
-            headers=init_headers,
-            body=init_body,
-            timeout_secs=args.timeout,
-        )
-        upload_url = init_resp_headers.get("location", "").strip()
-        if not upload_url:
-            return fail("YouTube resumable upload URL was not returned")
-
-        # Stream the upload body from the file; urllib reads file-like data in
-        # chunks when Content-Length is set, so the MP4 never sits in memory.
-        with video_path.open("rb") as video_stream:
-            upload_req = urllib.request.Request(
-                upload_url,
-                data=video_stream,
-                method="PUT",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": mime_type,
-                    "Content-Length": str(size),
-                },
-            )
-            with urllib.request.urlopen(upload_req, timeout=max(120, args.timeout)) as resp:
-                response_payload = json.loads(resp.read().decode("utf-8", errors="replace"))
-
-        video_id = str(response_payload.get("id", "")).strip()
-        if not video_id:
-            return fail("Upload completed but no video id was returned", response=response_payload)
-
-        emit(
-            {
-                "ok": True,
-                "status": "completed",
-                "video_id": video_id,
-                "url": f"https://www.youtube.com/watch?v={video_id}",
-                "privacy_status": args.privacy_status,
-                "file": str(video_path),
-            }
-        )
+            job_dir = video_path.parent / (".youtube-upload-" + hashlib.sha256(str(video_path).encode()).hexdigest()[:16])
+        if args.force:
+            print("WARNING: explicit re-upload can create a duplicate video", file=sys.stderr)
+        result = upload_video(job_dir, video_path, metadata,
+            lambda: args.access_token or get_access_token_from_env() or get_access_token(args.timeout,
+                client_id_arg=args.client_id, client_secret_arg=args.client_secret, refresh_token_arg=args.refresh_token),
+            timeout_secs=args.timeout, force=args.force)
+        emit(result)
         return 0
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", errors="replace")
-        return fail(f"YouTube HTTP {e.code}", status_code=e.code, detail=detail[:2000])
-    except urllib.error.URLError as e:
-        return fail(f"YouTube network error: {e.reason}")
-    except Exception as e:
-        return fail(str(e))
+    except UploadError as exc:
+        return fail(str(exc), status_code=exc.status_code, status=exc.state)
+    except StateConflict as exc:
+        return fail(str(exc), status_code=409)
+    except StateError as exc:
+        return fail(str(exc), status_code=503)
+    except Exception:
+        return fail("Upload state is unavailable; operator reconciliation required", status_code=503)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,3 @@
+# Preserve upstream font-license bytes exactly; their hashes are in manifest.json.
+# Upstream licenses may include CRLF and trailing spaces; do not rewrite legal text.
+/video-factory/remotion/src/fonts/*-OFL.txt -text whitespace=-trailing-space

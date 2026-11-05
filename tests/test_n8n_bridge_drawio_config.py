@@ -27,9 +27,9 @@ class N8nBridgeDrawioConfigTest(unittest.TestCase):
         self.assertEqual(EXPECTED_DRAWIO_BIN, module.DRAWIO_DIAGRAM_BIN)
         self.assertTrue(Path(module.DRAWIO_DIAGRAM_BIN).is_file())
 
-    def test_systemd_unit_sets_drawio_renderer_path(self):
+    def test_systemd_unit_uses_release_versioned_drawio_renderer(self):
         unit = (ROOT / "systemd" / "n8n-bridge.service").read_text(encoding="utf-8")
-        self.assertIn(f"Environment=DRAWIO_DIAGRAM_BIN={EXPECTED_DRAWIO_BIN}", unit)
+        self.assertIn("Environment=DRAWIO_DIAGRAM_BIN=/var/lib/video-factory/current/helpers/drawio_diagram.py", unit)
 
 
 class N8nBridgeYoutubeUploadTest(unittest.TestCase):
