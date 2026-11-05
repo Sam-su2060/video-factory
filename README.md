@@ -130,6 +130,38 @@ Use `workflows/video-factory-run-and-preview.json` when you want the simplest po
 
 Keep using `workflows/video-factory-start-render.json` if you want a lighter start-only workflow that returns quickly with a `job_id`.
 
+### Creative briefs
+
+Both templates expose `audience`, `key_points`, `tone`, `draft`, `background_music`
+and `delivery_targets` in **Video Inputs** and forward them through the bridge
+and helper to the API. New templates default to full-quality rendering, no music
+and `delivery_targets: []`: set `["telegram"]` as well as a chat ID to request
+Telegram video delivery. Private YouTube upload remains a separately gated step.
+
+The CLI accepts the same optional fields on `start` and `run`:
+
+```bash
+python3 scripts/videojob.py start --topic 'Safe deployment rollbacks' --duration 0 \
+  --brief-json '{"audience":"Platform engineers","key_points":["Rollback safety"],"tone":"Practical","draft":false,"background_music":false,"delivery_targets":[]}'
+```
+
+Explicit `false` and `[]` are preserved. Omitting the fields (or supplying `null`)
+keeps API defaults, including legacy chat-only Telegram delivery. The CLI's
+active-job reuse includes the brief, so a changed brief cannot silently reuse an
+older in-flight job. The API's existing identity check still rejects changed
+briefs under one idempotency key.
+
+Configure script credentials in the factory service's `OPENROUTER_API_KEY`;
+helpers no longer copy their environment key into API requests. Direct API
+callers retain `openai_api_key` as a legacy **script-key** fallback, not a TTS key;
+the service key takes priority. Credentials and request-identity overrides are
+not accepted inside `--brief-json`. Deploy helpers, service configuration and
+templates together; these repository changes do not modify live workflows.
+
+Seed-source retrieval, spine templates, second-based duration targets and final
+claim/QC enforcement remain subsequent C1 work; this transport change does not
+certify source credibility or block all failed-QC uploads yet.
+
 ## Timing and offline verification
 
 Scene duration, caption offsets, chapters and the render range now use the same per-section frame arithmetic: a 3-second intro, 7 lead-in frames and 10 tail frames per section, and a 5-second outro at 30 fps. Short chapters are merged; description chapters are omitted unless at least three 10-second chapters fit.

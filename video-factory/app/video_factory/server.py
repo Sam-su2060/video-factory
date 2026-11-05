@@ -366,6 +366,7 @@ class VideoRequest(BaseModel):
     # None or <=0 means "auto": derive from an explicit duration mentioned in
     # the topic text, else let the architect pass pick one for the material.
     duration_minutes: Optional[int] = None
+    # Legacy script-key alias (not a TTS key); service credentials take priority.
     openai_api_key: Optional[str] = None
     idempotency_key: Optional[str] = None
     n8n_execution_id: Optional[str] = None
@@ -1333,7 +1334,7 @@ def stop_worker_thread() -> None:
 
 
 def resolve_api_key(req: VideoRequest) -> str:
-    return (req.openai_api_key or "").strip() or OPENROUTER_API_KEY
+    return OPENROUTER_API_KEY or (req.openai_api_key or "").strip()
 
 
 def resolve_draft_mode(req: VideoRequest) -> bool:

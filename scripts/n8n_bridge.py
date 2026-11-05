@@ -168,6 +168,15 @@ def _append_generation_identity(cmd: list[str], body: dict[str, Any]) -> None:
         cmd.extend(["--idempotency-key", key])
 
 
+def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
+    # Allowlist creative fields; never copy credentials or request identity into
+    # the brief. Membership, not truthiness, preserves explicit []/False/null.
+    fields = ("audience", "key_points", "tone", "draft", "background_music", "delivery_targets")
+    brief = {name: body[name] for name in fields if name in body}
+    if brief:
+        cmd.extend(["--brief-json", json.dumps(brief)])
+
+
 def _build_videojob_start(body: dict[str, Any]) -> list[str]:
     topic = str(body.get("topic", "")).strip()
     if not topic:
@@ -177,6 +186,7 @@ def _build_videojob_start(body: dict[str, Any]) -> list[str]:
     duration = int(body.get("duration_minutes", body.get("duration", 0)))
     cmd = [VIDEOJOB_BIN, "start", "--topic", topic, "--duration", str(duration)]
     _append_generation_identity(cmd, body)
+    _append_creative_brief(cmd, body)
     if bool(body.get("render_drawio_diagrams", False)):
         cmd.append("--drawio-diagrams")
     chat_id = str(body.get("telegram_chat_id", "")).strip()
@@ -207,6 +217,7 @@ def _build_videojob_run(body: dict[str, Any]) -> list[str]:
         str(poll_interval),
     ]
     _append_generation_identity(cmd, body)
+    _append_creative_brief(cmd, body)
     if bool(body.get("render_drawio_diagrams", False)):
         cmd.append("--drawio-diagrams")
     chat_id = str(body.get("telegram_chat_id", "")).strip()

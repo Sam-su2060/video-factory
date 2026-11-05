@@ -1,0 +1,195 @@
+"""Offline creative-brief transport, retry and active-job reuse contracts."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_n8n_bridge_drawio_config import load_bridge_module_without_drawio_env
+from test_review_hardening import make_request
+from test_video_style_server import load_server_module
+from test_videojob_wait_limits import load_videojob_module
+
+ROOT = Path(__file__).resolve().parents[1]
+BRIEF = {
+    "audience": "Platform engineers",
+    "key_points": ["Safe rollback", "Measured trade-offs"],
+    "tone": "Practical, not hype",
+    "draft": False,
+    "background_music": False,
+    "delivery_targets": [],
+}
+
+
+class CreativeBriefTransportTest(unittest.TestCase):
+    def setUp(self):
+        self.cli = load_videojob_module()
+        self.bridge = load_bridge_module_without_drawio_env()
+
+    def test_bridge_start_and_run_forward_brief_without_copying_environment_keys(self):
+        for command in ("start", "run"):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp:
+                self.cli.STATE_FILE = str(Path(tmp) / "reuse.json")
+                builder = getattr(self.bridge, f"_build_videojob_{command}")
+                cmd = builder({"topic": "Safe deployments", "telegram_chat_id": "123", **BRIEF})
+                args = self.cli.build_parser().parse_args(cmd[1:])
+                with patch.dict(os.environ, {"OPENROUTER_API_KEY": "helper-key-must-not-travel"}), \
+                     patch.object(self.cli, "request_json", return_value={"job_id": "job_12345678"}) as request, \
+                     patch.object(self.cli, "wait_for_job", return_value={"status": "queued"}), \
+                     patch.object(self.cli, "_emit_wait_result", return_value=0), \
+                     patch.object(self.cli, "emit", return_value=0):
+                    self.assertEqual(0, args.func(args))
+                payload = request.call_args.args[2]
+                self.assertEqual(BRIEF, {name: payload[name] for name in BRIEF})
+                self.assertNotIn("openai_api_key", payload)
+                self.assertNotIn("helper-key-must-not-travel", json.dumps(payload))
+                if command == "run":
+                    saved = json.loads(Path(self.cli.STATE_FILE).read_text())
+                    self.assertEqual(BRIEF, saved["brief"])
+                    self.assertNotIn("helper-key-must-not-travel", json.dumps(saved))
+
+    def test_omitted_brief_keeps_legacy_chat_delivery_and_draft_defaults(self):
+        cmd = self.bridge._build_videojob_start({"topic": "Legacy", "telegram_chat_id": "123"})
+        args = self.cli.build_parser().parse_args(cmd[1:])
+        with patch.object(self.cli, "request_json", return_value={}) as request, \
+             patch.object(self.cli, "emit", return_value=0):
+            args.func(args)
+        payload = request.call_args.args[2]
+        self.assertEqual(["telegram"], payload["delivery_targets"])
+        self.assertNotIn("draft", payload)
+
+    def test_direct_cli_accepts_string_key_points_and_explicit_media_target(self):
+        brief = {**BRIEF, "key_points": "rollback; recovery", "draft": True,
+                 "background_music": True, "delivery_targets": ["telegram"]}
+        args = self.cli.build_parser().parse_args([
+            "start", "--topic", "Deployments", "--brief-json", json.dumps(brief),
+        ])
+        with patch.object(self.cli, "request_json", return_value={}) as request, \
+             patch.object(self.cli, "emit", return_value=0):
+            args.func(args)
+        self.assertEqual(brief, {name: request.call_args.args[2][name] for name in brief})
+
+    def test_invalid_briefs_fail_before_any_request_without_echoing_values(self):
+        invalid = [[], {"topic": "override"}, {"draft": "false"}, {"tone": {}},
+                   {"key_points": [1]}, {"delivery_targets": "telegram"},
+                   {"openai_api_key": "must-not-be-echoed"}]
+        for brief in invalid:
+            with self.subTest(brief=brief), patch.object(self.cli, "request_json") as request, \
+                 patch.object(self.cli, "emit", return_value=3) as emit:
+                args = self.cli.build_parser().parse_args([
+                    "start", "--topic", "Fixture", "--brief-json", json.dumps(brief),
+                ])
+                self.assertEqual(3, args.func(args))
+                request.assert_not_called()
+                self.assertEqual(400, emit.call_args.args[0]["status_code"])
+                self.assertNotIn("must-not-be-echoed", json.dumps(emit.call_args.args[0]))
+
+    def test_invalid_json_is_rejected_without_echoing_it(self):
+        for command in ("start", "run"):
+            args = self.cli.build_parser().parse_args([
+                command, "--topic", "Fixture", "--brief-json", "must-not-be-echoed:{",
+            ])
+            with self.subTest(command=command), patch.object(self.cli, "request_json") as request, \
+                 patch.object(self.cli, "emit", return_value=3) as emit:
+                self.assertEqual(3, args.func(args))
+                request.assert_not_called()
+                self.assertEqual(400, emit.call_args.args[0]["status_code"])
+                self.assertNotIn("must-not-be-echoed", json.dumps(emit.call_args.args[0]))
+
+    def test_brief_cannot_override_request_identity_or_provider_credentials(self):
+        with patch.object(self.cli, "request_json") as request:
+            for name in ("topic", "duration_minutes", "idempotency_key", "openai_api_key", "openrouter_api_key"):
+                with self.subTest(field=name), self.assertRaises(ValueError):
+                    self.cli.start_job("Fixture", 2, "", brief={name: "override"})
+            request.assert_not_called()
+        command = self.bridge._build_videojob_start({
+            "topic": "Fixture", "openai_api_key": "must-not-travel", **BRIEF,
+        })
+        self.assertNotIn("must-not-travel", json.dumps(command))
+
+    def test_nullable_fields_retain_server_defaults(self):
+        brief = {name: None for name in BRIEF}
+        with patch.object(self.cli, "request_json", return_value={}) as request:
+            self.cli.start_job("Fixture", 0, "", brief=brief)
+        self.assertEqual(brief, {name: request.call_args.args[2][name] for name in brief})
+
+    def test_retries_retain_the_same_brief_and_identity(self):
+        with patch.object(self.cli, "request_json", side_effect=[TimeoutError("lost response"), {}]) as request:
+            self.cli.start_job_with_retries("Fixture", 2, "", brief=BRIEF, backoff_secs=0)
+        first, second = [call.args[2] for call in request.call_args_list]
+        self.assertEqual(first, second)
+        self.assertEqual(BRIEF, {name: second[name] for name in BRIEF})
+        self.assertTrue(second["idempotency_key"])
+
+    def test_changed_brief_never_reuses_an_active_job(self):
+        state = {"topic": "Fixture", "duration": 0, "telegram_chat_id": "",
+                 "render_drawio_diagrams": False, "n8n_execution_id": "", "brief": BRIEF}
+        self.assertTrue(self.cli._same_reuse_scope(state, "Fixture", 0, "", False, "", brief=BRIEF))
+        for name, value in {"audience": "Beginners", "key_points": [], "tone": "Calm",
+                            "draft": True, "background_music": True,
+                            "delivery_targets": ["telegram"]}.items():
+            with self.subTest(field=name):
+                self.assertFalse(self.cli._same_reuse_scope(
+                    state, "Fixture", 0, "", False, "", brief={**BRIEF, name: value}))
+        legacy = {key: value for key, value in state.items() if key != "brief"}
+        self.assertTrue(self.cli._same_reuse_scope(legacy, "Fixture", 0, "", False, ""))
+        self.assertFalse(self.cli._same_reuse_scope(legacy, "Fixture", 0, "", False, "", brief=BRIEF))
+
+    def test_run_checks_brief_before_reusing_known_job(self):
+        state = {"job_id": "job_11111111", "topic": "Fixture", "duration": 0,
+                 "telegram_chat_id": "", "brief": BRIEF}
+        for changed in (False, True):
+            brief = {**BRIEF, "tone": "Different"} if changed else BRIEF
+            args = self.cli.build_parser().parse_args([
+                "run", "--topic", "Fixture", "--brief-json", json.dumps(brief),
+            ])
+            with self.subTest(changed=changed), patch.dict(os.environ, {"ZEROCLAW_TELEGRAM_CHAT_ID": ""}), \
+                 patch.object(self.cli, "_load_state", return_value=state), \
+                 patch.object(self.cli, "_save_state"), \
+                 patch.object(self.cli, "status_job", return_value={"status": "running"}), \
+                 patch.object(self.cli, "start_job_with_retries", return_value={"job_id": "job_22222222"}) as start, \
+                 patch.object(self.cli, "wait_for_job", return_value={}) as wait, \
+                 patch.object(self.cli, "_emit_wait_result", return_value=0):
+                self.assertEqual(0, args.func(args))
+                self.assertEqual(int(changed), start.call_count)
+                self.assertEqual("job_22222222" if changed else "job_11111111", wait.call_args.args[0])
+
+
+class CredentialPreferenceTest(unittest.TestCase):
+    def test_api_prefers_server_key_and_retains_legacy_request_fallback(self):
+        server = load_server_module()
+        request = make_request(openai_api_key="legacy-request-key")
+        with patch.object(server, "OPENROUTER_API_KEY", "server-side-key"):
+            self.assertEqual("server-side-key", server.resolve_api_key(request))
+        with patch.object(server, "OPENROUTER_API_KEY", ""):
+            self.assertEqual("legacy-request-key", server.resolve_api_key(request))
+
+
+class WorkflowBriefTest(unittest.TestCase):
+    def test_workflow_inputs_and_json_expressions_preserve_false_and_empty_arrays(self):
+        for name in ("video-factory-start-render.json", "video-factory-run-and-preview.json"):
+            workflow = json.loads((ROOT / "workflows" / name).read_text())
+            nodes = {node["name"]: node for node in workflow["nodes"]}
+            assignments = nodes["Video Inputs"]["parameters"]["assignments"]["assignments"]
+            self.assertTrue(set(BRIEF).issubset({item["name"] for item in assignments}), name)
+            expression = nodes["Start Video Job"]["parameters"]["jsonBody"]
+            source = """
+const fs = require('node:fs');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const result = Function('$json', '$workflow', 'return (' + input.expression.slice(3, -2) + ')')(
+  input.fields, {id: 'offline-workflow'});
+process.stdout.write(result);
+"""
+            result = subprocess.run(["node", "-e", source], text=True, capture_output=True, check=True,
+                                    input=json.dumps({"expression": expression, "fields": {"topic": "Fixture", **BRIEF}}))
+            payload = json.loads(result.stdout)
+            self.assertEqual(BRIEF, {field: payload[field] for field in BRIEF}, name)
+            self.assertFalse(nodes["Start Video Job"].get("retryOnFail"))
+
+
+if __name__ == "__main__":
+    unittest.main()

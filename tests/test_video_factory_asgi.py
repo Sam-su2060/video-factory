@@ -23,6 +23,8 @@ class RealAsgiTest(unittest.TestCase):
         self.server = importlib.import_module("video_factory.server")
         self.server.DATA_DIR = Path(self.tmp.name)
         self.server.N8N_BRIDGE_TOKEN = "fixture-only-token"
+        self.server._rate_limit_store.clear()
+        self.addCleanup(self.server._rate_limit_store.clear)
         for name in ("ensure_generation_credentials", "ensure_worker_thread"):
             mocked = patch.object(self.server, name)
             mocked.start()
@@ -55,6 +57,39 @@ class RealAsgiTest(unittest.TestCase):
         self.assertEqual(410, self.client.get(f"/download/{job_id}", headers=self.headers).status_code)
         path.write_text("broken JSON")
         self.assertEqual(503, self.client.get(f"/status/{job_id}", headers=self.headers).status_code)
+
+    def test_bridge_cli_brief_reaches_real_api_metadata_and_identity(self):
+        from test_creative_brief_forwarding import BRIEF
+        from test_n8n_bridge_drawio_config import load_bridge_module_without_drawio_env
+        from test_videojob_wait_limits import load_videojob_module
+        bridge = load_bridge_module_without_drawio_env()
+        cli = load_videojob_module()
+        payloads = []
+
+        def request(method, path, body, **kwargs):
+            payloads.append(body)
+            response = self.client.post(path, json=body, headers=self.headers)
+            self.assertEqual(200, response.status_code, response.text)
+            return response.json()
+
+        command = bridge._build_videojob_start({"topic": "Offline fixture", "duration_minutes": 1,
+                    "telegram_chat_id": "123", "idempotency_key": "asgi-fixture", **BRIEF})
+        args = cli.build_parser().parse_args(command[1:])
+        with patch.object(cli, "request_json", side_effect=request), patch.object(cli, "emit", return_value=0):
+            self.assertEqual(0, args.func(args))
+        jobs = list(self.server.DATA_DIR.glob("job_*"))
+        self.assertEqual(1, len(jobs))
+        metadata = json.loads((jobs[0] / "request.json").read_text())
+        self.assertEqual(BRIEF, {name: metadata[name] for name in BRIEF})
+        delivery = json.loads((jobs[0] / "delivery.json").read_text())
+        self.assertFalse(delivery["telegram"]["enabled"])
+        self.assertNotIn("openai_api_key", payloads[0])
+        for name, value in {"audience": "Beginners", "key_points": [], "tone": "Different",
+                            "draft": True, "background_music": True,
+                            "delivery_targets": ["telegram"]}.items():
+            with self.subTest(field=name):
+                changed = {**payloads[0], name: value}
+                self.assertEqual(409, self.client.post("/generate", json=changed, headers=self.headers).status_code)
 
 
 if __name__ == "__main__":

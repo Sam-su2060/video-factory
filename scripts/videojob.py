@@ -22,6 +22,7 @@ import uuid
 BASE_URL = "http://127.0.0.1:50090"
 STATE_FILE = os.path.join(tempfile.gettempdir(), f"videojob_last_job_{os.getuid()}.json")
 MAX_WAIT_SECS = 3600
+CREATIVE_BRIEF_FIELDS = {"audience", "key_points", "tone", "draft", "background_music", "delivery_targets"}
 
 
 def _build_request_headers() -> dict[str, str]:
@@ -76,6 +77,39 @@ def _to_bool(value: object) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _validated_brief(brief: dict[str, object] | None) -> dict[str, object]:
+    if brief is None:
+        return {}
+    if not isinstance(brief, dict):
+        raise ValueError("creative brief must be a JSON object")
+    if set(brief) - CREATIVE_BRIEF_FIELDS:
+        raise ValueError("unsupported creative brief field; credentials and request overrides are not allowed")
+    for name, value in brief.items():
+        if value is None:
+            continue
+        if name in {"draft", "background_music"}:
+            valid = isinstance(value, bool)
+        elif name in {"audience", "tone"}:
+            valid = isinstance(value, str)
+        else:
+            valid = isinstance(value, list) and all(isinstance(item, str) for item in value)
+            if name == "key_points" and isinstance(value, str):
+                valid = True
+        if not valid:
+            raise ValueError(f"invalid creative brief type for {name}")
+    return dict(brief)
+
+
+def _brief_from_args(args: argparse.Namespace) -> dict[str, object]:
+    try:
+        brief = json.loads(getattr(args, "brief_json", "{}"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("brief-json must contain valid JSON") from exc
+    if not isinstance(brief, dict):
+        raise ValueError("creative brief must be a JSON object")
+    return _validated_brief(brief)
+
+
 def _same_reuse_scope(
     state: dict[str, object],
     topic: str,
@@ -84,6 +118,7 @@ def _same_reuse_scope(
     render_drawio_diagrams: bool,
     n8n_execution_id: str,
     idempotency_key: str = "",
+    brief: dict[str, object] | None = None,
 ) -> bool:
     return (
         state.get("topic") == topic
@@ -92,6 +127,7 @@ def _same_reuse_scope(
         and _to_bool(state.get("render_drawio_diagrams", False)) == render_drawio_diagrams
         and str(state.get("n8n_execution_id", "") or "").strip() == n8n_execution_id
         and (not idempotency_key or state.get("idempotency_key") == idempotency_key)
+        and state.get("brief", {}) == _validated_brief(brief)
     )
 
 
@@ -117,6 +153,7 @@ def start_job(
     render_drawio_diagrams: bool = False,
     n8n_execution_id: str = "",
     idempotency_key: str = "",
+    brief: dict[str, object] | None = None,
 ) -> dict[str, object]:
     payload: dict[str, object] = {
         "topic": topic,
@@ -129,6 +166,8 @@ def start_job(
     if telegram_chat_id:
         payload["telegram_chat_id"] = telegram_chat_id
         payload["delivery_targets"] = ["telegram"]
+    # Explicit []/False must override legacy chat delivery and server defaults.
+    payload.update(_validated_brief(brief))
     if n8n_execution_id:
         payload["n8n_execution_id"] = n8n_execution_id
     if idempotency_key:
@@ -151,7 +190,9 @@ def start_job_with_retries(
     retries: int = 3,
     backoff_secs: float = 1.0,
     idempotency_key: str = "",
+    brief: dict[str, object] | None = None,
 ) -> dict[str, object]:
+    brief = _validated_brief(brief)
     idempotency_key = idempotency_key or (f"n8n:local:legacy:{n8n_execution_id}" if n8n_execution_id else f"cli:{uuid.uuid4().hex}")
     last_exc: Exception | None = None
     for attempt in range(max(1, retries)):
@@ -164,6 +205,7 @@ def start_job_with_retries(
                 render_drawio_diagrams=render_drawio_diagrams,
                 n8n_execution_id=n8n_execution_id,
                 idempotency_key=idempotency_key,
+                brief=brief,
             )
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
             if isinstance(e, urllib.error.HTTPError) and e.code not in {408, 429, 500, 502, 503, 504}:
@@ -227,23 +269,25 @@ def wait_for_job(job_id: str, wait_secs: int, poll_interval: int) -> dict[str, o
 
 
 def cmd_start(args: argparse.Namespace) -> int:
-    key = os.environ.get("OPENROUTER_API_KEY", "")
     chat_id = (args.telegram_chat_id or os.environ.get("ZEROCLAW_TELEGRAM_CHAT_ID", "")).strip()
     execution_id = str(getattr(args, "n8n_execution_id", "") or "").strip()
     try:
         started = start_job_with_retries(
             args.topic,
             args.duration,
-            key,
+            "",  # Script credentials belong to the factory service, not helper requests.
             telegram_chat_id=chat_id,
             render_drawio_diagrams=bool(args.drawio_diagrams),
             n8n_execution_id=execution_id,
             idempotency_key=str(getattr(args, "idempotency_key", "") or ""),
+            brief=_brief_from_args(args),
         )
         return emit({"ok": True, **started})
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")
         return emit({"ok": False, "error": f"http {e.code}", "status_code": e.code, "detail": detail}, 3)
+    except ValueError as e:
+        return emit({"ok": False, "error": str(e), "status_code": 400}, 3)
     except Exception as e:  # noqa: BLE001
         return emit({"ok": False, "error": str(e)}, 3)
 
@@ -316,11 +360,11 @@ def cmd_wait(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    key = os.environ.get("OPENROUTER_API_KEY", "")
     chat_id = _normalize_chat_id(args.telegram_chat_id or os.environ.get("ZEROCLAW_TELEGRAM_CHAT_ID", ""))
     execution_id = str(getattr(args, "n8n_execution_id", "") or "").strip()
     candidate = ""
     try:
+        brief = _brief_from_args(args)
         wait_secs = _bounded_wait_secs(args.wait_secs)
         job_id = ""
         state = _load_state()
@@ -332,6 +376,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             bool(args.drawio_diagrams),
             execution_id,
             str(getattr(args, "idempotency_key", "") or ""),
+            brief=brief,
         )
         if same_topic:
             candidate = str(state.get("job_id", ""))
@@ -348,12 +393,13 @@ def cmd_run(args: argparse.Namespace) -> int:
             started = start_job_with_retries(
                 args.topic,
                 args.duration,
-                key,
+                "",  # Prefer credentials configured in the factory service.
                 telegram_chat_id=chat_id,
                 render_drawio_diagrams=bool(args.drawio_diagrams),
                 n8n_execution_id=execution_id,
                 retries=3,
                 idempotency_key=str(getattr(args, "idempotency_key", "") or ""),
+                brief=brief,
             )
             job_id_obj = started.get("job_id")
             job_id = str(job_id_obj) if job_id_obj is not None else ""
@@ -368,6 +414,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     "render_drawio_diagrams": bool(args.drawio_diagrams),
                     "n8n_execution_id": execution_id,
                     "idempotency_key": str(getattr(args, "idempotency_key", "") or ""),
+                    "brief": brief,
                     "created_at": int(time.time()),
                 }
             )
@@ -377,6 +424,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")
         return emit({"ok": False, "error": f"http {e.code}", "status_code": e.code, "detail": detail}, 3)
+    except ValueError as e:
+        return emit({"ok": False, "error": str(e), "status_code": 400}, 3)
     except Exception as e:  # noqa: BLE001
         msg = str(e)
         if candidate and ("timed out" in msg.lower() or "timeout" in msg.lower()):
@@ -407,6 +456,7 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--drawio-diagrams", action="store_true")
     start.add_argument("--n8n-execution-id", default="")
     start.add_argument("--idempotency-key", default="", help="Stable retry identity; use a new key for an intentional new generation")
+    start.add_argument("--brief-json", default="{}", help="Creative brief JSON: audience, key_points, tone, draft, background_music, delivery_targets")
     start.set_defaults(func=cmd_start)
 
     wait = sub.add_parser("wait", help="Wait for job completion")
@@ -424,6 +474,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--drawio-diagrams", action="store_true")
     run.add_argument("--n8n-execution-id", default="")
     run.add_argument("--idempotency-key", default="")
+    run.add_argument("--brief-json", default="{}", help="Creative brief JSON (same fields as start)")
     run.set_defaults(func=cmd_run)
 
     status = sub.add_parser("status", help="Check current job status")
