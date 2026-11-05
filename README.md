@@ -162,6 +162,43 @@ Seed-source retrieval, spine templates, second-based duration targets and final
 claim/QC enforcement remain subsequent C1 work; this transport change does not
 certify source credibility or block all failed-QC uploads yet.
 
+### Research provenance
+
+The repository default for `VIDEO_FACTORY_RESEARCH` remains off; live settings
+are unchanged. When enabled, the stage saves a private, atomic `research.json`
+(schema 2), including unsuccessful/unverified attempts. It distinguishes Tavily
+`raw_content` from search snippets: snippets need a successful Jina extraction
+and are never used as fetched evidence on their own.
+
+The ledger stores bounded extracted-text snapshots (4000 characters by default,
+maximum 20000), stable source IDs, SHA-256 hashes, retrieval method/time,
+provider-reported publication metadata and owner/tier information. Unreported
+final URLs, publication dates and versions remain unknown, not inferred. HTTP
+provider/reader responses are capped at 2 MiB. Snapshots are not full-page archives.
+Retrieval time is local provider-response ingestion time, not a certified origin
+crawl time.
+
+Each claim needs source IDs and exact, contiguous excerpts. Validated supports
+retain Unicode-codepoint offsets and snapshot hashes; duplicate unchanged claims retain
+one claim ID with multiple supports. Secondary grounding requires known distinct
+owner groups, not two URLs from one vendor; identical mirrored text does not
+establish independence. The conservative owner registry lives in
+`video-factory/app/video_factory/stages/research.py`. Unmapped sites and shared
+repository/paper platforms remain review-only; a preferred-domain setting alone
+does not grant authority. Source/project ownership additions need code review.
+
+Unverified claims no longer become grounding key points. Description attribution
+rechecks snapshot hashes, IDs, exact spans and current ownership policy for the
+selected grounding claims. Legacy/incomplete ledgers and unused fetched URLs do
+not automatically populate a Sources block. No bulk migration or rewrite of
+existing job artifacts is performed by this repository change.
+
+**This is excerpt provenance, not factual certification.** Semantic claim support,
+claim-ID preservation through rewrites, final spoken/on-screen/SEO validation and
+production upload-QC enforcement remain pending. URL checks here are structural,
+not a qualified DNS/redirect/subresource network boundary. No caller seed-URL
+fetching was added; that still requires the separate common network-policy work.
+
 ## Timing and offline verification
 
 Scene duration, caption offsets, chapters and the render range now use the same per-section frame arithmetic: a 3-second intro, 7 lead-in frames and 10 tail frames per section, and a 5-second outro at 30 fps. Short chapters are merged; description chapters are omitted unless at least three 10-second chapters fit.
