@@ -2,9 +2,9 @@
 
 **Date:** 2026-11-04
 
-**Status:** A1–A5 and B1/B2 repository/candidate implementation committed locally in checkpoint `d3b9d51`; original audit is `577f5ea`. Independent review, operational follow-ups, production migration/legacy restore, capacity and provider approvals remain gated. C1 is the next code batch.
+**Status:** A1–A5 and B1/B2 repository/candidate implementation committed locally in checkpoint `d3b9d51`; original audit is `577f5ea`, checkpoint policy is `23c41ec`. C1a creative-brief transport is committed locally as `df1a358`; remaining C1 provenance/claim/QC work is next. Latest capacity check is above the admission floor; independent review, operational follow-ups, production migration/legacy restore and provider approvals remain gated.
 
-**Tracking:** `td-bbb8a4` (planning); `td-167bb5` (A0–A2); `td-3f0208` (A3); `td-26a897` (A4–A5); `td-3c42e5` (B1); `td-641bff` (B2).
+**Tracking:** `td-bbb8a4` (planning); `td-167bb5` (A0–A2); `td-3f0208` (A3); `td-26a897` (A4–A5); `td-3c42e5` (B1); `td-641bff` (B2); `td-a9eda5` (C1a brief transport).
 
 **Input:** [`review_2026-11-04.md`](../../../review_2026-11-04.md).
 **Goal:** Produce credible, phone-legible technical videos, deliver them privately for human review, then introduce a conservative topic scout.
@@ -174,8 +174,9 @@ Each package is a separately reviewable change with targeted tests. Do not mix a
 
 **Paths after B:** `app/video_factory/schemas.py`, `stages/research.py`, `stages/critic.py`, bridge/CLI/workflows, research tests and fixtures.
 
-- [ ] Forward audience, key_points, tone, draft, background_music, delivery targets, seed_sources and spine_template end-to-end. Add internal target_duration_seconds while retaining legacy minute/auto behavior.
-- [ ] Prefer server-side credentials; introduce an explicit OpenRouter key field only if required, retaining the old alias temporarily. Never persist credentials in briefs or artifact hashes.
+- [x] Forward existing audience, key_points, tone, draft, background_music and delivery targets end-to-end. Preserve explicit false/empty values and include the brief in CLI active-job reuse (C1a).
+- [ ] Add seed_sources, spine_template and internal target_duration_seconds while retaining legacy minute/auto behavior. Seed URLs must not be fetched until the common network policy is in place.
+- [x] Prefer server-side script credentials; helpers no longer copy their environment key into requests. Retain the old direct-API alias as a fallback behind the service key; no new key field is needed. Credentials are excluded from briefs, identity hashes and CLI reuse state.
 - [ ] Persist source documents/excerpts with source ID, URL/final URL, retrieval method, timestamp, version/date, content hash, tier and independent owner. Validate caller seed URLs using the same network policy as discovered sources.
 - [ ] Accept only fetched-document source IDs and verified excerpt spans. Remove raw-URL acceptance, unverified-to-grounded fallback, blanket GitHub/GitLab trust and description fallback to all uncited sources.
 - [ ] Persist stable claim IDs with **a list of supports**, so multi-source claims are not flattened into one source. Official repo ownership is curated/project-scoped; an official issue comment is not automatically an official fact.
@@ -184,6 +185,8 @@ Each package is a separately reviewable change with targeted tests. Do not mix a
 - [ ] Missing research/verification blocks production upload but can leave a clearly failed-QC draft. Re-fit duration at sentence boundaries and recheck after all rewrites; cap corrective LLM passes and cost.
 
 **Verify:** unfetched URLs and arbitrary-owner repo claims fail; two same-owner URLs do not satisfy independent corroboration; hallucinated polish numbers are flagged; cached source provenance remains reproducible.
+
+**C1a transport checkpoint (2026-11-05, user-authorized local commit `df1a358`):** Both workflow templates expose the six existing creative fields and forward them through the bridge's allowlist and CLI `--brief-json`. API metadata and idempotency include the same brief; explicit `[]` disables legacy chat delivery, while omitted/null fields retain API defaults. New templates default to no Telegram media and full-quality/no-music rendering. The CLI validates types/allowed fields and refuses request/credential overrides; active-job reuse compares the validated brief. Factory credentials take priority; direct legacy API callers retain their script-key fallback. Fresh **374 tests including real ASGI, no skips** and Node 24 typecheck pass, including real JavaScript workflow-expression evaluation and bridge/CLI/API metadata/conflict tests. Memory and staged syntax/scope/sensitive-pattern/whitespace checks pass. Existing locked-stack deprecation/resource warnings remain. No new source verification, draft/upload QC gate, image/render qualification, paid calls or live rollout is implied. Latest disk snapshot: 76.5% used / 14.16 GiB free; no cleanup by this session. No push; continue remaining C1 work in separately verified checkpoints.
 
 ### C2 — Narration qualification and provider adapters
 
