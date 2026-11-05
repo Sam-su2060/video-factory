@@ -172,11 +172,12 @@ class CredentialPreferenceTest(unittest.TestCase):
 
 class WorkflowBriefTest(unittest.TestCase):
     def test_workflow_inputs_and_json_expressions_preserve_false_and_empty_arrays(self):
+        expected = {**BRIEF, "spine_template": "", "target_duration_seconds": 0}
         for name in ("video-factory-start-render.json", "video-factory-run-and-preview.json"):
             workflow = json.loads((ROOT / "workflows" / name).read_text())
             nodes = {node["name"]: node for node in workflow["nodes"]}
             assignments = nodes["Video Inputs"]["parameters"]["assignments"]["assignments"]
-            self.assertTrue(set(BRIEF).issubset({item["name"] for item in assignments}), name)
+            self.assertTrue(set(expected).issubset({item["name"] for item in assignments}), name)
             expression = nodes["Start Video Job"]["parameters"]["jsonBody"]
             source = """
 const fs = require('node:fs');
@@ -186,9 +187,9 @@ const result = Function('$json', '$workflow', 'return (' + input.expression.slic
 process.stdout.write(result);
 """
             result = subprocess.run(["node", "-e", source], text=True, capture_output=True, check=True,
-                                    input=json.dumps({"expression": expression, "fields": {"topic": "Fixture", **BRIEF}}))
+                                    input=json.dumps({"expression": expression, "fields": {"topic": "Fixture", **expected}}))
             payload = json.loads(result.stdout)
-            self.assertEqual(BRIEF, {field: payload[field] for field in BRIEF}, name)
+            self.assertEqual(expected, {field: payload[field] for field in expected}, name)
             self.assertFalse(nodes["Start Video Job"].get("retryOnFail"))
 
 

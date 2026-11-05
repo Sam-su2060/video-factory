@@ -111,9 +111,34 @@ class RealAsgiTest(unittest.TestCase):
         job = self.server.DATA_DIR / first.json()["job_id"]
         metadata = json.loads((job / "request.json").read_text())
         old_hash = self.server.digest({k: v for k, v in metadata.items() if k not in
-                        {"job_id", "created_at", "n8n_execution_id", "requested_by", "request_channel", "seed_sources"}})
+                        {"job_id", "created_at", "n8n_execution_id", "requested_by", "request_channel", "seed_sources", "spine_template", "target_duration_seconds"}})
         self.assertEqual(old_hash, json.loads((job / "submission.json").read_text())["request_hash"])
         self.assertEqual(first.json()["job_id"], self.post(seed_sources=[]).json()["job_id"])
+
+    def test_exact_second_target_and_spine_persist_and_conflict_on_changes(self):
+        first = self.post(duration_minutes=0, target_duration_seconds=181, spine_template="comparison")
+        self.assertEqual(200, first.status_code, first.text)
+        job = self.server.DATA_DIR / first.json()["job_id"]
+        metadata = json.loads((job / "request.json").read_text())
+        self.assertEqual(181, metadata["target_duration_seconds"])
+        self.assertEqual(181 / 60, metadata["duration_minutes"])
+        self.assertEqual("comparison", metadata["spine_template"])
+        self.assertEqual(181 / 60, self.server.load_queued_job_request(job)[1])
+        self.assertEqual(first.json()["job_id"], self.post(duration_minutes=0, target_duration_seconds=181, spine_template="comparison").json()["job_id"])
+        self.assertEqual(409, self.post(duration_minutes=0, target_duration_seconds=182, spine_template="comparison").status_code)
+        self.assertEqual(409, self.post(duration_minutes=0, target_duration_seconds=181, spine_template="walkthrough").status_code)
+
+    def test_matching_second_target_reuses_legacy_minute_identity(self):
+        first = self.post(duration_minutes=2)
+        self.assertEqual(200, first.status_code, first.text)
+        second = self.post(duration_minutes=0, target_duration_seconds=120, spine_template="")
+        self.assertEqual(200, second.status_code, second.text)
+        self.assertEqual(first.json()["job_id"], second.json()["job_id"])
+
+    def test_conflicting_units_unknown_spine_and_out_of_range_seconds_fail(self):
+        self.assertEqual(422, self.post(duration_minutes=2, target_duration_seconds=181).status_code)
+        self.assertEqual(422, self.post(spine_template="unknown").status_code)
+        self.assertEqual(422, self.post(duration_minutes=0, target_duration_seconds=59).status_code)
 
 
 if __name__ == "__main__":

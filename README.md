@@ -158,9 +158,33 @@ the service key takes priority. Credentials and request-identity overrides are
 not accepted inside `--brief-json`. Deploy helpers, service configuration and
 templates together; these repository changes do not modify live workflows.
 
-Seed-source retrieval, spine templates, second-based duration targets and final
-claim/QC enforcement remain subsequent C1 work; this transport change does not
-certify source credibility or block all failed-QC uploads yet.
+Seed sources, narrative spines and second-based targets are described below.
+Final claim/QC enforcement remains pending; brief transport does not certify
+source credibility or block all failed-QC uploads yet.
+
+### Narrative spine and second targets
+
+`spine_template` is optional: use `how_it_works`, `walkthrough`, `comparison`,
+`release_explainer` or `incident_analysis`; empty/null keeps automatic structure.
+The selection is validated, persisted and supplied to both architect and script
+prompts. It steers structure, not factual or visual-quality approval.
+
+`target_duration_seconds` accepts an integer from 60 to 600, or zero/null for
+the existing minute/topic/architect auto behavior. Set `duration_minutes: 0`
+when supplying seconds. Matching explicit units are allowed; conflicting
+positive minute/second values return 422 instead of choosing one silently.
+Explicit seconds override a duration mentioned in the topic.
+
+Both fields are available in Video Inputs, bridge bodies and CLI `--brief-json`.
+For example, with CLI `--duration 0`, use
+`{"spine_template":"comparison","target_duration_seconds":181}`.
+Second targets survive persistence, queue/requeue and fractional-minute script
+budgets without rounding down to whole minutes. Architect auto decisions persist
+both units atomically. Empty spines and the derived second mirror do not change
+legacy request hashes; equivalent 120-second/two-minute requests share identity.
+
+These are requested narration-budget targets, not guaranteed encoded durations.
+Authoritative processed-audio timelines and final duration QC remain C3 work.
 
 ### Research provenance
 
@@ -196,7 +220,7 @@ existing job artifacts is performed by this repository change.
 **This is excerpt provenance, not factual certification.** Semantic claim support,
 claim-ID preservation through rewrites, final spoken/on-screen/SEO validation and
 production upload-QC enforcement remain pending. URL checks here are structural,
-not a qualified DNS/redirect/subresource network boundary. No caller seed-URL
+not a qualified DNS/redirect/subresource network boundary. Caller seed-URL
 fetching is accepted only through the opt-in strict acquisition path below.
 
 ### Controlled source acquisition and seeds
