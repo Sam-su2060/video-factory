@@ -1,5 +1,7 @@
 # Video Factory Optimization — Session Handoff
 
+**2026-11-05 — Local Git checkpoints recorded:** Audit `577f5ea`; full A–B implementation `d3b9d51`, freshly verified with 361 tests and Node 24 typecheck. Qualified runtime/source content is unchanged by commit bookkeeping; no new image build/render was needed. `AGENTS.md` now requires proposing commits at verified boundaries and before the next phase, with explicit authorization and separate push/deploy/deletion gates. No live changes or cleanup; capacity and rollout/review/OAuth/retention gates remain pending. Earlier uncommitted-state notes below predate these checkpoints.
+
 **2026-11-05 — Capacity update:** Fresh root-FS check: **93% used / 4.8 GiB free**, below the new runtime's 5 GiB floor. Resolve capacity before rollout or large renders; no automatic pruning/cleanup is authorized. Earlier disk figures below are historical snapshots.
 
 **2026-11-05 — B1/B2 canonical runtime candidate qualified, not deployed (`td-3c42e5`, `td-641bff`):** Canonical source/package mounts, stdlib state/timing, immutable releases/managed pointer rollback and versioned helpers are implemented. Node 24.22.2/Bookworm digest, Python 3.11 hashes, Remotion 4.0.424, Chrome 144.0.7559.20 and licensed local fonts are pinned. **361 tests including real ASGI**, typecheck, memory and syntax/lock checks pass.

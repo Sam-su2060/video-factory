@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-04
 
-**Status:** A1–A5 and B1/B2 repository/candidate implementation complete. Operational follow-ups, production migration/legacy restore, capacity and provider approvals remain gated. C1 is the next code batch.
+**Status:** A1–A5 and B1/B2 repository/candidate implementation committed locally in checkpoint `d3b9d51`; original audit is `577f5ea`. Independent review, operational follow-ups, production migration/legacy restore, capacity and provider approvals remain gated. C1 is the next code batch.
 
 **Tracking:** `td-bbb8a4` (planning); `td-167bb5` (A0–A2); `td-3f0208` (A3); `td-26a897` (A4–A5); `td-3c42e5` (B1); `td-641bff` (B2).
 
@@ -160,7 +160,7 @@ Each package is a separately reviewable change with targeted tests. Do not mix a
 ### B2 — Reproducible runtime
 
 - [x] Qualify Node 24.22.2 on Bookworm and pin the tested base digest. Retain every Remotion package at exact 4.0.424.
-- [x] Add versioned Node/Python lockfiles; install through `npm ci` and hash-locked Python 3.11 dependencies only. Remove post-install version changes, pin build-time Chrome 144.0.7559.20 and bundle licensed local fonts. Files remain uncommitted pending review; no automatic Git commit.
+- [x] Add versioned Node/Python lockfiles; install through `npm ci` and hash-locked Python 3.11 dependencies only. Remove post-install version changes, pin build-time Chrome 144.0.7559.20 and bundle licensed local fonts. Included in user-authorized local checkpoint `d3b9d51`; review and deployment remain separate gates.
 - [x] Add SHA-pinned CI for locked install/typecheck/unit/real-ASGI/build/network-none image/mounted smoke. Qualify an isolated immutable candidate ID without replacing production `latest`. Hosted CI execution is still unobserved.
 - [x] Keep capture/browser and new provider adapters outside this runtime slice. Lock existing direct SDK requirements; actual voice/provider changes remain C2 and separately approved.
 
@@ -168,7 +168,7 @@ Each package is a separately reviewable change with targeted tests. Do not mix a
 
 **B1/B2 candidate checkpoint (2026-11-05):** Canonical `app/video_factory` + `remotion` sources, explicit parent build context, stdlib state/timing imports, immutable release tooling, exact Node/Remotion/Python inputs, local OFL fonts and build-time browser pin are implemented. Candidate image `sha256:981bc8b117c2e757b652bb36d77727fa1a9df938a3842e24f58c5755c28c2079` built successfully in the development user's store. Real ASGI tests passed both in an isolated locked venv and in the network-none image. Image/mounted renders passed source/browser/hash and five exact lossless-still comparisons, 2560×1440 / 566 frames / 18.866667s, full decode, minimum frame SSIM 0.998766 / mean 0.999943. Render times: 75.662s image, 76.449s mounted. Report: `/tmp/opencode/video-factory-container-0o4vw_w0/qualification.json`. Strict full-video hash equality initially failed on tiny lossy differences despite identical source/lossless frames; qualification now retains exact source/still gates plus tight per-frame/mean SSIM bounds rather than claiming bit-identical encodes. Debian repositories are not snapshot-pinned, so preserve the qualified immutable image. Source staging/managed selection rollback passed in temporary fixtures; production legacy restore/activation remains gated. See [`canonical rollout guide`](../../operations/video-factory-b1-b2-rollout.md). No live helper/unit/workflow/image-tag replacement, provider calls, uploads, publishing or production pruning; root storage is now tight after development image builds and needs an approved capacity/cleanup decision before more large builds.
 
-**Verification:** 361 tests pass with `VIDEO_FACTORY_REAL_ASGI_TESTS=1` on locked Python 3.11 / Node 24, with no skips. Node 24 typecheck, Python/shell syntax, Node lock consistency, memory and whitespace checks pass. Candidate build and image-only real-ASGI tests also pass. The older locked FastAPI/Starlette/httpx stack emits deprecation/resource warnings; no broad SDK migration was mixed into this slice. Hosted CI has not been run from this uncommitted workspace.
+**Verification:** 361 tests pass with `VIDEO_FACTORY_REAL_ASGI_TESTS=1` on locked Python 3.11 / Node 24, with no skips. Node 24 typecheck, Python/shell syntax, Node lock consistency, memory and whitespace checks pass. Candidate build and image-only real-ASGI tests also pass. The older locked FastAPI/Starlette/httpx stack emits deprecation/resource warnings; no broad SDK migration was mixed into this slice. Hosted CI has not run; commits are local and have not been pushed. Follow `AGENTS.md` → Git Checkpoints before accumulating further phase changes.
 
 ### C1 — Structured briefs, claim ledger and final-script checks
 
