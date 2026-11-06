@@ -239,15 +239,17 @@ Each package is a separately reviewable change with targeted tests. Do not mix a
 
 **Paths:** `stages/timeline.py`, artifact validation, Remotion props/composition metadata, subtitle/chapter generation, checkpoint tests.
 
-- [ ] Freeze the final spoken script before TTS. Persist raw audio and the trim/speed transform; align to final processed narration or apply the measured transform and verify it. Do not infer the trim amount from a filter string.
-- [ ] Build `timeline.json` with integer frame boundaries, audio-relative high-resolution word times and audio placement. Use exclusive end frames; define one rounding rule and sample/frame conversion at boundaries.
-- [ ] Drive render props, total frames, SRT, chapter export and visual beat anchors from it. Caption alignment uses high-resolution speech timing rather than losing precision to frame quantization.
+- [x] Freeze the final spoken script before TTS. Persist raw audio and the trim/speed transform; align to final processed narration or apply the measured transform and verify it. Do not infer the trim amount from a filter string (C3a).
+- [x] Build `timeline.json` with integer frame boundaries, audio-relative high-resolution word times and audio placement. Use exclusive end frames; define one rounding rule and sample/frame conversion at boundaries (C3a).
+- [x] Drive render props, total frames, SRT, chapter export and visual beat anchors from it. Caption alignment uses high-resolution speech timing rather than losing precision to frame quantization (C3a).
 - [ ] Validate cached audio per section using input hashes, provider settings, stream/duration checks and a decode pass. Reuse valid sections, restore original provenance, and regenerate only invalidated sections within the locked voice policy.
 - [ ] Invalidate downstream artifacts transitively when script, audio, alignment, beats, theme or renderer changes. Unversioned legacy artifacts may be previewed but do not satisfy a new checkpoint contract without validation/regeneration.
 - [ ] Before completed status, ffprobe verifies streams/dimensions/duration and FFmpeg decodes the output; metadata-only probing is not a full decode check.
 - [ ] Persist per-stage duration, provider usage, estimated cost with pricing version and periodic heartbeat during long subprocesses. Mark unavailable costs unknown, not zero; serialize status writers to avoid lost heartbeat/stage updates.
 
 **Verify:** forced interruption resumes valid sections without new TTS calls; altered inputs invalidate the correct descendants; corrupt media never completes; scene cuts are frame-exact; manually checked caption boundaries reach p95 <250 ms on the labeled evaluation set.
+
+**C3a authoritative-timeline checkpoint (2026-11-06, `379e320`):** Stdlib `video_factory/stages/timeline.py` (`timeline-v1`) builds and validates `timeline.json` with exclusive `end_frame` boundaries (`[start_frame, end_frame)`), one rounding rule (`math.floor(seconds * FPS + 0.5)` at 30 fps), exact 48 kHz sample conversion (`1600` samples/frame), measured `timing_transform` records (`identity_verified`, `measured_trim_verified`, or `unmeasured_postprocess` — never inferred from a filter string), high-resolution audio-relative and timeline-absolute word times, `audio_placement`, and deterministic 3–8s visual `beat_anchors`. `timeline.json` drives `props.json` total duration/frames, `render_frame_range`, `subtitles.srt`/`subtitles.json` (`timeline_subtitles`), and YouTube chapters (`timeline_chapters`). **593 locked tests including real ASGI/SDK fixtures, no skips**, Node 24 typecheck, memory and staged checks pass. No live/paid provider calls occurred.
 
 ### D1 — Writing and phone-first visual beats
 
