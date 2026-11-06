@@ -128,4 +128,16 @@ The incoming agent should proceed with **D1b** from `docs/superpowers/plans/2026
   - No live service restarts or deployments.
   - No network calls to paid or provider APIs.
   - No publishing to YouTube.
-  - No deletion of production job data or activating prune timers.
+- No deletion of production job data or activating prune timers.
+
+---
+
+## 8. OpenCode Continuation — D1b
+
+- Resumed at clean `d1a84cc`; did not repeat AGY's C2a–D1a work. No repository `.gemini` directory was present.
+- Fresh strict baseline: **606 tests, no skips**, with `VIDEO_FACTORY_REAL_ASGI_TESTS=1` and the pinned Node 24 on `PATH`.
+- D1b (`td-d0f091`) feature committed as **`a9b01d0`**: phone-first density/tokens, actual timeline/beat rendering, bounded camera/progressive focus, exact code windows, excerpt/claim-linked quote/stat cards, explicit text-wordmark obligations and no synthesized topology/config filler.
+- Verified **616 tests, no skips**, Node 24 typecheck, memory/dependencies and staged scope/syntax/sensitive-pattern/whitespace checks.
+- Network-none existing development-image smoke: seven 2560×1440 stills/640×360 samples and a decoded 180-frame visual-only clip. Current source hashes match `/tmp/opencode/phone-first-preview-um_pq3iw/report.json`.
+- Operator phone/reference-episode review remains **not_run**. Rights, real speech, provider, capture and production QC qualification remain unapproved; no live services, provider calls, publishing or push.
+- Next pickup: **D2 smallest isolated source-receipt slice using offline fixtures**. Canonical current state remains `HANDOFF.md`, `VIDEO_FACTORY_HANDOFF.md` and the active modernization plan.
