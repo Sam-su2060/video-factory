@@ -257,14 +257,16 @@ Each package is a separately reviewable change with targeted tests. Do not mix a
 
 **Paths:** style guide/config, `stages/beats.py`, critic, Remotion theme/components/scenes.
 
-- [ ] Add house style, bounded banned-prose lint, one substantive anchor per section, and at most one critic/rewrite pass. Exact source quotations and code identifiers are not automatically rewritten because they contain a banned word.
-- [ ] Add distinct narrative spines and a payoff-first cold open within the first 8 seconds; optional ≤1-second stinger is part of the timeline, never a new hardcoded timing offset.
-- [ ] Plan beats using stable token/word ranges, not ambiguous repeated cue strings. Target 3–8 seconds, median ≤6 seconds; longer code-reading holds require an explicit review reason rather than frantic meaningless cuts.
+- [x] Add house style, bounded banned-prose lint, one substantive anchor per section, and at most one critic/rewrite pass. Exact source quotations and code identifiers are not automatically rewritten because they contain a banned word (D1a).
+- [x] Add distinct narrative spines and a payoff-first cold open within the first 8 seconds; optional ≤1-second stinger is part of the timeline, never a new hardcoded timing offset (D1a).
+- [x] Plan beats using stable token/word ranges, not ambiguous repeated cue strings. Target 3–8 seconds, median ≤6 seconds; longer code-reading holds require an explicit review reason rather than frantic meaningless cuts (D1a).
 - [ ] Introduce typography tokens (body ≥36 px, secondary ≥28 px on the 1080p design canvas), compact headings and a primary visual filling most of the safe frame. Validate text density/wrapping rather than only increasing every font size.
 - [ ] Implement CameraFrame, progressive code/compare/diagram focus, QuoteCard and KineticStat. Add LogoRow only where useful; record asset/trademark obligations instead of assuming every logo has identical permissions.
-- [ ] Reject placeholder diagrams and use topology only for real system relationships. Defer an ELK migration until current scene behavior is stable.
+- [ ] Reject placeholder diagrams and use topology only for real system relationships. Defer an ELK migration until current scene behavior is stable (server-side diagram honesty in D1a; Remotion TSX fallback removal in D1b).
 
 **Verify:** deterministic beat fixtures cover every interval and reference valid words/claims; code/data stay exact; operator reviews sampled 640×360 frames and a short motion preview before a full episode render.
+
+**D1a house-style, diagram-honesty, and beat-planner checkpoint (2026-11-06, `c87b5de`):** Added stdlib `video_factory/stages/beats.py` (`beats-v1`, `house-style-v1`) and wired it into `stages/critic.py`, `stages/timeline.py`, and `server.py`. `collect_protected_spans`, `lint_banned_prose`, and `rewrite_banned_prose_bounded` detect and rewrite banned marketing buzzwords while protecting exact source quotations (`verified_claims` excerpts/text and quoted spans) and code/CLI identifiers (inline backticks, `--flags`, `/paths`, `snake_case`, `camelCase`, `ENV_VARS`, and tokens from `code`/`config_snippet`/`command_list`) byte-for-byte. `check_substantive_anchor` verifies each section has a concrete anchor, and `validate_diagram_topology` / `is_placeholder_diagram_label` reject placeholder labels (`Node A`, `Service 1`, `Component 1`, `Monitoring Hub`, `Placeholder`) and diagrams forced onto non-system topics (`learning path`, `study guide`, `career roadmap`). `validate_cold_open`, `plan_beat_sheet`, and `validate_beat_sheet` write `beats.json` with payoff-first cold open validation (≤8.0s), optional ≤1.0s stinger segments in `timeline.json`, and 3–8s visual beats bound to contiguous 0-based `prepared_tts` word-index ranges (`median ≤ 6.0s`, explicit `hold_reason` required for >8.0s / ≤10.0s code holds). **606 locked tests including real ASGI/SDK fixtures**, Node 24 typecheck, memory and staged checks pass. No live/paid provider calls occurred.
 
 ### D2 — Isolated source receipts, end-to-end
 

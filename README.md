@@ -185,7 +185,10 @@ both units atomically. Empty spines and the derived second mirror do not change
 legacy request hashes; equivalent 120-second/two-minute requests share identity.
 
 These are requested narration-budget targets, not guaranteed encoded durations.
-Authoritative processed-audio timelines and final duration QC remain C3 work.
+Authoritative processed-audio timelines (`timeline.json`) and deterministic
+token-range visual beat sheets (`beats.json`, `beats-v1`) bind section and beat
+boundaries to integer frames and 48 kHz samples; final duration/loudness QC
+remains D3 work.
 
 ### Research provenance
 
