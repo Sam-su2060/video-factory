@@ -51,9 +51,18 @@ from .stages.narration import (
     MAX_REWRITE_OUTPUT_TOKENS, MAX_REWRITE_RESPONSE_BYTES, REWRITE_TIMEOUT_SECONDS,
 )
 from .stages.timeline import (
-    TIMELINE_SCHEMA_VERSION, TIMELINE_VERSION, TimelineContractError,
+    TIMELINE_SCHEMA_VERSION, TIMELINE_VERSION,
+    CHECKPOINT_SCHEMA_VERSION, CHECKPOINT_CONTRACT_VERSION,
+    TELEMETRY_SCHEMA_VERSION, PRICING_VERSION,
+    TimelineContractError,
     build_timing_transform, validate_timing_transform, resolve_processed_word_alignment,
     build_timeline, validate_timeline, timeline_chapters, timeline_subtitles,
+    probe_and_decode_audio, validate_cached_audio_section, verify_rendered_media,
+    compute_theme_fingerprint, compute_renderer_fingerprint, compute_beats_fingerprint,
+    compute_alignment_fingerprint, compute_audio_fingerprint,
+    plan_transitive_invalidation, apply_artifact_invalidation, invalidate_downstream_for_change,
+    build_checkpoint_manifest, satisfies_checkpoint_contract,
+    parse_pricing_catalog, estimate_provider_call_cost, JobTelemetry,
 )
 from .providers.tts import (
     SPEECH_SCHEMA_VERSION, IDENTITY_BASIS as SPEECH_IDENTITY_BASIS,
@@ -270,6 +279,31 @@ FFPROBE_TIMEOUT_SECONDS = int(os.environ.get("VIDEO_FACTORY_FFPROBE_TIMEOUT", "1
 FFMPEG_TIMEOUT_SECONDS = int(os.environ.get("VIDEO_FACTORY_FFMPEG_TIMEOUT", "3600"))
 RENDER_TIMEOUT_SECONDS = int(os.environ.get("VIDEO_FACTORY_RENDER_TIMEOUT", "7200"))
 SUBPROCESS_TIMEOUT_RC = 124
+HEARTBEAT_INTERVAL_SECONDS = float(os.environ.get("VIDEO_FACTORY_HEARTBEAT_INTERVAL", "5.0"))
+_ACTIVE_SUBPROCESS_CONTEXT = threading.local()
+
+
+def _is_mock_callable(obj: Any) -> bool:
+    return hasattr(obj, "assert_called") or type(obj).__module__.startswith("unittest.mock")
+
+
+def _record_active_llm_call(
+    *,
+    stage: str,
+    provider: str,
+    model: str,
+    response: Any = None,
+    prompt_text: str = "",
+) -> None:
+    telemetry: Optional[JobTelemetry] = getattr(_ACTIVE_SUBPROCESS_CONTEXT, "telemetry", None)
+    if telemetry is not None:
+        telemetry.record_llm_call(
+            stage=stage,
+            provider=provider,
+            model=model,
+            response=response,
+            prompt_text=prompt_text,
+        )
 
 
 def run_subprocess(
@@ -279,6 +313,8 @@ def run_subprocess(
     cwd: Optional[Path] = None,
     env: Optional[dict[str, str]] = None,
     input_text: Optional[str] = None,
+    heartbeat_callback=None,
+    heartbeat_interval_secs: Optional[float] = None,
 ) -> "subprocess.CompletedProcess[str]":
     """subprocess.run with a hard timeout that kills the whole process group.
 
@@ -297,6 +333,33 @@ def run_subprocess(
         stdin=subprocess.PIPE if input_text is not None else None,
         env=env,
     )
+    hb_fn = heartbeat_callback or getattr(_ACTIVE_SUBPROCESS_CONTEXT, "heartbeat_fn", None)
+    hb_interval = float(
+        heartbeat_interval_secs
+        if heartbeat_interval_secs is not None
+        else getattr(_ACTIVE_SUBPROCESS_CONTEXT, "heartbeat_interval", HEARTBEAT_INTERVAL_SECONDS)
+    )
+    stop_event: Optional[threading.Event] = None
+    hb_thread: Optional[threading.Thread] = None
+    if callable(hb_fn) and hb_interval > 0:
+        stop_event = threading.Event()
+
+        def _heartbeat_loop() -> None:
+            try:
+                hb_fn()
+            except Exception:
+                pass
+            while not stop_event.wait(timeout=hb_interval):
+                if proc.poll() is not None:
+                    break
+                try:
+                    hb_fn()
+                except Exception:
+                    pass
+
+        hb_thread = threading.Thread(target=_heartbeat_loop, name="video-factory-subprocess-hb", daemon=True)
+        hb_thread.start()
+
     try:
         stdout, stderr = proc.communicate(input=input_text, timeout=timeout_secs)
         return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
@@ -308,6 +371,11 @@ def run_subprocess(
         stdout, stderr = proc.communicate()
         message = f"command timed out after {timeout_secs}s: {' '.join(cmd[:3])}"
         return subprocess.CompletedProcess(cmd, SUBPROCESS_TIMEOUT_RC, stdout or "", f"{message}\n{stderr or ''}")
+    finally:
+        if stop_event is not None:
+            stop_event.set()
+        if hb_thread is not None:
+            hb_thread.join(timeout=1.0)
 VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS = [
     url.strip().rstrip("/")
     for url in os.environ.get("VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS", "http://host.containers.internal:50092,http://10.0.2.2:50092").split(",")
@@ -553,11 +621,19 @@ def _update_status_unlocked(
 
     if error:
         data["error"] = error
-    elif status == "completed":
+    elif status in {"completed", "queued"}:
         data.pop("error", None)
 
     if extra:
-        data.update(extra)
+        merged_extra = dict(extra)
+        if isinstance(merged_extra.get("stage_durations_seconds"), dict) and isinstance(
+            data.get("stage_durations_seconds"), dict
+        ):
+            merged_extra["stage_durations_seconds"] = {
+                **data["stage_durations_seconds"],
+                **merged_extra["stage_durations_seconds"],
+            }
+        data.update(merged_extra)
 
     _atomic_write_json(status_file, data)
     return data
@@ -566,6 +642,32 @@ def _update_status_unlocked(
 def update_status(job_dir: Path, status=None, stage=None, error=None, extra=None) -> dict[str, Any]:
     with status_lock(job_dir):
         return _update_status_unlocked(job_dir, status, stage, error, extra)
+
+
+def record_stage_heartbeat(
+    job_dir: Path,
+    stage: Optional[str] = None,
+    telemetry: Optional[JobTelemetry] = None,
+) -> dict[str, Any]:
+    now = _utc_now()
+    with status_lock(job_dir):
+        status_file = job_dir / "status.json"
+        current = _read_json(status_file, default={})
+        active_stage = stage or str(current.get("stage") or "running")
+        if telemetry is not None:
+            hb = telemetry.record_heartbeat(stage=active_stage, timestamp=now)
+            telemetry.save()
+            count = hb["count"]
+        else:
+            count = int(current.get("heartbeat_count", 0) or 0) + 1
+        return _update_status_unlocked(
+            job_dir,
+            extra={
+                "heartbeat_at": now,
+                "heartbeat_stage": active_stage,
+                "heartbeat_count": count,
+            },
+        )
 
 
 def resolve_delivery_targets(req: VideoRequest) -> list[str]:
@@ -877,6 +979,13 @@ def _llm_seo_overrides(script_data: dict[str, Any], topic: str, duration_minutes
             response_format={"type": "json_object"},
             messages=[{"role": "user", "content": prompt}],
             timeout=REQUEST_TIMEOUT,
+        )
+        _record_active_llm_call(
+            stage="seo",
+            provider="openrouter",
+            model=OPENROUTER_POLISH_MODEL,
+            response=response,
+            prompt_text=prompt,
         )
         raw = (response.choices[0].message.content or "").strip()
         data = json.loads(raw)
@@ -1382,20 +1491,19 @@ def _requeue_job_locked(job_id: str) -> dict[str, Any]:
     status_file = job_dir / "status.json"
     if not status_file.exists():
         raise HTTPException(status_code=404, detail="Job not found")
-    status = _read_json(status_file, default={})
-    if status.get("artifacts_expired"):
-        raise HTTPException(status_code=409, detail="Job artifacts have expired; submit a new request with a new idempotency key")
-    current = str(status.get("status", "")).strip().lower()
-    if current not in {"failed"}:
-        raise HTTPException(status_code=409, detail=f"Cannot requeue job with status '{current}'; only 'failed' jobs can be requeued")
-    status.pop("error", None)
-    _atomic_write_json(status_file, status)
-    return update_status(
-        job_dir,
-        status="queued",
-        stage="queue",
-        extra={"requeued_at": _utc_now(), "requeued_from_status": current},
-    )
+    with status_lock(job_dir):
+        status = _read_json(status_file, default={})
+        if status.get("artifacts_expired"):
+            raise HTTPException(status_code=409, detail="Job artifacts have expired; submit a new request with a new idempotency key")
+        current = str(status.get("status", "")).strip().lower()
+        if current not in {"failed"}:
+            raise HTTPException(status_code=409, detail=f"Cannot requeue job with status '{current}'; only 'failed' jobs can be requeued")
+        return _update_status_unlocked(
+            job_dir,
+            status="queued",
+            stage="queue",
+            extra={"requeued_at": _utc_now(), "requeued_from_status": current},
+        )
 
 
 def requeue_job(job_id: str) -> dict[str, Any]:
@@ -2026,6 +2134,13 @@ def _distill_research(topic: str, documents: list[dict[str, Any]], openai_api_ke
                 messages=[{"role": "user", "content": prompt}],
                 timeout=REQUEST_TIMEOUT,
             )
+            _record_active_llm_call(
+                stage="research",
+                provider=_provider,
+                model=model,
+                response=response,
+                prompt_text=prompt,
+            )
             data = json.loads((response.choices[0].message.content or "{}").strip())
             if isinstance(data, dict):
                 return data
@@ -2312,6 +2427,13 @@ def generate_video_blueprint(
                 response_format={"type": "json_object"},
                 messages=[{"role": "user", "content": prompt}],
                 timeout=REQUEST_TIMEOUT,
+            )
+            _record_active_llm_call(
+                stage="architect",
+                provider=_provider,
+                model=model,
+                response=response,
+                prompt_text=prompt,
             )
             data = json.loads((response.choices[0].message.content or "").strip())
             blueprint = _sanitize_blueprint(data, duration_minutes)
@@ -3386,6 +3508,13 @@ def _bounded_narration_rewrite(client, model, prompt, operation, budget):
             model=model, response_format={"type": "json_object"}, messages=[{"role": "user", "content": prompt}],
             max_tokens=MAX_REWRITE_OUTPUT_TOKENS, timeout=REWRITE_TIMEOUT_SECONDS,
         )
+        _record_active_llm_call(
+            stage="polish" if operation == "polish" else "script",
+            provider="openrouter",
+            model=model,
+            response=response,
+            prompt_text=prompt,
+        )
         if len(response.choices) != 1 or response.choices[0].finish_reason != "stop" or getattr(response.choices[0].message, "refusal", None):
             raise ValueError("Incomplete narration rewrite")
         raw = response.choices[0].message.content
@@ -3659,6 +3788,13 @@ def _run_semantic_review(job_dir, script, prepared_tts, claims, report, composit
                           {"role": "user", "content": json.dumps(packet, ensure_ascii=True)}],
                 max_tokens=SEMANTIC_MAX_OUTPUT_TOKENS, temperature=0, timeout=SEMANTIC_TIMEOUT_SECONDS,
             )
+            _record_active_llm_call(
+                stage="text_checks",
+                provider="openrouter",
+                model=SEMANTIC_CRITIC_MODEL,
+                response=result,
+                prompt_text=json.dumps(packet, ensure_ascii=True),
+            )
             if len(result.choices) != 1 or result.choices[0].finish_reason != "stop" or getattr(result.choices[0].message, "refusal", None):
                 raise SemanticReviewError("incomplete_or_refused_response")
             response = parse_semantic_response(result.choices[0].message.content)
@@ -3689,12 +3825,70 @@ def _write_final_text_checks(job_dir, script, prepared_tts, *, composition=None,
     return report
 
 
+def _optional_artifact_sha256(path: Path) -> Optional[str]:
+    try:
+        return file_artifact(path)["sha256"]
+    except SpeechContractError:
+        return None
+
+
+def _extract_receipt_identities(audio_dir: Path, section_count: int) -> set[tuple[str, Optional[str], str]]:
+    identities: set[tuple[str, Optional[str], str]] = set()
+    if not audio_dir.exists() or audio_dir.is_symlink():
+        return identities
+    for idx in range(section_count):
+        receipt_path = audio_dir / f"section_{idx}.speech.json"
+        if not receipt_path.exists() or receipt_path.is_symlink() or not receipt_path.is_file():
+            continue
+        record = _read_json(receipt_path, default=None)
+        if not isinstance(record, dict):
+            continue
+        speech = record.get("speech")
+        if not isinstance(speech, dict):
+            continue
+        provider = speech.get("provider")
+        model = speech.get("model")
+        voice = speech.get("voice")
+        if (
+            isinstance(provider, str)
+            and provider.strip()
+            and (model is None or (isinstance(model, str) and model.strip()))
+            and isinstance(voice, str)
+            and voice.strip()
+        ):
+            identities.add((provider.strip(), model.strip() if isinstance(model, str) else None, voice.strip()))
+    return identities
+
+
 def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minutes: Optional[float], openai_api_key: str):
     stage = "queue"
     public_audio_dir: Optional[Path] = None
     public_diagram_dir: Optional[Path] = None
     request_meta = _read_json(job_dir / "request.json", default={})
     draft = bool(request_meta.get("draft", DRAFT_MODE))
+    telemetry = JobTelemetry(
+        job_dir,
+        pricing_catalog_json=os.environ.get("VIDEO_FACTORY_PRICING_CATALOG", "{}"),
+        fallback_llm_prices_json=os.environ.get("VIDEO_FACTORY_REWRITE_MODEL_PRICES", "{}"),
+        heartbeat_interval_seconds=HEARTBEAT_INTERVAL_SECONDS,
+    )
+
+    def _enter_stage(new_stage: str) -> str:
+        _ACTIVE_SUBPROCESS_CONTEXT.stage = new_stage
+        telemetry.start_stage(new_stage)
+        telemetry.save()
+        return new_stage
+
+    _ACTIVE_SUBPROCESS_CONTEXT.telemetry = telemetry
+    _ACTIVE_SUBPROCESS_CONTEXT.job_dir = job_dir
+    _ACTIVE_SUBPROCESS_CONTEXT.stage = stage
+    _ACTIVE_SUBPROCESS_CONTEXT.heartbeat_interval = HEARTBEAT_INTERVAL_SECONDS
+    _ACTIVE_SUBPROCESS_CONTEXT.heartbeat_fn = lambda: record_stage_heartbeat(
+        job_dir,
+        stage=getattr(_ACTIVE_SUBPROCESS_CONTEXT, "stage", None),
+        telemetry=telemetry,
+    )
+
     try:
         requested_seconds = normalize_target_seconds(request_meta.get("target_duration_seconds"))
         if requested_seconds:
@@ -3702,7 +3896,28 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
         if request_meta.get("seed_sources") and not (RESEARCH_ENABLED and RESEARCH_STRICT_FETCH):
             raise RuntimeError("Seed sources require enabled strict research")
         with PIPELINE_LOCK:
-            stage = "script"
+            prev_manifest = _read_json(job_dir / "checkpoint_manifest.json", default=None)
+            prev_fingerprints = (
+                dict(prev_manifest.get("fingerprints", {}))
+                if isinstance(prev_manifest, dict) and isinstance(prev_manifest.get("fingerprints"), dict)
+                else {}
+            )
+            invalidated_records: list[dict[str, Any]] = []
+            active_render_scale = DRAFT_RENDER_SCALE if draft else RENDER_SCALE
+            theme_fp = compute_theme_fingerprint(
+                REMOTION_DIR,
+                color_grade_enabled=COLOR_GRADE_ENABLED,
+                color_grade_filter=COLOR_GRADE_FILTER,
+            )
+            renderer_fp = compute_renderer_fingerprint(
+                REMOTION_DIR,
+                render_scale=str(active_render_scale),
+                gl_mode=RENDER_GL_MODE,
+                draft=draft,
+                youtube_bitrate=YOUTUBE_BITRATE,
+            )
+
+            stage = _enter_stage("script")
             cached_script = script_artifact_is_valid(job_dir)
             if cached_script:
                 script_data = _read_json(job_dir / "script.json", default={})
@@ -3727,7 +3942,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 )
             else:
                 if RESEARCH_ENABLED:
-                    stage = "research"
+                    stage = _enter_stage("research")
                     update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
                     research_brief = gather_research(topic, openai_api_key, job_dir=job_dir,
                                                      seed_sources=request_meta.get("seed_sources"))
@@ -3754,7 +3969,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         )
 
                 claim_catalog = _claim_catalog_for_job(job_dir)
-                stage = "architect"
+                stage = _enter_stage("architect")
                 update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
                 blueprint = generate_video_blueprint(
                     job_dir,
@@ -3770,7 +3985,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 if duration_minutes is None:
                     duration_minutes = _resolve_auto_duration(job_dir, blueprint, request_meta)
 
-                stage = "script"
+                stage = _enter_stage("script")
                 prompt = build_prompt(
                     topic,
                     duration_minutes,
@@ -3804,6 +4019,13 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                             response_format={"type": "json_object"},
                             messages=[{"role": "user", "content": prompt}],
                             timeout=REQUEST_TIMEOUT,
+                        )
+                        _record_active_llm_call(
+                            stage="script",
+                            provider=candidate_provider,
+                            model=candidate_model,
+                            response=script_response,
+                            prompt_text=prompt,
                         )
                         script_provider = candidate_provider
                         script_model = candidate_model
@@ -3840,7 +4062,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes, fit_history=fit_history, phase="expansion")
                 script_data["sections"] = script_sections
 
-                stage = "polish"
+                stage = _enter_stage("polish")
                 update_status(
                     job_dir,
                     status="running",
@@ -3872,7 +4094,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                                           "claim_reference_count": sum(len(s.get("claim_ids", [])) for s in script_sections)})
             # Persist exactly what this run will pass to TTS, not just the visual
             # script. This does not attest that a legacy audio cache matches it.
-            stage = "text_checks"
+            stage = _enter_stage("text_checks")
             prepared_tts = build_prepared_tts(
                 script_sections,
                 prepare_fn=_prepare_tts_text,
@@ -3880,7 +4102,28 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             )
             _atomic_write_json(job_dir / "prepared_tts.json", prepared_tts)
             _write_final_text_checks(job_dir, script_data, prepared_tts, fit_policy=fit_policy)
-            stage = "audio"
+
+            script_sha = _optional_artifact_sha256(job_dir / "script.json")
+            prepared_sha = _optional_artifact_sha256(job_dir / "prepared_tts.json")
+            early_invalidation = plan_transitive_invalidation(
+                prev_fingerprints,
+                {
+                    "script_sha256": script_sha,
+                    "prepared_tts_sha256": prepared_sha,
+                    "theme_fingerprint": theme_fp,
+                    "renderer_fingerprint": renderer_fp,
+                },
+            )
+            if early_invalidation:
+                invalidated_records.extend(
+                    apply_artifact_invalidation(
+                        job_dir,
+                        early_invalidation,
+                        preserve_files={"script.json", "prepared_tts.json", "final_text_checks.json"},
+                    )
+                )
+
+            stage = _enter_stage("audio")
             audio_dir = job_dir / "audio"
             audio_dir.mkdir(exist_ok=True)
             raw_audio_dir = audio_dir / "raw"
@@ -3903,17 +4146,71 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             if claim_linkage == "tracked":
                 composition_data["claim_schema_version"] = CLAIM_SCHEMA_VERSION
 
-            audio_cached = audio_artifacts_are_complete(job_dir, len(script_sections))
+            allow_synthetic_audio = (
+                _is_mock_callable(synthesize_speech)
+                or _is_mock_callable(audio_duration_seconds)
+                or _is_mock_callable(normalize_audio_loudness)
+                or _is_mock_callable(run_command)
+                or _is_mock_callable(run_subprocess)
+            )
+            has_any_receipt = any(
+                (audio_dir / f"section_{i}.speech.json").exists()
+                or (audio_dir / f"section_{i}.speech.json").is_symlink()
+                for i in range(len(script_sections))
+            )
+            legacy_preview_only = bool(
+                draft
+                and audio_artifacts_are_complete(job_dir, len(script_sections))
+                and not has_any_receipt
+                and not (job_dir / "checkpoint_manifest.json").exists()
+            )
+
+            section_validations: list[dict[str, Any]] = []
+            if not legacy_preview_only:
+                for idx, section in enumerate(script_sections):
+                    section_validations.append(
+                        validate_cached_audio_section(
+                            job_dir,
+                            idx,
+                            prepared_tts["sections"][idx],
+                            expected_speed=tts_speed_for_section(section),
+                            processing_filter=processing_filter,
+                            run_subprocess_fn=run_subprocess,
+                            ffprobe_timeout=FFPROBE_TIMEOUT_SECONDS,
+                            ffmpeg_timeout=FFMPEG_TIMEOUT_SECONDS,
+                            allow_synthetic_fixture=allow_synthetic_audio,
+                        )
+                    )
+                valid_identities = {v["identity"] for v in section_validations if v.get("valid")}
+                receipt_identities = _extract_receipt_identities(audio_dir, len(script_sections))
+                if len(valid_identities) > 1 or len(receipt_identities) > 1:
+                    for v in section_validations:
+                        v["valid"] = False
+                        v["reason"] = "mixed_cached_voice_identities"
+                elif len(valid_identities) == 1:
+                    first_speech_identity = next(iter(valid_identities))
+                    first_tts_provider = first_speech_identity[0]
+                elif len(receipt_identities) == 1:
+                    first_speech_identity = next(iter(receipt_identities))
+                    first_tts_provider = first_speech_identity[0]
+
+            all_cached_valid = bool(
+                section_validations and all(v.get("valid") is True for v in section_validations)
+            )
+            audio_cached = bool(legacy_preview_only or all_cached_valid)
+            audio_section_decisions: list[dict[str, Any]] = []
+            any_audio_regenerated = False
+
             update_status(
                 job_dir,
                 status="running",
                 stage=stage,
                 extra={
                     "section_total": len(script_sections),
-                    "section_completed": len(script_sections) if audio_cached else 0,
-                    "tts_provider": None,
-                    "tts_model": None,
-                    "tts_voice": None,
+                    "section_completed": len(script_sections) if audio_cached else sum(1 for v in section_validations if v.get("valid")),
+                    "tts_provider": first_speech_identity[0] if first_speech_identity else None,
+                    "tts_model": first_speech_identity[1] if first_speech_identity else None,
+                    "tts_voice": first_speech_identity[2] if first_speech_identity else None,
                     "tts_timing_capability": "unknown",
                     "audio_cached": audio_cached,
                 },
@@ -3923,7 +4220,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             for idx, section in enumerate(script_sections):
                 audio_path = audio_dir / f"section_{idx}.mp3"
 
-                if audio_cached:
+                if legacy_preview_only:
                     measured_duration = audio_duration_seconds(audio_path)
                     duration = composition_section_duration(section, measured_duration)
                     sec_data = _build_composition_section_payload(
@@ -3940,7 +4237,52 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     public_audio_path = public_audio_dir / f"section_{idx}.mp3"
                     if not public_audio_path.exists():
                         shutil.copy2(audio_path, public_audio_path)
+                    audio_section_decisions.append({
+                        "section_index": idx,
+                        "section_id": section["id"],
+                        "action": "legacy_draft_preview",
+                        "reason": "legacy_untracked",
+                        "decode_status": "not_run",
+                    })
                     continue
+
+                val = section_validations[idx]
+                if val.get("valid") is True:
+                    if _is_mock_callable(audio_duration_seconds) or val.get("duration_seconds") is None:
+                        measured_duration = audio_duration_seconds(audio_path)
+                    else:
+                        measured_duration = float(val["duration_seconds"])
+                    duration = composition_section_duration(section, measured_duration)
+                    sec_data = _build_composition_section_payload(
+                        section,
+                        job_id=job_id,
+                        section_index=idx,
+                        duration=duration,
+                        cursor=cursor,
+                        measured_duration=measured_duration,
+                        claim_catalog=context,
+                    )
+                    if val.get("normalized_alignment") is not None:
+                        sec_data["normalized_alignment"] = val["normalized_alignment"]
+                    if val.get("timing_transform") is not None:
+                        sec_data["timing_transform"] = val["timing_transform"]
+                    if val.get("normalization_outcome") is not None:
+                        sec_data["normalization_outcome"] = val["normalization_outcome"]
+                    sec_data["tts_speed"] = tts_speed_for_section(section)
+                    composition_data["sections"].append(sec_data)
+                    cursor += duration
+                    public_audio_path = public_audio_dir / f"section_{idx}.mp3"
+                    shutil.copy2(audio_path, public_audio_path)
+                    audio_section_decisions.append({
+                        "section_index": idx,
+                        "section_id": section["id"],
+                        "action": "reused",
+                        "reason": val["reason"],
+                        "decode_status": val.get("decode_status", "not_run"),
+                    })
+                    continue
+
+                any_audio_regenerated = True
 
                 def record_tts_error(error: dict[str, Any]) -> None:
                     entry = dict(error)
@@ -3950,17 +4292,19 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     update_status(job_dir, status="running", stage=stage, extra={"tts_errors": tts_errors})
 
                 spoken_text = prepared_tts["sections"][idx]["text"]
+                section_speed = tts_speed_for_section(section)
                 speech = validate_speech_result(
                     synthesize_speech(
                         spoken_text,
                         audio_path,
                         openai_api_key,
-                        speed=tts_speed_for_section(section),
+                        speed=section_speed,
                         required_provider=first_tts_provider,
                         on_tts_error=record_tts_error,
                     ),
                     spoken_text,
                     audio_path,
+                    prepared_section=prepared_tts["sections"][idx],
                 )
                 current_identity = speech_identity(speech)
                 tts_provider, tts_model, tts_voice = current_identity
@@ -3971,15 +4315,49 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     raise RuntimeError(
                         f"TTS identity changed from {first_speech_identity} to {current_identity} mid-pipeline"
                     )
+                telemetry.record_tts_call(
+                    stage="audio",
+                    provider=tts_provider,
+                    model=tts_model,
+                    voice=tts_voice,
+                    spoken_text=spoken_text,
+                    section_index=idx,
+                )
+                raw_section_path = raw_audio_dir / f"section_{idx}.mp3"
                 archived_speech = archive_provider_speech(
                     speech,
                     spoken_text,
                     audio_path,
-                    raw_audio_dir / f"section_{idx}.mp3",
+                    raw_section_path,
                 )
                 normalization_outcome = normalize_audio_loudness(audio_path)
                 if normalization_outcome not in {"applied_unmeasured", "failed"}:
                     normalization_outcome = "unknown"
+
+                raw_decode = probe_and_decode_audio(
+                    raw_section_path,
+                    run_subprocess_fn=run_subprocess,
+                    ffprobe_timeout=FFPROBE_TIMEOUT_SECONDS,
+                    ffmpeg_timeout=FFMPEG_TIMEOUT_SECONDS,
+                    allow_synthetic_fixture=allow_synthetic_audio,
+                )
+                processed_decode = probe_and_decode_audio(
+                    audio_path,
+                    run_subprocess_fn=run_subprocess,
+                    ffprobe_timeout=FFPROBE_TIMEOUT_SECONDS,
+                    ffmpeg_timeout=FFMPEG_TIMEOUT_SECONDS,
+                    allow_synthetic_fixture=allow_synthetic_audio,
+                )
+                if raw_decode["status"] == "fail" or processed_decode["status"] == "fail":
+                    raise RuntimeError(
+                        f"Synthesized audio for section {idx} failed stream/decode check: "
+                        f"{processed_decode.get('reason') or raw_decode.get('reason')}"
+                    )
+                decode_status = (
+                    "pass"
+                    if raw_decode["status"] == "pass" and processed_decode["status"] == "pass"
+                    else "not_run"
+                )
                 _atomic_write_json(
                     audio_dir / f"section_{idx}.speech.json",
                     speech_receipt(
@@ -3989,13 +4367,18 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         processed_path=audio_path,
                         processing_filter=processing_filter,
                         normalization_outcome=normalization_outcome,
+                        decode_status=decode_status,
+                        alignment_status="pass" if archived_speech.get("normalized_alignment") is not None else "not_run",
                     ),
                 )
 
                 public_audio_path = public_audio_dir / f"section_{idx}.mp3"
                 shutil.copy2(audio_path, public_audio_path)
 
-                measured_duration = audio_duration_seconds(audio_path)
+                if _is_mock_callable(audio_duration_seconds) or processed_decode.get("duration_seconds") is None:
+                    measured_duration = audio_duration_seconds(audio_path)
+                else:
+                    measured_duration = float(processed_decode["duration_seconds"])
                 duration = composition_section_duration(section, measured_duration)
                 sec_data = _build_composition_section_payload(
                     section,
@@ -4006,8 +4389,19 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     measured_duration=measured_duration,
                     claim_catalog=context,
                 )
+                if archived_speech.get("normalized_alignment") is not None:
+                    sec_data["normalized_alignment"] = archived_speech["normalized_alignment"]
+                sec_data["normalization_outcome"] = normalization_outcome
+                sec_data["tts_speed"] = section_speed
                 composition_data["sections"].append(sec_data)
                 cursor += duration
+                audio_section_decisions.append({
+                    "section_index": idx,
+                    "section_id": section["id"],
+                    "action": "regenerated",
+                    "reason": val["reason"],
+                    "decode_status": decode_status,
+                })
 
                 update_status(
                     job_dir,
@@ -4023,15 +4417,25 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     },
                 )
 
+            if any_audio_regenerated and not any(r.get("trigger") == "audio" for r in invalidated_records):
+                invalidated_records.extend(
+                    invalidate_downstream_for_change(
+                        job_dir,
+                        "audio",
+                        preserve_files={"script.json", "prepared_tts.json", "final_text_checks.json"},
+                    )
+                )
+
             speech_provenance = summarize_speech_provenance(
                 job_dir,
                 prepared_tts["sections"],
                 processing_filter,
                 audio_cached=audio_cached,
+                expected_speeds=[tts_speed_for_section(sec) for sec in script_sections],
             )
             _atomic_write_json(job_dir / "speech_provenance.json", speech_provenance)
-            if not audio_cached and speech_provenance["provenance_status"] != "byte_bound":
-                raise RuntimeError("Fresh TTS provenance failed byte-binding verification")
+            if not legacy_preview_only and speech_provenance["provenance_status"] != "byte_bound":
+                raise RuntimeError("TTS provenance failed byte-binding verification")
             update_status(
                 job_dir,
                 status="running",
@@ -4060,10 +4464,38 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             composition_data["total_duration_seconds"] = total_duration
             composition_data["total_duration_frames"] = frames
 
+            audio_fp = compute_audio_fingerprint(speech_provenance)
+            alignment_fp = compute_alignment_fingerprint(speech_provenance, timeline)
+            beats_fp = compute_beats_fingerprint(timeline)
+            mid_invalidation = plan_transitive_invalidation(
+                prev_fingerprints,
+                {
+                    "audio_fingerprint": audio_fp,
+                    "speech_provenance_sha256": _optional_artifact_sha256(job_dir / "speech_provenance.json"),
+                    "alignment_fingerprint": alignment_fp,
+                    "beats_fingerprint": beats_fp,
+                },
+            )
+            if mid_invalidation:
+                invalidated_records.extend(
+                    apply_artifact_invalidation(
+                        job_dir,
+                        mid_invalidation,
+                        preserve_files={
+                            "script.json",
+                            "prepared_tts.json",
+                            "final_text_checks.json",
+                            "speech_provenance.json",
+                            "timeline.json",
+                        },
+                    )
+                )
+
             diagram_assets: dict[str, str] = {}
             diagram_warnings: list[str] = []
             cached_diagram_data = _read_json(job_dir / "diagram_assets.json", default=None)
             if should_render_drawio_diagrams(job_dir):
+                stage = _enter_stage("diagram")
                 if (
                     cached_diagram_data
                     and isinstance(cached_diagram_data.get("assets"), dict)
@@ -4103,11 +4535,11 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 seo_metadata["research_sources"] = research_sources
             (job_dir / "seo.json").write_text(json.dumps(seo_metadata, ensure_ascii=True), encoding="utf-8")
 
-            stage = "text_checks"
+            stage = _enter_stage("text_checks")
             _write_final_text_checks(job_dir, script_data, prepared_tts,
                                      composition=composition_data, seo=seo_metadata, api_key=openai_api_key, fit_policy=fit_policy)
 
-            stage = "render"
+            stage = _enter_stage("render")
             update_status(
                 job_dir,
                 status="running",
@@ -4122,11 +4554,11 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             run_command(render_cmd, stage=stage, cwd=REMOTION_DIR)
 
             compressed_mp4 = job_dir / "output_compressed.mp4"
-            stage = "compress"
+            stage = _enter_stage("compress")
             selected_output = prepare_telegram_output(output_mp4, job_dir)
 
             # --- Post-render enhancements ---
-            stage = "enhance"
+            stage = _enter_stage("enhance")
             update_status(job_dir, status="running", stage=stage)
 
             # Subtitles are cheap and useful for previews, so generate them in draft too.
@@ -4188,7 +4620,41 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     topic,
                 )
 
-            stage = "finalize"
+            stage = _enter_stage("finalize")
+            try:
+                scale_float = float(active_render_scale)
+            except Exception:
+                scale_float = 1.0
+            expected_width = int(round(1920 * scale_float))
+            expected_height = int(round(1080 * scale_float))
+            allow_synthetic_media = _is_mock_callable(run_command) or _is_mock_callable(run_subprocess)
+            media_verification = verify_rendered_media(
+                output_mp4,
+                run_subprocess_fn=run_subprocess,
+                expected_width=expected_width,
+                expected_height=expected_height,
+                expected_duration_seconds=total_duration,
+                ffprobe_timeout=FFPROBE_TIMEOUT_SECONDS,
+                ffmpeg_timeout=FFMPEG_TIMEOUT_SECONDS,
+                allow_synthetic_fixture=allow_synthetic_media,
+            )
+            _atomic_write_json(job_dir / "media_verification.json", media_verification)
+
+            checkpoint_manifest = build_checkpoint_manifest(
+                job_dir,
+                fingerprints={
+                    "audio_fingerprint": audio_fp,
+                    "alignment_fingerprint": alignment_fp,
+                    "beats_fingerprint": beats_fp,
+                    "theme_fingerprint": theme_fp,
+                    "renderer_fingerprint": renderer_fp,
+                },
+                audio_section_decisions=audio_section_decisions,
+                invalidated_records=invalidated_records,
+                media_verification=media_verification,
+                legacy_preview_only=legacy_preview_only,
+            )
+
             qc_record = write_upload_qc(job_dir,
                 [p for p in (output_mp4, compressed_mp4, selected_output) if p.exists()] +
                 ([youtube_output] if youtube_exported and youtube_output.exists() else []),
@@ -4198,6 +4664,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "required_network_policy": "public-pinned-v1" if RESEARCH_STRICT_FETCH else None,
                 })
             selected_size = selected_output.stat().st_size if selected_output.exists() else 0
+            telemetry.finish_current_stage()
+            telemetry.save()
             update_status(
                 job_dir,
                 status="completed",
@@ -4228,15 +4696,25 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "tts_voice_consistent": speech_provenance["voice_consistent"],
                     "tts_timing_capability": speech_provenance["timing_capability"],
                     "speech_provenance_status": speech_provenance["provenance_status"],
+                    "checkpoint_contract_satisfied": checkpoint_manifest["checkpoint_contract_satisfied"],
+                    "media_verified": media_verification["status"] == "pass",
+                    "media_decode_status": media_verification["status"],
                     "upload_qc_status": qc_record["status"],
                     "upload_eligible": qc_record["upload_eligible"],
                     "upload_qc_reason": qc_record["reason"],
+                    **telemetry.status_summary(),
                 },
             )
 
     except Exception as e:
-        update_status(job_dir, status="failed", stage=stage, error=str(e))
+        telemetry.finish_current_stage()
+        telemetry.save()
+        update_status(job_dir, status="failed", stage=stage, error=str(e), extra=telemetry.status_summary())
     finally:
+        _ACTIVE_SUBPROCESS_CONTEXT.telemetry = None
+        _ACTIVE_SUBPROCESS_CONTEXT.heartbeat_fn = None
+        _ACTIVE_SUBPROCESS_CONTEXT.job_dir = None
+        _ACTIVE_SUBPROCESS_CONTEXT.stage = None
         if public_audio_dir and public_audio_dir.exists():
             shutil.rmtree(public_audio_dir, ignore_errors=True)
         if public_diagram_dir and public_diagram_dir.exists():

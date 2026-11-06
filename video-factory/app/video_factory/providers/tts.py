@@ -1096,21 +1096,54 @@ def archive_provider_speech(result, spoken_text, source_path, raw_path):
     return validate_speech_result(archived, spoken_text, raw_path)
 
 
-def speech_receipt(result, spoken_text, job_dir, *, processed_path=None, processing_filter=None, normalization_outcome=None):
+def speech_receipt(
+    result,
+    spoken_text,
+    job_dir,
+    *,
+    processed_path=None,
+    processing_filter=None,
+    normalization_outcome=None,
+    timing_transform=None,
+    decode_status="not_run",
+    alignment_status="not_run",
+):
     validate_speech_result(result, spoken_text, result["audio"]["path"])
-    if normalization_outcome not in {"applied_unmeasured", "failed", "unknown"}:
+    if normalization_outcome not in {"applied_unmeasured", "applied_measured", "failed", "identity", "unknown"}:
         raise SpeechContractError("incomplete_speech_processing")
+    if decode_status not in {"not_run", "pass"} or alignment_status not in {"not_run", "pass"}:
+        raise SpeechContractError("unqualified_speech_verification")
     saved = deepcopy(result)
     saved["audio"] = _relative_artifact(saved["audio"], job_dir)
     processed = _relative_artifact(file_artifact(processed_path), job_dir) if processed_path is not None else None
-    return {"schema_version": 1, "speech": saved, "processed_audio": processed,
-            "processing": {"requested_filter": processing_filter, "normalization_outcome": normalization_outcome,
-                           "timing_transform": None},
-            "verification": {"byte_binding": "pass", "decode": "not_run", "speech_fidelity": "not_run", "alignment": "not_run"}}
+    return {
+        "schema_version": 1,
+        "speech": saved,
+        "processed_audio": processed,
+        "processing": {
+            "requested_filter": processing_filter,
+            "normalization_outcome": normalization_outcome,
+            "timing_transform": deepcopy(timing_transform),
+        },
+        "verification": {
+            "byte_binding": "pass",
+            "decode": decode_status,
+            "speech_fidelity": "not_run",
+            "alignment": alignment_status,
+        },
+    }
 
 
-def inspect_speech_receipt(job_dir, section_index, spoken_text, processing_filter):
-    """Diagnostic byte provenance only; not permission to reuse/qualify a cache."""
+def inspect_speech_receipt(
+    job_dir,
+    section_index,
+    spoken_text,
+    processing_filter,
+    *,
+    expected_speed=None,
+    expected_identity=None,
+):
+    """Inspect per-section byte provenance, settings, and decode status."""
     root = Path(job_dir)
     path = root / "audio" / f"section_{section_index}.speech.json"
     unknown = {"provenance_status": "legacy_untracked", "receipt_path": None, "provider": None,
@@ -1133,22 +1166,75 @@ def inspect_speech_receipt(job_dir, section_index, spoken_text, processing_filte
             raise SpeechContractError("unexpected_provider_audio_path")
         saved["audio"]["path"] = str(raw_path.resolve())
         validate_speech_result(saved, spoken_text, raw_path)
-        if record["processed_audio"] != _relative_artifact(file_artifact(processed_path), root):
+        processed_artifact = _relative_artifact(file_artifact(processed_path), root)
+        if record["processed_audio"] != processed_artifact:
             raise SpeechContractError("processed_speech_binding_mismatch")
-        if record["processing"] != {"requested_filter": processing_filter, "normalization_outcome": record["processing"].get("normalization_outcome"), "timing_transform": None}:
+        processing = record["processing"]
+        if (
+            not isinstance(processing, dict)
+            or set(processing) != {"requested_filter", "normalization_outcome", "timing_transform"}
+            or processing.get("requested_filter") != processing_filter
+        ):
             raise SpeechContractError("unknown_speech_transform")
-        if record["processing"]["normalization_outcome"] not in {"applied_unmeasured", "failed", "unknown"}:
+        if processing["normalization_outcome"] not in {"applied_unmeasured", "applied_measured", "failed", "identity", "unknown"}:
             raise SpeechContractError("incomplete_speech_processing")
-        if record["verification"] != {"byte_binding": "pass", "decode": "not_run", "speech_fidelity": "not_run", "alignment": "not_run"}:
+        tx = processing.get("timing_transform")
+        if tx is not None and (not isinstance(tx, dict) or tx.get("inferred_from_filter") is not False):
+            raise SpeechContractError("unknown_speech_transform")
+        ver = record["verification"]
+        if (
+            not isinstance(ver, dict)
+            or set(ver) != {"byte_binding", "decode", "speech_fidelity", "alignment"}
+            or ver.get("byte_binding") != "pass"
+            or ver.get("decode") not in {"not_run", "pass"}
+            or ver.get("speech_fidelity") != "not_run"
+            or ver.get("alignment") not in {"not_run", "pass"}
+        ):
             raise SpeechContractError("unqualified_speech_verification")
-        return {"provenance_status": "byte_bound", "receipt_path": path.relative_to(root).as_posix(),
-                "receipt_sha256": file_artifact(path)["sha256"], "provider": saved["provider"], "model": saved["model"],
-                "voice": saved["voice"], "timing_capability": saved["timing_capability"], "current_settings_match": "not_checked"}
+        settings_match = "not_checked"
+        if expected_speed is not None:
+            validate_speed(expected_speed)
+            actual_speed = float(saved["settings"].get("speed", -1.0))
+            if abs(actual_speed - float(expected_speed)) > 1e-6:
+                raise SpeechContractError("speech_speed_setting_mismatch")
+            if saved["provider"] == "edge-tts" and saved["settings"].get("rate") != edge_rate_from_speed(expected_speed):
+                raise SpeechContractError("speech_rate_setting_mismatch")
+            settings_match = "match"
+        if expected_identity is not None:
+            if (saved["provider"], saved["model"], saved["voice"]) != tuple(expected_identity):
+                raise SpeechContractError("speech_identity_setting_mismatch")
+            settings_match = "match"
+        return {
+            "provenance_status": "byte_bound",
+            "receipt_path": path.relative_to(root).as_posix(),
+            "receipt_sha256": file_artifact(path)["sha256"],
+            "raw_audio_sha256": saved["audio"]["sha256"],
+            "processed_audio_sha256": processed_artifact["sha256"],
+            "provider": saved["provider"],
+            "model": saved["model"],
+            "voice": saved["voice"],
+            "settings": deepcopy(saved["settings"]),
+            "timing_capability": saved["timing_capability"],
+            "normalized_alignment": deepcopy(saved.get("normalized_alignment")),
+            "normalization_outcome": processing["normalization_outcome"],
+            "timing_transform": deepcopy(tx),
+            "decode_status": ver["decode"],
+            "alignment_status": ver["alignment"],
+            "current_settings_match": settings_match,
+        }
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, RecursionError):
         return {**unknown, "provenance_status": "invalid_or_stale", "receipt_path": path.relative_to(root).as_posix()}
 
 
-def summarize_speech_provenance(job_dir, prepared_sections, processing_filter, *, audio_cached=False):
+def summarize_speech_provenance(
+    job_dir,
+    prepared_sections,
+    processing_filter,
+    *,
+    audio_cached=False,
+    expected_speeds=None,
+    expected_identity=None,
+):
     """Aggregate section receipts; restore cached identity only when all are valid and consistent."""
     if not isinstance(prepared_sections, list) or not prepared_sections:
         raise SpeechContractError("empty_spoken_input")
@@ -1157,7 +1243,19 @@ def summarize_speech_provenance(job_dir, prepared_sections, processing_filter, *
         if not isinstance(section, dict) or not isinstance(section.get("id"), str) or not section["id"].strip():
             raise SpeechContractError("invalid_speech_section")
         text = section.get("text")
-        entry = inspect_speech_receipt(job_dir, index, text, processing_filter)
+        exp_speed = (
+            expected_speeds[index]
+            if isinstance(expected_speeds, list) and index < len(expected_speeds)
+            else None
+        )
+        entry = inspect_speech_receipt(
+            job_dir,
+            index,
+            text,
+            processing_filter,
+            expected_speed=exp_speed,
+            expected_identity=expected_identity,
+        )
         sections.append({"section_index": index, "id": section["id"],
                          "spoken_text_sha256": text_sha256(text), **entry})
     statuses = [item["provenance_status"] for item in sections]
@@ -1168,17 +1266,31 @@ def summarize_speech_provenance(job_dir, prepared_sections, processing_filter, *
         voice_consistent = True
         timing_capability = sections[0]["timing_capability"]
         byte_binding = "pass"
+        all_decoded = all(item.get("decode_status") == "pass" for item in sections)
+        decode_status = "pass" if all_decoded else "not_run"
+        alignment_status = (
+            "pass"
+            if timing_capability == "character_aligned" and all(item.get("alignment_status") == "pass" for item in sections)
+            else "not_run"
+        )
+        cache_reuse_qualified = bool(all_decoded and voice_consistent is True)
     elif all(status == "legacy_untracked" for status in statuses):
         provider = model = voice = voice_consistent = None
         provenance_status = "legacy_untracked"
         timing_capability = "unknown"
         byte_binding = "unknown"
+        decode_status = "not_run"
+        alignment_status = "not_run"
+        cache_reuse_qualified = False
     else:
         provider = model = voice = None
         voice_consistent = False if all(status == "byte_bound" for status in statuses) and len(identities) > 1 else None
         provenance_status = "invalid_or_stale"
         timing_capability = "unknown"
         byte_binding = "fail"
+        decode_status = "not_run"
+        alignment_status = "not_run"
+        cache_reuse_qualified = False
     return {
         "schema_version": 1,
         "identity_basis": IDENTITY_BASIS,
@@ -1192,10 +1304,10 @@ def summarize_speech_provenance(job_dir, prepared_sections, processing_filter, *
         "processing_filter": processing_filter,
         "verification": {
             "byte_binding": byte_binding,
-            "decode": "not_run",
+            "decode": decode_status,
             "speech_fidelity": "not_run",
-            "alignment": "not_run",
-            "cache_reuse_qualified": False,
+            "alignment": alignment_status,
+            "cache_reuse_qualified": cache_reuse_qualified,
             "upload_qualified": False,
         },
         "sections": sections,

@@ -334,6 +334,7 @@ class SpeechPipelineProvenanceTest(unittest.TestCase):
         job = self._make_job()
 
         def fake_tts(text, audio_path, *args, **kwargs):
+            speed = kwargs.get("speed", 1.0)
             Path(audio_path).write_bytes(b"raw-openai-bytes")
             return speech_result(
                 text,
@@ -341,7 +342,7 @@ class SpeechPipelineProvenanceTest(unittest.TestCase):
                 provider="openai",
                 model="tts-1",
                 voice="alloy",
-                settings={"response_format": "mp3", "speed": 1.0},
+                settings={"response_format": "mp3", "speed": speed},
             )
 
         def fake_render(cmd, stage, **kwargs):
@@ -370,25 +371,40 @@ class SpeechPipelineProvenanceTest(unittest.TestCase):
         self.assertEqual("byte_bound", cached_status["speech_provenance_status"])
         self.assertFalse(cached_status["upload_eligible"])
 
-        # 2. Stale/tampered processed audio invalidates provenance and clears identity to None.
+        # 2. Stale/tampered processed audio invalidates provenance and triggers regeneration within locked voice policy.
         (job / "audio/section_0.mp3").write_bytes(b"tampered-processed-audio")
-        with patch.object(self.server, "synthesize_speech", side_effect=AssertionError("should not synthesize")), \
+        prepared = json.loads((job / "prepared_tts.json").read_text())["sections"]
+        filter_spec = f"{self.server.TTS_SILENCE_TRIM_FILTER},loudnorm=I=-14:TP=-1:LRA=11"
+        stale_summary = summarize_speech_provenance(job, prepared, filter_spec, audio_cached=True)
+        self.assertIsNone(stale_summary["provider"])
+        self.assertIsNone(stale_summary["model"])
+        self.assertIsNone(stale_summary["voice"])
+        self.assertIsNone(stale_summary["voice_consistent"])
+        self.assertEqual("unknown", stale_summary["timing_capability"])
+        self.assertEqual("invalid_or_stale", stale_summary["provenance_status"])
+
+        regen_calls = []
+
+        def fake_regen_tts(text, audio_path, *args, **kwargs):
+            regen_calls.append(kwargs.get("required_provider"))
+            return fake_tts(text, audio_path, *args, **kwargs)
+
+        with patch.object(self.server, "synthesize_speech", side_effect=fake_regen_tts), \
+             patch.object(self.server, "normalize_audio_loudness", return_value="failed"), \
              patch.object(self.server, "audio_duration_seconds", return_value=4.0), \
              patch.object(self.server, "run_command", side_effect=fake_render):
             self.server.run_pipeline(job.name, job, "Synthetic", 1, "")
 
-        stale_status = json.loads((job / "status.json").read_text())
-        self.assertEqual("completed", stale_status["status"])
-        self.assertIsNone(stale_status["tts_provider"])
-        self.assertIsNone(stale_status["tts_model"])
-        self.assertIsNone(stale_status["tts_voice"])
-        self.assertIsNone(stale_status["tts_voice_consistent"])
-        self.assertEqual("unknown", stale_status["tts_timing_capability"])
-        self.assertEqual("invalid_or_stale", stale_status["speech_provenance_status"])
-        self.assertFalse(stale_status["upload_eligible"])
+        self.assertEqual(["openai"], regen_calls)
+        regen_status = json.loads((job / "status.json").read_text())
+        self.assertEqual("completed", regen_status["status"])
+        self.assertFalse(regen_status["audio_cached"])
+        self.assertEqual("byte_bound", regen_status["speech_provenance_status"])
+        self.assertEqual("alloy", regen_status["tts_voice"])
 
-        # 3. Legacy untracked cache (no receipt file) stays legacy_untracked and never invents edge-tts.
+        # 3. Legacy untracked cache (no receipt file, no checkpoint manifest) in draft mode stays legacy_untracked and never invents edge-tts.
         (job / "audio/section_0.speech.json").unlink()
+        (job / "checkpoint_manifest.json").unlink(missing_ok=True)
         with patch.object(self.server, "synthesize_speech", side_effect=AssertionError("should not synthesize")), \
              patch.object(self.server, "audio_duration_seconds", return_value=4.0), \
              patch.object(self.server, "run_command", side_effect=fake_render):
@@ -402,6 +418,7 @@ class SpeechPipelineProvenanceTest(unittest.TestCase):
         self.assertIsNone(legacy_status["tts_voice_consistent"])
         self.assertEqual("unknown", legacy_status["tts_timing_capability"])
         self.assertEqual("legacy_untracked", legacy_status["speech_provenance_status"])
+        self.assertFalse(legacy_status["checkpoint_contract_satisfied"])
         self.assertFalse((job / "audio_qc.json").exists())
         self.assertFalse(legacy_status["upload_eligible"])
 

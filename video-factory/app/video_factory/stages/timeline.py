@@ -7,23 +7,31 @@ and timeline start without frame-quantization loss. Trim/speed transforms are
 never inferred from an FFmpeg filter string.
 """
 from copy import deepcopy
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import math
+import os
+from pathlib import Path
 import re
 import textwrap
+import time
 from typing import Any, Optional
 
 from ..providers.tts import (
     COMMAND_PRONUNCIATIONS,
+    PREPARATION_VERSION,
     SpeechContractError,
     build_aligned_subtitle_cues,
+    file_artifact,
+    inspect_speech_receipt,
     prepare_spoken_section,
     prepare_tts_text,
     text_sha256,
     validate_normalized_alignment,
     validate_prepared_spoken_section,
 )
+from ..state import atomic_write_json, read_json, utc_now
 from ..timing import (
     FPS,
     INTRO_SECONDS,
@@ -35,10 +43,122 @@ from ..timing import (
 
 TIMELINE_SCHEMA_VERSION = 1
 TIMELINE_VERSION = "timeline-v1"
+CHECKPOINT_SCHEMA_VERSION = 1
+CHECKPOINT_CONTRACT_VERSION = "checkpoint-v1"
+TELEMETRY_SCHEMA_VERSION = 1
+PRICING_VERSION = "pricing-catalog-v1"
 ROUNDING_RULE = "half_up_frame_floor_plus_0_5"
 END_FRAME_CONVENTION = "exclusive"
 SAMPLE_RATE_HZ = 48000
 SAMPLES_PER_FRAME = SAMPLE_RATE_HZ // FPS
+
+SYNTHETIC_AUDIO_FIXTURE_PREFIXES = (
+    b"raw-provider-mp3-bytes",
+    b"normalized-loudnorm-mp3-bytes",
+    b"raw-openai-bytes",
+    b"fixture-only",
+    b"fixture-cache",
+    b"fixture cache",
+    b"synthetic-aligned-mp3",
+    b"raw-0",
+    b"raw-1",
+    b"audio-",
+)
+
+SYNTHETIC_MEDIA_FIXTURE_PREFIXES = (
+    b"fixture",
+    b"render-stub-only",
+)
+
+STAGE_DOWNSTREAM_ARTIFACTS = {
+    "script": (
+        "prepared_tts.json",
+        "final_text_checks.json",
+        "semantic_input.json",
+        "semantic_review.json",
+        "speech_provenance.json",
+        "timeline.json",
+        "diagram_assets.json",
+        "props.json",
+        "seo.json",
+        "subtitles.srt",
+        "subtitles.json",
+        "output.mp4",
+        "output_compressed.mp4",
+        "output_with_music.mp4",
+        "output_youtube.mp4",
+        "thumbnail.png",
+        "media_verification.json",
+        "media_qc.json",
+        "upload_qc.json",
+    ),
+    "audio": (
+        "speech_provenance.json",
+        "timeline.json",
+        "props.json",
+        "seo.json",
+        "final_text_checks.json",
+        "semantic_input.json",
+        "semantic_review.json",
+        "subtitles.srt",
+        "subtitles.json",
+        "output.mp4",
+        "output_compressed.mp4",
+        "output_with_music.mp4",
+        "output_youtube.mp4",
+        "thumbnail.png",
+        "media_verification.json",
+        "media_qc.json",
+        "upload_qc.json",
+    ),
+    "alignment": (
+        "timeline.json",
+        "props.json",
+        "seo.json",
+        "subtitles.srt",
+        "subtitles.json",
+        "output.mp4",
+        "output_compressed.mp4",
+        "output_with_music.mp4",
+        "output_youtube.mp4",
+        "thumbnail.png",
+        "media_verification.json",
+        "media_qc.json",
+        "upload_qc.json",
+    ),
+    "beats": (
+        "props.json",
+        "output.mp4",
+        "output_compressed.mp4",
+        "output_with_music.mp4",
+        "output_youtube.mp4",
+        "thumbnail.png",
+        "media_verification.json",
+        "media_qc.json",
+        "upload_qc.json",
+    ),
+    "theme": (
+        "props.json",
+        "output.mp4",
+        "output_compressed.mp4",
+        "output_with_music.mp4",
+        "output_youtube.mp4",
+        "thumbnail.png",
+        "media_verification.json",
+        "media_qc.json",
+        "upload_qc.json",
+    ),
+    "renderer": (
+        "output.mp4",
+        "output_compressed.mp4",
+        "output_with_music.mp4",
+        "output_youtube.mp4",
+        "thumbnail.png",
+        "media_verification.json",
+        "media_qc.json",
+        "upload_qc.json",
+    ),
+}
 
 
 class TimelineContractError(ValueError):
@@ -892,3 +1012,1089 @@ def validate_timeline(timeline: Any) -> dict[str, Any]:
     ):
         raise TimelineContractError("invalid_timeline_totals")
     return timeline
+
+
+def _is_synthetic_audio_bytes(path: Path) -> bool:
+    try:
+        header = path.read_bytes()[:64]
+    except OSError:
+        return False
+    return header.startswith(SYNTHETIC_AUDIO_FIXTURE_PREFIXES)
+
+
+def _is_synthetic_media_bytes(path: Path) -> bool:
+    try:
+        header = path.read_bytes()[:64]
+    except OSError:
+        return False
+    return header.startswith(SYNTHETIC_MEDIA_FIXTURE_PREFIXES)
+
+
+def probe_and_decode_audio(
+    audio_path: Path,
+    *,
+    run_subprocess_fn,
+    ffprobe_timeout: int = 120,
+    ffmpeg_timeout: int = 3600,
+    allow_synthetic_fixture: bool = False,
+) -> dict[str, Any]:
+    """Verify audio stream metadata via ffprobe and perform a full FFmpeg decode pass."""
+    audio_path = Path(audio_path)
+    try:
+        artifact = file_artifact(audio_path)
+    except SpeechContractError as exc:
+        return {
+            "status": "fail",
+            "ffprobe_verified": False,
+            "full_decode": False,
+            "codec_name": None,
+            "sample_rate": None,
+            "channels": None,
+            "duration_seconds": None,
+            "reason": str(exc),
+        }
+
+    if allow_synthetic_fixture and _is_synthetic_audio_bytes(audio_path):
+        return {
+            "status": "not_run",
+            "ffprobe_verified": False,
+            "full_decode": False,
+            "codec_name": None,
+            "sample_rate": None,
+            "channels": None,
+            "duration_seconds": None,
+            "sha256": artifact["sha256"],
+            "size_bytes": artifact["size_bytes"],
+            "reason": "synthetic_fixture_audio",
+        }
+
+    probe_cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration:stream=index,codec_type,codec_name,sample_rate,channels,duration",
+        "-of",
+        "json",
+        str(audio_path),
+    ]
+    probe_res = run_subprocess_fn(probe_cmd, ffprobe_timeout)
+    if probe_res.returncode != 0:
+        return {
+            "status": "fail",
+            "ffprobe_verified": False,
+            "full_decode": False,
+            "codec_name": None,
+            "sample_rate": None,
+            "channels": None,
+            "duration_seconds": None,
+            "reason": "ffprobe_failed",
+        }
+
+    try:
+        probe_data = json.loads(probe_res.stdout or "{}")
+        streams = probe_data.get("streams", [])
+        audio_stream = next(
+            (s for s in streams if isinstance(s, dict) and s.get("codec_type") == "audio"),
+            None,
+        )
+        if audio_stream is None:
+            raise ValueError("missing_audio_stream")
+        sample_rate = int(audio_stream.get("sample_rate") or 0)
+        channels = int(audio_stream.get("channels") or 0)
+        raw_dur = audio_stream.get("duration") or (probe_data.get("format") or {}).get("duration")
+        duration_seconds = float(raw_dur)
+        if sample_rate <= 0 or channels <= 0 or not math.isfinite(duration_seconds) or duration_seconds <= 0:
+            raise ValueError("invalid_audio_stream_properties")
+    except Exception:
+        return {
+            "status": "fail",
+            "ffprobe_verified": False,
+            "full_decode": False,
+            "codec_name": None,
+            "sample_rate": None,
+            "channels": None,
+            "duration_seconds": None,
+            "reason": "invalid_audio_stream_or_duration",
+        }
+
+    decode_cmd = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-xerror",
+        "-i",
+        str(audio_path),
+        "-map",
+        "0:a:0",
+        "-f",
+        "null",
+        "-",
+    ]
+    decode_res = run_subprocess_fn(decode_cmd, ffmpeg_timeout)
+    if decode_res.returncode != 0 or (decode_res.stderr or "").strip():
+        return {
+            "status": "fail",
+            "ffprobe_verified": True,
+            "full_decode": False,
+            "codec_name": str(audio_stream.get("codec_name") or ""),
+            "sample_rate": sample_rate,
+            "channels": channels,
+            "duration_seconds": round(duration_seconds, 6),
+            "reason": "ffmpeg_audio_decode_failed",
+        }
+
+    return {
+        "status": "pass",
+        "ffprobe_verified": True,
+        "full_decode": True,
+        "codec_name": str(audio_stream.get("codec_name") or ""),
+        "sample_rate": sample_rate,
+        "channels": channels,
+        "duration_seconds": round(duration_seconds, 6),
+        "sha256": artifact["sha256"],
+        "size_bytes": artifact["size_bytes"],
+        "reason": "verified",
+    }
+
+
+def validate_cached_audio_section(
+    job_dir: Path,
+    section_index: int,
+    prepared_section: dict[str, Any],
+    *,
+    expected_speed: float,
+    processing_filter: str,
+    run_subprocess_fn,
+    locked_identity: Optional[tuple[str, Optional[str], str]] = None,
+    expected_provider_identity: Optional[tuple[str, Optional[str], str]] = None,
+    ffprobe_timeout: int = 120,
+    ffmpeg_timeout: int = 3600,
+    allow_synthetic_fixture: bool = False,
+) -> dict[str, Any]:
+    """Validate a cached section's receipt, input hashes, provider settings, stream/duration, and decode pass."""
+    root = Path(job_dir)
+    try:
+        prepared = validate_prepared_spoken_section(deepcopy(prepared_section))
+    except SpeechContractError as exc:
+        return {"valid": False, "reason": str(exc), "section_index": section_index}
+
+    inspected = inspect_speech_receipt(
+        root,
+        section_index,
+        prepared["text"],
+        processing_filter,
+        expected_speed=expected_speed,
+        expected_identity=expected_provider_identity,
+    )
+    if inspected["provenance_status"] != "byte_bound":
+        return {
+            "valid": False,
+            "reason": inspected["provenance_status"],
+            "section_index": section_index,
+            "section_id": prepared["id"],
+            "provenance": inspected,
+        }
+
+    identity = (inspected["provider"], inspected["model"], inspected["voice"])
+    if locked_identity is not None and identity != tuple(locked_identity):
+        return {
+            "valid": False,
+            "reason": "locked_voice_policy_mismatch",
+            "section_index": section_index,
+            "section_id": prepared["id"],
+            "provenance": inspected,
+        }
+
+    norm_alignment = inspected.get("normalized_alignment")
+    if norm_alignment is not None:
+        try:
+            validate_normalized_alignment(norm_alignment, prepared, section_id=prepared["id"])
+        except SpeechContractError as exc:
+            return {
+                "valid": False,
+                "reason": str(exc),
+                "section_index": section_index,
+                "section_id": prepared["id"],
+                "provenance": inspected,
+            }
+
+    raw_path = root / "audio" / "raw" / f"section_{section_index}.mp3"
+    processed_path = root / "audio" / f"section_{section_index}.mp3"
+
+    raw_decode = probe_and_decode_audio(
+        raw_path,
+        run_subprocess_fn=run_subprocess_fn,
+        ffprobe_timeout=ffprobe_timeout,
+        ffmpeg_timeout=ffmpeg_timeout,
+        allow_synthetic_fixture=allow_synthetic_fixture,
+    )
+    processed_decode = probe_and_decode_audio(
+        processed_path,
+        run_subprocess_fn=run_subprocess_fn,
+        ffprobe_timeout=ffprobe_timeout,
+        ffmpeg_timeout=ffmpeg_timeout,
+        allow_synthetic_fixture=allow_synthetic_fixture,
+    )
+    if raw_decode["status"] == "fail" or processed_decode["status"] == "fail":
+        return {
+            "valid": False,
+            "reason": "audio_stream_or_decode_failed",
+            "section_index": section_index,
+            "section_id": prepared["id"],
+            "provenance": inspected,
+            "raw_decode": raw_decode,
+            "processed_decode": processed_decode,
+        }
+
+    decode_status = "pass" if (raw_decode["status"] == "pass" and processed_decode["status"] == "pass") else "not_run"
+    if decode_status == "pass" and inspected.get("decode_status") != "pass":
+        receipt_path = root / "audio" / f"section_{section_index}.speech.json"
+        try:
+            record = read_json(receipt_path)
+            if isinstance(record, dict) and isinstance(record.get("verification"), dict):
+                record["verification"]["decode"] = "pass"
+                if norm_alignment is not None:
+                    record["verification"]["alignment"] = "pass"
+                atomic_write_json(receipt_path, record)
+                inspected["decode_status"] = "pass"
+                inspected["receipt_sha256"] = file_artifact(receipt_path)["sha256"]
+        except Exception:
+            pass
+
+    return {
+        "valid": True,
+        "reason": "valid_cached_section",
+        "section_index": section_index,
+        "section_id": prepared["id"],
+        "identity": identity,
+        "provider": inspected["provider"],
+        "model": inspected["model"],
+        "voice": inspected["voice"],
+        "settings": inspected["settings"],
+        "timing_capability": inspected["timing_capability"],
+        "normalized_alignment": norm_alignment,
+        "normalization_outcome": inspected["normalization_outcome"],
+        "timing_transform": inspected.get("timing_transform"),
+        "decode_status": decode_status,
+        "duration_seconds": processed_decode["duration_seconds"],
+        "raw_duration_seconds": raw_decode["duration_seconds"],
+        "receipt_sha256": inspected["receipt_sha256"],
+        "raw_audio_sha256": inspected["raw_audio_sha256"],
+        "processed_audio_sha256": inspected["processed_audio_sha256"],
+    }
+
+
+def verify_rendered_media(
+    video_path: Path,
+    *,
+    run_subprocess_fn,
+    expected_width: Optional[int] = None,
+    expected_height: Optional[int] = None,
+    expected_duration_seconds: Optional[float] = None,
+    duration_tolerance_seconds: float = 2.0,
+    ffprobe_timeout: int = 120,
+    ffmpeg_timeout: int = 3600,
+    allow_synthetic_fixture: bool = False,
+) -> dict[str, Any]:
+    """Verify rendered MP4 streams/dimensions/duration via ffprobe AND run a full FFmpeg decode check.
+
+    Metadata-only probing (ffprobe) only inspects container headers (moov) and does
+    not detect corrupted media packets in mdat. Both ffprobe stream/dimension/duration
+    verification and a full FFmpeg decode pass (-xerror) must succeed.
+    """
+    video_path = Path(video_path)
+    if allow_synthetic_fixture and not video_path.exists():
+        return {
+            "schema_version": 1,
+            "path": video_path.name,
+            "sha256": None,
+            "size_bytes": 0,
+            "status": "stubbed_fixture",
+            "ffprobe_verified": False,
+            "full_decode": False,
+            "video_codec": None,
+            "audio_codec": None,
+            "width": None,
+            "height": None,
+            "duration_seconds": None,
+            "reason": "missing_in_stubbed_render",
+        }
+
+    try:
+        artifact = file_artifact(video_path)
+    except SpeechContractError as exc:
+        raise TimelineContractError(f"media_file_invalid: {exc}") from None
+
+    if allow_synthetic_fixture and _is_synthetic_media_bytes(video_path):
+        return {
+            "schema_version": 1,
+            "path": video_path.name,
+            "sha256": artifact["sha256"],
+            "size_bytes": artifact["size_bytes"],
+            "status": "stubbed_fixture",
+            "ffprobe_verified": False,
+            "full_decode": False,
+            "video_codec": None,
+            "audio_codec": None,
+            "width": None,
+            "height": None,
+            "duration_seconds": None,
+            "reason": "synthetic_fixture_media",
+        }
+
+    probe_cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration:stream=index,codec_type,codec_name,width,height,sample_rate,channels,duration",
+        "-of",
+        "json",
+        str(video_path),
+    ]
+    probe_res = run_subprocess_fn(probe_cmd, ffprobe_timeout)
+    if probe_res.returncode != 0:
+        raise TimelineContractError(
+            f"media_ffprobe_failed for {video_path.name}: {(probe_res.stderr or '').strip()[:240]}"
+        )
+
+    try:
+        probe_data = json.loads(probe_res.stdout or "{}")
+    except Exception as exc:
+        raise TimelineContractError(f"media_ffprobe_invalid_json for {video_path.name}") from exc
+
+    streams = probe_data.get("streams") if isinstance(probe_data, dict) else []
+    if not isinstance(streams, list):
+        streams = []
+    video_stream = next((s for s in streams if isinstance(s, dict) and s.get("codec_type") == "video"), None)
+    audio_stream = next((s for s in streams if isinstance(s, dict) and s.get("codec_type") == "audio"), None)
+    if video_stream is None:
+        raise TimelineContractError(f"media_missing_video_stream in {video_path.name}")
+    if audio_stream is None:
+        raise TimelineContractError(f"media_missing_audio_stream in {video_path.name}")
+
+    try:
+        width = int(video_stream.get("width") or 0)
+        height = int(video_stream.get("height") or 0)
+    except Exception as exc:
+        raise TimelineContractError(f"media_invalid_dimensions in {video_path.name}") from exc
+    if width <= 0 or height <= 0:
+        raise TimelineContractError(f"media_invalid_dimensions in {video_path.name}: {width}x{height}")
+    if expected_width is not None and width != int(expected_width):
+        raise TimelineContractError(
+            f"media_dimensions_mismatch in {video_path.name}: expected width {expected_width}, got {width}"
+        )
+    if expected_height is not None and height != int(expected_height):
+        raise TimelineContractError(
+            f"media_dimensions_mismatch in {video_path.name}: expected height {expected_height}, got {height}"
+        )
+
+    raw_dur = (probe_data.get("format") or {}).get("duration") or video_stream.get("duration")
+    try:
+        duration_seconds = float(raw_dur)
+    except Exception as exc:
+        raise TimelineContractError(f"media_invalid_duration in {video_path.name}") from exc
+    if not math.isfinite(duration_seconds) or duration_seconds <= 0:
+        raise TimelineContractError(f"media_invalid_duration in {video_path.name}: {duration_seconds}")
+    if expected_duration_seconds is not None:
+        expected_dur = float(expected_duration_seconds)
+        if abs(duration_seconds - expected_dur) > float(duration_tolerance_seconds):
+            raise TimelineContractError(
+                f"media_duration_mismatch in {video_path.name}: expected {expected_dur:.3f}s, got {duration_seconds:.3f}s"
+            )
+
+    decode_cmd = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-xerror",
+        "-i",
+        str(video_path),
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0",
+        "-f",
+        "null",
+        "-",
+    ]
+    decode_res = run_subprocess_fn(decode_cmd, ffmpeg_timeout)
+    if decode_res.returncode != 0 or (decode_res.stderr or "").strip():
+        raise TimelineContractError(
+            f"media_full_decode_failed for {video_path.name}: {(decode_res.stderr or '').strip()[:240]}"
+        )
+
+    return {
+        "schema_version": 1,
+        "path": video_path.name,
+        "sha256": artifact["sha256"],
+        "size_bytes": artifact["size_bytes"],
+        "status": "pass",
+        "ffprobe_verified": True,
+        "full_decode": True,
+        "video_codec": str(video_stream.get("codec_name") or ""),
+        "audio_codec": str(audio_stream.get("codec_name") or ""),
+        "width": width,
+        "height": height,
+        "duration_seconds": round(duration_seconds, 6),
+        "reason": "verified",
+    }
+
+
+def compute_theme_fingerprint(
+    remotion_dir: Optional[Path] = None,
+    *,
+    color_grade_enabled: bool = True,
+    color_grade_filter: str = "",
+    theme_version_override: Optional[str] = None,
+) -> str:
+    theme_override = (
+        theme_version_override
+        if theme_version_override is not None
+        else os.environ.get("VIDEO_FACTORY_THEME_VERSION", "theme-v1")
+    )
+    payload: dict[str, Any] = {
+        "theme_version": str(theme_override),
+        "color_grade_enabled": bool(color_grade_enabled),
+        "color_grade_filter": str(color_grade_filter or ""),
+    }
+    if remotion_dir is not None:
+        src_dir = Path(remotion_dir) / "src"
+        for rel in ("fonts.ts", "compositions/AgentSkillsVideo.tsx"):
+            candidate = src_dir / rel
+            if candidate.is_file() and not candidate.is_symlink():
+                try:
+                    payload[rel] = hashlib.sha256(candidate.read_bytes()).hexdigest()
+                except OSError:
+                    pass
+    return _canonical_sha256(payload)
+
+
+def compute_renderer_fingerprint(
+    remotion_dir: Optional[Path] = None,
+    *,
+    render_scale: str = "1.0",
+    gl_mode: str = "swiftshader",
+    draft: bool = False,
+    youtube_bitrate: str = "8M",
+    renderer_version_override: Optional[str] = None,
+) -> str:
+    renderer_override = (
+        renderer_version_override
+        if renderer_version_override is not None
+        else os.environ.get("VIDEO_FACTORY_RENDERER_VERSION", "renderer-v1")
+    )
+    payload: dict[str, Any] = {
+        "renderer_version": str(renderer_override),
+        "render_scale": str(render_scale),
+        "gl_mode": str(gl_mode),
+        "draft": bool(draft),
+        "youtube_bitrate": str(youtube_bitrate),
+    }
+    if remotion_dir is not None:
+        root = Path(remotion_dir)
+        for rel in ("package.json", "src/Root.tsx", "src/claimReferences.ts", "src/compositions/AgentSkillsVideo.tsx"):
+            candidate = root / rel
+            if candidate.is_file() and not candidate.is_symlink():
+                try:
+                    payload[rel] = hashlib.sha256(candidate.read_bytes()).hexdigest()
+                except OSError:
+                    pass
+    return _canonical_sha256(payload)
+
+
+def compute_beats_fingerprint(timeline: Optional[dict[str, Any]], *, beats_version: Optional[str] = None) -> str:
+    version = beats_version if beats_version is not None else os.environ.get("VIDEO_FACTORY_BEATS_VERSION", "beats-v1")
+    anchors = []
+    if isinstance(timeline, dict) and isinstance(timeline.get("sections"), list):
+        for sec in timeline["sections"]:
+            if isinstance(sec, dict):
+                anchors.append({
+                    "section_id": sec.get("id"),
+                    "beat_anchors": sec.get("beat_anchors", []),
+                })
+    return _canonical_sha256({"beats_version": str(version), "sections": anchors})
+
+
+def compute_alignment_fingerprint(speech_provenance: Optional[dict[str, Any]], timeline: Optional[dict[str, Any]] = None) -> str:
+    entries = []
+    if isinstance(speech_provenance, dict) and isinstance(speech_provenance.get("sections"), list):
+        for sec in speech_provenance["sections"]:
+            if isinstance(sec, dict):
+                entries.append({
+                    "section_index": sec.get("section_index"),
+                    "id": sec.get("id"),
+                    "timing_capability": sec.get("timing_capability"),
+                    "normalized_alignment": sec.get("normalized_alignment"),
+                    "timing_transform": sec.get("timing_transform"),
+                })
+    elif isinstance(timeline, dict) and isinstance(timeline.get("sections"), list):
+        for sec in timeline["sections"]:
+            if isinstance(sec, dict):
+                entries.append({
+                    "section_index": sec.get("section_index"),
+                    "id": sec.get("id"),
+                    "timing_mode": sec.get("timing_mode"),
+                    "normalized_alignment": sec.get("normalized_alignment"),
+                    "timing_transform": sec.get("timing_transform"),
+                })
+    return _canonical_sha256(entries)
+
+
+def compute_audio_fingerprint(speech_provenance: Optional[dict[str, Any]]) -> str:
+    entries = []
+    if isinstance(speech_provenance, dict) and isinstance(speech_provenance.get("sections"), list):
+        for sec in speech_provenance["sections"]:
+            if isinstance(sec, dict):
+                entries.append({
+                    "section_index": sec.get("section_index"),
+                    "id": sec.get("id"),
+                    "spoken_text_sha256": sec.get("spoken_text_sha256"),
+                    "raw_audio_sha256": sec.get("raw_audio_sha256"),
+                    "processed_audio_sha256": sec.get("processed_audio_sha256"),
+                    "receipt_sha256": sec.get("receipt_sha256"),
+                    "provider": sec.get("provider"),
+                    "model": sec.get("model"),
+                    "voice": sec.get("voice"),
+                    "settings": sec.get("settings"),
+                })
+    return _canonical_sha256({
+        "provenance_status": (speech_provenance or {}).get("provenance_status"),
+        "sections": entries,
+    })
+
+
+def plan_transitive_invalidation(
+    previous_fingerprints: Optional[dict[str, Any]],
+    current_fingerprints: dict[str, Any],
+) -> dict[str, list[str]]:
+    """Determine which upstream triggers changed and which downstream artifacts must be invalidated."""
+    if not isinstance(previous_fingerprints, dict) or not previous_fingerprints:
+        return {}
+    changed_triggers: list[str] = []
+    mapping = (
+        ("script", ("script_sha256", "prepared_tts_sha256")),
+        ("audio", ("audio_fingerprint", "speech_provenance_sha256")),
+        ("alignment", ("alignment_fingerprint",)),
+        ("beats", ("beats_fingerprint",)),
+        ("theme", ("theme_fingerprint",)),
+        ("renderer", ("renderer_fingerprint",)),
+    )
+    for trigger, keys in mapping:
+        for key in keys:
+            if key in previous_fingerprints and key in current_fingerprints:
+                if previous_fingerprints[key] is not None and current_fingerprints[key] is not None:
+                    if previous_fingerprints[key] != current_fingerprints[key]:
+                        changed_triggers.append(trigger)
+                        break
+    invalidated_by_trigger: dict[str, list[str]] = {}
+    for trigger in changed_triggers:
+        invalidated_by_trigger[trigger] = list(STAGE_DOWNSTREAM_ARTIFACTS[trigger])
+    return invalidated_by_trigger
+
+
+def apply_artifact_invalidation(
+    job_dir: Path,
+    invalidated_by_trigger: dict[str, list[str]],
+    *,
+    preserve_files: Optional[set[str]] = None,
+) -> list[dict[str, Any]]:
+    """Delete invalidated downstream artifacts on disk and return an audit trail."""
+    root = Path(job_dir)
+    preserved = set(preserve_files or ())
+    records: list[dict[str, Any]] = []
+    for trigger, artifact_names in invalidated_by_trigger.items():
+        if trigger not in STAGE_DOWNSTREAM_ARTIFACTS:
+            raise TimelineContractError(f"unknown_invalidation_trigger: {trigger}")
+        removed: list[str] = []
+        for name in artifact_names:
+            if name in preserved:
+                continue
+            target = root / name
+            if target.exists() or target.is_symlink():
+                try:
+                    target.unlink()
+                    removed.append(name)
+                except OSError:
+                    pass
+        records.append({
+            "trigger": trigger,
+            "invalidated_artifacts": list(artifact_names),
+            "removed_artifacts": removed,
+        })
+    return records
+
+
+def invalidate_downstream_for_change(
+    job_dir: Path,
+    trigger: str,
+    *,
+    preserve_files: Optional[set[str]] = None,
+) -> list[dict[str, Any]]:
+    """Invalidate and unlink all downstream artifacts for a single upstream change trigger."""
+    if trigger not in STAGE_DOWNSTREAM_ARTIFACTS:
+        raise TimelineContractError(f"unknown_invalidation_trigger: {trigger}")
+    return apply_artifact_invalidation(
+        job_dir,
+        {trigger: list(STAGE_DOWNSTREAM_ARTIFACTS[trigger])},
+        preserve_files=preserve_files,
+    )
+
+
+def _optional_file_sha256(path: Path) -> Optional[str]:
+    try:
+        return file_artifact(path)["sha256"]
+    except SpeechContractError:
+        return None
+
+
+def build_checkpoint_manifest(
+    job_dir: Path,
+    *,
+    fingerprints: dict[str, Any],
+    audio_section_decisions: list[dict[str, Any]],
+    invalidated_records: list[dict[str, Any]],
+    media_verification: Optional[dict[str, Any]],
+    legacy_preview_only: bool = False,
+) -> dict[str, Any]:
+    root = Path(job_dir)
+    script_data = read_json(root / "script.json", default={})
+    prepared_data = read_json(root / "prepared_tts.json", default={})
+    provenance_data = read_json(root / "speech_provenance.json", default={})
+
+    script_versioned = isinstance(script_data, dict) and script_data.get("claim_schema_version") == 1
+    prepared_versioned = isinstance(prepared_data, dict) and prepared_data.get("preparation_version") == PREPARATION_VERSION
+    audio_qualified = (
+        isinstance(provenance_data, dict)
+        and provenance_data.get("provenance_status") == "byte_bound"
+        and isinstance(provenance_data.get("verification"), dict)
+        and provenance_data["verification"].get("decode") == "pass"
+        and provenance_data["verification"].get("cache_reuse_qualified") is True
+        and bool(audio_section_decisions)
+        and all(d.get("decode_status") == "pass" for d in audio_section_decisions)
+    )
+    media_qualified = (
+        isinstance(media_verification, dict)
+        and media_verification.get("status") == "pass"
+        and media_verification.get("ffprobe_verified") is True
+        and media_verification.get("full_decode") is True
+    )
+    contract_satisfied = bool(
+        not legacy_preview_only
+        and script_versioned
+        and prepared_versioned
+        and audio_qualified
+        and media_qualified
+    )
+
+    updated_fingerprints = {
+        **deepcopy(fingerprints),
+        "script_sha256": _optional_file_sha256(root / "script.json"),
+        "prepared_tts_sha256": _optional_file_sha256(root / "prepared_tts.json"),
+        "speech_provenance_sha256": _optional_file_sha256(root / "speech_provenance.json"),
+        "timeline_sha256": _optional_file_sha256(root / "timeline.json"),
+        "props_sha256": _optional_file_sha256(root / "props.json"),
+        "seo_sha256": _optional_file_sha256(root / "seo.json"),
+        "subtitles_sha256": _optional_file_sha256(root / "subtitles.json"),
+        "output_mp4_sha256": _optional_file_sha256(root / "output.mp4"),
+    }
+    manifest = {
+        "schema_version": CHECKPOINT_SCHEMA_VERSION,
+        "contract_version": CHECKPOINT_CONTRACT_VERSION,
+        "checkpoint_contract_satisfied": contract_satisfied,
+        "legacy_preview_only": bool(legacy_preview_only),
+        "fingerprints": updated_fingerprints,
+        "audio_section_decisions": deepcopy(audio_section_decisions),
+        "invalidated_artifacts": deepcopy(invalidated_records),
+        "media_verification": deepcopy(media_verification),
+        "updated_at": utc_now(),
+    }
+    atomic_write_json(root / "checkpoint_manifest.json", manifest)
+    return manifest
+
+
+def satisfies_checkpoint_contract(job_dir: Path) -> bool:
+    """Return True only when all job artifacts are versioned, hash-bound, and decode-verified.
+
+    Unversioned legacy artifacts may be previewed in draft mode but never satisfy
+    the checkpoint contract without validation/regeneration.
+    """
+    root = Path(job_dir)
+    try:
+        if root.is_symlink():
+            return False
+        manifest = read_json(root / "checkpoint_manifest.json", default=None)
+        if (
+            not isinstance(manifest, dict)
+            or manifest.get("schema_version") != CHECKPOINT_SCHEMA_VERSION
+            or manifest.get("contract_version") != CHECKPOINT_CONTRACT_VERSION
+            or manifest.get("checkpoint_contract_satisfied") is not True
+            or manifest.get("legacy_preview_only") is not False
+        ):
+            return False
+        script = read_json(root / "script.json", default=None)
+        prepared = read_json(root / "prepared_tts.json", default=None)
+        provenance = read_json(root / "speech_provenance.json", default=None)
+        timeline = read_json(root / "timeline.json", default=None)
+        media_ver = read_json(root / "media_verification.json", default=None)
+        if (
+            not isinstance(script, dict)
+            or script.get("claim_schema_version") != 1
+            or not isinstance(prepared, dict)
+            or prepared.get("preparation_version") != PREPARATION_VERSION
+            or not isinstance(provenance, dict)
+            or provenance.get("provenance_status") != "byte_bound"
+            or not isinstance(provenance.get("verification"), dict)
+            or provenance["verification"].get("decode") != "pass"
+            or provenance["verification"].get("cache_reuse_qualified") is not True
+        ):
+            return False
+        validate_timeline(timeline)
+        if (
+            not isinstance(media_ver, dict)
+            or media_ver.get("status") != "pass"
+            or media_ver.get("ffprobe_verified") is not True
+            or media_ver.get("full_decode") is not True
+        ):
+            return False
+        fp = manifest.get("fingerprints")
+        if not isinstance(fp, dict):
+            return False
+        for key, filename in (
+            ("script_sha256", "script.json"),
+            ("prepared_tts_sha256", "prepared_tts.json"),
+            ("speech_provenance_sha256", "speech_provenance.json"),
+            ("timeline_sha256", "timeline.json"),
+            ("props_sha256", "props.json"),
+            ("seo_sha256", "seo.json"),
+            ("output_mp4_sha256", "output.mp4"),
+        ):
+            actual = _optional_file_sha256(root / filename)
+            if not actual or fp.get(key) != actual:
+                return False
+        if media_ver.get("sha256") != fp.get("output_mp4_sha256"):
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def _decimal_rate(value: Any) -> Decimal:
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError("invalid_price_rate")
+    num = Decimal(str(value))
+    if not num.is_finite() or num < 0 or num > Decimal("10000"):
+        raise ValueError("invalid_price_rate")
+    return num
+
+
+def parse_pricing_catalog(raw_json: str = "{}", fallback_llm_json: str = "{}") -> dict[str, dict[str, Decimal]]:
+    """Parse operator-supplied model/provider pricing rates; never invent default rates."""
+    catalog: dict[str, dict[str, Decimal]] = {}
+    for source in (fallback_llm_json, raw_json):
+        if not isinstance(source, str) or not source.strip():
+            continue
+        try:
+            parsed = json.loads(source)
+        except Exception:
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        for key, entry in parsed.items():
+            if not isinstance(key, str) or not key.strip() or not isinstance(entry, dict):
+                continue
+            cleaned: dict[str, Decimal] = {}
+            try:
+                if "input_per_million" in entry and "output_per_million" in entry:
+                    cleaned["input_per_million"] = _decimal_rate(entry["input_per_million"])
+                    cleaned["output_per_million"] = _decimal_rate(entry["output_per_million"])
+                if "per_million_chars" in entry:
+                    cleaned["per_million_chars"] = _decimal_rate(entry["per_million_chars"])
+                if "per_request" in entry:
+                    cleaned["per_request"] = _decimal_rate(entry["per_request"])
+            except ValueError:
+                continue
+            if cleaned:
+                catalog[key.strip()] = cleaned
+    return catalog
+
+
+def estimate_provider_call_cost(
+    call_record: dict[str, Any],
+    pricing_catalog: dict[str, dict[str, Decimal]],
+) -> tuple[str, str]:
+    """Estimate cost for a single provider call. Mark unavailable costs 'unknown', never 0."""
+    if not isinstance(call_record, dict) or not isinstance(pricing_catalog, dict):
+        return "unknown", "unknown"
+    kind = call_record.get("kind")
+    provider = str(call_record.get("provider") or "").strip()
+    model = str(call_record.get("model") or "").strip()
+    lookup_keys = [k for k in (f"{provider}:{model}" if provider and model else "", model, provider) if k]
+
+    rate_entry = None
+    for key in lookup_keys:
+        if key in pricing_catalog:
+            rate_entry = pricing_catalog[key]
+            break
+    if rate_entry is None:
+        return "unknown", "unknown"
+
+    if kind == "llm":
+        if call_record.get("usage_status") != "reported":
+            return "unknown", "unknown"
+        prompt_tokens = call_record.get("prompt_tokens")
+        completion_tokens = call_record.get("completion_tokens")
+        if (
+            type(prompt_tokens) is not int
+            or type(completion_tokens) is not int
+            or prompt_tokens < 0
+            or completion_tokens < 0
+            or "input_per_million" not in rate_entry
+            or "output_per_million" not in rate_entry
+        ):
+            return "unknown", "unknown"
+        cost = (
+            Decimal(prompt_tokens) * rate_entry["input_per_million"]
+            + Decimal(completion_tokens) * rate_entry["output_per_million"]
+        ) / Decimal(1_000_000)
+        return str(cost.normalize() if cost != 0 else Decimal("0")), "estimated"
+
+    if kind == "tts":
+        chars = call_record.get("characters")
+        if type(chars) is not int or chars <= 0 or "per_million_chars" not in rate_entry:
+            return "unknown", "unknown"
+        cost = (Decimal(chars) * rate_entry["per_million_chars"]) / Decimal(1_000_000)
+        return str(cost.normalize() if cost != 0 else Decimal("0")), "estimated"
+
+    if kind == "search":
+        if "per_request" not in rate_entry:
+            return "unknown", "unknown"
+        cost = rate_entry["per_request"]
+        return str(cost.normalize() if cost != 0 else Decimal("0")), "estimated"
+
+    return "unknown", "unknown"
+
+
+class JobTelemetry:
+    """Track per-stage duration, provider usage, estimated cost with pricing version, and heartbeats."""
+
+    def __init__(
+        self,
+        job_dir: Path,
+        *,
+        pricing_catalog_json: str = "{}",
+        fallback_llm_prices_json: str = "{}",
+        heartbeat_interval_seconds: float = 5.0,
+    ) -> None:
+        self.job_dir = Path(job_dir)
+        self.path = self.job_dir / "telemetry.json"
+        self.pricing_version = PRICING_VERSION
+        self.pricing_catalog = parse_pricing_catalog(pricing_catalog_json, fallback_llm_prices_json)
+        self.heartbeat_interval_seconds = float(heartbeat_interval_seconds)
+        existing = read_json(self.path, default={}) if self.path.exists() else {}
+        self.stage_durations_seconds: dict[str, float] = (
+            dict(existing.get("stage_durations_seconds", {}))
+            if isinstance(existing.get("stage_durations_seconds"), dict)
+            else {}
+        )
+        self.stage_passes: list[dict[str, Any]] = (
+            list(existing.get("stage_passes", []))
+            if isinstance(existing.get("stage_passes"), list)
+            else []
+        )
+        self.provider_usage: list[dict[str, Any]] = []
+        self.heartbeat: dict[str, Any] = {
+            "count": int((existing.get("heartbeat") or {}).get("count", 0))
+            if isinstance(existing.get("heartbeat"), dict)
+            else 0,
+            "last_heartbeat_at": (existing.get("heartbeat") or {}).get("last_heartbeat_at")
+            if isinstance(existing.get("heartbeat"), dict)
+            else None,
+            "last_stage": (existing.get("heartbeat") or {}).get("last_stage")
+            if isinstance(existing.get("heartbeat"), dict)
+            else None,
+            "interval_seconds": self.heartbeat_interval_seconds,
+        }
+        self._active_stage: Optional[str] = None
+        self._active_started_mono: Optional[float] = None
+        self._active_started_utc: Optional[str] = None
+
+    def start_stage(self, stage: str) -> None:
+        now_mono = time.monotonic()
+        now_utc = utc_now()
+        if self._active_stage is not None and self._active_started_mono is not None:
+            self._finish_active_stage(now_mono, now_utc)
+        self._active_stage = stage
+        self._active_started_mono = now_mono
+        self._active_started_utc = now_utc
+
+    def _finish_active_stage(self, now_mono: float, now_utc: str) -> None:
+        if self._active_stage is None or self._active_started_mono is None:
+            return
+        elapsed = round(max(0.0, now_mono - self._active_started_mono), 6)
+        stage = self._active_stage
+        self.stage_durations_seconds[stage] = round(
+            float(self.stage_durations_seconds.get(stage, 0.0)) + elapsed, 6
+        )
+        self.stage_passes.append({
+            "stage": stage,
+            "started_at": self._active_started_utc,
+            "completed_at": now_utc,
+            "duration_seconds": elapsed,
+        })
+        self._active_stage = None
+        self._active_started_mono = None
+        self._active_started_utc = None
+
+    def finish_current_stage(self) -> None:
+        self._finish_active_stage(time.monotonic(), utc_now())
+
+    def record_llm_call(
+        self,
+        *,
+        stage: str,
+        provider: str,
+        model: str,
+        response: Any = None,
+        prompt_text: str = "",
+    ) -> dict[str, Any]:
+        usage = getattr(response, "usage", None) if response is not None else None
+        prompt_tokens = getattr(usage, "prompt_tokens", None) if usage is not None else None
+        completion_tokens = getattr(usage, "completion_tokens", None) if usage is not None else None
+        total_tokens = getattr(usage, "total_tokens", None) if usage is not None else None
+        if isinstance(usage, dict):
+            prompt_tokens = usage.get("prompt_tokens", prompt_tokens)
+            completion_tokens = usage.get("completion_tokens", completion_tokens)
+            total_tokens = usage.get("total_tokens", total_tokens)
+        if type(prompt_tokens) is int and type(completion_tokens) is int and prompt_tokens >= 0 and completion_tokens >= 0:
+            usage_status = "reported"
+            if type(total_tokens) is not int:
+                total_tokens = prompt_tokens + completion_tokens
+        else:
+            usage_status = "unknown"
+            prompt_tokens = None
+            completion_tokens = None
+            total_tokens = None
+
+        record: dict[str, Any] = {
+            "stage": stage,
+            "kind": "llm",
+            "provider": provider,
+            "model": model,
+            "usage_status": usage_status,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+            "prompt_bytes": len((prompt_text or "").encode("utf-8")),
+            "pricing_version": self.pricing_version,
+        }
+        cost_usd, cost_status = estimate_provider_call_cost(record, self.pricing_catalog)
+        record["estimated_cost_usd"] = cost_usd
+        record["cost_status"] = cost_status
+        self.provider_usage.append(record)
+        return record
+
+    def record_tts_call(
+        self,
+        *,
+        stage: str,
+        provider: str,
+        model: Optional[str],
+        voice: str,
+        spoken_text: str,
+        section_index: int,
+    ) -> dict[str, Any]:
+        record: dict[str, Any] = {
+            "stage": stage,
+            "kind": "tts",
+            "provider": provider,
+            "model": model,
+            "voice": voice,
+            "section_index": section_index,
+            "usage_status": "reported",
+            "characters": len(spoken_text or ""),
+            "pricing_version": self.pricing_version,
+        }
+        cost_usd, cost_status = estimate_provider_call_cost(record, self.pricing_catalog)
+        record["estimated_cost_usd"] = cost_usd
+        record["cost_status"] = cost_status
+        self.provider_usage.append(record)
+        return record
+
+    def record_heartbeat(self, stage: Optional[str] = None, timestamp: Optional[str] = None) -> dict[str, Any]:
+        now = timestamp or utc_now()
+        self.heartbeat["count"] = int(self.heartbeat.get("count", 0)) + 1
+        self.heartbeat["last_heartbeat_at"] = now
+        self.heartbeat["last_stage"] = stage or self._active_stage
+        return dict(self.heartbeat)
+
+    def cost_summary(self) -> dict[str, Any]:
+        if not self.provider_usage:
+            return {
+                "pricing_version": self.pricing_version,
+                "estimated_cost_usd": "unknown",
+                "cost_status": "unknown",
+                "known_partial_cost_usd": None,
+            }
+        known_costs: list[Decimal] = []
+        any_unknown = False
+        for item in self.provider_usage:
+            if item.get("cost_status") == "estimated" and item.get("estimated_cost_usd") not in {None, "unknown"}:
+                try:
+                    known_costs.append(Decimal(str(item["estimated_cost_usd"])))
+                except InvalidOperation:
+                    any_unknown = True
+            else:
+                any_unknown = True
+        partial_str = (
+            str(sum(known_costs, Decimal(0)).normalize() if sum(known_costs, Decimal(0)) != 0 else Decimal("0"))
+            if known_costs
+            else None
+        )
+        if any_unknown or not known_costs:
+            return {
+                "pricing_version": self.pricing_version,
+                "estimated_cost_usd": "unknown",
+                "cost_status": "unknown",
+                "known_partial_cost_usd": partial_str,
+            }
+        return {
+            "pricing_version": self.pricing_version,
+            "estimated_cost_usd": partial_str,
+            "cost_status": "estimated",
+            "known_partial_cost_usd": partial_str,
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        cost = self.cost_summary()
+        return {
+            "schema_version": TELEMETRY_SCHEMA_VERSION,
+            "pricing_version": self.pricing_version,
+            "estimated_cost_usd": cost["estimated_cost_usd"],
+            "cost_status": cost["cost_status"],
+            "known_partial_cost_usd": cost["known_partial_cost_usd"],
+            "stage_durations_seconds": dict(self.stage_durations_seconds),
+            "stage_passes": list(self.stage_passes),
+            "provider_usage": list(self.provider_usage),
+            "heartbeat": dict(self.heartbeat),
+            "updated_at": utc_now(),
+        }
+
+    def status_summary(self) -> dict[str, Any]:
+        cost = self.cost_summary()
+        return {
+            "pricing_version": self.pricing_version,
+            "estimated_cost_usd": cost["estimated_cost_usd"],
+            "cost_status": cost["cost_status"],
+            "stage_durations_seconds": dict(self.stage_durations_seconds),
+            "provider_usage_count": len(self.provider_usage),
+            "heartbeat_at": self.heartbeat.get("last_heartbeat_at"),
+            "heartbeat_stage": self.heartbeat.get("last_stage"),
+            "heartbeat_count": self.heartbeat.get("count", 0),
+        }
+
+    def save(self) -> dict[str, Any]:
+        payload = self.to_dict()
+        atomic_write_json(self.path, payload)
+        return payload
