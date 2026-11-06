@@ -78,6 +78,12 @@ function load(relative, extra = {}) {
   m.require = (id) => {
     if (id in extra) return extra[id];
     if (id.startsWith('@remotion/google-fonts/')) return {loadFont: () => ({fontFamily: 'sans-serif'})};
+    if (id.startsWith('.')) {
+      for (const ext of ['.ts', '.tsx']) {
+        const target = path.resolve(path.dirname(filename), id + ext);
+        if (fs.existsSync(target)) return load(target);
+      }
+    }
     return require(id);
   };
   m._compile(compiled, filename);

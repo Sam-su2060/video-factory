@@ -19,8 +19,8 @@ from .narration import duration_checks
 SCHEMA_VERSION = 1
 CHECKER_VERSION = "final-text-v2"
 VISIBLE_FIELDS = ("section_title", "key_points", "code", "config_snippet", "command_list",
-                  "table_headers", "table_rows", "comparison_items", "diagram_nodes", "diagram_edges")
-GLOBAL_FIELDS = ("title", "subtitle", "presenter", "callToAction")
+                  "table_headers", "table_rows", "comparison_items", "diagram_nodes", "diagram_edges", "beats", "logo_row")
+GLOBAL_FIELDS = ("title", "subtitle", "presenter", "callToAction", "visual_evidence")
 SEO_FIELDS = ("youtube_title", "youtube_description", "youtube_tags", "hashtags", "chapters",
               "pinned_comment", "thumbnail_text", "search_keywords")
 SMALL_NUMBERS = dict(zip(
@@ -73,7 +73,8 @@ def _strings(value, path):
             yield from _strings(item, f"{path}[{index}]")
     elif isinstance(value, dict):
         # Only rendered string leaves, never graph IDs, kinds, tones or paths.
-        for key in ("label", "value", "detail"):
+        for key in ("label", "value", "detail", "focal_target", "quote_text", "stat_value", "headline",
+                    "excerpt", "source_title", "stat_values", "name", "trademark_notice", "attribution"):
             if key in value:
                 yield from _strings(value[key], f"{path}.{key}")
 

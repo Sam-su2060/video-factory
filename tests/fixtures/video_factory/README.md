@@ -5,6 +5,20 @@
 - `semantic_cases.json`: eight human-authored expectations for supported paraphrase, polarity reversal, entity/currentness/quote overreach, misleading illustration, prepared-speech qualifier loss and uncertain commands. Stubbed critic responses verify complete input-bound verdict propagation only; they do not measure model accuracy, prompt-injection robustness or calibration.
 - `test_video_factory_timing.py`: expected integer scene boundaries, estimated caption formatting and eligible YouTube chapters.
 - `test_video_factory_offline_media.py`: local synthetic H.264/AAC export, full decode, faststart, CLI privacy dry-run, and execution of the real TSX timing/Root metadata through TypeScript. Font loading is stubbed for this last check; this is not a browser rendering test.
+- `test_phone_first_visuals.py` / `remotion_d1b_contract.cjs`: actual TS/React frame/density/evidence contracts with frame/font stubs, exact code windows and graph honesty; no claim of visual/font qualification from these unit tests.
+
+Opt-in D1b browser samples use an existing development image, with networking,
+pulls, host credentials and live job mounts disabled:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 tests/run_phone_first_preview.py --image sha256:<existing-development-image-id>
+```
+
+The helper freezes the current source, renders code/diagram/quote/stat/wordmark/
+comparison/table stills at 1440p plus a six-second 180-frame visual-only clip,
+fully decodes it and writes 640×360 samples. Report hashes bind the exact rendered
+source/browser; rights, speech, operator phone review and production qualification
+remain unapproved. It never downloads a browser or changes an image/service.
 
 Run the default tests without paid providers:
 

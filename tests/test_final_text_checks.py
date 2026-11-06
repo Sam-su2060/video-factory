@@ -116,7 +116,9 @@ class FinalTextReportTest(unittest.TestCase):
                     "table_headers": ["99 percent"], "table_rows": [["99 percent"]],
                     "comparison_items": [{"label": "Result", "value": "99 percent", "detail": "99 seconds"}],
                     "diagram_nodes": [{"id": "not-a-claim-123", "label": "99 percent", "kind": "service"}],
-                    "diagram_edges": [{"from": "a", "to": "b", "label": "99 seconds"}]}
+                    "diagram_edges": [{"from": "a", "to": "b", "label": "99 seconds"}],
+                    "beats": [{"focal_target": {"quote_text": "99 percent", "stat_value": "99 seconds"}}],
+                    "logo_row": [{"name": "99 percent", "trademark_notice": "Fixture notice", "attribution": "Fixture attribution"}]}
         self.assertEqual(set(VISIBLE_FIELDS), set(payloads))
         for key, value in payloads.items():
             script, prepared, claims = fixture()
@@ -271,9 +273,9 @@ class FinalTextPipelineTest(unittest.TestCase):
             self.assertNotEqual(report["input_digest"], updated["input_digest"])
             self.assertEqual(updated, json.loads((job / "final_text_checks.json").read_text()))
 
-    def test_both_persistent_visual_headers_label_illustrative_examples(self):
+    def test_all_persistent_visual_headers_label_illustrative_examples(self):
         source = (ROOT / "video-factory/remotion/src/compositions/AgentSkillsVideo.tsx").read_text()
-        self.assertEqual(2, source.count('section.content_kind === "illustrative" ? "Illustrative example"'))
+        self.assertEqual(3, source.count('section.content_kind === "illustrative" ? "Illustrative example"'))
 
     def test_pre_audio_report_exists_and_exact_saved_text_is_passed_to_tts_then_final_report_checks_seo(self):
         server = self.server

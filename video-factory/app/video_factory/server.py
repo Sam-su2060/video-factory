@@ -46,7 +46,7 @@ from .stages.beats import (
     collect_protected_spans, lint_banned_prose, rewrite_banned_prose_bounded,
     is_placeholder_diagram_label, validate_diagram_topology,
     check_substantive_anchor, validate_cold_open,
-    plan_beat_sheet, validate_beat_sheet,
+    plan_beat_sheet, validate_beat_sheet, build_visual_evidence, validate_logo_badges,
 )
 from .stages.semantic import (
     PROMPT_VERSION as SEMANTIC_PROMPT_VERSION, SYSTEM_PROMPT as SEMANTIC_SYSTEM_PROMPT,
@@ -3455,6 +3455,8 @@ def normalize_sections(raw_sections: list[dict], target_minutes: float, topic: s
         if "claim_ids" in section or catalog is not None:
             sec_data["claim_ids"] = references
         sec_data["content_kind"] = content_kind(section)
+        if "logo_row" in section:
+            sec_data["logo_row"] = validate_logo_badges(section["logo_row"])
         key_points = _sanitize_key_points(section.get("key_points"))
         if key_points:
             sec_data["key_points"] = key_points
@@ -3646,6 +3648,7 @@ def _build_composition_section_payload(
         "table_rows",
         "comparison_items",
         "content_kind",
+        "logo_row",
     ):
         if key in section:
             sec_data[key] = section[key]
@@ -4495,6 +4498,17 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             composition_data["beats_version"] = BEATS_PLANNER_VERSION
             composition_data["house_style_version"] = HOUSE_STYLE_VERSION
             composition_data["cold_open"] = beat_sheet["cold_open"]
+            composition_data["render_timing"] = {
+                "version": timeline["timeline_version"], "fps": timeline["fps"],
+                "total_duration_frames": frames, "intro": timeline["intro"], "outro": timeline["outro"],
+                "stinger": timeline.get("stinger"), "sections": [
+                    {key: entry[key] for key in ("id", "start_frame", "end_frame", "audio_start_frame", "audio_end_frame")}
+                    for entry in timeline["sections"]],
+            }
+            composition_data["visual_evidence"] = build_visual_evidence(
+                [c for c in _verified_claims_for_job(job_dir) if c["claim_id"] in {entry["claim_id"] for entry in claim_catalog}],
+                _read_json(job_dir / "research.json", default={}).get("documents", []),
+            )
             for sec_idx, sec_payload in enumerate(composition_data["sections"]):
                 if sec_idx < len(timeline["sections"]):
                     sec_payload["beats"] = timeline["sections"][sec_idx]["beat_anchors"]

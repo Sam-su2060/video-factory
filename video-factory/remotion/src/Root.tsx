@@ -10,7 +10,7 @@ const MAIN_DURATION_SECONDS = Math.max(60, Math.ceil(Number(timeline.totalDurati
 const MAIN_DURATION_FRAMES = FPS * MAIN_DURATION_SECONDS;
 
 const calculateAgentSkillsMetadata: CalculateMetadataFunction<AgentSkillsVideoProps> = ({ props }) => ({
-  durationInFrames: getAgentSkillsDurationInFrames(props.sections, props.claim_catalog, props.claim_schema_version),
+  durationInFrames: getAgentSkillsDurationInFrames(props.sections, props.claim_catalog, props.claim_schema_version, props.render_timing),
 });
 
 export const Root: React.FC = () => {

@@ -1,8 +1,15 @@
 import { dmSansFontFamily, jetBrainsFontFamily } from "../fonts";
 import { validateClaimReferences, type ClaimCatalogEntry, type ContentKind } from "../claimReferences";
+import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, FONT_SIZE_HEADING, SAFE_FRAME, requireTextDensity, lineWindow } from "../theme/tokens";
+import { activeVisualBeat, resolveRenderTiming, validateVisualBeats, validateVisualEvidence,
+  type VisualBeat, type RenderTiming, type VisualEvidence, type LogoBadge } from "../visualBeats";
+import { CameraFrame } from "../components/CameraFrame";
+import { ProgressiveFocus } from "../components/ProgressiveFocus";
+import { QuoteCard } from "../scenes/QuoteCard";
+import { KineticStat } from "../scenes/KineticStat";
+import { LogoRow } from "../scenes/LogoRow";
 import { noise2D } from "@remotion/noise";
 import { evolvePath, warpPath } from "@remotion/paths";
-import { TransitionSeries } from "@remotion/transitions";
 import { icons, type LucideIcon } from "lucide-react";
 import React from "react";
 import {
@@ -24,6 +31,8 @@ export type AgentVideoSection = {
   text: string;
   claim_ids?: string[];
   content_kind?: ContentKind;
+  beats?: VisualBeat[];
+  logo_row?: LogoBadge[];
   audio_path: string;
   duration_seconds: number;
   audio_duration_seconds?: number;
@@ -54,6 +63,8 @@ export type AgentSkillsVideoProps = {
   total_duration_frames?: number;
   claim_catalog?: ClaimCatalogEntry[];
   claim_schema_version?: 1;
+  render_timing?: RenderTiming;
+  visual_evidence?: VisualEvidence[];
 };
 
 const FPS = 30;
@@ -122,6 +133,8 @@ export const normalizeSections = (sections: AgentVideoSection[], claimCatalog: C
       text: s.text.trim(),
       claim_ids: s.claim_ids === undefined ? undefined : [...s.claim_ids],
       content_kind: s.content_kind ?? "unknown",
+      beats: s.beats,
+      logo_row: s.logo_row,
       audio_path: s.audio_path,
       duration_seconds: Number.isFinite(s.duration_seconds)
         ? Math.max(3, Number(s.duration_seconds))
@@ -187,15 +200,11 @@ export const normalizeSections = (sections: AgentVideoSection[], claimCatalog: C
   });
 };
 
-const sectionDurationInFrames = (section: AgentVideoSection): number =>
-  frameFromSecond(section.duration_seconds) + SECTION_AUDIO_LEAD_IN_FRAMES + SECTION_VISUAL_TAIL_FRAMES;
-
-export const getAgentSkillsDurationInFrames = (sections: AgentVideoSection[] = [], claimCatalog: ClaimCatalogEntry[] = [], claimSchemaVersion?: 1): number => {
+export const getAgentSkillsDurationInFrames = (sections: AgentVideoSection[] = [], claimCatalog: ClaimCatalogEntry[] = [], claimSchemaVersion?: 1, timing?: RenderTiming): number => {
   const normalized = normalizeSections(sections, claimCatalog, claimSchemaVersion);
-  const contentFrames = normalized.length > 0
-    ? normalized.reduce((sum, section) => sum + sectionDurationInFrames(section), 0)
-    : frameFromSecond(6) + SECTION_AUDIO_LEAD_IN_FRAMES + SECTION_VISUAL_TAIL_FRAMES;
-  return frameFromSecond(INTRO_SECONDS) + contentFrames + frameFromSecond(OUTRO_SECONDS);
+  const resolved = resolveRenderTiming(normalized, timing);
+  normalized.forEach((section, index) => validateVisualBeats(section.beats, section, resolved.sections[index]));
+  return resolved.total_duration_frames;
 };
 
 function getTheme(topic: string): VideoTheme {
@@ -260,8 +269,6 @@ const TopicIcon: React.FC<{ iconName: string; theme: VideoTheme }> = ({ iconName
     config: { damping: 24, stiffness: 110, mass: 0.7 },
   });
 
-  const floatY = Math.sin(frame * 0.05) * 10;
-  const rotate = Math.cos(frame * 0.03) * 5;
   const iconMap = icons as Record<string, LucideIcon>;
   const pascalName = toPascalCase(iconName);
   const IconComponent = iconMap[pascalName] ?? icons.Zap;
@@ -269,29 +276,20 @@ const TopicIcon: React.FC<{ iconName: string; theme: VideoTheme }> = ({ iconName
   return (
     <div
       style={{
-        transform: `scale(${enter}) translateY(${floatY}px) rotate(${rotate}deg)`,
+        transform: `scale(${enter})`,
         display: "flex",
         justifyContent: "center",
         alignItems: "center",
-        width: 160,
-        height: 160,
-        borderRadius: 40,
+        width: 64,
+        height: 64,
+        borderRadius: 16,
         background: `linear-gradient(135deg, ${theme.bg2}, ${theme.bg1})`,
         boxShadow: `0 20px 40px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.1), 0 0 40px ${theme.accent}33`,
         border: `1px solid ${theme.accent}66`,
       }}
     >
-      <IconComponent size={80} color={theme.accent} strokeWidth={1.5} />
+      <IconComponent size={40} color={theme.accent} strokeWidth={1.5} />
     </div>
-  );
-};
-
-const slugifyTitle = (value: string): string => {
-  return (
-    value
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "section"
   );
 };
 
@@ -376,71 +374,61 @@ const buildKeyPoints = (section: AgentVideoSection): string[] => {
     return keywords;
   }
 
-  return [section.section_title, "Key detail", "Practical outcome"];
+  return [section.section_title];
 };
 
 const getDiagramSlots = (count: number): Array<{ x: number; y: number; width: number; height: number }> => {
   switch (Math.max(2, Math.min(5, count))) {
     case 2:
       return [
-        { x: 130, y: 210, width: 260, height: 92 },
-        { x: 630, y: 210, width: 260, height: 92 },
+        { x: 80, y: 260, width: 540, height: 140 },
+        { x: 980, y: 260, width: 540, height: 140 },
       ];
     case 3:
       return [
-        { x: 380, y: 88, width: 260, height: 88 },
-        { x: 120, y: 295, width: 260, height: 92 },
-        { x: 640, y: 295, width: 260, height: 92 },
+        { x: 560, y: 70, width: 480, height: 140 },
+        { x: 100, y: 440, width: 480, height: 140 },
+        { x: 1020, y: 440, width: 480, height: 140 },
       ];
     case 4:
       return [
-        { x: 100, y: 110, width: 250, height: 88 },
-        { x: 620, y: 110, width: 250, height: 88 },
-        { x: 100, y: 320, width: 250, height: 92 },
-        { x: 620, y: 320, width: 250, height: 92 },
+        { x: 100, y: 100, width: 480, height: 140 },
+        { x: 1020, y: 100, width: 480, height: 140 },
+        { x: 100, y: 440, width: 480, height: 140 },
+        { x: 1020, y: 440, width: 480, height: 140 },
       ];
     default:
       return [
-        { x: 370, y: 60, width: 260, height: 84 },
-        { x: 80, y: 190, width: 220, height: 88 },
-        { x: 700, y: 190, width: 220, height: 88 },
-        { x: 180, y: 380, width: 220, height: 88 },
-        { x: 600, y: 380, width: 220, height: 88 },
+        { x: 560, y: 40, width: 480, height: 140 },
+        { x: 60, y: 260, width: 440, height: 140 },
+        { x: 1100, y: 260, width: 440, height: 140 },
+        { x: 300, y: 500, width: 440, height: 140 },
+        { x: 860, y: 500, width: 440, height: 140 },
       ];
   }
 };
 
-const buildDiagramPlan = (section: AgentVideoSection): { nodes: DiagramNode[]; edges: DiagramEdge[] } => {
+export const buildDiagramPlan = (section: AgentVideoSection): { nodes: DiagramNode[]; edges: DiagramEdge[] } => {
+  if ((section.diagram_nodes?.length ?? 0) > 5) return { nodes: [], edges: [] };
   const explicitNodes = (section.diagram_nodes || [])
     .filter((node) => node && typeof node.label === "string" && node.label.trim().length > 0)
     .slice(0, 5);
 
-  const slots = getDiagramSlots(explicitNodes.length > 1 ? explicitNodes.length : Math.max(3, Math.min(5, pickKeywords(`${section.section_title} ${section.text}`, 5).length)));
-
-  const nodes: DiagramNode[] =
-    explicitNodes.length >= 2
-      ? explicitNodes.map((node, i) => ({
-          id: (node.id || `node_${i + 1}`).trim(),
-          label: node.label.trim().slice(0, 30),
+  const placeholder = /^(?:(?:node|service|component|box|step|item|system|module|layer|stage|element|entity)\s*(?:[a-z]|\d+)|placeholder|tbd|todo|unknown|n\/a|monitoring\s+hub|hub|generic\s+\w+|key detail|practical outcome)$/i;
+  if (explicitNodes.length < 2 || explicitNodes.some(n => typeof n.id !== "string" || !n.id || n.id !== n.id.trim() || placeholder.test(n.label.trim())) ||
+      new Set(explicitNodes.map(n => n.id)).size !== explicitNodes.length ||
+      /learning path|study guide|career roadmap|curriculum/i.test(`${section.section_title} ${section.text}`)) return { nodes: [], edges: [] };
+  const slots = getDiagramSlots(explicitNodes.length);
+  const nodes: DiagramNode[] = explicitNodes.map((node, i) => ({
+          id: node.id.trim(),
+          label: node.label.trim(),
           x: slots[i].x,
           y: slots[i].y,
           width: slots[i].width,
           height: slots[i].height,
           tone: toTone(node.tone),
-        }))
-      : (() => {
-          const words = pickKeywords(`${section.section_title} ${section.text}`, slots.length);
-          const labels = words.length >= 2 ? words.map(prettifyKeyword) : [section.section_title, "Controls", "Observability"];
-          return labels.slice(0, slots.length).map((label, i) => ({
-            id: `node_${i + 1}`,
-            label,
-            x: slots[i].x,
-            y: slots[i].y,
-            width: slots[i].width,
-            height: slots[i].height,
-            tone: i === 0 ? "control" : i % 2 === 0 ? "workload" : "infra",
-          }));
-        })();
+        }));
+  nodes.forEach(node => requireTextDensity(node.label, node.width - 40, FONT_SIZE_BODY, 2));
 
   const nodeIdSet = new Set(nodes.map((node) => node.id));
   const explicitEdges = (section.diagram_edges || [])
@@ -450,30 +438,12 @@ const buildDiagramPlan = (section: AgentVideoSection): { nodes: DiagramNode[]; e
       id: `edge_${i + 1}`,
       from: edge.from,
       to: edge.to,
-      label: (edge.label || "links to").slice(0, 24),
+      label: edge.label || "",
       bend: i % 2 === 0 ? 18 : -14,
     }));
 
-  const edges: DiagramEdge[] =
-    explicitEdges.length > 0
-      ? explicitEdges
-      : nodes.length <= 3
-      ? nodes.slice(0, -1).map((node, i) => ({
-          id: `edge_auto_${i + 1}`,
-          from: node.id,
-          to: nodes[i + 1].id,
-          label: i % 2 === 0 ? "flows" : "validated by",
-          bend: i % 2 === 0 ? 16 : -16,
-        }))
-      : nodes.slice(1).map((node, i) => ({
-          id: `edge_auto_${i + 1}`,
-          from: nodes[0].id,
-          to: node.id,
-          label: i % 2 === 0 ? "connects" : "checks",
-          bend: i % 2 === 0 ? 18 : -18,
-        }));
-
-  return { nodes, edges };
+  if (!explicitEdges.length || explicitEdges.length !== (section.diagram_edges || []).length) return { nodes: [], edges: [] };
+  return { nodes, edges: explicitEdges };
 };
 
 const isYamlLikeCode = (code: string): boolean => {
@@ -487,30 +457,6 @@ const isYamlLikeCode = (code: string): boolean => {
     lowered.includes("metadata:") ||
     lowered.includes("spec:")
   );
-};
-
-const buildDefaultConfigSnippet = (section: AgentVideoSection): string => {
-  if (section.config_snippet && section.config_snippet.trim().length > 0) {
-    return section.config_snippet;
-  }
-  if (section.code && section.code.trim().length > 0) {
-    return section.code;
-  }
-
-  const slug = slugifyTitle(section.section_title);
-  const keywords = pickKeywords(`${section.section_title} ${section.text}`, 3);
-  const focus = keywords.length > 0 ? keywords.join(", ") : "core controls";
-
-  return [
-    "config:",
-    `  section: ${slug}`,
-    `  focus: ${focus}`,
-    "  mode: production",
-    "controls:",
-    "  enabled: true",
-    "  review_required: true",
-    "  audit_trail: true",
-  ].join("\n");
 };
 
 const looksLikeTerminalCommand = (line: string): boolean => {
@@ -685,7 +631,7 @@ const InsightList: React.FC<{ points: string[]; theme: VideoTheme; compact?: boo
         >
           <div
             style={{
-              fontSize: compact ? 14 : 16,
+              fontSize: FONT_SIZE_SECONDARY,
               lineHeight: 1.35,
               color: "#dbeafe",
               fontWeight: 600,
@@ -701,21 +647,22 @@ const InsightList: React.FC<{ points: string[]; theme: VideoTheme; compact?: boo
 };
 
 const ConceptPanel: React.FC<{ points: string[]; theme: VideoTheme; iconName: string }> = ({ points, theme, iconName }) => {
+  points.forEach(point => requireTextDensity(point, 560, FONT_SIZE_BODY, 2));
   const iconMap = icons as Record<string, LucideIcon>;
   const IconComponent = iconMap[toPascalCase(iconName)] ?? icons.Zap;
   return (
     <div
       style={{
         width: "100%",
-        maxWidth: 980,
-        minHeight: 560,
+        maxWidth: 1600,
+        minHeight: 440,
         borderRadius: 28,
         overflow: "hidden",
         border: `1px solid ${theme.accent}40`,
         background: "linear-gradient(180deg, rgba(10,15,28,0.78), rgba(6,10,18,0.94))",
         boxShadow: `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18`,
         display: "grid",
-        gridTemplateColumns: "320px 1fr",
+        gridTemplateColumns: "220px 1fr",
       }}
     >
       <div
@@ -743,7 +690,7 @@ const ConceptPanel: React.FC<{ points: string[]; theme: VideoTheme; iconName: st
         >
           <IconComponent size={74} color={theme.accent} strokeWidth={1.6} />
         </div>
-        <div style={{ fontSize: 14, lineHeight: 1.6, color: "rgba(226,232,240,0.78)", fontWeight: 700, letterSpacing: 1.8, textTransform: "uppercase" }}>
+        <div style={{ fontSize: FONT_SIZE_SECONDARY, lineHeight: 1.6, color: "rgba(226,232,240,0.78)", fontWeight: 700, letterSpacing: 1.8, textTransform: "uppercase" }}>
           Key Signals
         </div>
       </div>
@@ -763,10 +710,10 @@ const ConceptPanel: React.FC<{ points: string[]; theme: VideoTheme; iconName: st
               justifyContent: "space-between",
             }}
           >
-            <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: theme.accent }}>
+            <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: theme.accent }}>
               Focus {index + 1}
             </div>
-            <div style={{ fontSize: 28, lineHeight: 1.12, fontWeight: 700, color: "#f8fafc" }}>{point}</div>
+            <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: "#f8fafc" }}>{point}</div>
           </div>
         ))}
       </div>
@@ -789,8 +736,8 @@ const DrawioDiagramPanel: React.FC<{ assetPath: string; theme: VideoTheme }> = (
   return (
     <div
       style={{
-        maxWidth: 1520,
-        maxHeight: 820,
+        maxWidth: 1600,
+        maxHeight: 720,
         borderRadius: 24,
         position: "relative",
         background: "linear-gradient(180deg, rgba(10, 15, 28, 0.72), rgba(6, 10, 18, 0.9))",
@@ -807,9 +754,9 @@ const DrawioDiagramPanel: React.FC<{ assetPath: string; theme: VideoTheme }> = (
       <Img
         src={toAudioSrc(assetPath)}
         style={{
-          width: 1448,
+          width: 1532,
           height: "auto",
-          maxHeight: 760,
+          maxHeight: 640,
           objectFit: "contain",
           objectPosition: "center",
           imageRendering: "crisp-edges",
@@ -820,10 +767,11 @@ const DrawioDiagramPanel: React.FC<{ assetPath: string; theme: VideoTheme }> = (
   );
 };
 
-const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme: VideoTheme }> = ({
+const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme: VideoTheme; beat?: VisualBeat }> = ({
   nodes,
   edges,
   theme,
+  beat,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -835,7 +783,7 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
   });
 
   const nodeMap = Object.fromEntries(nodes.map((node) => [node.id, node])) as Record<string, DiagramNode>;
-  const boardFrame = "M 10 10 L 1030 10 L 1030 590 L 10 590 Z";
+  const boardFrame = "M 10 10 L 1590 10 L 1590 690 L 10 690 Z";
   const boardPath = warpPath(boardFrame, ({ x, y }) => ({
     x: x + noise2D("board-x", x / 150, y / 150) * 2,
     y: y + noise2D("board-y", y / 150, x / 150) * 2,
@@ -845,8 +793,8 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
   return (
     <div
       style={{
-        width: 1040,
-        height: 600,
+        width: 1600,
+        height: 700,
         maxWidth: "100%",
         borderRadius: 28,
         position: "relative",
@@ -867,7 +815,7 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
         }}
       />
 
-      <svg width="1040" height="600" viewBox="0 0 1040 600" style={{ position: "absolute", inset: 0 }}>
+      <svg width="1600" height="700" viewBox="0 0 1600 700" style={{ position: "absolute", inset: 0 }}>
         <title>Diagram board</title>
         <path
           d={boardPath}
@@ -924,7 +872,7 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
                 x={midX}
                 y={midY}
                 fill="#dbeafe"
-                fontSize={15}
+                fontSize={FONT_SIZE_SECONDARY}
                 fontFamily={dmSansFontFamily}
                 textAnchor="middle"
                 style={{ letterSpacing: 0.3, opacity: edgeProgress > 0.72 ? 0.95 : 0 }}
@@ -969,7 +917,7 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
               justifyContent: "space-between",
               flexDirection: "column",
               color: "#f8fafc",
-              fontSize: 20,
+              fontSize: FONT_SIZE_BODY,
               fontWeight: 700,
               fontFamily: dmSansFontFamily,
               letterSpacing: 0.2,
@@ -979,19 +927,19 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
                 [0, 1],
                 [0.94, 1]
               )})`,
-              opacity: nodeProgress,
+              opacity: nodeProgress * (!beat?.focal_target?.revealed_node_ids || beat.focal_target.revealed_node_ids.includes(node.id) ? 1 : .4),
             }}
           >
             <div
               style={{
-                fontSize: 12,
+                fontSize: FONT_SIZE_SECONDARY,
                 fontWeight: 700,
                 textTransform: "uppercase",
                 letterSpacing: 1.1,
                 color: node.tone === "control" ? theme.accent : node.tone === "workload" ? "#86efac" : "#93c5fd",
               }}
             >
-              {node.tone}
+              {beat?.focal_target?.active_node_id === node.id ? "Focus" : ""}
             </div>
             <div style={{ lineHeight: 1.1 }}>{node.label}</div>
           </div>
@@ -1006,15 +954,21 @@ const ComparisonPanel: React.FC<{
   items: Array<{ label: string; value: string; detail?: string }>;
   theme: VideoTheme;
   keyPoints: string[];
-}> = ({ items, theme, keyPoints }) => {
+  beat?: VisualBeat;
+}> = ({ items, theme, keyPoints, beat }) => {
   const frame = useCurrentFrame();
   const columns = Math.max(2, Math.min(4, items.length));
+  if (beat?.focal_target?.focus_index !== undefined && beat.focal_target.focus_index >= items.length) throw new Error("Invalid comparison focus");
+  items.forEach(item => {
+    requireTextDensity(item.value, (1500 / columns) - 56, 48, 3);
+    if (item.detail) requireTextDensity(item.detail, (1500 / columns) - 56, FONT_SIZE_BODY, 4);
+  });
 
   return (
     <div
       style={{
         width: "100%",
-        maxWidth: 1020,
+        maxWidth: 1600,
         borderRadius: 28,
         padding: 28,
         background: "linear-gradient(180deg, rgba(10,15,28,0.84), rgba(6,10,18,0.94))",
@@ -1032,22 +986,22 @@ const ComparisonPanel: React.FC<{
             <div
               key={`${item.label}-${index}`}
               style={{
-                minHeight: 230,
+                minHeight: 320,
                 borderRadius: 24,
                 padding: 24,
                 background: "rgba(15,23,42,0.86)",
-                border: `1px solid ${index === items.length - 1 ? theme.accent : "rgba(255,255,255,0.12)"}`,
-                opacity: reveal,
+                border: `1px solid ${index === beat?.focal_target?.focus_index ? theme.accent : "rgba(255,255,255,0.12)"}`,
+                opacity: reveal * (beat?.focal_target?.focus_index === undefined || beat.focal_target.focus_index === index ? 1 : .66),
                 transform: `translateY(${interpolate(reveal, [0, 1], [18, 0])}px)`,
               }}
             >
-              <div style={{ fontSize: 13, fontWeight: 800, letterSpacing: 1.5, textTransform: "uppercase", color: theme.accent }}>
+              <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, letterSpacing: 1.5, textTransform: "uppercase", color: theme.accent }}>
                 {item.label}
               </div>
-              <div style={{ marginTop: 22, fontSize: 38, lineHeight: 1.04, fontWeight: 800, color: "#f8fafc" }}>
+              <div style={{ marginTop: 22, fontSize: 48, lineHeight: 1.15, fontWeight: 800, color: "#f8fafc" }}>
                 {item.value}
               </div>
-              {item.detail ? <div style={{ marginTop: 18, fontSize: 18, lineHeight: 1.35, color: "#cbd5e1" }}>{item.detail}</div> : null}
+              {item.detail ? <div style={{ marginTop: 18, fontSize: FONT_SIZE_BODY, lineHeight: 1.3, color: "#cbd5e1" }}>{item.detail}</div> : null}
             </div>
           );
         })}
@@ -1059,20 +1013,23 @@ const ComparisonPanel: React.FC<{
   );
 };
 
-const TablePanel: React.FC<{ headers: string[]; rows: string[][]; theme: VideoTheme; keyPoints: string[] }> = ({
+const TablePanel: React.FC<{ headers: string[]; rows: string[][]; theme: VideoTheme; keyPoints: string[]; beat?: VisualBeat }> = ({
   headers,
   rows,
   theme,
   keyPoints,
+  beat,
 }) => {
   const frame = useCurrentFrame();
   const columnCount = Math.max(1, headers.length);
+  if (beat?.focal_target?.focus_index !== undefined && beat.focal_target.focus_index >= rows.length) throw new Error("Invalid table focus");
+  rows.forEach(row => row.forEach(cell => requireTextDensity(cell, 1560 / columnCount - 40, FONT_SIZE_BODY, 2)));
 
   return (
     <div
       style={{
         width: "100%",
-        maxWidth: 1040,
+        maxWidth: 1600,
         borderRadius: 28,
         overflow: "hidden",
         background: "rgba(8,13,26,0.92)",
@@ -1080,12 +1037,12 @@ const TablePanel: React.FC<{ headers: string[]; rows: string[][]; theme: VideoTh
         boxShadow: `0 28px 70px rgba(0,0,0,0.58), 0 0 50px ${theme.accent}18`,
       }}
     >
-      <div style={{ padding: "20px 26px", borderBottom: `1px solid ${theme.accent}33`, color: theme.accent, fontSize: 13, fontWeight: 800, letterSpacing: 1.6, textTransform: "uppercase" }}>
+      <div style={{ padding: "20px 26px", borderBottom: `1px solid ${theme.accent}33`, color: theme.accent, fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, letterSpacing: 1.6, textTransform: "uppercase" }}>
         Operational Snapshot
       </div>
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${columnCount}, 1fr)`, background: `${theme.accent}18` }}>
         {headers.map((header) => (
-          <div key={header} style={{ padding: "16px 20px", fontSize: 16, fontWeight: 800, color: "#f8fafc", borderRight: "1px solid rgba(255,255,255,0.08)" }}>
+          <div key={header} style={{ padding: "16px 20px", fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, color: "#f8fafc", borderRight: "1px solid rgba(255,255,255,0.08)" }}>
             {header}
           </div>
         ))}
@@ -1102,11 +1059,11 @@ const TablePanel: React.FC<{ headers: string[]; rows: string[][]; theme: VideoTh
               display: "grid",
               gridTemplateColumns: `repeat(${columnCount}, 1fr)`,
               background: rowIndex % 2 === 0 ? "rgba(15,23,42,0.78)" : "rgba(30,41,59,0.58)",
-              opacity: reveal,
+              opacity: reveal * (beat?.focal_target?.focus_index === undefined || beat.focal_target.focus_index === rowIndex ? 1 : .66),
             }}
           >
             {headers.map((_, colIndex) => (
-              <div key={`${rowIndex}-${colIndex}`} style={{ padding: "18px 20px", fontSize: 18, lineHeight: 1.25, color: colIndex === 0 ? "#f8fafc" : "#cbd5e1", fontWeight: colIndex === 0 ? 800 : 500, borderRight: "1px solid rgba(255,255,255,0.06)", borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+              <div key={`${rowIndex}-${colIndex}`} style={{ padding: "18px 20px", fontSize: FONT_SIZE_BODY, lineHeight: 1.25, color: colIndex === 0 ? "#f8fafc" : "#cbd5e1", fontWeight: colIndex === 0 ? 800 : 500, borderRight: "1px solid rgba(255,255,255,0.06)", borderTop: "1px solid rgba(255,255,255,0.06)" }}>
                 {row[colIndex] || ""}
               </div>
             ))}
@@ -1120,20 +1077,22 @@ const TablePanel: React.FC<{ headers: string[]; rows: string[][]; theme: VideoTh
   );
 };
 
-const TerminalPanel: React.FC<{ commands: string[]; theme: VideoTheme; title: string; toolLabel: string; keyPoints: string[] }> = ({
+const TerminalPanel: React.FC<{ commands: string[]; theme: VideoTheme; title: string; toolLabel: string; keyPoints: string[]; beat?: VisualBeat }> = ({
   commands,
   theme,
   title,
   toolLabel,
   keyPoints,
+  beat,
 }) => {
-  const frame = useCurrentFrame();
+  if (beat?.focal_target?.command_index !== undefined && beat.focal_target.command_index >= commands.length) throw new Error("Invalid command focus");
+  commands.forEach(command => requireTextDensity(command, 1480, FONT_SIZE_BODY, 2));
 
   return (
     <div
       style={{
         width: "100%",
-        maxWidth: 980,
+        maxWidth: 1600,
         borderRadius: 24,
         overflow: "hidden",
         border: `1px solid ${theme.accent}55`,
@@ -1143,13 +1102,13 @@ const TerminalPanel: React.FC<{ commands: string[]; theme: VideoTheme; title: st
     >
       <div
         style={{
-          height: 44,
+          height: 64,
           borderBottom: "1px solid rgba(255,255,255,0.12)",
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
           padding: "0 20px",
-          fontSize: 13,
+          fontSize: FONT_SIZE_SECONDARY,
           color: "#93c5fd",
           fontFamily: dmSansFontFamily,
           letterSpacing: 1,
@@ -1162,17 +1121,9 @@ const TerminalPanel: React.FC<{ commands: string[]; theme: VideoTheme; title: st
 
       <div style={{ padding: "22px 26px 10px" }}>
         {commands.map((command, i) => {
-          const commandProgress = interpolate(frame, [14 + i * 16, 32 + i * 16], [0, 1], {
-            extrapolateLeft: "clamp",
-            extrapolateRight: "clamp",
-          });
-          if (commandProgress <= 0) {
-            return null;
-          }
-          const visibleChars = Math.max(1, Math.floor(command.length * commandProgress));
           return (
+            <ProgressiveFocus key={`${command}-${i}`} active={i === (beat?.focal_target?.command_index ?? 0)} accent={theme.accent}>
             <div
-              key={`${command}-${i}`}
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -1180,15 +1131,14 @@ const TerminalPanel: React.FC<{ commands: string[]; theme: VideoTheme; title: st
                 minHeight: 34,
                 marginBottom: 8,
                 fontFamily: jetBrainsFontFamily,
-                fontSize: 21,
+                fontSize: FONT_SIZE_BODY,
+                lineHeight: 1.35,
               }}
             >
-              <span style={{ color: "#22c55e" }}>$</span>
-              <span style={{ color: "#e2e8f0" }}>{command.slice(0, visibleChars)}</span>
-              {commandProgress < 1 ? (
-                <span style={{ width: 10, height: 20, background: theme.accent, opacity: 0.9 }} />
-              ) : null}
+              {!command.startsWith("$") ? <span style={{ color: "#22c55e" }}>$</span> : null}
+              <span style={{ color: "#e2e8f0", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{command}</span>
             </div>
+            </ProgressiveFocus>
           );
         })}
       </div>
@@ -1213,7 +1163,7 @@ const renderHighlightedCode = (line: string, lang: string): React.ReactNode => {
   });
 };
 
-const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[] }> = ({ code, theme, keyPoints }) => {
+const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]; beat?: VisualBeat }> = ({ code, theme, keyPoints, beat }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
@@ -1223,9 +1173,11 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
     config: { damping: 24, stiffness: 110, mass: 0.7 },
   });
 
-  const allLines = code.split("\n");
-  const lines = allLines.slice(0, 12);
-  const hiddenLineCount = Math.max(0, allLines.length - lines.length);
+  const focus = Math.max(0, (beat?.focal_target?.start_line ?? (Math.floor(frame / 150) * 6 + 1)) - 1);
+  if (beat?.focal_target?.end_line !== undefined && beat.focal_target.end_line > code.split("\n").length) throw new Error("Source-line focus exceeds source");
+  const window = lineWindow(code, focus);
+  const lines = window.lines;
+  requireTextDensity(lines.join("\n"), 1430, FONT_SIZE_BODY, 10);
 
   let lang = "CODE";
   const lowerCode = code.toLowerCase();
@@ -1248,15 +1200,15 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
         padding: "40px 0",
         boxShadow: `inset 0 1px 0 rgba(255,255,255,0.08), 0 24px 48px rgba(0,0,0,0.6), 0 0 0 1px ${theme.accent}22`,
         fontFamily: jetBrainsFontFamily,
-        fontSize: 22,
-        lineHeight: 1.6,
+        fontSize: FONT_SIZE_BODY,
+        lineHeight: 1.25,
         color: "#e6edf3",
         position: "relative",
         overflow: "hidden",
-        transform: `scale(${interpolate(enter, [0, 1], [0.95, 1])}) translateY(${interpolate(enter, [0, 1], [40, 0])}px)`,
+        transform: `translateY(${interpolate(enter, [0, 1], [20, 0])}px)`,
         opacity: enter,
         width: "100%",
-        maxWidth: 1000,
+        maxWidth: 1600,
         border: `1px solid rgba(255,255,255,0.05)`,
       }}
     >
@@ -1269,7 +1221,7 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
           padding: "8px 20px",
           borderBottomLeftRadius: 16,
           borderBottomRightRadius: 16,
-          fontSize: 14,
+          fontSize: FONT_SIZE_SECONDARY,
           fontWeight: 700,
           letterSpacing: 2,
           color: theme.accent,
@@ -1280,44 +1232,34 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
         {lang}
       </div>
       {lines.map((line, i) => {
-        const lineStart = 16 + i * 3;
-        const lineProgress = interpolate(frame, [lineStart, lineStart + 10], [0, 1], {
-          extrapolateLeft: "clamp",
-          extrapolateRight: "clamp",
-        });
-
-        if (lineProgress === 0) return null;
-
-        const charsToShow = Math.floor(lineProgress * line.length);
-        const visibleText = line.substring(0, charsToShow);
-
+        const sourceIndex = window.start + i;
+        const active = sourceIndex >= focus && sourceIndex < (beat?.focal_target?.end_line ?? focus + 1);
         return (
-          <div key={i} style={{ display: "flex", padding: "0 40px", opacity: lineProgress > 0 ? 1 : 0 }}>
+          <ProgressiveFocus key={sourceIndex} active={active} accent={theme.accent}>
+          <div data-source-line={sourceIndex + 1} style={{ display: "flex", padding: "0 40px" }}>
             <div
               style={{
                 width: 50,
                 textAlign: "right",
                 paddingRight: 24,
-                color: "#484f58",
+                color: "#94a3b8",
+                fontSize: FONT_SIZE_SECONDARY,
+                flexShrink: 0,
                 userSelect: "none",
               }}
             >
-              {i + 1}
+              {sourceIndex + 1}
             </div>
-            <div style={{ color: "#7ee787", whiteSpace: "pre-wrap", wordBreak: "break-word", flex: 1 }}>
-              {visibleText ? renderHighlightedCode(visibleText, lang) : " "}
-              {lineProgress > 0 && lineProgress < 1 && (
-                <span style={{ display: "inline-block", width: 10, height: 20, background: theme.accent, verticalAlign: "middle", marginLeft: 4 }} />
-              )}
+            <div style={{ color: "#7ee787", whiteSpace: "pre-wrap", overflowWrap: "anywhere", tabSize: 2, flex: 1, minWidth: 0 }}>
+              {line ? renderHighlightedCode(line, lang) : " "}
             </div>
           </div>
+          </ProgressiveFocus>
         );
       })}
-      {hiddenLineCount > 0 ? (
-        <div style={{ padding: "8px 40px 0 114px", color: "#8b949e", fontSize: 18 }}>
-          ... {hiddenLineCount} more lines
-        </div>
-      ) : null}
+      <div style={{ padding: "16px 40px 0", color: "#94a3b8", fontSize: FONT_SIZE_SECONDARY }}>
+        Lines {window.start + 1}–{window.end} / {window.total} · exact source, focus window
+      </div>
       <div style={{ padding: "18px 34px 0" }}>
         <InsightList points={keyPoints} theme={theme} compact />
       </div>
@@ -1325,17 +1267,25 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
   );
 };
 
-const SectionVisual: React.FC<{
+export const SectionVisual: React.FC<{
   section: AgentVideoSection;
   theme: VideoTheme;
   topic: string;
+  sectionStartFrame: number;
+  evidence: VisualEvidence[];
 }> = ({
   section,
   theme,
   topic,
+  sectionStartFrame,
+  evidence,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const beat = activeVisualBeat(section.beats, sectionStartFrame + frame);
+  const beatStart = beat ? beat.start_frame - sectionStartFrame : 0;
+  const beatDuration = beat ? beat.end_frame - beat.start_frame : 1;
+  requireTextDensity(section.section_title, 1280, FONT_SIZE_HEADING, 2);
 
   const enter = spring({
     frame,
@@ -1347,9 +1297,9 @@ const SectionVisual: React.FC<{
   const hasCode = Boolean(section.code);
   const visualHint = section.visual_hint.toLowerCase();
   const commandList = extractTerminalCommands(section);
-  const hasDiagramAsset = Boolean(section.diagram_asset_path && section.diagram_asset_path.trim().length > 0);
-  const hasDiagramData = Boolean(section.diagram_nodes && section.diagram_nodes.length >= 2);
-  const diagramMode = hasDiagramAsset || hasDiagramData;
+  const diagramPlan = buildDiagramPlan(section);
+  const diagramMode = diagramPlan.nodes.length >= 2 && diagramPlan.edges.length > 0;
+  const hasDiagramAsset = diagramMode && Boolean(section.diagram_asset_path?.trim());
   const terminalMode =
     commandList.length > 0 &&
     (visualHint === "terminal" ||
@@ -1358,22 +1308,35 @@ const SectionVisual: React.FC<{
       (visualHint === "workflow" && /command|cli|shell|script|automation/.test(context)));
   const configMode =
     isYamlLikeCode(section.code || "") ||
-    Boolean(section.config_snippet && section.config_snippet.trim().length > 0) ||
-    visualHint === "config" ||
-    /manifest|config|settings|schema|yaml|json|toml|dockerfile|compose|policy|query/.test(context);
-  const configCode = buildDefaultConfigSnippet(section);
+    Boolean(section.config_snippet && section.config_snippet.trim().length > 0);
+  const configCode = beat?.focal_target?.source_field === "code" ? (section.code || "") : (section.config_snippet || section.code || "");
   const toolLabel = detectToolLabel(commandList);
-  const diagramPlan = buildDiagramPlan(section);
   const keyPoints = buildKeyPoints(section);
   const tableMode = visualHint === "table" && Boolean(section.table_headers?.length && section.table_rows?.length);
   const comparisonMode = visualHint === "comparison" && Boolean(section.comparison_items?.length);
   const conceptMode = !diagramMode && !terminalMode && !configMode && !hasCode && !tableMode && !comparisonMode;
   const iconMap = icons as Record<string, LucideIcon>;
   const SectionIcon = iconMap[toPascalCase(section.visual_icon)] ?? icons.Zap;
+  const scene = beat?.scene ?? beat?.beat_type;
+  if (scene === "quote-card" || scene === "kinetic-stat") {
+    const target = beat?.focal_target;
+    const item = evidence.find(e => e.claim_id === target?.claim_id && (!target.source_id || e.source_id === target.source_id));
+    return <AbsoluteFill style={{ padding: "48px 96px 24px", display: "flex", flexDirection: "column", gap: 12 }}>
+      <h1 style={{ margin: 0, fontSize: FONT_SIZE_HEADING }}>{section.section_title}</h1>
+      <div data-visual-hint style={{ fontSize: FONT_SIZE_SECONDARY, color: theme.accent }}>
+        {section.content_kind === "illustrative" ? "Illustrative example" : section.visual_hint}
+      </div>
+      <CameraFrame motion={beat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
+        {!item ? <div data-evidence-missing style={{ fontSize: FONT_SIZE_BODY }}>Evidence unavailable · preview only</div> :
+          scene === "quote-card" ? <QuoteCard evidence={item} quote={target?.quote_text || item.excerpt} accent={theme.accent} /> :
+          <KineticStat evidence={item} value={target?.stat_value || ""} label={section.section_title} accent={theme.accent} />}
+      </CameraFrame>
+    </AbsoluteFill>;
+  }
 
   if (diagramMode) {
     return (
-      <AbsoluteFill style={{ padding: "108px 52px 54px", display: "flex", flexDirection: "column", gap: 18 }}>
+      <AbsoluteFill style={{ padding: "48px 96px 24px", display: "flex", flexDirection: "column", gap: 12 }}>
         <div
           style={{
             display: "flex",
@@ -1404,7 +1367,7 @@ const SectionVisual: React.FC<{
               <h1
                 style={{
                   margin: 0,
-                  fontSize: 48,
+                  fontSize: FONT_SIZE_HEADING,
                   lineHeight: 1.06,
                   letterSpacing: -0.8,
                   fontWeight: 700,
@@ -1417,9 +1380,9 @@ const SectionVisual: React.FC<{
               >
                 {section.section_title}
               </h1>
-              <div
+              <div data-visual-hint
                 style={{
-                  fontSize: 12,
+                  fontSize: FONT_SIZE_SECONDARY,
                   fontWeight: 700,
                   letterSpacing: 1.8,
                   textTransform: "uppercase",
@@ -1430,43 +1393,32 @@ const SectionVisual: React.FC<{
               </div>
             </div>
           </div>
-          <div style={{ width: 320, maxWidth: "30%" }}>
-            <InsightList points={keyPoints.slice(0, 2)} theme={theme} compact />
-          </div>
         </div>
 
         <div style={{ flex: 1, minHeight: 0, display: "flex", justifyContent: "center", alignItems: "center", zIndex: 10 }}>
-          <div
-            style={{
-              width: "100%",
-              display: "flex",
-              justifyContent: "center",
-              alignItems: "center",
-              transform: hasDiagramAsset ? "none" : "scale(1.07)",
-              transformOrigin: "center center",
-            }}
-          >
+          <CameraFrame motion={beat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
             {hasDiagramAsset ? (
               <DrawioDiagramPanel assetPath={section.diagram_asset_path || ""} theme={theme} />
             ) : (
-              <DiagramBoard nodes={diagramPlan.nodes} edges={diagramPlan.edges} theme={theme} />
+              <DiagramBoard nodes={diagramPlan.nodes} edges={diagramPlan.edges} theme={theme} beat={beat} />
             )}
-          </div>
+          </CameraFrame>
         </div>
       </AbsoluteFill>
     );
   }
 
   return (
-    <AbsoluteFill style={{ padding: "132px 88px 88px", display: "flex", flexDirection: "row", alignItems: "center", gap: 56 }}>
+    <AbsoluteFill style={{ padding: "48px 96px 24px", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
       <div
         style={{
-          flex: 0.34,
+          flex: "0 0 auto",
           display: "flex",
-          flexDirection: "column",
+          flexDirection: "row",
           gap: 28,
           zIndex: 10,
-          alignItems: "flex-start",
+          alignItems: "center",
+          width: SAFE_FRAME.width,
           textAlign: "left",
         }}
       >
@@ -1474,7 +1426,8 @@ const SectionVisual: React.FC<{
         <h1
           style={{
             margin: 0,
-            fontSize: 60,
+            fontSize: FONT_SIZE_HEADING,
+            flex: 1,
             lineHeight: 1.1,
             letterSpacing: -1,
             fontWeight: 700,
@@ -1487,9 +1440,9 @@ const SectionVisual: React.FC<{
         >
           {section.section_title}
         </h1>
-        <div
+        <div data-visual-hint
           style={{
-            fontSize: 14,
+            fontSize: FONT_SIZE_SECONDARY,
             fontWeight: 700,
             letterSpacing: 1.8,
             textTransform: "uppercase",
@@ -1498,12 +1451,11 @@ const SectionVisual: React.FC<{
         >
           {section.content_kind === "illustrative" ? "Illustrative example" : section.visual_hint}
         </div>
-        <InsightList points={keyPoints} theme={theme} />
       </div>
 
-      <div style={{ flex: 0.66, display: "flex", justifyContent: "center", zIndex: 10 }}>
-        {tableMode ? <TablePanel headers={section.table_headers || []} rows={section.table_rows || []} theme={theme} keyPoints={keyPoints} /> : null}
-        {!tableMode && comparisonMode ? <ComparisonPanel items={section.comparison_items || []} theme={theme} keyPoints={keyPoints} /> : null}
+      <CameraFrame motion={beat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
+        {tableMode ? <TablePanel headers={section.table_headers || []} rows={section.table_rows || []} theme={theme} keyPoints={keyPoints} beat={beat} /> : null}
+        {!tableMode && comparisonMode ? <ComparisonPanel items={section.comparison_items || []} theme={theme} keyPoints={keyPoints} beat={beat} /> : null}
         {!tableMode && !comparisonMode && !diagramMode && terminalMode ? (
           <TerminalPanel
             commands={commandList}
@@ -1511,14 +1463,18 @@ const SectionVisual: React.FC<{
             title={`${section.section_title} Workflow`}
             toolLabel={toolLabel}
             keyPoints={keyPoints}
+            beat={beat}
           />
         ) : null}
-        {!tableMode && !comparisonMode && !diagramMode && !terminalMode && configMode ? <CodeBlock code={configCode} theme={theme} keyPoints={keyPoints} /> : null}
+        {!tableMode && !comparisonMode && !diagramMode && !terminalMode && configMode ? <CodeBlock code={configCode} theme={theme} keyPoints={keyPoints} beat={beat} /> : null}
         {!tableMode && !comparisonMode && !diagramMode && !terminalMode && !configMode && hasCode ? (
-          <CodeBlock code={section.code || ""} theme={theme} keyPoints={keyPoints} />
+          <CodeBlock code={section.code || ""} theme={theme} keyPoints={keyPoints} beat={beat} />
         ) : null}
-        {conceptMode ? <ConceptPanel points={keyPoints} theme={theme} iconName={section.visual_icon} /> : null}
-      </div>
+        {conceptMode ? <div style={{ width: "100%" }}>
+          {["diagram", "architecture", "workflow"].includes(visualHint) ? <div style={{ fontSize: FONT_SIZE_SECONDARY, marginBottom: 16 }}>No vetted topology · concept preview</div> : null}
+          <ConceptPanel points={keyPoints} theme={theme} iconName={section.visual_icon} />
+          {section.logo_row?.length ? <LogoRow items={section.logo_row} accent={theme.accent} /> : null}</div> : null}
+      </CameraFrame>
     </AbsoluteFill>
   );
 };
@@ -1553,7 +1509,7 @@ const ProgressHeader: React.FC<{
           display: "flex",
           justifyContent: "flex-start",
           alignItems: "center",
-          fontSize: 20,
+          fontSize: FONT_SIZE_SECONDARY,
           letterSpacing: 2,
           fontWeight: 600,
           textTransform: "uppercase",
@@ -1634,13 +1590,13 @@ const OutroOverlay: React.FC<{ callToAction: string; theme: VideoTheme }> = ({ c
 
 const INTRO_SECONDS = 3;
 
-const IntroSequence: React.FC<{ title: string; subtitle?: string; theme: VideoTheme }> = ({ title, subtitle, theme }) => {
+const IntroSequence: React.FC<{ title: string; subtitle?: string; theme: VideoTheme; duration?: number }> = ({ title, subtitle, theme, duration = frameFromSecond(INTRO_SECONDS) }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const titleEnter = spring({ frame: Math.max(0, frame - 15), fps, config: { damping: 20, stiffness: 80, mass: 0.9 } });
   const subtitleEnter = spring({ frame: Math.max(0, frame - 35), fps, config: { damping: 22, stiffness: 90 } });
   const accentBar = spring({ frame: Math.max(0, frame - 5), fps, config: { damping: 30, stiffness: 120 } });
-  const fadeOut = frame > frameFromSecond(INTRO_SECONDS) - 20 ? interpolate(frame, [frameFromSecond(INTRO_SECONDS) - 20, frameFromSecond(INTRO_SECONDS)], [1, 0], { extrapolateRight: "clamp" }) : 1;
+  const fadeOut = frame > duration - 20 ? interpolate(frame, [Math.max(0, duration - 20), duration], [1, 0], { extrapolateRight: "clamp" }) : 1;
   return (
     <AbsoluteFill style={{ justifyContent: "center", alignItems: "center", opacity: fadeOut }}>
       <AnimatedBackground theme={theme} />
@@ -1668,12 +1624,12 @@ const EndScreenWithSubscribe: React.FC<{ callToAction: string; theme: VideoTheme
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 32, zIndex: 10, transform: `scale(${interpolate(titlePop, [0, 1], [0.85, 1])})`, opacity: titlePop }}>
         <h2 style={{ margin: 0, fontSize: 68, lineHeight: 1.1, letterSpacing: -1, fontWeight: 700, color: "#ffffff", fontFamily: dmSansFontFamily, textShadow: "0 10px 30px rgba(0,0,0,0.5)", textAlign: "center" }}>{callToAction}</h2>
         <div style={{ display: "flex", gap: 24, alignItems: "center", transform: `scale(${interpolate(btnPop, [0, 1], [0.7, 1])})`, opacity: btnPop }}>
-          <div style={{ padding: "16px 48px", borderRadius: 40, background: `linear-gradient(135deg, ${theme.accent}, ${theme.accent}cc)`, fontSize: 24, fontWeight: 700, color: "#fff", fontFamily: dmSansFontFamily, letterSpacing: 0.8, boxShadow: `0 8px 32px ${theme.accent}66` }}>SUBSCRIBE</div>
+          <div style={{ padding: "16px 48px", borderRadius: 40, background: `linear-gradient(135deg, ${theme.accent}, ${theme.accent}cc)`, fontSize: FONT_SIZE_BODY, fontWeight: 700, color: "#fff", fontFamily: dmSansFontFamily, letterSpacing: 0.8, boxShadow: `0 8px 32px ${theme.accent}66` }}>SUBSCRIBE</div>
           <div style={{ width: 56, height: 56, borderRadius: 28, background: "rgba(255,255,255,0.15)", border: "2px solid rgba(255,255,255,0.3)", display: "flex", alignItems: "center", justifyContent: "center" }}>
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.5"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.73 21a2 2 0 0 1-3.46 0" /></svg>
           </div>
         </div>
-        <div style={{ fontSize: 20, color: "rgba(219,234,254,0.7)", fontFamily: dmSansFontFamily, transform: `translateY(${interpolate(ctaPop, [0, 1], [20, 0])}px)`, opacity: ctaPop, textAlign: "center" }}>Click the bell to get notified about new videos</div>
+        <div style={{ fontSize: FONT_SIZE_SECONDARY, color: "rgba(219,234,254,0.7)", fontFamily: dmSansFontFamily, transform: `translateY(${interpolate(ctaPop, [0, 1], [20, 0])}px)`, opacity: ctaPop, textAlign: "center" }}>Click the bell to get notified about new videos</div>
       </div>
     </AbsoluteFill>
   );
@@ -1708,11 +1664,11 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
   total_duration_seconds,
   claim_catalog = [],
   claim_schema_version,
+  render_timing,
+  visual_evidence = [],
 }) => {
-  const { durationInFrames } = useVideoConfig();
-  const frame = useCurrentFrame();
-
   const normalized = normalizeSections(sections, claim_catalog, claim_schema_version);
+  validateVisualEvidence(visual_evidence, claim_catalog);
   const effective =
     normalized.length > 0
       ? normalized
@@ -1729,32 +1685,29 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
           } as AgentVideoSection,
         ];
 
-  const expectedTotal = effective.reduce(
-    (mx, s) => Math.max(mx, (s.start_time ?? 0) + s.duration_seconds),
-    0
-  );
-  const totalSeconds = Math.max(
-    8,
-    total_duration_seconds ? Number(total_duration_seconds) : expectedTotal
-  );
+  const timing = resolveRenderTiming(effective, render_timing);
+  effective.forEach((section, index) => validateVisualBeats(section.beats, section, timing.sections[index]));
   const theme = getTheme(title);
-  const introDur = frameFromSecond(INTRO_SECONDS);
 
   return (
     <AbsoluteFill style={pageStyle}>
-      <TransitionSeries>
-        {/* Intro */}
-        <TransitionSeries.Sequence durationInFrames={introDur}>
-          <IntroSequence title={title} subtitle={subtitle} theme={theme} />
-        </TransitionSeries.Sequence>
+      <AnimatedBackground theme={theme} />
+        {timing.intro.end_frame > timing.intro.start_frame ? <Sequence from={timing.intro.start_frame} durationInFrames={timing.intro.end_frame - timing.intro.start_frame}>
+          <IntroSequence title={title} subtitle={subtitle} theme={theme} duration={timing.intro.end_frame - timing.intro.start_frame} />
+        </Sequence> : null}
+        {timing.stinger && timing.stinger.end_frame > timing.stinger.start_frame ?
+          <Sequence from={timing.stinger.start_frame} durationInFrames={timing.stinger.end_frame - timing.stinger.start_frame}>
+            <AbsoluteFill style={{ alignItems: "center", justifyContent: "center", fontSize: FONT_SIZE_HEADING }}>Video Factory</AbsoluteFill>
+          </Sequence> : null}
 
         {/* Sections dissolve in/out within their own padding; no full-screen crossfade */}
         {effective.map((section, index) => {
-          const dur = sectionDurationInFrames(section);
+          const range = timing.sections[index];
+          const dur = range.end_frame - range.start_frame;
           return (
-            <TransitionSeries.Sequence key={`${section.id}-${index}`} durationInFrames={dur}>
+            <Sequence key={`${section.id}-${index}`} from={range.start_frame} durationInFrames={dur}>
               {section.audio_path ? (
-                <Sequence from={SECTION_AUDIO_LEAD_IN_FRAMES}>
+                <Sequence from={range.audio_start_frame - range.start_frame} durationInFrames={Math.max(1, range.audio_end_frame - range.audio_start_frame)}>
                   <Audio src={toAudioSrc(section.audio_path)} volume={1.0} />
                 </Sequence>
               ) : null}
@@ -1762,18 +1715,19 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
                 <SectionVisual
                   section={section}
                   theme={theme}
-                  topic={title}
+                   topic={title}
+                   sectionStartFrame={range.start_frame}
+                   evidence={visual_evidence}
                 />
               </SectionDissolve>
-            </TransitionSeries.Sequence>
+            </Sequence>
           );
         })}
 
         {/* End screen with subscribe CTA */}
-        <TransitionSeries.Sequence durationInFrames={frameFromSecond(OUTRO_SECONDS)}>
+        <Sequence from={timing.outro.start_frame} durationInFrames={timing.outro.end_frame - timing.outro.start_frame}>
           <EndScreenWithSubscribe callToAction={callToAction} theme={theme} />
-        </TransitionSeries.Sequence>
-      </TransitionSeries>
+        </Sequence>
     </AbsoluteFill>
   );
 };

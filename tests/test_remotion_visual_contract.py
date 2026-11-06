@@ -40,7 +40,7 @@ class RemotionVisualContractTest(unittest.TestCase):
 
         self.assertNotIn("ChapterOverlay", source, "transient chapter chip must not flash at section start")
         self.assertNotIn("of {totalSections}", source, "section counter (N of M) must not render in headers")
-        self.assertIn("{section.visual_hint}", source, "the visual-hint label should remain in the persistent header")
+        self.assertIn("data-visual-hint", source, "the visual-hint label should remain in the persistent header")
 
     def test_section_transitions_do_not_render_next_section_cards(self):
         source = COMPOSITION_PATH.read_text(encoding="utf-8")
@@ -100,7 +100,7 @@ class RemotionVisualContractTest(unittest.TestCase):
         panel = source.split("const DrawioDiagramPanel", 1)[1].split("const DiagramBoard", 1)[0]
 
         self.assertNotIn("height: 820", panel)
-        self.assertIn("maxHeight: 820", panel)
+        self.assertIn("maxHeight: 720", panel)
         self.assertIn('height: "auto"', panel)
 
 

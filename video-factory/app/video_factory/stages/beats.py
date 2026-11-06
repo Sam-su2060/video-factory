@@ -174,6 +174,41 @@ class BeatContractError(ValueError):
     """Raised when house-style, cold-open, or beat-sheet contracts are violated."""
 
 
+def build_visual_evidence(verified_claims, documents):
+    """Bound native cards to exact current excerpts; never a truth/rights badge."""
+    by_id = {d["source_id"]: d for d in documents if isinstance(d, dict) and isinstance(d.get("source_id"), str)} if isinstance(documents, list) else {}
+    rows = []
+    for claim in verified_claims:
+        for support in claim.get("supports", []):
+            source = by_id.get(support.get("source_id"))
+            if not source or not isinstance(source.get("text"), str):
+                continue
+            content_hash = hashlib.sha256(source["text"].encode()).hexdigest()
+            start, end = support.get("start"), support.get("end")
+            if (content_hash != source.get("content_sha256") or content_hash != support.get("content_sha256") or
+                    type(start) is not int or type(end) is not int or not 0 <= start < end <= len(source["text"]) or
+                    source["text"][start:end] != support.get("excerpt")):
+                continue
+            rows.append({"claim_id": claim["claim_id"], "source_id": support["source_id"],
+                         "source_title": source.get("title") or "Source document", "source_url": source.get("final_url") or source["url"],
+                         "content_sha256": content_hash, "excerpt": support["excerpt"],
+                         "stat_values": numeric_tokens(claim["text"]), "rights_status": "review_required"})
+    if len(rows) > 64:
+        raise BeatContractError("visual_evidence_catalog_too_large")
+    return rows
+
+
+def validate_logo_badges(value):
+    if value is None:
+        return []
+    keys = {"name", "asset_kind", "trademark_notice", "attribution"}
+    if (not isinstance(value, list) or len(value) > 3 or any(not isinstance(item, dict) or set(item) != keys or
+            item.get("asset_kind") != "text_badge" or any(not isinstance(item.get(key), str) or not item[key].strip() or len(item[key]) > 200
+            for key in ("name", "trademark_notice", "attribution")) for item in value)):
+        raise BeatContractError("invalid_logo_obligations")
+    return deepcopy(value)
+
+
 def _canonical_sha256(value: Any) -> str:
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -592,16 +627,17 @@ def _select_beat_type_and_focus(
         )
 
     # 3. Code / config line focus
-    snippet = str(section.get("code") or section.get("config_snippet") or "").strip()
-    if snippet and (hint in {"code", "config"} or bool(section.get("code") or section.get("config_snippet"))):
-        lines = [line for line in snippet.splitlines() if line.strip()] or ["1"]
-        total_lines = min(12, len(lines))
+    snippet = str(section.get("config_snippet") or section.get("code") or "")
+    if snippet.strip() and (hint in {"code", "config"} or bool(section.get("code") or section.get("config_snippet"))):
+        lines = snippet.split("\n")
+        total_lines = len(lines)
         chunk = max(1, math.ceil(total_lines / max(1, beat_count)))
         start_line = min(total_lines, beat_index * chunk + 1)
         end_line = min(total_lines, start_line + chunk - 1)
         return (
             "code-line-focus",
-            {"start_line": start_line, "end_line": end_line, "total_lines": total_lines},
+            {"source_field": "config_snippet" if section.get("config_snippet") else "code",
+             "start_line": start_line, "end_line": end_line, "total_lines": total_lines},
             {
                 "mode": "pan-focus" if beat_count > 1 else "push-in",
                 "start_scale": 1.0,
@@ -660,9 +696,13 @@ def _select_beat_type_and_focus(
         supports = claim.get("supports") or []
         excerpt = supports[0].get("excerpt", claim.get("text", "")) if supports and isinstance(supports[0], dict) else claim.get("text", "")
         source_id = supports[0].get("source_id", "verified_source") if supports and isinstance(supports[0], dict) else "verified_source"
+        quote = str(excerpt)
+        if len(quote) > 240:
+            boundary = quote.rfind(" ", 0, 241)
+            quote = quote[:boundary].rstrip() if boundary > 0 else quote[:240]
         return (
             "quote-card",
-            {"quote_text": str(excerpt)[:240], "source_id": str(source_id), "claim_id": claim_ids[0]},
+            {"quote_text": quote, "source_id": str(source_id), "claim_id": claim_ids[0]},
             {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.14, "focus_box": {"x": 0.12, "y": 0.2, "width": 0.76, "height": 0.6}},
         )
 

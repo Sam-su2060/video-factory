@@ -514,6 +514,58 @@ receipts stay `legacy_untracked` and edited/tampered/mixed caches become
 decode, speech fidelity, alignment, cache-reuse safety, or `upload_qc.json`
 eligibility.
 
+### Phone-first visual beat renderer
+
+The native Remotion scenes use `src/theme/tokens.ts` on the 1920×1080 design
+canvas: 36px body, 28px secondary, 52px compact headings and 96px stats. The
+1600px primary panel occupies roughly 83% of the canvas width inside a 1728px
+safe frame. `validateTextDensity` is a conservative wrapping estimate, not OCR
+or browser/phone certification. Over-dense content fails with a refit error;
+it is not silently reduced to small type or abbreviated.
+
+`props.json.render_timing` is the compact projection of validated `timeline.json`.
+Actual composition scheduling and Root metadata honor its exclusive frame bounds,
+audio placement, optional cold open and ≤1s stinger. Old props without the field
+retain the previous intro/padding/outro arithmetic. Per-section `beats` select
+visuals on those absolute intervals, never guessed cue strings or new offsets.
+
+`CameraFrame` keeps modest pushes/pans within the safe frame; `ProgressiveFocus`
+highlights exact code lines, terminal commands, comparison/table rows and diagram
+nodes. Code windows keep literal source, blank lines and 1-based line numbers,
+can reach beyond line 12, and state their visible range. There is no partial
+character typing or invented terminal output. Diagram nodes **and edges** must
+be supplied and valid; missing, ambiguous, over-dense or placeholder topology
+cannot synthesize a keyword graph. Missing topology yields a labeled concept
+preview, not fake connections. Renderer-side invented config snippets are removed.
+
+`QuoteCard` accepts only an exact substring of a currently excerpt-matched
+`visual_evidence` entry; source title/domain are public attribution and source ID
+stays DOM metadata. `KineticStat` accepts only a numeric value from the linked
+claim's token set and animates presentation, not fabricated intermediate values.
+Missing evidence is an explicit preview diagnostic. The badges say provenance/
+claim linkage, **not verified truth**; rights remain review-required. Visible
+beat/card/wordmark text is included in final-text consistency checking.
+
+Optional `logo_row` inputs use neutral text badges only: exact name,
+`asset_kind: "text_badge"`, `trademark_notice` and `attribution` are required.
+No logo images are inferred/downloaded, and metadata does not imply permission
+or endorsement. Actual branded art requires separate cleared assets and review.
+Existing raster/draw.io assets are not text-size/OCR qualified by native tokens.
+
+For a provider-free browser smoke using an **existing immutable development
+image** (no pulls, networking, credentials or live job mounts):
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 tests/run_phone_first_preview.py --image sha256:<existing-development-image-id>
+```
+
+This freezes source and synthetic props in a new `/tmp/opencode` directory,
+renders seven 1440p stills plus a 180-frame visual-only H.264 clip, fully decodes
+the clip, and makes 640×360 samples. Reports record exact source/browser hashes
+and `operator_visual_approval: not_run`. Unit/React checks, developer inspection
+and synthetic renders do not approve a reference episode, phone readability,
+speech alignment, rights or production upload. Existing qualification gates remain.
+
 ### Production upload QC gate
 
 `video_factory/upload_qc.py` is a stdlib-only gate shared by the bridge and direct
