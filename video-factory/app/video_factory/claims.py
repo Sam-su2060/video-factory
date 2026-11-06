@@ -6,10 +6,18 @@ CLAIM_SCHEMA_VERSION = 1
 CLAIM_ID_RE = re.compile(r"^claim_[0-9a-f]{24}$")
 INTERNAL_REFERENCE_RE = re.compile(r"(?:claim|src)_[0-9a-f]{24}")
 MAX_CLAIMS = 24
+CONTENT_KINDS = {"factual", "explanatory", "illustrative", "unknown"}
 
 
 class ClaimReferenceError(ValueError):
     pass
+
+
+def content_kind(section):
+    value = section.get("content_kind", "unknown")
+    if not isinstance(value, str) or value not in CONTENT_KINDS:
+        raise ClaimReferenceError("Invalid content_kind")
+    return value
 
 
 def claim_id_for_text(text):
@@ -61,6 +69,7 @@ def validate_sections(sections, claim_catalog=None, *, require_fields=False):
     for section in sections:
         if not isinstance(section, dict):
             raise ClaimReferenceError("Invalid section")
+        content_kind(section)
         identifier, text = section.get("id"), section.get("text")
         if not isinstance(identifier, str) or not identifier.strip() or len(identifier) > 120:
             raise ClaimReferenceError("Invalid section identity")
@@ -97,6 +106,8 @@ def apply_text_rewrites(sections, items, claim_catalog=None, *, only_expand=Fals
         original_ids = validate_claim_ids(originals[identifier].get("claim_ids", []), claim_catalog)
         if "claim_ids" in item and set(validate_claim_ids(item["claim_ids"], claim_catalog)) != set(original_ids):
             raise ClaimReferenceError("Rewrite changed claim references")
+        if "content_kind" in item and content_kind(item) != content_kind(originals[identifier]):
+            raise ClaimReferenceError("Rewrite changed content classification")
         by_id[identifier] = text.strip()
     updated = []
     for original in sections:

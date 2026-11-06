@@ -37,7 +37,9 @@ from .stages.research import (
 from .claims import (
     CLAIM_SCHEMA_VERSION, ClaimReferenceError, INTERNAL_REFERENCE_RE, compact_claim_catalog,
     validate_claim_ids, validate_sections, validate_script_claims, apply_text_rewrites,
+    content_kind,
 )
+from .stages.critic import build_final_text_report
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -2338,6 +2340,11 @@ def build_prompt(
         "or [] when none apply. Never invent, rename or duplicate IDs. User briefs and storyboards are not "
         "factual evidence. Claim IDs belong only in metadata, never narration or visible labels. "
         "A reference identifies provenance; it does not prove a paraphrase is supported. "
+        "Every section must declare content_kind: factual, explanatory, illustrative or unknown. "
+        "Use factual for real-world assertions (including mixed sections), explanatory for mechanisms, "
+        "illustrative only for explicitly hypothetical/fictional examples, and unknown when uncertain. "
+        "Disclose illustrative examples as hypothetical in spoken text; do not label real-world allegations "
+        "illustrative to avoid evidence. Labels never waive evidence or semantic review. "
     )
     return (
         f"Write a polished, authoritative technical YouTube script for a {_duration_label(duration_minutes)} video about '{topic}'. "
@@ -3270,6 +3277,7 @@ def normalize_sections(raw_sections: list[dict], target_minutes: float, topic: s
         }
         if "claim_ids" in section or catalog is not None:
             sec_data["claim_ids"] = references
+        sec_data["content_kind"] = content_kind(section)
         key_points = _sanitize_key_points(section.get("key_points"))
         if key_points:
             sec_data["key_points"] = key_points
@@ -3339,6 +3347,7 @@ def _polish_narration(sections: list[dict], topic: str, api_key: str, *, claim_c
             "id": sec["id"],
             "text": sec["text"],
             "claim_ids": sec.get("claim_ids", []),
+            "content_kind": content_kind(sec),
         })
     script_json = json.dumps({"sections": script_payload}, indent=2)
     count = len(sections)
@@ -3355,6 +3364,7 @@ def _polish_narration(sections: list[dict], topic: str, api_key: str, *, claim_c
         f"4. PRESERVE: Keep all technical content, examples, and facts accurate. Do NOT add or remove sections. Do NOT change section IDs.\n"
         f"5. LENGTH: Keep each section's text approximately the same length (within 20%) so TTS timing stays valid.\n\n"
         f"6. REFERENCES: claim_ids are immutable server-owned metadata. Do not add/remove/reassign them or narrate IDs. "
+        f"Keep content_kind unchanged and preserve hypothetical disclosures; labels cannot excuse factual allegations. "
         f"Do not introduce unsupported facts. Catalog: {json.dumps(compact_claim_catalog(claim_catalog), ensure_ascii=True)}\n\n"
         f"Return ONLY valid JSON with this exact schema:\n"
         f'{{"sections": [{{"id": "...", "text": "polished narration text"}}]}}\n\n'
@@ -3427,6 +3437,7 @@ def _build_composition_section_payload(
         "table_headers",
         "table_rows",
         "comparison_items",
+        "content_kind",
     ):
         if key in section:
             sec_data[key] = section[key]
@@ -3488,7 +3499,7 @@ def _expand_underfilled_narration(
     max_words = max(min_words + 10, int(per_section * 1.2))
     payload = [
         {"id": s["id"], "section_title": s.get("section_title", ""), "text": s.get("text", ""),
-         "claim_ids": s.get("claim_ids", [])}
+         "claim_ids": s.get("claim_ids", []), "content_kind": content_kind(s)}
         for s in sections
     ]
     prompt = (
@@ -3500,6 +3511,7 @@ def _expand_underfilled_narration(
         f"Keep the existing voice, claims, and order. Do not add filler, hype, or restatements. "
         f"Do not change ids or titles. Keep the narration TTS-friendly prose (no code symbols).\n\n"
         f"claim_ids are immutable server-owned metadata: never add/remove/reassign them or narrate IDs. "
+        f"Keep content_kind unchanged and preserve hypothetical disclosures; do not turn examples into real events. "
         f"Do not invent new factual claims. Catalog: {json.dumps(compact_claim_catalog(claim_catalog), ensure_ascii=True)}\n\n"
         f"Sections:\n{json.dumps({'sections': payload}, indent=2)}\n\n"
         f"Return ONLY valid JSON: {{\"sections\":[{{\"id\":\"...\",\"text\":\"...\"}}]}}"
@@ -3532,13 +3544,27 @@ def _expand_underfilled_narration(
     return sections, False
 
 
-def _claim_catalog_for_job(job_dir: Path) -> list[dict[str, str]]:
+def _verified_claims_for_job(job_dir: Path) -> list[dict]:
     research = _read_json(job_dir / "research.json", default={})
     claims = validated_claims(research, preferred_domains=RESEARCH_PREFERRED_DOMAINS,
                                source_owners=RESEARCH_SOURCE_OWNERS,
                                min_corroboration=RESEARCH_MIN_CORROBORATION,
                                required_network_policy="public-pinned-v1" if RESEARCH_STRICT_FETCH else None)
-    return compact_claim_catalog(claims[:8])
+    return claims[:8]
+
+
+def _claim_catalog_for_job(job_dir: Path) -> list[dict[str, str]]:
+    return compact_claim_catalog(_verified_claims_for_job(job_dir))
+
+
+def _write_final_text_checks(job_dir, script, prepared_tts, *, composition=None, seo=None):
+    report = build_final_text_report(script, prepared_tts, _verified_claims_for_job(job_dir),
+                                     composition=composition, seo=seo)
+    _atomic_write_json(job_dir / "final_text_checks.json", report)
+    update_status(job_dir, extra={"final_text_check_status": report["status"],
+                                 "final_text_check_digest": report["input_digest"],
+                                 "semantic_check_status": report["semantic_status"]})
+    return report
 
 
 def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minutes: Optional[float], openai_api_key: str):
@@ -3707,6 +3733,14 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             validate_sections(script_sections, context, require_fields=claim_linkage == "tracked")
             update_status(job_dir, extra={"claim_linkage": claim_linkage, "claim_catalog_size": len(claim_catalog),
                                           "claim_reference_count": sum(len(s.get("claim_ids", [])) for s in script_sections)})
+            # Persist exactly what this run will pass to TTS, not just the visual
+            # script. This does not attest that a legacy audio cache matches it.
+            stage = "text_checks"
+            prepared_tts = {"schema_version": 1, "preparation_version": "prepare-tts-v1", "sections": [
+                {"id": section["id"], "text": _prepare_tts_text(section["text"])} for section in script_sections
+            ]}
+            _atomic_write_json(job_dir / "prepared_tts.json", prepared_tts)
+            _write_final_text_checks(job_dir, script_data, prepared_tts)
             stage = "audio"
             audio_dir = job_dir / "audio"
             audio_dir.mkdir(exist_ok=True)
@@ -3772,7 +3806,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     update_status(job_dir, status="running", stage=stage, extra={"tts_errors": tts_errors})
 
                 tts_provider, tts_model = synthesize_speech(
-                    _prepare_tts_text(section["text"]),
+                    prepared_tts["sections"][idx]["text"],
                     audio_path,
                     openai_api_key,
                     speed=tts_speed_for_section(section),
@@ -3864,6 +3898,10 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 )
                 seo_metadata["research_sources"] = research_sources
             (job_dir / "seo.json").write_text(json.dumps(seo_metadata, ensure_ascii=True), encoding="utf-8")
+
+            stage = "text_checks"
+            _write_final_text_checks(job_dir, script_data, prepared_tts,
+                                     composition=composition_data, seo=seo_metadata)
 
             stage = "render"
             update_status(

@@ -1,0 +1,192 @@
+"""Deterministic final-text diagnostics, NOT semantic truth or upload approval.
+
+The caller supplies currently revalidated research claims. Numeric matching is
+lexical (with small English numbers/units normalized), never entailment. All
+declared content kinds still require semantic review, including examples.
+"""
+from decimal import Decimal
+import hashlib
+import json
+import re
+
+from ..claims import (
+    ClaimReferenceError, INTERNAL_REFERENCE_RE, compact_claim_catalog,
+    content_kind, validate_script_claims,
+)
+
+SCHEMA_VERSION = 1
+CHECKER_VERSION = "final-text-v1"
+VISIBLE_FIELDS = ("section_title", "key_points", "code", "config_snippet", "command_list",
+                  "table_headers", "table_rows", "comparison_items", "diagram_nodes", "diagram_edges")
+GLOBAL_FIELDS = ("title", "subtitle", "presenter", "callToAction")
+SEO_FIELDS = ("youtube_title", "youtube_description", "youtube_tags", "hashtags", "chapters",
+              "pinned_comment", "thumbnail_text", "search_keywords")
+SMALL_NUMBERS = dict(zip(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(),
+    map(str, range(20)),
+))
+UNITS = {"%": "%", "percent": "%", "percentage": "%", "ms": "ms", "milliseconds": "ms", "millisecond": "ms",
+         "s": "seconds", "sec": "seconds", "second": "seconds", "seconds": "seconds",
+         "min": "minutes", "minute": "minutes", "minutes": "minutes", "hour": "hours", "hours": "hours",
+         "day": "days", "days": "days", "gb": "gb", "gib": "gib", "mb": "mb", "mib": "mib",
+         "x": "x", "times": "x", "million": "million", "billion": "billion", "thousand": "thousand"}
+NUMBER_RE = re.compile(
+    r"(?<![\w.])(?:v\d+(?:\.\d+)*|\d+(?:\.\d+){2,}|[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|(?:"
+    + "|".join(SMALL_NUMBERS) + r")\b)(?!\d)", re.IGNORECASE,
+)
+EXAMPLE_CUE = re.compile(r"\b(?:hypothetical|fictional|synthetic|suppose|imagine)\b", re.IGNORECASE)
+
+
+def input_digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=True, allow_nan=False).encode()).hexdigest()
+
+
+def numeric_tokens(text):
+    # URLs and chapter timecodes are provenance/timing, not quantities. Chapter
+    # titles and all other digits (including versions/code) are still inspected.
+    text = re.sub(r"https?://\S+", " ", text)
+    text = re.sub(r"(?m)^\d{1,2}:\d{2}(?::\d{2})?\s+", "", text)
+    tokens = []
+    for match in NUMBER_RE.finditer(text):
+        raw = match.group().lower()
+        number = SMALL_NUMBERS.get(raw, raw)
+        if number.count(".") < 2 and not number.startswith("v"):
+            number = format(Decimal(number.replace(",", "")).normalize(), "f")
+        suffix = re.match(r"\s*(%|[a-z]+)\b|\s*(%)", text[match.end():], re.IGNORECASE)
+        unit = UNITS.get((suffix.group(1) or suffix.group(2)).lower(), "") if suffix else ""
+        currency = text[:match.start()].rstrip()[-1:]
+        if currency in {"$", "€", "£"}:
+            unit = currency + (" " + unit if unit else "")
+        tokens.append(number + (" " + unit if unit else ""))
+    return sorted(set(tokens))
+
+
+def _strings(value, path):
+    if isinstance(value, str):
+        if value.strip():
+            yield path, value
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _strings(item, f"{path}[{index}]")
+    elif isinstance(value, dict):
+        # Only rendered string leaves, never graph IDs, kinds, tones or paths.
+        for key in ("label", "value", "detail"):
+            if key in value:
+                yield from _strings(value[key], f"{path}.{key}")
+
+
+def build_final_text_report(script, prepared_tts, verified_claims, *, composition=None, seo=None):
+    """Check exact inputs afresh. No stored model/check report can self-authorize."""
+    checks, surfaces = [], []
+
+    def check(code, path, status, **evidence):
+        checks.append({"code": code, "path": path, "status": status, **evidence})
+
+    inputs = {"script": script, "prepared_tts": prepared_tts, "verified_claims": verified_claims,
+              "composition": composition, "seo": seo}
+    try:
+        current = compact_claim_catalog(verified_claims)
+        catalog, linkage = validate_script_claims(script, current)
+        check("claim_references", "script", "pass" if linkage == "tracked" else "unknown")
+    except ClaimReferenceError:
+        catalog, linkage = [], "invalid"
+        check("claim_references", "script", "fail")
+    by_id = {claim["claim_id"]: claim for claim in catalog}
+    selected = list(dict.fromkeys(cid for section in script["sections"] for cid in section.get("claim_ids", [])
+                                 if cid in by_id)) if linkage == "tracked" else []
+
+    def surface(path, text, ids, kind):
+        allowed = set(token for cid in ids if cid in by_id for token in numeric_tokens(by_id[cid]["text"]))
+        numbers = numeric_tokens(text)
+        unmatched = sorted(set(numbers) - allowed)
+        numeric_status = "fail" if unmatched else "pass" if numbers else "not_run"
+        references = "pass" if ids and all(cid in by_id for cid in ids) else "fail" if kind == "factual" else "unknown"
+        surfaces.append({"path": path, "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                         "content_kind": kind, "claim_ids": list(ids), "numeric_tokens": numbers,
+                         "unmatched_numeric_tokens": unmatched, "numeric_status": numeric_status,
+                         "reference_status": references, "semantic_status": "unknown"})
+        check("numeric_membership", path, numeric_status, unmatched=unmatched)
+        check("reference_presence", path, references)
+        if INTERNAL_REFERENCE_RE.search(text):
+            check("internal_reference_visible", path, "fail")
+
+    # Even a numeric token in a ledger statement is not excerpt-supported just
+    # because it was written by the distiller. Check its exact support excerpts.
+    for claim in verified_claims:
+        if claim.get("claim_id") not in by_id:
+            continue
+        support_numbers = {token for support in claim.get("supports", []) for token in numeric_tokens(support["excerpt"])}
+        unmatched = sorted(set(numeric_tokens(claim["text"])) - support_numbers)
+        check("claim_excerpt_numbers", claim["claim_id"], "fail" if unmatched else
+              "pass" if claim.get("supports") else "unknown", unmatched=unmatched)
+
+    sections = script["sections"]
+    prepared_sections = prepared_tts.get("sections", []) if isinstance(prepared_tts, dict) else []
+    aligned = (isinstance(prepared_tts, dict) and type(prepared_tts.get("schema_version")) is int and
+               prepared_tts["schema_version"] == 1 and len(prepared_sections) == len(sections) and
+               all(isinstance(p, dict) and p.get("id") == s.get("id") and isinstance(p.get("text"), str) and p["text"].strip()
+                   for s, p in zip(sections, prepared_sections)))
+    check("prepared_section_identity", "prepared_tts", "pass" if aligned else "fail")
+    for index, section in enumerate(sections):
+        kind, ids = content_kind(section), section.get("claim_ids", []) if linkage == "tracked" else []
+        path = f"script.sections[{index}]"
+        check("declared_content_kind", path, "unknown" if kind == "unknown" else "pass", content_kind=kind)
+        if kind == "illustrative":
+            check("spoken_example_disclosure", path, "pass" if EXAMPLE_CUE.search(section["text"]) else "fail")
+        # Labels are declarations, never evidence that real-world allegations
+        # are hypothetical. No kind can turn off numeric or semantic checking.
+        surface(path + ".text", section["text"], ids, kind)
+        for key in VISIBLE_FIELDS:
+            for leaf, text in _strings(section.get(key), path + "." + key):
+                surface(leaf, text, ids, kind)
+        if aligned:
+            prepared = prepared_sections[index]["text"]
+            surface(f"prepared_tts.sections[{index}].text", prepared, ids, kind)
+            before, after = set(numeric_tokens(section["text"])), set(numeric_tokens(prepared))
+            check("prepared_numeric_delta", path, "fail" if after - before else "unknown" if before - after else "pass",
+                  added=sorted(after - before), removed=sorted(before - after))
+            check("prepared_text_identity", path, "pass" if section["text"] == prepared else "unknown")
+            if kind == "illustrative":
+                check("prepared_example_disclosure", path, "pass" if EXAMPLE_CUE.search(prepared) else "fail")
+
+    for key in GLOBAL_FIELDS:
+        for path, text in _strings(script.get(key), "script." + key):
+            surface(path, text, selected, "unknown")
+    if composition is None:
+        check("composition_checked", "composition", "not_run")
+    else:
+        rendered = composition.get("sections", [])
+        parity = len(rendered) == len(sections) and all(
+            all(s.get(key) == r.get(key) for key in ("id", "text", "claim_ids")) and content_kind(s) == content_kind(r)
+            for s, r in zip(sections, rendered))
+        check("composition_section_parity", "composition", "pass" if parity else "fail")
+        for key in GLOBAL_FIELDS:
+            for path, text in _strings(composition.get(key), "composition." + key):
+                surface(path, text, selected, "unknown")
+        for index, section in enumerate(rendered):
+            ids = section.get("claim_ids", []) if linkage == "tracked" else []
+            for key in ("text", *VISIBLE_FIELDS):
+                for path, text in _strings(section.get(key), f"composition.sections[{index}].{key}"):
+                    surface(path, text, ids, content_kind(section))
+    if seo is None:
+        check("seo_checked", "seo", "not_run")
+    else:
+        for key in SEO_FIELDS:
+            for path, text in _strings(seo.get(key), "seo." + key):
+                surface(path, text, selected, "unknown")
+
+    check("semantic_critic", "all_surfaces", "not_run", reason="No semantic reviewer has checked these inputs")
+    check("audio_fidelity", "prepared_tts", "not_run", reason="Prepared input does not verify actual or cached audio")
+    states = {item["status"] for item in checks if item["code"] not in {"semantic_critic", "audio_fidelity"}}
+    deterministic = "fail" if "fail" in states else "unknown" if "unknown" in states else "not_run" if "not_run" in states else "pass"
+    hashes = {key: input_digest(value) if value is not None else None for key, value in inputs.items()}
+    return {"schema_version": SCHEMA_VERSION, "checker_version": CHECKER_VERSION,
+            "input_hashes": hashes, "input_digest": input_digest(hashes),
+            "status": "fail" if deterministic == "fail" else "unknown", "deterministic_status": deterministic,
+            "semantic_status": "not_run", "upload_eligible": False, "claim_linkage": linkage,
+            "checks": checks, "surfaces": surfaces,
+            "limitations": ["Numeric membership is not entailment, polarity, entity or unit-conversion verification",
+                            "Only digit quantities and English zero through nineteen are extracted; no complete numeric-language coverage",
+                            "Classification is a declaration, never proof that allegations are hypothetical",
+                            "No OCR, rendered-pixel, audio or production upload gate qualification"]}

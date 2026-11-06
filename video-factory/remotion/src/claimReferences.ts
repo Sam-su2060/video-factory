@@ -1,5 +1,6 @@
 // Reference metadata only: this does not certify a source or a paraphrase.
 export type ClaimCatalogEntry = { claim_id: string; text: string };
+export type ContentKind = "factual" | "explanatory" | "illustrative" | "unknown";
 
 const validId = (value: unknown): value is string =>
   typeof value === "string" && value.length === 30 && /^claim_[0-9a-f]{24}$/.test(value);
@@ -30,6 +31,9 @@ export const validateClaimReferences = (
     if (!section || typeof section !== "object") {
       if (tracked) throw new Error("Invalid tracked section");
       continue;
+    }
+    if (section.content_kind !== undefined && !["factual", "explanatory", "illustrative", "unknown"].includes(section.content_kind)) {
+      throw new Error("Invalid content_kind");
     }
     if (tracked) {
       if (typeof section.text !== "string" || !section.text.trim()) throw new Error("Invalid tracked narration");

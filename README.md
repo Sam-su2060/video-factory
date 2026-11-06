@@ -324,8 +324,49 @@ Historical scripts without claim metadata remain diagnostic
 verification. `claim_linkage: tracked` means reference integrity only. Empty
 reference lists do not prove that a section makes no factual assertions, and
 retained IDs do not prove a trimmed/paraphrased statement is supported. Semantic
-coverage, prepared spoken text, on-screen/SEO checks and fail-closed production
-upload QC still require the remaining C1 work and human review.
+coverage and fail-closed production upload QC still require remaining C1 work
+and human review; deterministic final-text diagnostics are described below.
+
+### Content classifications and final-text diagnostics
+
+Sections may declare `content_kind`: `factual`, `explanatory`, `illustrative` or
+`unknown`. Missing values remain unknown (including old caches); invalid values
+fail validation. Mixed real-world assertions belong under factual. Rewriters
+cannot change a section's classification, and composition preserves it.
+Illustrative sections require an explicit hypothetical/fictional spoken cue and
+carry a persistent **Illustrative example** label in both visual layouts. Neither
+the cue nor the label proves an allegation is fictional or waives evidence.
+
+Each run privately/atomically saves exact `_prepare_tts_text(...)` output in
+schema-1 `prepared_tts.json` before audio work and uses that same text for new TTS
+calls. `final_text_checks.json` is recomputed before audio and again after props
+and SEO exist. Its schema/checker version, per-input SHA-256 hashes and combined
+digest bind script, revalidated selected claim evidence, prepared text, composition
+and SEO. Old stored check results never authorize a new run.
+
+Checks flag missing factual references, unmatched numeric quantities/units in
+each section's own referenced claims, ledger numbers missing from their exact
+support excerpts, preparation-added numbers and composition metadata changes.
+Visible titles, bullets, code/config/commands, table cells, comparison values and
+diagram labels are inspected, along with video titles/subtitles and all generated
+SEO/thumbnail-hook fields. No content kind disables those checks. URLs and
+chapter timecodes are excluded from numeric extraction; chapter titles are not.
+Digit quantities, versions, currencies, common units and English zero through
+nineteen are handled conservatively, not complete mathematical/numeric language.
+Lexical matching does not check entity, polarity, meaning or unit conversions.
+
+Every check states `pass`, `fail`, `unknown` or `not_run`; missing composition/SEO
+is explicitly not run during preflight. Preparation changes and unknown labels
+remain unresolved. Semantic critic and audio-fidelity checks are **not_run**;
+matching text does not prove that an existing audio cache actually speaks it.
+The overall report is **fail or unknown**, never an upload approval, and always
+has `upload_eligible: false`. Status exposes the result/digest for review.
+
+These are draft diagnostics, not the production upload gate: a diagnostic draft
+may complete rendering while its text report fails. Semantic review, sentence-aware
+refitting, audio/cache binding, rendered-pixel/OCR checks and bridge/uploader
+enforcement still require later plan work. No production/provider/media or visual
+qualification is implied by the offline/stubbed tests.
 
 ## Timing and offline verification
 

@@ -1,5 +1,5 @@
 import { dmSansFontFamily, jetBrainsFontFamily } from "../fonts";
-import { validateClaimReferences, type ClaimCatalogEntry } from "../claimReferences";
+import { validateClaimReferences, type ClaimCatalogEntry, type ContentKind } from "../claimReferences";
 import { noise2D } from "@remotion/noise";
 import { evolvePath, warpPath } from "@remotion/paths";
 import { TransitionSeries } from "@remotion/transitions";
@@ -23,6 +23,7 @@ export type AgentVideoSection = {
   id: string;
   text: string;
   claim_ids?: string[];
+  content_kind?: ContentKind;
   audio_path: string;
   duration_seconds: number;
   audio_duration_seconds?: number;
@@ -120,6 +121,7 @@ export const normalizeSections = (sections: AgentVideoSection[], claimCatalog: C
       id: s.id || `section_${index + 1}`,
       text: s.text.trim(),
       claim_ids: s.claim_ids === undefined ? undefined : [...s.claim_ids],
+      content_kind: s.content_kind ?? "unknown",
       audio_path: s.audio_path,
       duration_seconds: Number.isFinite(s.duration_seconds)
         ? Math.max(3, Number(s.duration_seconds))
@@ -1424,7 +1426,7 @@ const SectionVisual: React.FC<{
                   color: theme.accent,
                 }}
               >
-                {section.visual_hint}
+                {section.content_kind === "illustrative" ? "Illustrative example" : section.visual_hint}
               </div>
             </div>
           </div>
@@ -1494,7 +1496,7 @@ const SectionVisual: React.FC<{
             color: theme.accent,
           }}
         >
-          {section.visual_hint}
+          {section.content_kind === "illustrative" ? "Illustrative example" : section.visual_hint}
         </div>
         <InsightList points={keyPoints} theme={theme} />
       </div>

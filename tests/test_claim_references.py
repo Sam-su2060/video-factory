@@ -352,7 +352,7 @@ const root = load('src/Root.tsx', {'./compositions/AgentSkillsVideo':composition
   './compositions/MainVideo':{MainVideo:()=>null},'./data/narration_timeline.json':{}});
 const element=root.Root().props.children.find(c=>c.props.id==='AgentSkillsVideo');
 const input=JSON.parse(fs.readFileSync(0,'utf8'));
-const sections=input.sections.map(s=>({...s,audio_path:'fixture.mp3'}));
+const sections=input.sections.map(s=>({...s,audio_path:'fixture.mp3',content_kind:'illustrative'}));
 const normalized=composition.normalizeSections(sections,input.catalog,1);
 const duration=composition.getAgentSkillsDurationInFrames(sections,input.catalog,1);
 const metadata=element.props.calculateMetadata({props:{sections,claim_catalog:input.catalog,claim_schema_version:1}}).durationInFrames;
@@ -361,7 +361,8 @@ let rejected=0;
 for(const mutate of [
   s=>({...s,claim_ids:[input.unknown]}), s=>({...s,claim_ids:null}),
   s=>({...s,claim_ids:[...s.claim_ids,...s.claim_ids]}),s=>({...s,text:''}),
-  s=>({...s,claim_ids:undefined}),s=>({...s,text:'α'+input.catalog[0].claim_id+'β_suffix'})
+  s=>({...s,claim_ids:undefined}),s=>({...s,text:'α'+input.catalog[0].claim_id+'β_suffix'}),
+  s=>({...s,content_kind:'verified'})
 ]) {
   const bad=[mutate(sections[0])];
   for(const invoke of [()=>composition.normalizeSections(bad,input.catalog,1),
@@ -379,7 +380,7 @@ for(const badProps of [
     try { invoke(); } catch(e) { rejected++; }
   }
 }
-console.log(JSON.stringify({ids:normalized[0].claim_ids,duration,metadata,legacyDuration,rejected}));
+console.log(JSON.stringify({ids:normalized[0].claim_ids,kind:normalized[0].content_kind,duration,metadata,legacyDuration,rejected}));
 """
         result = subprocess.run(["node", "-e", source], cwd=ROOT / "video-factory/remotion", text=True,
                   input=json.dumps({"sections": sections(), "catalog": CATALOG, "unknown": UNKNOWN}),
@@ -389,7 +390,8 @@ console.log(JSON.stringify({ids:normalized[0].claim_ids,duration,metadata,legacy
         self.assertEqual([CLAIM_ID], output["ids"])
         self.assertEqual(output["duration"], output["metadata"])
         self.assertEqual(output["duration"], output["legacyDuration"])
-        self.assertEqual(18, output["rejected"])
+        self.assertEqual(20, output["rejected"])
+        self.assertEqual("illustrative", output["kind"])
 
 
 if __name__ == "__main__":
