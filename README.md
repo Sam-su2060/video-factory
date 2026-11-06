@@ -357,16 +357,57 @@ Lexical matching does not check entity, polarity, meaning or unit conversions.
 
 Every check states `pass`, `fail`, `unknown` or `not_run`; missing composition/SEO
 is explicitly not run during preflight. Preparation changes and unknown labels
-remain unresolved. Semantic critic and audio-fidelity checks are **not_run**;
+remain unresolved. By default semantic critic and audio-fidelity checks are **not_run**;
 matching text does not prove that an existing audio cache actually speaks it.
 The overall report is **fail or unknown**, never an upload approval, and always
 has `upload_eligible: false`. Status exposes the result/digest for review.
 
 These are draft diagnostics, not the production upload gate: a diagnostic draft
-may complete rendering while its text report fails. Semantic review, sentence-aware
+may complete rendering while its text report fails. Model calibration, sentence-aware
 refitting, audio/cache binding, rendered-pixel/OCR checks and bridge/uploader
 enforcement still require later plan work. No production/provider/media or visual
 qualification is implied by the offline/stubbed tests.
+
+### Input-bound semantic critic (opt-in, uncalibrated)
+
+`VIDEO_FACTORY_SEMANTIC_CRITIC` defaults to **false**, with no live setting change
+implied by this repository code. `VIDEO_FACTORY_CRITIC_MODEL` defaults to the
+configured polish model. Enabling a paid/live critic requires separate approval
+and model calibration; no model calls are performed by the offline fixtures.
+
+When enabled, the critic runs once final prepared narration, composition and SEO
+are available. A private `semantic_input.json` packet contains their exact text
+surfaces and the current selected claims/exact excerpts, not service credentials.
+Input hashes, prompt version/hash and packet digest bind every verdict. Both
+claims-to-excerpts and surfaces-to-allowed-claims require complete individual
+reviews. Missing/duplicate/invented entries, stale hashes, fabricated support IDs,
+unsupported claim reuse and factual narration dismissed as non-factual are invalid.
+The separate system rubric treats source text as untrusted data, explicitly
+checks polarity/entities/scope/currentness/quotes, and compares prepared speech
+with its script. Labels cannot excuse real-world allegations or unverified code.
+
+There is no automatic rewriting or evidence expansion. Bounds are **96 surfaces**,
+**128 KiB** input JSON, **8192 output tokens**, **64 KiB** response JSON and a
+**90-second HTTP timeout**, with SDK retries disabled. Oversize inputs remain
+unknown rather than being silently truncated/chunked. These are request bounds,
+not a calibrated dollar budget or a hard wall-clock process deadline.
+
+`semantic_review.json` is the latest private summary. Canonical per-input/model
+attempts live under private `semantic_reviews/`; a pending record is written before
+the call. Exact-input cached responses must pass full current validation again;
+corrupt, failed or uncertain attempts remain unknown without a fresh paid retry,
+even if inputs were changed and later restored. A changed input, prompt or model
+requires a distinct review. Uncertain attempts require operator reconciliation,
+not automatic deletion/retry. Disabling the critic does not borrow an old approval.
+
+Semantic status is `reviewed` for complete opinions finding no issue, `fail` for
+unsupported content, or `unknown` for ambiguity, invalidity, refusal, truncation or
+provider/budget failure. `reviewed` is **not pass/certification**: `calibrated` stays
+false, the combined report remains fail/unknown, audio fidelity remains not_run,
+and `upload_eligible` stays false. Deterministic failures cannot be overridden.
+The human-authored semantic corpus tests this contract with stubbed responses,
+not actual reasoning quality. Live calibration, human review and production upload
+gating remain unfinished plan work.
 
 ## Timing and offline verification
 

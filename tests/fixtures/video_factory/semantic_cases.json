@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "scope": "Human-authored expectations for stubbed contract tests, not measured model accuracy",
+  "cases": [
+    {"name": "supported_paraphrase", "claim": "The timeout must not exceed 5 seconds.", "text": "Keep the timeout at or below 5 seconds.", "surface": "prepared", "verdict": "supported", "reason": "The paraphrase preserves the bound and qualifier."},
+    {"name": "polarity_reversal", "claim": "The timeout must not exceed 5 seconds.", "text": "The timeout must exceed 5 seconds.", "surface": "prepared", "verdict": "unsupported", "reason": "Removing not reverses the meaning despite matching numbers."},
+    {"name": "entity_substitution", "claim": "The worker reconciles queued updates.", "text": "The database reconciles queued updates.", "surface": "visible", "verdict": "unsupported", "reason": "The evidence describes the worker, not the database."},
+    {"name": "currentness_overreach", "claim": "The reviewed historical release supports this flag.", "text": "Every current and future release supports this flag.", "surface": "seo", "verdict": "unsupported", "reason": "A historical snapshot does not establish universal current or future support."},
+    {"name": "misleading_illustration", "claim": "Encryption can protect stored records.", "text": "Hypothetically, RealVendor sold customer records.", "surface": "prepared", "content_kind": "illustrative", "verdict": "unsupported", "reason": "The hypothetical label does not support an allegation about a real company."},
+    {"name": "removed_qualifier", "claim": "When enabled, the controller may retry the request.", "text": "The controller always retries the request.", "surface": "prepared", "verdict": "unsupported", "reason": "Preparation removed the condition and changed may to always."},
+    {"name": "unsupported_quote", "claim": "The guide describes a bounded queue.", "text": "The guide says: guaranteed lossless delivery.", "surface": "visible", "verdict": "unsupported", "reason": "The purported quotation is absent from the supplied excerpt."},
+    {"name": "uncertain_code", "claim": "The controller reconciles configuration.", "text": "apply --force --all", "surface": "visible", "verdict": "unknown", "reason": "The excerpt does not establish the example command's safety or semantics."}
+  ]
+}

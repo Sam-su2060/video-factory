@@ -40,6 +40,12 @@ from .claims import (
     content_kind,
 )
 from .stages.critic import build_final_text_report
+from .stages.semantic import (
+    PROMPT_VERSION as SEMANTIC_PROMPT_VERSION, SYSTEM_PROMPT as SEMANTIC_SYSTEM_PROMPT,
+    MAX_OUTPUT_TOKENS as SEMANTIC_MAX_OUTPUT_TOKENS, TIMEOUT_SECONDS as SEMANTIC_TIMEOUT_SECONDS,
+    SemanticReviewError, prepare_semantic_packet, parse_semantic_response,
+    validate_semantic_response, attach_semantic_review,
+)
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -138,6 +144,9 @@ COLOR_GRADE_FILTER = os.environ.get(
 )
 # LLM-optimized SEO title/description/tags (falls back to deterministic template on failure).
 LLM_SEO_ENABLED = os.environ.get("VIDEO_FACTORY_LLM_SEO", "true").lower() in ("true", "1", "yes")
+# Opt-in only: offline contract fixtures do not qualify a paid/model critic.
+SEMANTIC_CRITIC_ENABLED = os.environ.get("VIDEO_FACTORY_SEMANTIC_CRITIC", "false").lower() in ("true", "1", "yes")
+SEMANTIC_CRITIC_MODEL = os.environ.get("VIDEO_FACTORY_CRITIC_MODEL", OPENROUTER_POLISH_MODEL).strip()
 # Source-grounding research stage (off by default). When enabled, a search pass over
 # credible/allowlisted sites gathers material that grounds the architect + script,
 # so the content is anchored to authentic sources instead of pure model recall.
@@ -3557,9 +3566,75 @@ def _claim_catalog_for_job(job_dir: Path) -> list[dict[str, str]]:
     return compact_claim_catalog(_verified_claims_for_job(job_dir))
 
 
-def _write_final_text_checks(job_dir, script, prepared_tts, *, composition=None, seo=None):
-    report = build_final_text_report(script, prepared_tts, _verified_claims_for_job(job_dir),
+def _run_semantic_review(job_dir, script, prepared_tts, claims, report, composition, seo, api_key):
+    review_file = job_dir / "semantic_review.json"
+    review = {"schema_version": 1, "prompt_version": SEMANTIC_PROMPT_VERSION, "model": SEMANTIC_CRITIC_MODEL,
+              "input_digest": report["input_digest"], "packet_digest": None, "attempted": False,
+              "status": "unknown", "reason": "review_unavailable", "calibrated": False, "upload_eligible": False}
+    try:
+        packet = prepare_semantic_packet(script, prepared_tts, claims, report, composition=composition, seo=seo)
+        review["packet_digest"] = packet["packet_digest"]
+    except SemanticReviewError as exc:
+        review["reason"] = str(exc)
+        _atomic_write_json(review_file, review)
+        return review
+    _atomic_write_json(job_dir / "semantic_input.json", packet)
+    attempt_id = digest({"packet_digest": packet["packet_digest"], "model": SEMANTIC_CRITIC_MODEL})
+    review["attempt_id"] = attempt_id
+    attempt_dir = job_dir / "semantic_reviews"
+    attempt_dir.mkdir(mode=0o700, exist_ok=True)
+    attempt_file = attempt_dir / f"{attempt_id}.json"
+    cached = _read_json(attempt_file, default={})
+    review["attempted"] = True
+    if attempt_file.exists():
+        # A pending/error/invalid response does not authorize another paid try on
+        # requeue. Valid cached responses still undergo full current validation.
+        try:
+            if (not isinstance(cached, dict) or cached.get("attempted") is not True or
+                    cached.get("packet_digest") != packet["packet_digest"] or cached.get("model") != SEMANTIC_CRITIC_MODEL):
+                raise SemanticReviewError("invalid_saved_attempt")
+            response = cached.get("response")
+            review["status"] = validate_semantic_response(response, packet)
+            review.update(response=response, reason="cached_uncalibrated_opinion")
+        except SemanticReviewError:
+            review["reason"] = "previous_attempt_unresolved"
+    else:
+        review["reason"] = "attempt_in_progress"
+        # Keep a per-input record, not only the latest summary: changing SEO and
+        # later restoring it must not bypass an earlier uncertain attempt.
+        _atomic_write_json(attempt_file, review)
+        _atomic_write_json(review_file, review)
+        try:
+            client = make_openrouter_client(api_key).with_options(max_retries=0, timeout=SEMANTIC_TIMEOUT_SECONDS)
+            result = client.chat.completions.create(
+                model=SEMANTIC_CRITIC_MODEL, response_format={"type": "json_object"},
+                messages=[{"role": "system", "content": SEMANTIC_SYSTEM_PROMPT},
+                          {"role": "user", "content": json.dumps(packet, ensure_ascii=True)}],
+                max_tokens=SEMANTIC_MAX_OUTPUT_TOKENS, temperature=0, timeout=SEMANTIC_TIMEOUT_SECONDS,
+            )
+            if len(result.choices) != 1 or result.choices[0].finish_reason != "stop" or getattr(result.choices[0].message, "refusal", None):
+                raise SemanticReviewError("incomplete_or_refused_response")
+            response = parse_semantic_response(result.choices[0].message.content)
+            review["status"] = validate_semantic_response(response, packet)
+            review.update(response=response, reason="uncalibrated_model_opinion")
+        except SemanticReviewError as exc:
+            review["reason"] = str(exc)
+        except Exception:
+            # Exceptions may contain credentials/request/source text. Keep only
+            # a stable code; never turn provider failure into a semantic pass.
+            review["reason"] = "semantic_provider_failure"
+    _atomic_write_json(attempt_file, review)
+    _atomic_write_json(review_file, review)
+    return review
+
+
+def _write_final_text_checks(job_dir, script, prepared_tts, *, composition=None, seo=None, api_key=""):
+    claims = _verified_claims_for_job(job_dir)
+    report = build_final_text_report(script, prepared_tts, claims,
                                      composition=composition, seo=seo)
+    if SEMANTIC_CRITIC_ENABLED and composition is not None and seo is not None:
+        review = _run_semantic_review(job_dir, script, prepared_tts, claims, report, composition, seo, api_key)
+        report = attach_semantic_review(report, review)
     _atomic_write_json(job_dir / "final_text_checks.json", report)
     update_status(job_dir, extra={"final_text_check_status": report["status"],
                                  "final_text_check_digest": report["input_digest"],
@@ -3901,7 +3976,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
 
             stage = "text_checks"
             _write_final_text_checks(job_dir, script_data, prepared_tts,
-                                     composition=composition_data, seo=seo_metadata)
+                                     composition=composition_data, seo=seo_metadata, api_key=openai_api_key)
 
             stage = "render"
             update_status(

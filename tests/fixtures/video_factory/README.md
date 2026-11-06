@@ -2,6 +2,7 @@
 
 - `baseline_script.json`: frozen synthetic code, illustrative diagram and native evidence-layout card. This is not a researched episode, and deliberately fast placeholder prose should trigger caption reading-speed warnings.
 - `evaluation_corpus.json`: five fixed evaluation briefs. Release/advisory versions must be selected and fetched before real evaluations. Unit tests never fetch these seed URLs.
+- `semantic_cases.json`: eight human-authored expectations for supported paraphrase, polarity reversal, entity/currentness/quote overreach, misleading illustration, prepared-speech qualifier loss and uncertain commands. Stubbed critic responses verify complete input-bound verdict propagation only; they do not measure model accuracy, prompt-injection robustness or calibration.
 - `test_video_factory_timing.py`: expected integer scene boundaries, estimated caption formatting and eligible YouTube chapters.
 - `test_video_factory_offline_media.py`: local synthetic H.264/AAC export, full decode, faststart, CLI privacy dry-run, and execution of the real TSX timing/Root metadata through TypeScript. Font loading is stubbed for this last check; this is not a browser rendering test.
 
