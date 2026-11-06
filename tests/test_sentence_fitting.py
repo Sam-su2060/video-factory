@@ -259,7 +259,15 @@ class NarrationPipelineTest(unittest.TestCase):
                 self.assertTrue(text.endswith("state."))
                 speech_inputs.append(text)
                 path.write_bytes(b"fixture-only-not-real-audio")
-                return "fixture", "fixture"
+                speed = kwargs.get("speed", 1.0)
+                return server.speech_result(
+                    text,
+                    path,
+                    provider="edge-tts",
+                    model=None,
+                    voice="en-US-GuyNeural",
+                    settings={"response_format": "mp3", "speed": speed, "rate": server._edge_rate_from_speed(speed)},
+                )
 
             def render(cmd, stage, **kwargs):
                 (job / "output.mp4").write_bytes(b"fixture-only-not-real-video")

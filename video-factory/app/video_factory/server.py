@@ -50,6 +50,11 @@ from .stages.narration import (
     FITTER_VERSION, RewriteBudget, fit_narration, sentence_prefix, narration_projection, narration_policy,
     MAX_REWRITE_OUTPUT_TOKENS, MAX_REWRITE_RESPONSE_BYTES, REWRITE_TIMEOUT_SECONDS,
 )
+from .providers.tts import (
+    SPEECH_SCHEMA_VERSION, IDENTITY_BASIS as SPEECH_IDENTITY_BASIS, SpeechContractError,
+    edge_rate_from_speed, file_artifact, validate_speech_result, speech_result, speech_identity,
+    archive_provider_speech, speech_receipt, inspect_speech_receipt, summarize_speech_provenance,
+)
 from .upload_qc import write_upload_qc, metadata_for_seo
 
 from fastapi import FastAPI, HTTPException, Request
@@ -1523,7 +1528,7 @@ def tts_speed_for_section(section: dict) -> float:
 
 
 def _edge_rate_from_speed(speed: float) -> str:
-    return f"{int(round((speed - 1.0) * 100)):+d}%"
+    return edge_rate_from_speed(speed)
 
 
 async def _edge_tts_async(text: str, output_path: Path, voice: str, rate: str = "+0%") -> None:
@@ -1532,10 +1537,24 @@ async def _edge_tts_async(text: str, output_path: Path, voice: str, rate: str = 
     await communicate.save(str(output_path))
 
 
-def synthesize_edge_tts(text: str, output_path: Path, speed: float = 1.0) -> tuple[str, str]:
+def synthesize_edge_tts(text: str, output_path: Path, speed: float = 1.0) -> dict[str, Any]:
+    output_path = Path(output_path)
+    if not isinstance(text, str) or not text.strip():
+        raise SpeechContractError("empty_spoken_input")
+    rate = _edge_rate_from_speed(speed)
+    if output_path.is_symlink() or output_path.parent.is_symlink():
+        raise SpeechContractError("unsafe_speech_artifact")
+    output_path.unlink(missing_ok=True)
     voice = os.environ.get("VIDEO_FACTORY_TTS_VOICE", "en-US-GuyNeural")
-    asyncio.run(_edge_tts_async(text, output_path, voice, rate=_edge_rate_from_speed(speed)))
-    return "edge-tts", voice
+    asyncio.run(_edge_tts_async(text, output_path, voice, rate=rate))
+    return speech_result(
+        text,
+        output_path,
+        provider="edge-tts",
+        model=None,
+        voice=voice,
+        settings={"response_format": "mp3", "speed": speed, "rate": rate},
+    )
 
 
 def synthesize_speech(
@@ -1545,10 +1564,18 @@ def synthesize_speech(
     speed: float = 1.0,
     required_provider: str = "",
     on_tts_error=None,
-) -> tuple[str, str]:
+) -> dict[str, Any]:
     """Try OpenAI TTS first, fall back to edge-tts. `speed` paces narration per section."""
+    output_path = Path(output_path)
+    if not isinstance(text, str) or not text.strip():
+        raise SpeechContractError("empty_spoken_input")
+    _edge_rate_from_speed(speed)
+    if required_provider not in {"", "openai", "edge-tts"}:
+        raise SpeechContractError("invalid_required_speech_provider")
+    if output_path.is_symlink() or output_path.parent.is_symlink():
+        raise SpeechContractError("unsafe_speech_artifact")
     if required_provider == "edge-tts":
-        return synthesize_edge_tts(text, output_path, speed=speed)
+        return validate_speech_result(synthesize_edge_tts(text, output_path, speed=speed), text, output_path)
 
     request_key = (openai_api_key or "").strip()
     api_key = request_key if request_key.startswith("sk-") and not request_key.startswith("sk-or-") else OPENAI_TTS_API_KEY
@@ -1556,10 +1583,13 @@ def synthesize_speech(
         last_exc: Optional[Exception] = None
         for attempt in range(1, 4):
             try:
+                output_path.unlink(missing_ok=True)
+                model = OPENAI_TTS_MODEL
+                voice = OPENAI_TTS_VOICE
                 client = OpenAI(api_key=api_key, timeout=60.0)
                 response = client.audio.speech.create(
-                    model=OPENAI_TTS_MODEL,
-                    voice=OPENAI_TTS_VOICE,  # type: ignore[arg-type]
+                    model=model,
+                    voice=voice,  # type: ignore[arg-type]
                     input=text,
                     response_format="mp3",
                     speed=speed,
@@ -1567,8 +1597,19 @@ def synthesize_speech(
                 with open(output_path, "wb") as f:
                     for chunk in response.iter_bytes(chunk_size=8192):
                         f.write(chunk)
-                return "openai", OPENAI_TTS_MODEL
+                return speech_result(
+                    text,
+                    output_path,
+                    provider="openai",
+                    model=model,
+                    voice=voice,
+                    settings={"response_format": "mp3", "speed": speed},
+                )
+            except SpeechContractError:
+                output_path.unlink(missing_ok=True)
+                raise
             except Exception as exc:
+                output_path.unlink(missing_ok=True)
                 last_exc = exc
                 if attempt < 3:
                     time.sleep((2 ** (attempt - 1)) + random.uniform(0.0, 0.5))
@@ -1589,7 +1630,7 @@ def synthesize_speech(
     elif required_provider == "openai":
         raise RuntimeError("OpenAI TTS required but no OpenAI TTS API key is configured")
 
-    return synthesize_edge_tts(text, output_path, speed=speed)
+    return validate_speech_result(synthesize_edge_tts(text, output_path, speed=speed), text, output_path)
 
 
 DEFAULT_AUTO_DURATION_MINUTES = 4
@@ -1665,7 +1706,7 @@ def audio_duration_seconds(path: Path) -> float:
         return 5.0
 
 
-def normalize_audio_loudness(path: Path) -> None:
+def normalize_audio_loudness(path: Path) -> str:
     normalized_path = path.with_suffix(f".normalized{path.suffix}")
     cmd = [
         "ffmpeg",
@@ -1681,8 +1722,10 @@ def normalize_audio_loudness(path: Path) -> None:
     result = run_subprocess(cmd, FFMPEG_TIMEOUT_SECONDS)
     if result.returncode == 0 and normalized_path.exists() and normalized_path.stat().st_size > 0:
         normalized_path.replace(path)
+        return "applied_unmeasured"
     elif normalized_path.exists():
         normalized_path.unlink()
+    return "failed"
 
 
 def compress_video(input_path: Path, output_path: Path, target_size: int, job_dir: Optional[Path] = None) -> bool:
@@ -3848,10 +3891,12 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             stage = "audio"
             audio_dir = job_dir / "audio"
             audio_dir.mkdir(exist_ok=True)
+            raw_audio_dir = audio_dir / "raw"
             public_audio_dir = REMOTION_DIR / "public" / "generated" / job_id
             public_audio_dir.mkdir(parents=True, exist_ok=True)
-            tts_voice_consistent = True
+            processing_filter = f"{TTS_SILENCE_TRIM_FILTER},loudnorm=I=-14:TP=-1:LRA=11"
             first_tts_provider = ""
+            first_speech_identity: Optional[tuple[str, Optional[str], str]] = None
             tts_errors: list[dict[str, Any]] = []
 
             composition_data = {
@@ -3874,7 +3919,10 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 extra={
                     "section_total": len(script_sections),
                     "section_completed": len(script_sections) if audio_cached else 0,
-                    "tts_provider": "edge-tts",
+                    "tts_provider": None,
+                    "tts_model": None,
+                    "tts_voice": None,
+                    "tts_timing_capability": "unknown",
                     "audio_cached": audio_cached,
                 },
             )
@@ -3909,19 +3957,48 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     tts_errors.append(entry)
                     update_status(job_dir, status="running", stage=stage, extra={"tts_errors": tts_errors})
 
-                tts_provider, tts_model = synthesize_speech(
-                    prepared_tts["sections"][idx]["text"],
+                spoken_text = prepared_tts["sections"][idx]["text"]
+                speech = validate_speech_result(
+                    synthesize_speech(
+                        spoken_text,
+                        audio_path,
+                        openai_api_key,
+                        speed=tts_speed_for_section(section),
+                        required_provider=first_tts_provider,
+                        on_tts_error=record_tts_error,
+                    ),
+                    spoken_text,
                     audio_path,
-                    openai_api_key,
-                    speed=tts_speed_for_section(section),
-                    required_provider=first_tts_provider,
-                    on_tts_error=record_tts_error,
                 )
-                if not first_tts_provider:
+                current_identity = speech_identity(speech)
+                tts_provider, tts_model, tts_voice = current_identity
+                if first_speech_identity is None:
                     first_tts_provider = tts_provider
-                elif tts_provider != first_tts_provider:
-                    raise RuntimeError(f"TTS provider changed from {first_tts_provider} to {tts_provider} mid-pipeline")
-                normalize_audio_loudness(audio_path)
+                    first_speech_identity = current_identity
+                elif current_identity != first_speech_identity:
+                    raise RuntimeError(
+                        f"TTS identity changed from {first_speech_identity} to {current_identity} mid-pipeline"
+                    )
+                archived_speech = archive_provider_speech(
+                    speech,
+                    spoken_text,
+                    audio_path,
+                    raw_audio_dir / f"section_{idx}.mp3",
+                )
+                normalization_outcome = normalize_audio_loudness(audio_path)
+                if normalization_outcome not in {"applied_unmeasured", "failed"}:
+                    normalization_outcome = "unknown"
+                _atomic_write_json(
+                    audio_dir / f"section_{idx}.speech.json",
+                    speech_receipt(
+                        archived_speech,
+                        spoken_text,
+                        job_dir,
+                        processed_path=audio_path,
+                        processing_filter=processing_filter,
+                        normalization_outcome=normalization_outcome,
+                    ),
+                )
 
                 public_audio_path = public_audio_dir / f"section_{idx}.mp3"
                 shutil.copy2(audio_path, public_audio_path)
@@ -3948,9 +4025,34 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         "section_completed": idx + 1,
                         "tts_provider": tts_provider,
                         "tts_model": tts_model,
+                        "tts_voice": tts_voice,
+                        "tts_timing_capability": archived_speech["timing_capability"],
                         "tts_errors": tts_errors,
                     },
                 )
+
+            speech_provenance = summarize_speech_provenance(
+                job_dir,
+                prepared_tts["sections"],
+                processing_filter,
+                audio_cached=audio_cached,
+            )
+            _atomic_write_json(job_dir / "speech_provenance.json", speech_provenance)
+            if not audio_cached and speech_provenance["provenance_status"] != "byte_bound":
+                raise RuntimeError("Fresh TTS provenance failed byte-binding verification")
+            update_status(
+                job_dir,
+                status="running",
+                stage=stage,
+                extra={
+                    "tts_provider": speech_provenance["provider"],
+                    "tts_model": speech_provenance["model"],
+                    "tts_voice": speech_provenance["voice"],
+                    "tts_voice_consistent": speech_provenance["voice_consistent"],
+                    "tts_timing_capability": speech_provenance["timing_capability"],
+                    "speech_provenance_status": speech_provenance["provenance_status"],
+                },
+            )
 
             timing = build_composition_timing(composition_data["sections"])
             frames = timing["total_duration_frames"]
@@ -4115,6 +4217,12 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "youtube_exported": youtube_exported,
                     "youtube_source": youtube_source_label,
                     "draft": draft,
+                    "tts_provider": speech_provenance["provider"],
+                    "tts_model": speech_provenance["model"],
+                    "tts_voice": speech_provenance["voice"],
+                    "tts_voice_consistent": speech_provenance["voice_consistent"],
+                    "tts_timing_capability": speech_provenance["timing_capability"],
+                    "speech_provenance_status": speech_provenance["provenance_status"],
                     "upload_qc_status": qc_record["status"],
                     "upload_eligible": qc_record["upload_eligible"],
                     "upload_qc_reason": qc_record["reason"],

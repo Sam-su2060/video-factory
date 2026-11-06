@@ -458,6 +458,40 @@ or provider fallback loop. Missing/unpriced/insufficient/corrupt budgets skip th
 optional rewrite and retain original narration; corrupt state is not overwritten.
 This timeout is not a process wall-clock deadline. No live settings were changed.
 
+### Speech-result contract and byte provenance
+
+`video_factory/providers/tts.py` defines the stdlib schema-1 speech-result and
+per-section receipt contract consumed by the existing OpenAI MP3 and `edge-tts`
+adapters. Every fresh synthesis result binds the exact prepared-text SHA-256,
+requested `(provider, model, voice)` identity (`model: null` for `edge-tts`,
+since its internal model is not reported), requested pacing settings (`speed`
+plus `rate` for `edge-tts`, never API credentials), and the provider MP3 file's
+SHA-256 and byte size. Current MP3-only adapters collect no timestamps, so
+`timing_capability: "none"`, `raw_alignment: null`, and
+`normalized_alignment: null` are enforced explicitly; non-null alignment on an
+MP3 adapter or empty/mismatched/symlinked artifacts fail closed.
+
+Before silence trimming and loudness normalization mutate `audio/section_N.mp3`,
+the pipeline archives raw provider bytes to private `audio/raw/section_N.mp3`
+(`0600`) and writes private `audio/section_N.speech.json` receipts plus a
+job-level `speech_provenance.json` summary. Each receipt binds both raw provider
+bytes and post-normalization `audio/section_N.mp3` bytes, records the requested
+filter string and `normalization_outcome` (`applied_unmeasured`, `failed`, or
+`unknown`), and keeps `timing_transform: null` and `verification` (`decode`,
+`speech_fidelity`, `alignment`) explicitly `not_run`.
+
+All sections in a fresh run must keep one `(provider, model, voice)` tuple; any
+mid-job provider, model, or voice drift fails at the audio stage before
+Remotion rendering. When `audio_cached` is true, `summarize_speech_provenance`
+restores `(tts_provider, tts_model, tts_voice)` only when every section has a
+current `byte_bound` receipt matching current `prepared_tts.json` text, raw and
+processed MP3 hashes, and one consistent identity. Legacy caches without
+receipts stay `legacy_untracked` and edited/tampered/mixed caches become
+`invalid_or_stale`, with `tts_provider`, `tts_model`, and `tts_voice` kept
+`null` instead of assuming `edge-tts`. Byte provenance does not certify audio
+decode, speech fidelity, alignment, cache-reuse safety, or `upload_qc.json`
+eligibility.
+
 ### Production upload QC gate
 
 `video_factory/upload_qc.py` is a stdlib-only gate shared by the bridge and direct

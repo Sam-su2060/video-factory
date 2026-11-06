@@ -292,14 +292,25 @@ class VideoStyleServerTest(unittest.TestCase):
                 seen["timeout"] = timeout
                 self.audio = SimpleNamespace(speech=FakeSpeech())
 
+        def fake_edge(text, output_path, speed=1.0):
+            Path(output_path).write_bytes(b"edge-mp3")
+            return server.speech_result(
+                text,
+                output_path,
+                provider="edge-tts",
+                model=None,
+                voice="en-US-GuyNeural",
+                settings={"response_format": "mp3", "speed": speed, "rate": server._edge_rate_from_speed(speed)},
+            )
+
         server.OpenAI = FakeOpenAI
-        server.synthesize_edge_tts = lambda text, output_path: ("edge-tts", "fallback")
+        server.synthesize_edge_tts = fake_edge
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            provider, model = server.synthesize_speech("Narration text", Path(tmpdir) / "voice.mp3", "openrouter-key")
+            result = server.synthesize_speech("Narration text", Path(tmpdir) / "voice.mp3", "openrouter-key")
 
-        self.assertEqual("openai", provider)
-        self.assertEqual(server.OPENAI_TTS_MODEL, model)
+        self.assertEqual("openai", result["provider"])
+        self.assertEqual(server.OPENAI_TTS_MODEL, result["model"])
         self.assertEqual("sk-env-tts-key", seen["api_key"])
         self.assertEqual("Narration text", seen["request"]["input"])
 
@@ -323,18 +334,29 @@ class VideoStyleServerTest(unittest.TestCase):
                 seen["timeout"] = timeout
                 self.audio = SimpleNamespace(speech=FakeSpeech())
 
+        def fake_edge(text, output_path, speed=1.0):
+            Path(output_path).write_bytes(b"edge-mp3")
+            return server.speech_result(
+                text,
+                output_path,
+                provider="edge-tts",
+                model=None,
+                voice="en-US-GuyNeural",
+                settings={"response_format": "mp3", "speed": speed, "rate": server._edge_rate_from_speed(speed)},
+            )
+
         server.OpenAI = FakeOpenAI
-        server.synthesize_edge_tts = lambda text, output_path: ("edge-tts", "fallback")
+        server.synthesize_edge_tts = fake_edge
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            provider, model = server.synthesize_speech(
+            result = server.synthesize_speech(
                 "Narration text",
                 Path(tmpdir) / "voice.mp3",
                 "sk-or-v1-script-generation-key",
             )
 
-        self.assertEqual("openai", provider)
-        self.assertEqual(server.OPENAI_TTS_MODEL, model)
+        self.assertEqual("openai", result["provider"])
+        self.assertEqual(server.OPENAI_TTS_MODEL, result["model"])
         self.assertEqual("sk-env-tts-key", seen["api_key"])
         self.assertEqual("Narration text", seen["request"]["input"])
 
@@ -355,14 +377,26 @@ class VideoStyleServerTest(unittest.TestCase):
             def __init__(self, api_key, timeout):
                 self.audio = SimpleNamespace(speech=FakeSpeech())
 
+        def fake_edge(text, output_path, speed=1.0):
+            Path(output_path).write_bytes(b"edge-mp3")
+            return server.speech_result(
+                text,
+                output_path,
+                provider="edge-tts",
+                model=None,
+                voice="en-US-GuyNeural",
+                settings={"response_format": "mp3", "speed": speed, "rate": server._edge_rate_from_speed(speed)},
+            )
+
         server.OpenAI = FakeOpenAI
-        server.synthesize_edge_tts = lambda text, output_path, speed=1.0: ("edge-tts", "fallback")
+        server.synthesize_edge_tts = fake_edge
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            provider, model = server.synthesize_speech("Narration text", Path(tmpdir) / "voice.mp3", "openrouter-key")
+            result = server.synthesize_speech("Narration text", Path(tmpdir) / "voice.mp3", "openrouter-key")
 
-        self.assertEqual("edge-tts", provider)
-        self.assertEqual("fallback", model)
+        self.assertEqual("edge-tts", result["provider"])
+        self.assertIsNone(result["model"])
+        self.assertEqual("en-US-GuyNeural", result["voice"])
         self.assertEqual(3, len(attempts))
         self.assertEqual([1.25, 2.25], sleeps)
 
@@ -381,18 +415,29 @@ class VideoStyleServerTest(unittest.TestCase):
             def __init__(self, api_key, timeout):
                 self.audio = SimpleNamespace(speech=FakeSpeech())
 
+        def fake_edge(text, output_path, speed=1.0):
+            Path(output_path).write_bytes(b"edge-mp3")
+            return server.speech_result(
+                text,
+                output_path,
+                provider="edge-tts",
+                model=None,
+                voice="en-US-GuyNeural",
+                settings={"response_format": "mp3", "speed": speed, "rate": server._edge_rate_from_speed(speed)},
+            )
+
         server.OpenAI = FakeOpenAI
-        server.synthesize_edge_tts = lambda text, output_path, speed=1.0: ("edge-tts", "fallback")
+        server.synthesize_edge_tts = fake_edge
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            provider, model = server.synthesize_speech(
+            result = server.synthesize_speech(
                 "Narration text",
                 Path(tmpdir) / "voice.mp3",
                 "openrouter-key",
                 on_tts_error=errors.append,
             )
 
-        self.assertEqual(("edge-tts", "fallback"), (provider, model))
+        self.assertEqual(("edge-tts", None, "en-US-GuyNeural"), (result["provider"], result["model"], result["voice"]))
         self.assertEqual(
             [{
                 "provider": "openai",
