@@ -35,6 +35,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("app/video_factory/stages/critic.py", manifest["files"])
         self.assertIn("app/video_factory/stages/semantic.py", manifest["files"])
         self.assertIn("app/video_factory/stages/narration.py", manifest["files"])
+        self.assertIn("app/video_factory/stages/timeline.py", manifest["files"])
         self.assertIn("app/video_factory/providers/__init__.py", manifest["files"])
         self.assertIn("app/video_factory/providers/tts.py", manifest["files"])
         self.assertIn("app/video_factory/upload_qc.py", manifest["files"])

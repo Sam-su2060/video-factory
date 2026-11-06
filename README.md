@@ -563,9 +563,9 @@ accuracy, production channel grants or a live upload. No actual uploads are run.
 
 ## Timing and offline verification
 
-Scene duration, caption offsets, chapters and the render range now use the same per-section frame arithmetic: a 3-second intro, 7 lead-in frames and 10 tail frames per section, and a 5-second outro at 30 fps. Short chapters are merged; description chapters are omitted unless at least three 10-second chapters fit.
+`video_factory/stages/timeline.py` builds and validates `timeline.json` (`timeline-v1`), the authoritative composition timeline driving `props.json`, total render frames (`render_frame_range`), `subtitles.srt`/`subtitles.json`, YouTube chapter export, and deterministic 3–8s visual beat anchors. Frame boundaries use exclusive `end_frame` intervals (`[start_frame, end_frame)`), one rounding rule (`math.floor(seconds * FPS + 0.5)` at 30 fps), and exact 48 kHz sample conversion (`1600` samples per frame).
 
-Captions are phrase-sized (up to two lines of 42 characters), but intra-section timing is still **estimated**, not word-aligned. `subtitles.json` records timing provenance and reading-speed warnings; `VIDEO_FACTORY_SUBTITLE_MAX_CPS` sets the warning limit (default 21). Timestamped provider alignment remains a later milestone.
+Each section entry in `timeline.json` records `audio_placement`, `timing_transform` (`identity_verified`, `measured_trim_verified`, or `unmeasured_postprocess` — never inferred from an FFmpeg filter string), high-resolution audio-relative and timeline-absolute word timestamps, and `beat_anchors`. When validated `normalized_alignment` word timing is present (directly on processed audio or transformed via a verified measured trim), `timeline.json` and `subtitles.json` use high-resolution speech timing (`timing: "word_aligned"`) without frame-quantization loss; current MP3-only adapters remain `timing: "estimated"` with reading-speed warnings (`VIDEO_FACTORY_SUBTITLE_MAX_CPS`, default 21). Short chapters are merged; description chapters are omitted unless at least three 10-second chapters fit.
 
 Telegram compression runs only for a Telegram media target. `delivery_targets: []` opts out even with a chat ID; legacy chat-only requests still request video delivery. New notification-only review flows should explicitly use an empty media-target list.
 

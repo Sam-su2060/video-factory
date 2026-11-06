@@ -8,7 +8,30 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "video-factory/app"))
 from test_video_style_server import load_server_module
+from video_factory.providers.tts import aggregate_character_alignment, prepare_spoken_section
+from video_factory.stages.timeline import (
+    END_FRAME_CONVENTION,
+    ROUNDING_RULE,
+    SAMPLE_RATE_HZ,
+    SAMPLES_PER_FRAME,
+    TIMELINE_SCHEMA_VERSION,
+    TIMELINE_VERSION,
+    TimelineContractError,
+    boundary_seconds_to_frame,
+    build_timeline,
+    build_timing_transform,
+    frames_to_samples,
+    frames_to_seconds,
+    resolve_processed_word_alignment,
+    samples_to_seconds,
+    seconds_to_frames,
+    seconds_to_samples,
+    timeline_chapters,
+    timeline_subtitles,
+    validate_timeline,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures" / "video_factory"
 
@@ -131,6 +154,13 @@ class CompositionTimingTest(unittest.TestCase):
             self.assertEqual(566 / 30, props["total_duration_seconds"])
             self.assertEqual("0-565", calls[0][calls[0].index("--frames") + 1])
             self.assertEqual("legacy_untracked", status["claim_linkage"])
+            self.assertEqual(TIMELINE_VERSION, status["timeline_version"])
+            self.assertEqual("estimated", status["timeline_timing_mode"])
+            timeline = json.loads((job / "timeline.json").read_text())
+            self.assertEqual(566, timeline["total_duration_frames"])
+            self.assertEqual("0-565", timeline["render_frame_range"])
+            self.assertEqual(END_FRAME_CONVENTION, timeline["end_frame_convention"])
+            self.assertEqual(ROUNDING_RULE, timeline["rounding_rule"])
 
     def test_overlong_pipeline_fails_instead_of_truncating_outro(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -151,6 +181,119 @@ class CompositionTimingTest(unittest.TestCase):
             status = json.loads((job / "status.json").read_text())
             self.assertEqual("failed", status["status"])
             self.assertIn("refusing to truncate", status["error"])
+
+    def test_authoritative_timeline_enforces_exclusive_end_frames_sample_conversions_and_beat_anchors(self):
+        timeline = build_timeline(self.fixture["sections"], prepare_fn=self.server._prepare_tts_text)
+        self.assertEqual(TIMELINE_SCHEMA_VERSION, timeline["schema_version"])
+        self.assertEqual(TIMELINE_VERSION, timeline["timeline_version"])
+        self.assertEqual(SAMPLE_RATE_HZ, timeline["sample_rate_hz"])
+        self.assertEqual(SAMPLES_PER_FRAME, timeline["samples_per_frame"])
+        self.assertEqual(566, timeline["total_duration_frames"])
+        self.assertEqual(566 * 1600, timeline["total_duration_samples"])
+        self.assertEqual(0, timeline["intro"]["start_frame"])
+        self.assertEqual(90, timeline["intro"]["end_frame"])
+
+        cursor = timeline["intro"]["end_frame"]
+        for entry in timeline["sections"]:
+            self.assertEqual(cursor, entry["start_frame"])
+            self.assertEqual(cursor + 7, entry["audio_start_frame"])
+            self.assertEqual(entry["audio_end_frame"] + 10, entry["end_frame"])
+            self.assertEqual(frames_to_samples(entry["start_frame"]), entry["start_sample"])
+            self.assertEqual(frames_to_samples(entry["end_frame"]), entry["end_sample"])
+            self.assertEqual(entry["start_frame"], entry["beat_anchors"][0]["start_frame"])
+            self.assertEqual(entry["end_frame"], entry["beat_anchors"][-1]["end_frame"])
+            cursor = entry["end_frame"]
+        self.assertEqual(cursor, timeline["outro"]["start_frame"])
+        self.assertEqual(566, timeline["outro"]["end_frame"])
+        self.assertEqual(91, seconds_to_frames(3.017))
+        self.assertEqual(0, boundary_seconds_to_frame(0.0))
+        self.assertEqual(48000, seconds_to_samples(1.0))
+        self.assertEqual(1.0, samples_to_seconds(48000))
+        self.assertEqual(3.0, frames_to_seconds(90))
+
+    def test_timing_transform_never_infers_trim_from_filter_string_and_verifies_raw_word_alignment(self):
+        unmeasured = build_timing_transform(
+            raw_duration_seconds=4.5,
+            processed_duration_seconds=4.1,
+            requested_speed=1.0,
+            normalization_outcome="applied_unmeasured",
+            filter_string="silenceremove=start_periods=1:start_silence=0.1,loudnorm=I=-14",
+        )
+        self.assertEqual("unmeasured_postprocess", unmeasured["status"])
+        self.assertIsNone(unmeasured["lead_trim_seconds"])
+        self.assertIsNone(unmeasured["tail_trim_seconds"])
+        self.assertFalse(unmeasured["inferred_from_filter"])
+
+        measured = build_timing_transform(
+            raw_duration_seconds=4.5,
+            processed_duration_seconds=4.1,
+            requested_speed=1.0,
+            normalization_outcome="applied_measured",
+            lead_trim_seconds=0.15,
+            tail_trim_seconds=0.25,
+        )
+        self.assertEqual("measured_trim_verified", measured["status"])
+        self.assertEqual(0.15, measured["lead_trim_seconds"])
+        self.assertEqual(0.25, measured["tail_trim_seconds"])
+
+        with self.assertRaisesRegex(TimelineContractError, "measured_trim_duration_mismatch"):
+            build_timing_transform(
+                raw_duration_seconds=4.5,
+                processed_duration_seconds=4.1,
+                requested_speed=1.0,
+                normalization_outcome="applied_measured",
+                lead_trim_seconds=0.05,
+                tail_trim_seconds=0.05,
+            )
+
+        prepared = prepare_spoken_section("s1", "Run kubectl status check.")
+        spoken = prepared["text"]
+        chars = list(spoken)
+        # Start raw speech at 0.20s so a 0.15s lead trim leaves positive word starts.
+        raw_alignment = {
+            "characters": chars,
+            "character_start_times_seconds": [round(0.20 + i * 0.05, 6) for i in range(len(chars))],
+            "character_end_times_seconds": [round(0.20 + (i + 1) * 0.05, 6) for i in range(len(chars))],
+        }
+        norm_raw = aggregate_character_alignment(prepared, raw_alignment, max_duration_seconds=4.5)
+
+        # Raw alignment cannot be applied on an unmeasured post-processed audio transform.
+        with self.assertRaisesRegex(TimelineContractError, "unverified_trim_transform_for_raw_alignment"):
+            resolve_processed_word_alignment(
+                norm_raw,
+                prepared,
+                processed_duration_seconds=4.1,
+                alignment_source="raw_audio",
+                timing_transform=unmeasured,
+            )
+
+        # Measured trim shifts word timestamps accurately without frame quantization loss.
+        shifted = resolve_processed_word_alignment(
+            norm_raw,
+            prepared,
+            processed_duration_seconds=4.1,
+            alignment_source="raw_audio",
+            timing_transform=measured,
+        )
+        self.assertAlmostEqual(0.05, shifted["words"][0]["start_seconds"], places=6)
+
+        # High-resolution word times survive into timeline and subtitles without 1/30s frame quantization.
+        section = {
+            "id": "s1",
+            "text": "Run kubectl status check.",
+            "section_title": "Status",
+            "duration_seconds": 4.1,
+            "audio_duration_seconds": 4.1,
+            "normalized_alignment": shifted,
+            "alignment_source": "processed_audio",
+        }
+        tl = build_timeline([section], prepare_fn=self.server._prepare_tts_text)
+        self.assertEqual("word_aligned", tl["timing_mode"])
+        first_word = tl["sections"][0]["words"][0]
+        self.assertAlmostEqual(97 / 30 + 0.05, first_word["timeline_start_seconds"], places=6)
+        _srt, sub_payload = timeline_subtitles(tl)
+        self.assertEqual("word_aligned", sub_payload["timing"])
+        self.assertAlmostEqual(97 / 30 + 0.05, sub_payload["cues"][0]["start_seconds"], places=6)
 
 
 if __name__ == "__main__":

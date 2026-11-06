@@ -50,6 +50,11 @@ from .stages.narration import (
     FITTER_VERSION, RewriteBudget, fit_narration, sentence_prefix, narration_projection, narration_policy,
     MAX_REWRITE_OUTPUT_TOKENS, MAX_REWRITE_RESPONSE_BYTES, REWRITE_TIMEOUT_SECONDS,
 )
+from .stages.timeline import (
+    TIMELINE_SCHEMA_VERSION, TIMELINE_VERSION, TimelineContractError,
+    build_timing_transform, validate_timing_transform, resolve_processed_word_alignment,
+    build_timeline, validate_timeline, timeline_chapters, timeline_subtitles,
+)
 from .providers.tts import (
     SPEECH_SCHEMA_VERSION, IDENTITY_BASIS as SPEECH_IDENTITY_BASIS,
     PRONUNCIATION_GLOSSARY_VERSION, PREPARATION_VERSION, ALIGNMENT_SCHEMA_VERSION,
@@ -798,19 +803,7 @@ def _format_chapter_time(seconds: float) -> str:
 
 
 def _youtube_chapters(timing: dict[str, Any]) -> list[str]:
-    chapters: list[tuple[int, str]] = []
-    for index, entry in enumerate(timing["sections"]):
-        section = entry["section"]
-        seconds = 0 if index == 0 else entry["start_frame"] // FPS
-        title = str(section.get("section_title") or section.get("id") or f"Part {index + 1}").strip()
-        if not chapters or seconds - chapters[-1][0] >= 10:
-            chapters.append((seconds, title))
-    end_seconds = timing["total_duration_frames"] // FPS
-    while chapters and end_seconds - chapters[-1][0] < 10:
-        chapters.pop()
-    if len(chapters) < 3:
-        return []
-    return [f"{_format_chapter_time(seconds)} {title}" for seconds, title in chapters]
+    return timeline_chapters(timing)
 
 
 def _build_seo_metadata(script_data: dict[str, Any], topic: str, duration_minutes: int) -> dict[str, Any]:
@@ -963,99 +956,27 @@ def generate_subtitles(
     sections: list[dict[str, Any]],
     job_dir: Path,
     prepared_tts: Optional[dict[str, Any]] = None,
+    timeline: Optional[dict[str, Any]] = None,
 ) -> Optional[Path]:
     if not SUBTITLE_GENERATION or not sections:
         return None
     if prepared_tts is None and (job_dir / "prepared_tts.json").exists():
         prepared_tts = _read_json(job_dir / "prepared_tts.json", default=None)
-    prepared_sections = (
-        prepared_tts.get("sections", [])
-        if isinstance(prepared_tts, dict) and isinstance(prepared_tts.get("sections"), list)
-        else []
-    )
-    srt_lines: list[str] = []
-    cues = []
-    timing_modes: list[str] = []
-    for idx, entry in enumerate(build_composition_timing(sections)["sections"]):
-        section = entry["section"]
-        section_id = str(section.get("id") or f"section_{idx}")
-        prepared_section = None
-        if idx < len(prepared_sections) and isinstance(prepared_sections[idx], dict) and prepared_sections[idx].get("id") == section.get("id"):
-            prepared_section = prepared_sections[idx]
-        else:
-            for candidate in prepared_sections:
-                if isinstance(candidate, dict) and candidate.get("id") == section.get("id"):
-                    prepared_section = candidate
-                    break
-        spoken_text = (
-            str(prepared_section.get("text", "")).strip()
-            if isinstance(prepared_section, dict) and str(prepared_section.get("text", "")).strip()
-            else _prepare_tts_text(str(section.get("text", "")).strip()).strip()
+    if timeline is None:
+        timeline = build_timeline(
+            sections,
+            prepared_tts=prepared_tts,
+            prepare_fn=_prepare_tts_text,
         )
-        duration = section.get("audio_duration_seconds", entry["duration_seconds"])
-        if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0:
-            duration = entry["duration_seconds"]
-        start = entry["audio_start_frame"] / FPS
-        duration = min(duration, entry["end_frame"] / FPS - start)
-        norm_alignment = section.get("normalized_alignment")
-        if norm_alignment is None and isinstance(prepared_section, dict):
-            norm_alignment = prepared_section.get("normalized_alignment")
-        if norm_alignment is not None:
-            section_ref = (
-                prepared_section
-                if isinstance(prepared_section, dict) and "words" in prepared_section
-                else prepare_spoken_section(
-                    section_id,
-                    str(section.get("text") or spoken_text),
-                    prepared_text=spoken_text,
-                    glossary=COMMAND_PRONUNCIATIONS,
-                )
-            )
-            validated_alignment = validate_normalized_alignment(
-                norm_alignment,
-                section_ref,
-                section_id=section_id,
-                max_duration_seconds=duration,
-            )
-            section_cues = build_aligned_subtitle_cues(validated_alignment, audio_start_seconds=start)
-            timing_modes.append("word_aligned")
-            for cue in section_cues:
-                cues.append(cue)
-                srt_lines.extend([
-                    str(len(cues)),
-                    f"{_format_srt_time(cue['start_seconds'])} --> {_format_srt_time(cue['end_seconds'])}",
-                    cue["text"],
-                    "",
-                ])
-            continue
-        timing_modes.append("estimated")
-        chunks = _subtitle_chunks(spoken_text, duration)
-        weights = [len(chunk.replace("\n", " ")) for chunk in chunks]
-        total_weight = sum(weights)
-        cursor = 0
-        for chunk, weight in zip(chunks, weights):
-            cue_start = start + duration * cursor / total_weight
-            cursor += weight
-            cue_end = min(start + duration * cursor / total_weight, cue_start + 6)
-            cps = weight / (cue_end - cue_start)
-            cues.append({"text": chunk, "start_seconds": cue_start, "end_seconds": cue_end, "chars_per_second": cps})
-            srt_lines.extend([str(len(cues)), f"{_format_srt_time(cue_start)} --> {_format_srt_time(cue_end)}", chunk, ""])
-    timing_label = (
-        "word_aligned"
-        if timing_modes and all(mode == "word_aligned" for mode in timing_modes)
-        else "mixed"
-        if "word_aligned" in timing_modes
-        else "estimated"
+    else:
+        validate_timeline(timeline)
+    srt_text, payload = timeline_subtitles(
+        timeline,
+        max_chars_per_second=SUBTITLE_MAX_CHARS_PER_SECOND,
     )
     srt_path = job_dir / "subtitles.srt"
-    srt_path.write_text("\n".join(srt_lines), encoding="utf-8")
-    _atomic_write_json(job_dir / "subtitles.json", {
-        "schema_version": 1,
-        "timing": timing_label,
-        "max_chars_per_second": SUBTITLE_MAX_CHARS_PER_SECOND,
-        "reading_speed_exceeded": any(c["chars_per_second"] > SUBTITLE_MAX_CHARS_PER_SECOND for c in cues),
-        "cues": cues,
-    })
+    srt_path.write_text(srt_text, encoding="utf-8")
+    _atomic_write_json(job_dir / "subtitles.json", payload)
     return srt_path
 
 def generate_thumbnail(job_dir: Path, output_mp4: Path, title: str, subtitle: str) -> Optional[Path]:
@@ -4125,11 +4046,17 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 },
             )
 
-            timing = build_composition_timing(composition_data["sections"])
-            frames = timing["total_duration_frames"]
+            timeline = build_timeline(
+                composition_data["sections"],
+                prepared_tts=prepared_tts,
+                speech_provenance=speech_provenance,
+                prepare_fn=_prepare_tts_text,
+            )
+            frames = timeline["total_duration_frames"]
             if frames > MAX_RENDER_SECONDS * FPS:
                 raise RuntimeError("Measured composition exceeds the render limit; refusing to truncate narration or outro")
-            total_duration = frames / FPS
+            _atomic_write_json(job_dir / "timeline.json", timeline)
+            total_duration = timeline["total_duration_seconds"]
             composition_data["total_duration_seconds"] = total_duration
             composition_data["total_duration_frames"] = frames
 
@@ -4189,7 +4116,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             )
 
             output_mp4 = job_dir / "output.mp4"
-            frame_range = f"0-{max(1, frames - 1)}"
+            frame_range = timeline["render_frame_range"]
 
             render_cmd = build_render_command(output_mp4, props_file, frame_range, draft=draft)
             run_command(render_cmd, stage=stage, cwd=REMOTION_DIR)
@@ -4207,6 +4134,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 composition_data.get("sections", []),
                 job_dir,
                 prepared_tts=prepared_tts,
+                timeline=timeline,
             )
 
             music_applied = False
@@ -4288,6 +4216,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "subtitle_path": str(subtitle_path) if subtitle_path else None,
                     "subtitle_timing": _read_json(job_dir / "subtitles.json").get("timing", "estimated") if subtitle_path else None,
                     "subtitle_reading_speed_exceeded": _read_json(job_dir / "subtitles.json").get("reading_speed_exceeded") if subtitle_path else None,
+                    "timeline_version": timeline["timeline_version"],
+                    "timeline_timing_mode": timeline["timing_mode"],
                     "thumbnail_path": str(thumbnail_path) if thumbnail_path else None,
                     "youtube_exported": youtube_exported,
                     "youtube_source": youtube_source_label,
