@@ -32,6 +32,11 @@ from .timing import (
 from .stages.research import (
     DEFAULT_SOURCE_OWNERS, make_source_document, build_research_ledger,
     cited_source_urls, validate_source_url,
+    validated_claims,
+)
+from .claims import (
+    CLAIM_SCHEMA_VERSION, ClaimReferenceError, INTERNAL_REFERENCE_RE, compact_claim_catalog,
+    validate_claim_ids, validate_sections, validate_script_claims, apply_text_rewrites,
 )
 
 from fastapi import FastAPI, HTTPException, Request
@@ -2312,7 +2317,9 @@ def build_prompt(
     tone: str = "",
     blueprint: Optional[dict[str, Any]] = None,
     spine_template: str = "",
+    claim_catalog=None,
 ) -> str:
+    catalog = compact_claim_catalog(claim_catalog)
     planned_sections = len(blueprint["sections"]) if blueprint and blueprint.get("sections") else 0
     section_count = planned_sections or _target_section_count(duration_minutes)
     target_seconds = _target_narration_seconds(duration_minutes)
@@ -2324,6 +2331,13 @@ def build_prompt(
     section_range = f"exactly {section_count} sections" if planned_sections else f"{max(4, section_count - 1)}-{section_count} sections"
     brief = _format_brief(audience, key_points, tone) + _format_spine(spine_template) + _format_blueprint_plan(
         blueprint, min_section_words, max_section_words
+    )
+    brief += (
+        f"CLAIM CATALOG (immutable reference metadata): {json.dumps(catalog, ensure_ascii=True)}. "
+        "Every section MUST include claim_ids: a list of supplied claim_id values used by that section, "
+        "or [] when none apply. Never invent, rename or duplicate IDs. User briefs and storyboards are not "
+        "factual evidence. Claim IDs belong only in metadata, never narration or visible labels. "
+        "A reference identifies provenance; it does not prove a paraphrase is supported. "
     )
     return (
         f"Write a polished, authoritative technical YouTube script for a {_duration_label(duration_minutes)} video about '{topic}'. "
@@ -2344,7 +2358,7 @@ def build_prompt(
         f"CRITICAL: Even if the topic is just a short headline, you must deeply enrich it. Add fascinating context, advanced tips, underlying architecture, or practical deep-dives to make the content truly rich and captivating. Do not just summarize the headline. "
         f"{brief}"
         f"Return ONLY valid JSON with schema: "
-        "{\"title\":\"...\",\"subtitle\":\"...\",\"sections\":[{\"id\":\"s1\",\"text\":\"...\",\"code\":\"...\",\"config_snippet\":\"...\",\"command_list\":[\"...\"],\"key_points\":[\"...\"],\"table_headers\":[\"Area\",\"Before\",\"After\"],\"table_rows\":[[\"Triage\",\"Manual\",\"AI-assisted\"]],\"comparison_items\":[{\"label\":\"Before\",\"value\":\"Manual\",\"detail\":\"Raw alert review\"}],\"diagram_nodes\":[{\"id\":\"n1\",\"label\":\"...\",\"kind\":\"service\",\"tone\":\"control\"}],\"diagram_edges\":[{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"...\"}],\"visual_hint\":\"code\",\"visual_icon\":\"terminal\",\"section_title\":\"Short Title\",\"duration_seconds\":15}]}. "
+        "{\"title\":\"...\",\"subtitle\":\"...\",\"sections\":[{\"id\":\"s1\",\"text\":\"...\",\"claim_ids\":[],\"code\":\"...\",\"config_snippet\":\"...\",\"command_list\":[\"...\"],\"key_points\":[\"...\"],\"table_headers\":[\"Area\",\"Before\",\"After\"],\"table_rows\":[[\"Triage\",\"Manual\",\"AI-assisted\"]],\"comparison_items\":[{\"label\":\"Before\",\"value\":\"Manual\",\"detail\":\"Raw alert review\"}],\"diagram_nodes\":[{\"id\":\"n1\",\"label\":\"...\",\"kind\":\"service\",\"tone\":\"control\"}],\"diagram_edges\":[{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"...\"}],\"visual_hint\":\"code\",\"visual_icon\":\"terminal\",\"section_title\":\"Short Title\",\"duration_seconds\":15}]}. "
         f"Use {section_range}. Hard duration budget: total narration must fit within {target_seconds} seconds, leaving room for transitions and outro. "
         f"Target narration words: about {target_words} words total. "
         f"NARRATION LENGTH (MANDATORY): each section's 'text' must contain {min_section_words}-{max_section_words} words of narration. "
@@ -3221,10 +3235,18 @@ def _normalize_snippet_text(value: str) -> str:
     return text.strip("\n")
 
 
-def normalize_sections(raw_sections: list[dict], target_minutes: float, topic: str = "") -> list[dict]:
+def normalize_sections(raw_sections: list[dict], target_minutes: float, topic: str = "", *, claim_catalog=None) -> list[dict]:
+    catalog = compact_claim_catalog(claim_catalog) if claim_catalog is not None else None
     sections = []
     for idx, section in enumerate(raw_sections):
+        if not isinstance(section, dict):
+            raise ClaimReferenceError("Invalid script section")
+        if catalog is not None and "claim_ids" not in section:
+            raise ClaimReferenceError("Missing explicit claim_ids field")
+        references = validate_claim_ids(section.get("claim_ids", []), catalog)
         text = str(section.get("text", "")).strip()
+        if INTERNAL_REFERENCE_RE.search(text):
+            raise ClaimReferenceError("Claim references must be metadata, not narration")
         if not text:
             continue
         duration = section.get("duration_seconds", 12)
@@ -3239,13 +3261,15 @@ def normalize_sections(raw_sections: list[dict], target_minutes: float, topic: s
             visual_hint = "concept"
         text = _sanitize_tts_text(text)
         sec_data = {
-            "id": str(section.get("id", f"section_{idx+1}")),
+            "id": str(section.get("id") or f"section_{idx+1}").strip() or f"section_{idx+1}",
             "text": text,
             "duration_seconds": duration,
             "section_title": str(section.get("section_title", "")).strip() or f"Part {idx+1}",
             "visual_hint": visual_hint,
             "visual_icon": str(section.get("visual_icon", "zap")).strip(),
         }
+        if "claim_ids" in section or catalog is not None:
+            sec_data["claim_ids"] = references
         key_points = _sanitize_key_points(section.get("key_points"))
         if key_points:
             sec_data["key_points"] = key_points
@@ -3285,6 +3309,8 @@ def normalize_sections(raw_sections: list[dict], target_minutes: float, topic: s
 
         sections.append(sec_data)
     if not sections:
+        if catalog is not None:
+            raise ClaimReferenceError("Tracked script has no usable sections")
         sections = [
             {
                 "id": "intro",
@@ -3297,18 +3323,22 @@ def normalize_sections(raw_sections: list[dict], target_minutes: float, topic: s
         ]
 
     sections = _fit_sections_to_duration_budget(sections, target_minutes)
-    return _apply_professional_visual_balance(sections, topic)
+    sections = _apply_professional_visual_balance(sections, topic)
+    validate_sections(sections, catalog, require_fields=catalog is not None)
+    return sections
 
 
-def _polish_narration(sections: list[dict], topic: str, api_key: str) -> list[dict]:
+def _polish_narration(sections: list[dict], topic: str, api_key: str, *, claim_catalog=None) -> list[dict]:
     if not sections:
         return sections
+    validate_sections(sections, claim_catalog, require_fields=claim_catalog is not None)
 
     script_payload = []
     for sec in sections:
         script_payload.append({
             "id": sec["id"],
             "text": sec["text"],
+            "claim_ids": sec.get("claim_ids", []),
         })
     script_json = json.dumps({"sections": script_payload}, indent=2)
     count = len(sections)
@@ -3324,6 +3354,8 @@ def _polish_narration(sections: list[dict], topic: str, api_key: str) -> list[di
         f"3. TONE: Keep it confident, precise, and professional. Sound like a senior engineer briefing an informed audience.\n"
         f"4. PRESERVE: Keep all technical content, examples, and facts accurate. Do NOT add or remove sections. Do NOT change section IDs.\n"
         f"5. LENGTH: Keep each section's text approximately the same length (within 20%) so TTS timing stays valid.\n\n"
+        f"6. REFERENCES: claim_ids are immutable server-owned metadata. Do not add/remove/reassign them or narrate IDs. "
+        f"Do not introduce unsupported facts. Catalog: {json.dumps(compact_claim_catalog(claim_catalog), ensure_ascii=True)}\n\n"
         f"Return ONLY valid JSON with this exact schema:\n"
         f'{{"sections": [{{"id": "...", "text": "polished narration text"}}]}}\n\n'
         f"Here is the current script:\n"
@@ -3350,21 +3382,16 @@ def _polish_narration(sections: list[dict], topic: str, api_key: str) -> list[di
             print(f"Warning: polish response section count mismatch ({len(polished_sections) if isinstance(polished_sections, list) else 'none'} vs {count}), skipping polish")
             return sections
 
-        id_to_text = {}
-        for ps in polished_sections:
-            if isinstance(ps, dict) and "id" in ps and "text" in ps:
-                id_to_text[str(ps["id"])] = str(ps["text"]).strip()
-
-        updated = []
-        for sec in sections:
-            sec_copy = dict(sec)
-            sid = str(sec_copy.get("id", ""))
-            if sid in id_to_text:
-                sec_copy["text"] = _sanitize_tts_text(id_to_text[sid])
-            updated.append(sec_copy)
+        updated = apply_text_rewrites(sections, polished_sections, claim_catalog)
+        for section in updated:
+            section["text"] = _sanitize_tts_text(section["text"])
+        validate_sections(updated, claim_catalog, require_fields=claim_catalog is not None)
         return updated
-    except Exception as exc:
-        print(f"Warning: narration polish failed: {exc}")
+    except ClaimReferenceError:
+        print("Warning: narration polish rejected invalid claim/section references; original retained")
+        return sections
+    except Exception:
+        print("Warning: narration polish failed; original retained")
         return sections
 
 
@@ -3376,7 +3403,9 @@ def _build_composition_section_payload(
     duration: float,
     cursor: float,
     measured_duration: Optional[float] = None,
+    claim_catalog=None,
 ) -> dict:
+    validate_sections([section], claim_catalog, require_fields=claim_catalog is not None)
     sec_data = {
         "id": section["id"],
         "text": section["text"],
@@ -3401,6 +3430,8 @@ def _build_composition_section_payload(
     ):
         if key in section:
             sec_data[key] = section[key]
+    if "claim_ids" in section or claim_catalog is not None:
+        sec_data["claim_ids"] = validate_claim_ids(section.get("claim_ids", []), claim_catalog)
     return sec_data
 
 
@@ -3436,6 +3467,7 @@ def _expand_underfilled_narration(
     topic: str,
     duration_minutes: float,
     openai_api_key: str,
+    *, claim_catalog=None,
 ) -> tuple[list[dict], bool]:
     """One corrective pass when the script model underfills the word budget.
 
@@ -3444,6 +3476,7 @@ def _expand_underfilled_narration(
     """
     if not sections:
         return sections, False
+    validate_sections(sections, claim_catalog, require_fields=claim_catalog is not None)
     target_seconds = _target_narration_seconds(duration_minutes)
     target_words = int(target_seconds * effective_narration_wps())
     total_words = sum(len(str(s.get("text", "")).split()) for s in sections)
@@ -3454,7 +3487,8 @@ def _expand_underfilled_narration(
     min_words = max(24, int(per_section * 0.9))
     max_words = max(min_words + 10, int(per_section * 1.2))
     payload = [
-        {"id": s["id"], "section_title": s.get("section_title", ""), "text": s.get("text", "")}
+        {"id": s["id"], "section_title": s.get("section_title", ""), "text": s.get("text", ""),
+         "claim_ids": s.get("claim_ids", [])}
         for s in sections
     ]
     prompt = (
@@ -3465,6 +3499,8 @@ def _expand_underfilled_narration(
         f"concrete mechanisms, examples, trade-offs, or practitioner detail that fits that section's title. "
         f"Keep the existing voice, claims, and order. Do not add filler, hype, or restatements. "
         f"Do not change ids or titles. Keep the narration TTS-friendly prose (no code symbols).\n\n"
+        f"claim_ids are immutable server-owned metadata: never add/remove/reassign them or narrate IDs. "
+        f"Do not invent new factual claims. Catalog: {json.dumps(compact_claim_catalog(claim_catalog), ensure_ascii=True)}\n\n"
         f"Sections:\n{json.dumps({'sections': payload}, indent=2)}\n\n"
         f"Return ONLY valid JSON: {{\"sections\":[{{\"id\":\"...\",\"text\":\"...\"}}]}}"
     )
@@ -3482,21 +3518,27 @@ def _expand_underfilled_narration(
             items = data.get("sections") if isinstance(data, dict) else None
             if not isinstance(items, list):
                 continue
-            by_id = {
-                str(item.get("id", "")): str(item.get("text", "")).strip()
-                for item in items
-                if isinstance(item, dict)
-            }
-            changed = False
-            for section in sections:
-                new_text = by_id.get(str(section.get("id", "")))
-                if new_text and len(new_text.split()) > len(str(section.get("text", "")).split()):
-                    section["text"] = _sanitize_tts_text(new_text)
-                    changed = True
-            return sections, changed
+            updated = apply_text_rewrites(sections, items, claim_catalog, only_expand=True)
+            for section in updated:
+                section["text"] = _sanitize_tts_text(section["text"])
+            validate_sections(updated, claim_catalog, require_fields=claim_catalog is not None)
+            changed = any(before["text"] != after["text"] for before, after in zip(sections, updated))
+            return updated, changed
+        except ClaimReferenceError:
+            print("Warning: narration expansion rejected invalid claim/section references; original retained")
+            return sections, False
         except Exception:
             continue
     return sections, False
+
+
+def _claim_catalog_for_job(job_dir: Path) -> list[dict[str, str]]:
+    research = _read_json(job_dir / "research.json", default={})
+    claims = validated_claims(research, preferred_domains=RESEARCH_PREFERRED_DOMAINS,
+                               source_owners=RESEARCH_SOURCE_OWNERS,
+                               min_corroboration=RESEARCH_MIN_CORROBORATION,
+                               required_network_policy="public-pinned-v1" if RESEARCH_STRICT_FETCH else None)
+    return compact_claim_catalog(claims[:8])
 
 
 def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minutes: Optional[float], openai_api_key: str):
@@ -3517,6 +3559,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             if cached_script:
                 script_data = _read_json(job_dir / "script.json", default={})
                 script_sections = script_data.get("sections", [])
+                claim_catalog, claim_linkage = validate_script_claims(script_data, _claim_catalog_for_job(job_dir))
                 if duration_minutes is None:
                     total_seconds = sum(
                         float(s.get("duration_seconds", 0) or 0)
@@ -3562,6 +3605,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                             },
                         )
 
+                claim_catalog = _claim_catalog_for_job(job_dir)
                 stage = "architect"
                 update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
                 blueprint = generate_video_blueprint(
@@ -3587,6 +3631,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     tone=str(request_meta.get("tone", "")),
                     blueprint=blueprint,
                     spine_template=str(request_meta.get("spine_template", "")),
+                    claim_catalog=claim_catalog,
                 )
 
                 script_response = None
@@ -3635,9 +3680,10 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 if not isinstance(script_data, dict):
                     raise RuntimeError("script JSON root must be an object")
 
-                script_sections = normalize_sections(script_data.get("sections", []), duration_minutes, topic=topic)
+                script_sections = normalize_sections(script_data.get("sections", []), duration_minutes,
+                                                       topic=topic, claim_catalog=claim_catalog)
                 script_sections, narration_expanded = _expand_underfilled_narration(
-                    script_sections, topic, duration_minutes, openai_api_key
+                    script_sections, topic, duration_minutes, openai_api_key, claim_catalog=claim_catalog
                 )
                 if narration_expanded:
                     script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes)
@@ -3650,10 +3696,17 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     stage=stage,
                     extra={"section_total": len(script_sections), "narration_expanded": narration_expanded},
                 )
-                script_sections = _polish_narration(script_sections, topic, openai_api_key)
+                script_sections = _polish_narration(script_sections, topic, openai_api_key, claim_catalog=claim_catalog)
                 script_data["sections"] = script_sections
-                (job_dir / "script.json").write_text(json.dumps(script_data, indent=2), encoding="utf-8")
+                script_data.update(claim_schema_version=CLAIM_SCHEMA_VERSION, claim_catalog=claim_catalog)
+                validate_script_claims(script_data, claim_catalog)
+                _atomic_write_json(job_dir / "script.json", script_data)
+                claim_linkage = "tracked"
 
+            context = claim_catalog if claim_linkage == "tracked" else None
+            validate_sections(script_sections, context, require_fields=claim_linkage == "tracked")
+            update_status(job_dir, extra={"claim_linkage": claim_linkage, "claim_catalog_size": len(claim_catalog),
+                                          "claim_reference_count": sum(len(s.get("claim_ids", [])) for s in script_sections)})
             stage = "audio"
             audio_dir = job_dir / "audio"
             audio_dir.mkdir(exist_ok=True)
@@ -3670,7 +3723,10 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 "callToAction": "Thanks for watching",
                 "sections": [],
                 "total_duration_seconds": 0,
+                "claim_catalog": claim_catalog,
             }
+            if claim_linkage == "tracked":
+                composition_data["claim_schema_version"] = CLAIM_SCHEMA_VERSION
 
             audio_cached = audio_artifacts_are_complete(job_dir, len(script_sections))
             update_status(
@@ -3699,6 +3755,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         duration=duration,
                         cursor=cursor,
                         measured_duration=measured_duration,
+                        claim_catalog=context,
                     )
                     composition_data["sections"].append(sec_data)
                     cursor += duration
@@ -3740,6 +3797,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     duration=duration,
                     cursor=cursor,
                     measured_duration=measured_duration,
+                    claim_catalog=context,
                 )
                 composition_data["sections"].append(sec_data)
                 cursor += duration
@@ -3797,7 +3855,9 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             research_sources = cited_source_urls(research_data, preferred_domains=RESEARCH_PREFERRED_DOMAINS,
                                                  source_owners=RESEARCH_SOURCE_OWNERS,
                                                  min_corroboration=RESEARCH_MIN_CORROBORATION,
-                                                 required_network_policy="public-pinned-v1" if RESEARCH_STRICT_FETCH else None)
+                                                 required_network_policy="public-pinned-v1" if RESEARCH_STRICT_FETCH else None,
+                                                 claim_ids=list(dict.fromkeys(cid for section in script_sections
+                                                            for cid in section.get("claim_ids", []))) if claim_linkage == "tracked" else [])
             if research_sources:
                 seo_metadata["youtube_description"] = _append_sources_to_description(
                     str(seo_metadata.get("youtube_description", "")), research_sources

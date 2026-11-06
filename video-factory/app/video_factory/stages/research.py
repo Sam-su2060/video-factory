@@ -11,6 +11,7 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from ..repository_sources import POLICY_VERSION as REPOSITORY_POLICY_VERSION
 from ..repository_sources import eligible_repository_publication, repository_publication
+from ..claims import claim_id_for_text, compact_claim_catalog, validate_claim_ids
 
 
 # Conservative editorial-owner groups. Unmapped sites remain review-only. Parent
@@ -237,7 +238,7 @@ def build_research_ledger(topic, query, documents, distilled, *, preferred_domai
         if not isinstance(raw, dict) or not isinstance(raw.get("text"), str) or not raw["text"].strip():
             continue
         text = raw["text"].strip()[:600]
-        claim_id = "claim_" + _sha256(" ".join(text.split()).casefold())[:24]
+        claim_id = claim_id_for_text(text)
         candidate = candidates.setdefault(claim_id, {"text": text, "supports": [], "invalid_schema": False,
                                                      "text_truncated": False})
         candidate["text_truncated"] |= len(raw["text"].strip()) > 600
@@ -297,13 +298,26 @@ def build_research_ledger(topic, query, documents, distilled, *, preferred_domai
     }
 
 
-def cited_source_urls(ledger, *, preferred_domains=(), source_owners=DEFAULT_SOURCE_OWNERS,
-                      min_corroboration=2, required_network_policy=None):
-    """Recheck snapshots/supports; legacy/all-source and self-declared lists fail closed."""
+def validated_claims(ledger, *, preferred_domains=(), source_owners=DEFAULT_SOURCE_OWNERS,
+                     min_corroboration=2, required_network_policy=None):
+    """Return only currently revalidated claim records, never unverified fallback."""
     if not isinstance(ledger, dict) or ledger.get("schema_version") != 2 or ledger.get("status") != "grounded" or ledger.get("validation") != "excerpt_provenance_only":
         return []
     checked = build_research_ledger("", "", ledger.get("documents"), {"claims": ledger.get("claims")},
                                     preferred_domains=preferred_domains, source_owners=source_owners,
                                     min_corroboration=min_corroboration,
                                     required_network_policy=required_network_policy)
-    return checked["cited_sources"]
+    return checked["claims"]
+
+
+def cited_source_urls(ledger, *, preferred_domains=(), source_owners=DEFAULT_SOURCE_OWNERS,
+                      min_corroboration=2, required_network_policy=None, claim_ids=None):
+    """Recheck snapshots/supports; legacy/all-source and self-declared lists fail closed."""
+    claims = validated_claims(ledger, preferred_domains=preferred_domains, source_owners=source_owners,
+                             min_corroboration=min_corroboration, required_network_policy=required_network_policy)
+    if claim_ids is None:
+        selected = claims[:8]
+    else:
+        requested = set(validate_claim_ids(claim_ids, compact_claim_catalog(claims)))
+        selected = [claim for claim in claims if claim["claim_id"] in requested]
+    return list(dict.fromkeys(url for claim in selected for url in claim["sources"]))

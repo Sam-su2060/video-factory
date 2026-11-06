@@ -1,4 +1,5 @@
 import { dmSansFontFamily, jetBrainsFontFamily } from "../fonts";
+import { validateClaimReferences, type ClaimCatalogEntry } from "../claimReferences";
 import { noise2D } from "@remotion/noise";
 import { evolvePath, warpPath } from "@remotion/paths";
 import { TransitionSeries } from "@remotion/transitions";
@@ -21,6 +22,7 @@ import {
 export type AgentVideoSection = {
   id: string;
   text: string;
+  claim_ids?: string[];
   audio_path: string;
   duration_seconds: number;
   audio_duration_seconds?: number;
@@ -49,6 +51,8 @@ export type AgentSkillsVideoProps = {
   sections?: AgentVideoSection[];
   total_duration_seconds?: number;
   total_duration_frames?: number;
+  claim_catalog?: ClaimCatalogEntry[];
+  claim_schema_version?: 1;
 };
 
 const FPS = 30;
@@ -108,12 +112,14 @@ const toAudioSrc = (audioPath: string): string => {
   return staticFile(normalized);
 };
 
-const normalizeSections = (sections: AgentVideoSection[]): AgentVideoSection[] => {
+export const normalizeSections = (sections: AgentVideoSection[], claimCatalog: ClaimCatalogEntry[] = [], claimSchemaVersion?: 1): AgentVideoSection[] => {
+  validateClaimReferences(sections, claimCatalog, claimSchemaVersion);
   const cleaned = sections
     .filter((s) => s && typeof s.text === "string" && s.text.trim().length > 0)
     .map((s, index) => ({
       id: s.id || `section_${index + 1}`,
       text: s.text.trim(),
+      claim_ids: s.claim_ids === undefined ? undefined : [...s.claim_ids],
       audio_path: s.audio_path,
       duration_seconds: Number.isFinite(s.duration_seconds)
         ? Math.max(3, Number(s.duration_seconds))
@@ -182,8 +188,8 @@ const normalizeSections = (sections: AgentVideoSection[]): AgentVideoSection[] =
 const sectionDurationInFrames = (section: AgentVideoSection): number =>
   frameFromSecond(section.duration_seconds) + SECTION_AUDIO_LEAD_IN_FRAMES + SECTION_VISUAL_TAIL_FRAMES;
 
-export const getAgentSkillsDurationInFrames = (sections: AgentVideoSection[] = []): number => {
-  const normalized = normalizeSections(sections);
+export const getAgentSkillsDurationInFrames = (sections: AgentVideoSection[] = [], claimCatalog: ClaimCatalogEntry[] = [], claimSchemaVersion?: 1): number => {
+  const normalized = normalizeSections(sections, claimCatalog, claimSchemaVersion);
   const contentFrames = normalized.length > 0
     ? normalized.reduce((sum, section) => sum + sectionDurationInFrames(section), 0)
     : frameFromSecond(6) + SECTION_AUDIO_LEAD_IN_FRAMES + SECTION_VISUAL_TAIL_FRAMES;
@@ -1698,11 +1704,13 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
   callToAction = "Thanks for watching",
   sections = [],
   total_duration_seconds,
+  claim_catalog = [],
+  claim_schema_version,
 }) => {
   const { durationInFrames } = useVideoConfig();
   const frame = useCurrentFrame();
 
-  const normalized = normalizeSections(sections);
+  const normalized = normalizeSections(sections, claim_catalog, claim_schema_version);
   const effective =
     normalized.length > 0
       ? normalized

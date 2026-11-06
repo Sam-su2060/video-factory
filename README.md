@@ -219,7 +219,7 @@ not automatically populate a Sources block. No bulk migration or rewrite of
 existing job artifacts is performed by this repository change.
 
 **This is excerpt provenance, not factual certification.** Semantic claim support,
-claim-ID preservation through rewrites, final spoken/on-screen/SEO validation and
+final spoken/on-screen/SEO validation and
 production upload-QC enforcement remain pending. URL checks here are structural,
 not a qualified DNS/redirect/subresource network boundary. Caller seed-URL
 fetching is accepted only through the opt-in strict acquisition path below.
@@ -290,6 +290,42 @@ GitLab parsing is tested with an explicit synthetic profile; no GitLab project i
 approved by default. Adding projects, revisions, authorship roles or file scopes
 requires reviewed evidence and tests. Origin policy does not certify excerpt
 meaning, factual truth, currentness or production upload readiness.
+
+### Claim references through script and composition
+
+New scripts carry `claim_schema_version: 1`, a server-owned compact
+`claim_catalog` (initial `claim_id`/`text` pairs), and an explicit `claim_ids` list
+on every section. The catalog comes only from currently revalidated research
+claims selected for the grounding brief. IDs continue to bind the initial
+normalized claim text; paraphrasing narration does not rename the ledger claim.
+Renderer props contain the compact catalog, not source documents, support
+excerpts, provider credentials or upload-session state.
+
+Generation, normalization and composition reject malformed, duplicate or dangling
+references. Tracked cached scripts must match the current revalidated catalog;
+their stored catalog cannot authorize itself when research is missing or invalid.
+Invalid initial/cached links fail before audio/provider work downstream of script
+generation. Internal claim/source identifiers cannot be narrated.
+
+Expansion and polishing are text-only transactions: section identity, order and
+claim metadata remain server-owned. Responses with missing/duplicate/unknown
+sections, dropped/reassigned claim sets or dangling IDs are rejected without
+partially mutating the original. Rewriters do not need to echo `claim_ids`; valid
+text edits retain copies of the original references. Python payload construction
+and actual TypeScript normalization/Root metadata preserve valid links and reject
+invalid props without changing the section timing calculation.
+
+Description attribution selects only referenced, currently revalidated claims.
+An empty reference selection never falls back to all research sources, and
+untracked legacy diagnostics do not acquire a Sources block from a nearby ledger.
+
+Historical scripts without claim metadata remain diagnostic
+`claim_linkage: legacy_untracked`; no catalog is retroactively attached to imply
+verification. `claim_linkage: tracked` means reference integrity only. Empty
+reference lists do not prove that a section makes no factual assertions, and
+retained IDs do not prove a trimmed/paraphrased statement is supported. Semantic
+coverage, prepared spoken text, on-screen/SEO checks and fail-closed production
+upload QC still require the remaining C1 work and human review.
 
 ## Timing and offline verification
 

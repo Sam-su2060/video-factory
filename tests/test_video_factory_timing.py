@@ -130,6 +130,7 @@ class CompositionTimingTest(unittest.TestCase):
             self.assertEqual(566, props["total_duration_frames"])
             self.assertEqual(566 / 30, props["total_duration_seconds"])
             self.assertEqual("0-565", calls[0][calls[0].index("--frames") + 1])
+            self.assertEqual("legacy_untracked", status["claim_linkage"])
 
     def test_overlong_pipeline_fails_instead_of_truncating_outro(self):
         with tempfile.TemporaryDirectory() as tmp:

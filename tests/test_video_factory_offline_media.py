@@ -85,6 +85,7 @@ function load(relative, extra = {}) {
 }
 const composition = load('src/compositions/AgentSkillsVideo.tsx', {
   '../fonts': {dmSansFontFamily: 'DM Sans', jetBrainsFontFamily: 'JetBrains Mono'},
+  '../claimReferences': load('src/claimReferences.ts'),
 });
 const root = load('src/Root.tsx', {
   './compositions/AgentSkillsVideo': composition,
