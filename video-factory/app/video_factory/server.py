@@ -40,6 +40,14 @@ from .claims import (
     content_kind,
 )
 from .stages.critic import build_final_text_report
+from .stages.beats import (
+    BEATS_SCHEMA_VERSION, BEATS_PLANNER_VERSION, HOUSE_STYLE_VERSION,
+    BeatContractError, NARRATIVE_SPINE_SPECS, NON_SYSTEM_DIAGRAM_TOPIC_RE,
+    collect_protected_spans, lint_banned_prose, rewrite_banned_prose_bounded,
+    is_placeholder_diagram_label, validate_diagram_topology,
+    check_substantive_anchor, validate_cold_open,
+    plan_beat_sheet, validate_beat_sheet,
+)
 from .stages.semantic import (
     PROMPT_VERSION as SEMANTIC_PROMPT_VERSION, SYSTEM_PROMPT as SEMANTIC_SYSTEM_PROMPT,
     MAX_OUTPUT_TOKENS as SEMANTIC_MAX_OUTPUT_TOKENS, TIMEOUT_SECONDS as SEMANTIC_TIMEOUT_SECONDS,
@@ -1255,7 +1263,7 @@ def build_drawio_spec_for_section(section: dict[str, Any]) -> Optional[dict[str,
             continue
         label = str(node.get("label", "")).strip()
         node_id = str(node.get("id", f"n{idx+1}")).strip() or f"n{idx+1}"
-        if not label:
+        if not label or is_placeholder_diagram_label(label):
             continue
         kind = str(node.get("kind", "")).strip().lower()
         shape = NODE_KIND_SHAPES.get(kind) or _shape_for_tone(str(node.get("tone", "")).strip().lower())
@@ -3055,7 +3063,7 @@ def _sanitize_diagram_nodes(value: Any) -> list[dict[str, str]]:
         label = _sanitize_label_text(str(node.get("label", "")).strip())
         tone = str(node.get("tone", "")).strip().lower()
         kind = str(node.get("kind", "")).strip().lower()
-        if not label:
+        if not label or is_placeholder_diagram_label(label):
             continue
         data: dict[str, str] = {"id": node_id, "label": label}
         if tone in {"control", "infra", "workload"}:
@@ -3260,10 +3268,12 @@ def _apply_professional_visual_balance(sections: list[dict], topic: str) -> list
 
     for section in sections:
         hint = str(section.get("visual_hint", "concept"))
-        if hint in {"diagram", "architecture", "workflow"} and len(section.get("diagram_nodes", [])) < 3:
-            section.pop("diagram_nodes", None)
-            section.pop("diagram_edges", None)
-            section["visual_hint"] = "concept"
+        if hint in {"diagram", "architecture", "workflow"} and (
+            len(section.get("diagram_nodes", [])) < 3
+            or validate_diagram_topology(section, topic=topic)["status"] == "fail"
+        ):
+            _convert_diagram_section(section)
+            hint = str(section.get("visual_hint", "concept"))
         elif _visual_family(hint) != "diagram" and section.get("diagram_nodes"):
             # The composition renders a diagram whenever nodes exist, so stray
             # nodes on a non-diagram section would override the planned visual.
@@ -3305,7 +3315,11 @@ def _apply_professional_visual_balance(sections: list[dict], topic: str) -> list
                 ["Review", "Reactive", "Proactive"],
             ]
 
-    if REQUESTS_DIAGRAM_RE.search(topic or "") and not any(s.get("visual_hint") in {"diagram", "architecture", "workflow"} for s in sections):
+    if (
+        REQUESTS_DIAGRAM_RE.search(topic or "")
+        and not NON_SYSTEM_DIAGRAM_TOPIC_RE.search(topic or "")
+        and not any(s.get("visual_hint") in {"diagram", "architecture", "workflow"} for s in sections)
+    ):
         _, target = _next_visual_replacement(sections, used_replacements, {"config", "code", "comparison", "table"})
         if target:
             _clear_visual_payload(target)
@@ -3583,7 +3597,12 @@ def _polish_narration(sections: list[dict], topic: str, api_key: str, *, claim_c
 
         updated = apply_text_rewrites(sections, polished_sections, claim_catalog)
         for section in updated:
-            section["text"] = _sanitize_tts_text(section["text"])
+            rewritten_text, _ = rewrite_banned_prose_bounded(
+                section["text"],
+                section=section,
+                verified_claims=claim_catalog,
+            )
+            section["text"] = _sanitize_tts_text(rewritten_text)
         validate_sections(updated, claim_catalog, require_fields=claim_catalog is not None)
         return updated
     except ClaimReferenceError:
@@ -4450,11 +4469,21 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 },
             )
 
+            beat_sheet = plan_beat_sheet(
+                {"title": composition_data.get("title", topic), "sections": composition_data["sections"]},
+                prepared_tts,
+                verified_claims=_verified_claims_for_job(job_dir),
+                spine_template=str(request_meta.get("spine_template", "")),
+                topic=topic,
+            )
+            _atomic_write_json(job_dir / "beats.json", beat_sheet)
+
             timeline = build_timeline(
                 composition_data["sections"],
                 prepared_tts=prepared_tts,
                 speech_provenance=speech_provenance,
                 prepare_fn=_prepare_tts_text,
+                beat_sheet=beat_sheet,
             )
             frames = timeline["total_duration_frames"]
             if frames > MAX_RENDER_SECONDS * FPS:
@@ -4463,6 +4492,12 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             total_duration = timeline["total_duration_seconds"]
             composition_data["total_duration_seconds"] = total_duration
             composition_data["total_duration_frames"] = frames
+            composition_data["beats_version"] = BEATS_PLANNER_VERSION
+            composition_data["house_style_version"] = HOUSE_STYLE_VERSION
+            composition_data["cold_open"] = beat_sheet["cold_open"]
+            for sec_idx, sec_payload in enumerate(composition_data["sections"]):
+                if sec_idx < len(timeline["sections"]):
+                    sec_payload["beats"] = timeline["sections"][sec_idx]["beat_anchors"]
 
             audio_fp = compute_audio_fingerprint(speech_provenance)
             alignment_fp = compute_alignment_fingerprint(speech_provenance, timeline)
@@ -4484,6 +4519,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         preserve_files={
                             "script.json",
                             "prepared_tts.json",
+                            "beats.json",
                             "final_text_checks.json",
                             "speech_provenance.json",
                             "timeline.json",

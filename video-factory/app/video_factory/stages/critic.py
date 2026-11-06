@@ -78,8 +78,24 @@ def _strings(value, path):
                 yield from _strings(value[key], f"{path}.{key}")
 
 
-def build_final_text_report(script, prepared_tts, verified_claims, *, composition=None, seo=None, narration_policy=None):
+def build_final_text_report(
+    script,
+    prepared_tts,
+    verified_claims,
+    *,
+    composition=None,
+    seo=None,
+    narration_policy=None,
+    house_style_strict=False,
+):
     """Check exact inputs afresh. No stored model/check report can self-authorize."""
+    from .beats import (
+        NON_SYSTEM_DIAGRAM_TOPIC_RE,
+        check_substantive_anchor,
+        is_placeholder_diagram_label,
+        lint_banned_prose,
+    )
+
     checks, surfaces = [], []
 
     def check(code, path, status, **evidence):
@@ -152,6 +168,44 @@ def build_final_text_report(script, prepared_tts, verified_claims, *, compositio
         check("declared_content_kind", path, "unknown" if kind == "unknown" else "pass", content_kind=kind)
         if kind == "illustrative":
             check("spoken_example_disclosure", path, "pass" if EXAMPLE_CUE.search(section["text"]) else "fail")
+        prose_lint = lint_banned_prose(section["text"], section=section, verified_claims=verified_claims)
+        check(
+            "banned_prose_lint",
+            path,
+            prose_lint["status"],
+            hits=prose_lint["hits"],
+            exempted_hits=prose_lint["exempted_hits"],
+        )
+        anchor_report = check_substantive_anchor(section, verified_claims=verified_claims)
+        anchor_status = (
+            "pass"
+            if anchor_report["status"] == "pass"
+            else ("fail" if house_style_strict else "unknown")
+        )
+        check(
+            "substantive_anchor",
+            path,
+            anchor_status,
+            anchors=anchor_report["anchors"],
+            primary_anchor=anchor_report["primary_anchor"],
+        )
+        hint = str(section.get("visual_hint", "concept")).strip().lower()
+        diag_nodes = section.get("diagram_nodes")
+        if hint in {"diagram", "architecture", "workflow"} or (isinstance(diag_nodes, list) and diag_nodes):
+            placeholder_labels = [
+                str(n.get("label", "")).strip()
+                for n in (diag_nodes or [])
+                if isinstance(n, dict) and is_placeholder_diagram_label(str(n.get("label", "")))
+            ]
+            combined_topic = f"{script.get('title', '')} {section.get('section_title', '')} {section.get('text', '')}"
+            non_system = bool(NON_SYSTEM_DIAGRAM_TOPIC_RE.search(combined_topic))
+            check(
+                "diagram_honesty",
+                path,
+                "fail" if (placeholder_labels or non_system) else "pass",
+                placeholder_labels=placeholder_labels,
+                non_system_topic=non_system,
+            )
         # Labels are declarations, never evidence that real-world allegations
         # are hypothetical. No kind can turn off numeric or semantic checking.
         surface(path + ".text", section["text"], ids, kind)

@@ -1,0 +1,1018 @@
+"""House style lint, diagram honesty checks, and token-range visual beat planning (stdlib only).
+
+Exact source quotations and code/CLI identifiers are protected from banned-prose
+flagging and automatic rewriting. Visual beats bind to stable 0-based token/word
+index ranges in prepared_tts rather than ambiguous substring cues.
+"""
+from copy import deepcopy
+import hashlib
+import json
+import math
+import re
+import statistics
+from typing import Any, Optional
+
+from ..claims import ClaimReferenceError, content_kind, validate_claim_ids
+from ..providers.tts import (
+    COMMAND_PRONUNCIATIONS,
+    SpeechContractError,
+    prepare_spoken_section,
+    validate_prepared_spoken_section,
+)
+from .critic import EXAMPLE_CUE, numeric_tokens
+
+BEATS_SCHEMA_VERSION = 1
+BEATS_PLANNER_VERSION = "beats-v1"
+HOUSE_STYLE_VERSION = "house-style-v1"
+
+MIN_BEAT_SECONDS = 3.0
+MAX_BEAT_SECONDS = 8.0
+MAX_BEAT_HOLD_SECONDS = MAX_BEAT_SECONDS
+TARGET_BEAT_SECONDS = 5.0
+MAX_MEDIAN_BEAT_SECONDS = 6.0
+MAX_CODE_HOLD_SECONDS = 10.0
+COLD_OPEN_MAX_SECONDS = 8.0
+MAX_STINGER_SECONDS = 1.0
+
+VALID_BEAT_TYPES = {
+    "cold-open-hook",
+    "evidence-shot",
+    "code-line-focus",
+    "terminal-step",
+    "diagram-reveal-node",
+    "kinetic-stat",
+    "quote-card",
+    "compare-row",
+    "concept-focus",
+}
+
+NARRATIVE_SPINE_SPECS: dict[str, dict[str, Any]] = {
+    "how_it_works": {
+        "stages": ["problem_payoff_hook", "mechanism", "worked_example", "limits", "practical_takeaway"],
+        "cold_open_style": "payoff_or_surprising_mechanism",
+        "preferred_beats": ["cold-open-hook", "diagram-reveal-node", "code-line-focus", "kinetic-stat", "concept-focus"],
+    },
+    "walkthrough": {
+        "stages": ["goal_and_prerequisites", "ordered_steps", "verification", "rollback", "takeaway"],
+        "cold_open_style": "end_state_payoff_first",
+        "preferred_beats": ["cold-open-hook", "terminal-step", "code-line-focus", "compare-row", "concept-focus"],
+    },
+    "comparison": {
+        "stages": ["decision_hook", "evaluation_criteria", "supported_evidence", "trade_offs", "recommendation"],
+        "cold_open_style": "decision_stakes_and_winner_preview",
+        "preferred_beats": ["cold-open-hook", "compare-row", "kinetic-stat", "quote-card", "concept-focus"],
+    },
+    "release_explainer": {
+        "stages": ["what_changed_hook", "before_and_after", "migration_steps", "limits", "next_action"],
+        "cold_open_style": "concrete_release_change_in_8s",
+        "preferred_beats": ["cold-open-hook", "evidence-shot", "compare-row", "code-line-focus", "concept-focus"],
+    },
+    "incident_analysis": {
+        "stages": ["symptom_and_impact_hook", "evidence_timeline", "root_cause", "remediation", "prevention"],
+        "cold_open_style": "failure_symptom_and_blast_radius",
+        "preferred_beats": ["cold-open-hook", "evidence-shot", "kinetic-stat", "terminal-step", "quote-card"],
+    },
+}
+
+# Banned marketing prose -> plain engineering replacements for bounded non-protected rewrites.
+BANNED_PROSE_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    ("in today's fast-paced world", "in production systems"),
+    ("fast-paced world", "production environment"),
+    ("significantly reducing human error", "reducing manual steps"),
+    ("accelerates the time-to-market", "shortens delivery cycles"),
+    ("accelerate time-to-market", "shorten delivery cycles"),
+    ("drive growth and innovation", "improve system reliability"),
+    ("drive growth", "scale capacity"),
+    ("drive innovation", "ship changes"),
+    ("paradigm shift", "architectural change"),
+    ("game-changer", "major change"),
+    ("game-changing", "significant"),
+    ("cutting-edge", "modern"),
+    ("revolutionizes", "changes"),
+    ("revolutionize", "change"),
+    ("revolutionizing", "changing"),
+    ("revolutionary", "new"),
+    ("seamlessly", "directly"),
+    ("seamless", "direct"),
+    ("robustly", "reliably"),
+    ("robust", "reliable"),
+    ("leverages", "uses"),
+    ("leveraging", "using"),
+    ("leverage", "use"),
+    ("empowers", "enables"),
+    ("empowering", "enabling"),
+    ("empower", "enable"),
+    ("unlocks", "enables"),
+    ("unlocking", "enabling"),
+    ("unlock", "enable"),
+    ("delves into", "examines"),
+    ("delve into", "examine"),
+    ("delving into", "examining"),
+    ("delves", "examines"),
+    ("delving", "examining"),
+    ("delve", "examine"),
+    ("synergistic", "combined"),
+    ("synergy", "integration"),
+)
+
+BANNED_PROSE_RE = re.compile(
+    r"\b(?:"
+    + "|".join(re.escape(phrase) for phrase, _ in sorted(BANNED_PROSE_REPLACEMENTS, key=lambda item: -len(item[0])))
+    + r")\b",
+    re.IGNORECASE,
+)
+
+# Quoted spans and inline code backticks are protected from banned-prose rewriting.
+QUOTED_OR_BACKTICK_SPAN_RE = re.compile(
+    r"`[^`\n]+`"
+    r'|"(?:[^"\\\n]|\\.)+"'
+    r"|“[^”\n]+”"
+    r"|(?<!\w)'(?:[^'\\\n]|\\.)+'(?!\w)"
+)
+
+# Code/CLI identifiers: --flag-names, /paths/to/files, snake_case, camelCase, ENV_VARS, pkg.method
+CODE_IDENTIFIER_SPAN_RE = re.compile(
+    r"(?<![\w-])(?:--[A-Za-z0-9][A-Za-z0-9_-]*|-[A-Za-z0-9])\b"
+    r"|(?<![\w/])(?:/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+)"
+    r"|\b(?:[A-Za-z0-9]+_[A-Za-z0-9_]+)\b"
+    r"|\b(?:[a-z]+(?:[A-Z][a-z0-9]+)+)\b"
+    r"|\b(?:[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+)\b"
+    r"|\b(?:[A-Z]{2,}(?:_[A-Z0-9]+)+)\b"
+    r"|\b(?:[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_.]*)\b"
+)
+
+PLACEHOLDER_DIAGRAM_LABEL_RE = re.compile(
+    r"^(?:"
+    r"(?:node|service|component|box|step|item|system|module|layer|element|stage|entity)\s*(?:[a-z]|\d+)"
+    r"|placeholder|tbd|todo|n/a|unknown|monitoring\s+hub|hub|generic\s+\w+"
+    r"|key\s+detail|practical\s+outcome"
+    r")$",
+    re.IGNORECASE,
+)
+
+NON_SYSTEM_DIAGRAM_TOPIC_RE = re.compile(
+    r"\b(?:"
+    r"learning\s+path|study\s+guide|career\s+roadmap|certification\s+prep"
+    r"|reading\s+list|curriculum|course\s+syllabus|interview\s+tips"
+    r")\b",
+    re.IGNORECASE,
+)
+
+SUBSTANTIVE_MECHANISM_RE = re.compile(
+    r"\b(?:"
+    r"because|therefore|instead\s+of|trade-?off|versus|compared\s+to|unlike"
+    r"|latency|throughput|timeout|memory|cpu|disk|quorum|replica|consensus"
+    r"|retry|backoff|deadlock|race\s+condition|rollback|failover|idempoten\w*"
+    r"|packet|socket|process|thread|container|pod|kernel|syscall|index|query"
+    r"|header|payload|token|hash|signature|certificate|tls|dns|http|grpc"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+class BeatContractError(ValueError):
+    """Raised when house-style, cold-open, or beat-sheet contracts are violated."""
+
+
+def _canonical_sha256(value: Any) -> str:
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _spans_overlap(a: tuple[int, int], b: tuple[int, int]) -> bool:
+    return max(a[0], b[0]) < min(a[1], b[1])
+
+
+def collect_protected_spans(
+    text: str,
+    *,
+    section: Optional[dict[str, Any]] = None,
+    verified_claims: Optional[list[dict[str, Any]]] = None,
+) -> list[dict[str, Any]]:
+    """Identify character spans in `text` protected as exact source quotes or code identifiers."""
+    if not isinstance(text, str) or not text:
+        return []
+    protected: list[dict[str, Any]] = []
+
+    # 1. Explicit quoted text or inline backtick code spans
+    for match in QUOTED_OR_BACKTICK_SPAN_RE.finditer(text):
+        raw = match.group(0)
+        reason = "code_identifier" if raw.startswith("`") else "exact_source_quotation"
+        protected.append({"start": match.start(), "end": match.end(), "text": raw, "reason": reason})
+
+    # 2. Structural code/CLI identifiers in prose (--robust-mode, robust_retry, /etc/robust)
+    for match in CODE_IDENTIFIER_SPAN_RE.finditer(text):
+        protected.append({
+            "start": match.start(),
+            "end": match.end(),
+            "text": match.group(0),
+            "reason": "code_identifier",
+        })
+
+    # 3. Identifiers present in section's literal code / config_snippet / command_list
+    if isinstance(section, dict):
+        code_blobs = []
+        for field in ("code", "config_snippet"):
+            val = section.get(field)
+            if isinstance(val, str) and val.strip():
+                code_blobs.append(val)
+        cmd_list = section.get("command_list")
+        if isinstance(cmd_list, list):
+            code_blobs.extend(str(c) for c in cmd_list if isinstance(c, str) and c.strip())
+        code_tokens = {
+            tok
+            for blob in code_blobs
+            for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_-]{2,}", blob)
+        }
+        for tok in sorted(code_tokens, key=len, reverse=True):
+            for match in re.finditer(rf"(?<![\w-]){re.escape(tok)}(?![\w-])", text):
+                protected.append({
+                    "start": match.start(),
+                    "end": match.end(),
+                    "text": match.group(0),
+                    "reason": "code_identifier",
+                })
+
+    # 4. Exact substrings from verified source excerpts or claim texts
+    if isinstance(verified_claims, list) and verified_claims:
+        allowed_ids = set(section.get("claim_ids", [])) if isinstance(section, dict) and section.get("claim_ids") else None
+        source_passages: list[str] = []
+        for claim in verified_claims:
+            if not isinstance(claim, dict):
+                continue
+            if allowed_ids is not None and claim.get("claim_id") not in allowed_ids:
+                continue
+            if isinstance(claim.get("text"), str) and claim["text"].strip():
+                source_passages.append(claim["text"].strip())
+            for sup in claim.get("supports", []) or []:
+                if isinstance(sup, dict) and isinstance(sup.get("excerpt"), str) and sup["excerpt"].strip():
+                    source_passages.append(sup["excerpt"].strip())
+
+        lower_text = text.lower()
+        for passage in source_passages:
+            norm_passage = " ".join(passage.split())
+            if len(norm_passage) < 8:
+                continue
+            idx = lower_text.find(norm_passage.lower())
+            while idx != -1:
+                end_idx = idx + len(norm_passage)
+                protected.append({
+                    "start": idx,
+                    "end": end_idx,
+                    "text": text[idx:end_idx],
+                    "reason": "exact_source_quotation",
+                })
+                idx = lower_text.find(norm_passage.lower(), idx + 1)
+
+    protected.sort(key=lambda item: (item["start"], -(item["end"] - item["start"])))
+    return protected
+
+
+def lint_banned_prose(
+    text: str,
+    *,
+    section: Optional[dict[str, Any]] = None,
+    verified_claims: Optional[list[dict[str, Any]]] = None,
+) -> dict[str, Any]:
+    """Run bounded banned-prose lint while exempting exact source quotes and code identifiers."""
+    if not isinstance(text, str):
+        return {"status": "pass", "hits": [], "exempted_hits": []}
+    protected = collect_protected_spans(text, section=section, verified_claims=verified_claims)
+    hits: list[dict[str, Any]] = []
+    exempted_hits: list[dict[str, Any]] = []
+
+    for match in BANNED_PROSE_RE.finditer(text):
+        span = (match.start(), match.end())
+        covering = next(
+            (p for p in protected if p["start"] <= span[0] and span[1] <= p["end"]),
+            None,
+        )
+        if covering is not None:
+            exempted_hits.append({
+                "phrase": match.group(0).lower(),
+                "matched_text": match.group(0),
+                "span": [span[0], span[1]],
+                "reason": covering["reason"],
+                "protected_text": covering["text"],
+            })
+        else:
+            hits.append({
+                "phrase": match.group(0).lower(),
+                "matched_text": match.group(0),
+                "span": [span[0], span[1]],
+            })
+
+    return {
+        "status": "fail" if hits else "pass",
+        "hits": hits,
+        "exempted_hits": exempted_hits,
+    }
+
+
+def rewrite_banned_prose_bounded(
+    text: str,
+    *,
+    section: Optional[dict[str, Any]] = None,
+    verified_claims: Optional[list[dict[str, Any]]] = None,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Replace unprotected banned marketing prose while keeping quotes and code identifiers intact."""
+    if not isinstance(text, str) or not text:
+        return text, []
+    protected = collect_protected_spans(text, section=section, verified_claims=verified_claims)
+    replacements_map = {phrase.lower(): repl for phrase, repl in BANNED_PROSE_REPLACEMENTS}
+    applied: list[dict[str, Any]] = []
+    pieces: list[str] = []
+    cursor = 0
+
+    for match in BANNED_PROSE_RE.finditer(text):
+        span = (match.start(), match.end())
+        if any(_spans_overlap(span, (p["start"], p["end"])) for p in protected):
+            continue
+        raw = match.group(0)
+        replacement = replacements_map.get(raw.lower(), raw)
+        if raw[0].isupper() and replacement:
+            replacement = replacement[0].upper() + replacement[1:]
+        pieces.append(text[cursor : span[0]])
+        pieces.append(replacement)
+        applied.append({
+            "before": raw,
+            "after": replacement,
+            "span": [span[0], span[1]],
+        })
+        cursor = span[1]
+
+    if not applied:
+        return text, []
+    pieces.append(text[cursor:])
+    return "".join(pieces), applied
+
+
+def is_placeholder_diagram_label(label: str) -> bool:
+    """Return True if a diagram node or edge label is a generic placeholder."""
+    cleaned = " ".join(str(label or "").strip().split())
+    if not cleaned:
+        return True
+    return bool(PLACEHOLDER_DIAGRAM_LABEL_RE.match(cleaned))
+
+
+def validate_diagram_topology(
+    section: dict[str, Any],
+    *,
+    topic: str = "",
+) -> dict[str, Any]:
+    """Validate that diagrams represent real system relationships without placeholder labels."""
+    if not isinstance(section, dict):
+        return {"status": "not_applicable", "reasons": [], "placeholder_labels": []}
+    hint = str(section.get("visual_hint", "concept")).strip().lower()
+    nodes = section.get("diagram_nodes")
+    edges = section.get("diagram_edges")
+    has_diagram = hint in {"diagram", "architecture", "workflow"} or bool(nodes)
+    if not has_diagram:
+        return {"status": "not_applicable", "reasons": [], "placeholder_labels": []}
+
+    reasons: list[str] = []
+    placeholder_labels: list[str] = []
+    combined_context = f"{topic} {section.get('section_title', '')} {section.get('text', '')}"
+    if NON_SYSTEM_DIAGRAM_TOPIC_RE.search(combined_context):
+        reasons.append("non_system_topic_topology")
+
+    if not isinstance(nodes, list) or len(nodes) < 2:
+        reasons.append("insufficient_diagram_nodes")
+        return {"status": "fail", "reasons": reasons, "placeholder_labels": placeholder_labels}
+
+    seen_ids: set[str] = set()
+    seen_labels: set[str] = set()
+    for node in nodes:
+        if not isinstance(node, dict):
+            reasons.append("invalid_diagram_node")
+            continue
+        node_id = str(node.get("id", "")).strip()
+        label = str(node.get("label", "")).strip()
+        if not node_id or node_id in seen_ids:
+            reasons.append("duplicate_or_empty_node_id")
+        seen_ids.add(node_id)
+        if is_placeholder_diagram_label(label):
+            placeholder_labels.append(label or "<empty>")
+        norm_label = label.lower()
+        if norm_label in seen_labels:
+            reasons.append("duplicate_node_label")
+        if norm_label:
+            seen_labels.add(norm_label)
+
+    if placeholder_labels:
+        reasons.append("placeholder_diagram_labels")
+
+    if isinstance(edges, list) and edges:
+        valid_edges = 0
+        for edge in edges:
+            if not isinstance(edge, dict):
+                reasons.append("invalid_diagram_edge")
+                continue
+            src = str(edge.get("from", "")).strip()
+            dst = str(edge.get("to", "")).strip()
+            if src not in seen_ids or dst not in seen_ids or src == dst:
+                reasons.append("invalid_or_self_referential_edge")
+                continue
+            edge_label = str(edge.get("label", "")).strip()
+            if edge_label and is_placeholder_diagram_label(edge_label):
+                placeholder_labels.append(edge_label)
+                reasons.append("placeholder_edge_label")
+            valid_edges += 1
+        if valid_edges == 0:
+            reasons.append("missing_valid_diagram_edges")
+
+    status = "fail" if reasons else "pass"
+    dedup_reasons = list(dict.fromkeys(reasons))
+    return {
+        "status": status,
+        "reason": dedup_reasons[0] if dedup_reasons else "valid",
+        "reasons": dedup_reasons,
+        "placeholder_labels": placeholder_labels,
+    }
+
+
+def check_substantive_anchor(
+    section: dict[str, Any],
+    *,
+    verified_claims: Optional[list[dict[str, Any]]] = None,
+) -> dict[str, Any]:
+    """Check that a section contains at least one concrete substantive anchor."""
+    if not isinstance(section, dict):
+        return {"status": "fail", "anchors": [], "primary_anchor": None}
+    text = str(section.get("text", "")).strip()
+    anchors: list[str] = []
+
+    claim_ids = [cid for cid in (section.get("claim_ids") or []) if isinstance(cid, str) and cid.strip()]
+    nums = numeric_tokens(text)
+    if nums and claim_ids:
+        anchors.append("sourced_number")
+    elif nums:
+        anchors.append("quantitative_detail")
+
+    if isinstance(section.get("code"), str) and section["code"].strip():
+        anchors.append("code_walkthrough")
+    if isinstance(section.get("config_snippet"), str) and section["config_snippet"].strip():
+        anchors.append("config_walkthrough")
+    if isinstance(section.get("command_list"), list) and any(str(c).strip() for c in section["command_list"]):
+        anchors.append("command_walkthrough")
+    if isinstance(section.get("comparison_items"), list) and len(section["comparison_items"]) >= 2:
+        anchors.append("comparison_tradeoff")
+    if (
+        isinstance(section.get("table_headers"), list)
+        and section["table_headers"]
+        and isinstance(section.get("table_rows"), list)
+        and section["table_rows"]
+    ):
+        anchors.append("structured_table")
+    if isinstance(section.get("diagram_nodes"), list) and len(section["diagram_nodes"]) >= 2:
+        topo = validate_diagram_topology(section)
+        if topo["status"] == "pass":
+            anchors.append("system_topology")
+    if claim_ids:
+        anchors.append("verified_claim_reference")
+    if content_kind(section) == "illustrative" and EXAMPLE_CUE.search(text):
+        anchors.append("disclosed_illustrative_example")
+    if SUBSTANTIVE_MECHANISM_RE.search(text) or CODE_IDENTIFIER_SPAN_RE.search(text):
+        anchors.append("concrete_mechanism_or_tradeoff")
+
+    deduped = list(dict.fromkeys(anchors))
+    return {
+        "status": "pass" if deduped else "fail",
+        "anchors": deduped,
+        "primary_anchor": deduped[0] if deduped else None,
+    }
+
+
+def validate_cold_open(
+    sections: list[dict[str, Any]],
+    *,
+    stinger_duration_seconds: Optional[float] = None,
+    cold_open_max_seconds: float = COLD_OPEN_MAX_SECONDS,
+) -> dict[str, Any]:
+    """Validate payoff-first cold open within the first 8 seconds and optional <=1s stinger."""
+    if stinger_duration_seconds is not None:
+        if (
+            isinstance(stinger_duration_seconds, bool)
+            or not isinstance(stinger_duration_seconds, (int, float))
+            or not math.isfinite(stinger_duration_seconds)
+            or stinger_duration_seconds < 0.0
+            or stinger_duration_seconds > MAX_STINGER_SECONDS
+        ):
+            raise BeatContractError("stinger_exceeds_one_second")
+
+    if not isinstance(sections, list) or not sections or not isinstance(sections[0], dict):
+        raise BeatContractError("missing_cold_open_section")
+
+    first = sections[0]
+    text = str(first.get("text", "")).strip()
+    if not text:
+        raise BeatContractError("empty_cold_open_text")
+
+    words = text.split()
+    clauses = [
+        s.strip()
+        for s in re.split(
+            r"(?<=[.!?,;:])\s+|\s+(?:whereas|while|because|when)\s+",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if s.strip()
+    ]
+    first_clause_words = len(clauses[0].split()) if clauses else len(words)
+    # At ~2.5 words/sec (150 WPM), the opening hook clause/sentence must land within 8.0s (<= 20 words).
+    hook_estimated_seconds = round(min(len(words), first_clause_words) / 2.5, 3)
+    anchor = check_substantive_anchor(first)
+    prose = lint_banned_prose(text, section=first)
+
+    within_window = hook_estimated_seconds <= cold_open_max_seconds
+    issues: list[str] = []
+    if not within_window:
+        issues.append("payoff_exceeds_8s")
+    if anchor["status"] != "pass":
+        issues.append("missing_substantive_anchor")
+    if prose["status"] != "pass":
+        issues.append("banned_prose_in_cold_open")
+    status = "pass" if not issues else "fail"
+    return {
+        "status": status,
+        "hook_estimated_seconds": hook_estimated_seconds,
+        "payoff_window_seconds": hook_estimated_seconds,
+        "max_allowed_seconds": cold_open_max_seconds,
+        "within_8s_window": within_window,
+        "stinger_duration_seconds": round(float(stinger_duration_seconds), 4) if stinger_duration_seconds is not None else 0.0,
+        "substantive_anchor": anchor["primary_anchor"],
+        "banned_prose_hits": len(prose["hits"]),
+        "issues": issues,
+    }
+
+
+def _choose_section_beat_count(duration_seconds: float, word_count: int, *, is_dense_code: bool = False) -> int:
+    if word_count <= 1 or duration_seconds <= MAX_MEDIAN_BEAT_SECONDS:
+        return 1
+    if is_dense_code and duration_seconds <= MAX_CODE_HOLD_SECONDS:
+        return 1
+    # Target ~5.0s beats so every beat stays in [3.0s, 8.0s] and median <= 6.0s.
+    ideal = max(2, int(round(duration_seconds / TARGET_BEAT_SECONDS)))
+    min_beats = max(2, math.ceil(duration_seconds / MAX_MEDIAN_BEAT_SECONDS))
+    max_beats = max(1, int(duration_seconds // MIN_BEAT_SECONDS))
+    count = max(min_beats, min(max_beats, ideal)) if max_beats >= min_beats else max(1, max_beats)
+    return min(count, word_count)
+
+
+def _select_beat_type_and_focus(
+    section: dict[str, Any],
+    *,
+    section_index: int,
+    beat_index: int,
+    beat_count: int,
+    beat_words: list[dict[str, Any]],
+    verified_claims_by_id: dict[str, dict[str, Any]],
+    evidence_by_claim_id: dict[str, dict[str, Any]],
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    hint = str(section.get("visual_hint", "concept")).strip().lower()
+    claim_ids = [cid for cid in (section.get("claim_ids") or []) if cid in verified_claims_by_id]
+    beat_text = " ".join(w["display_text"] for w in beat_words)
+
+    # 1. Validated screenshot receipt takes priority when available for this section's claim
+    for cid in claim_ids:
+        if cid in evidence_by_claim_id and beat_index == 0:
+            ev = evidence_by_claim_id[cid]
+            return (
+                "evidence-shot",
+                {"evidence_id": ev.get("evidence_id", cid), "claim_id": cid, "domain": ev.get("domain", "")},
+                {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.28, "focus_box": {"x": 0.12, "y": 0.18, "width": 0.76, "height": 0.54}},
+            )
+
+    # 2. Payoff-first cold open hook on section 0 beat 0 when section has multiple beats
+    if section_index == 0 and beat_index == 0 and beat_count > 1:
+        return (
+            "cold-open-hook",
+            {"headline": str(section.get("section_title", "")).strip() or "Key Takeaway", "key_point_index": 0},
+            {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.18, "focus_box": {"x": 0.1, "y": 0.18, "width": 0.8, "height": 0.64}},
+        )
+
+    # 3. Code / config line focus
+    snippet = str(section.get("code") or section.get("config_snippet") or "").strip()
+    if snippet and (hint in {"code", "config"} or bool(section.get("code") or section.get("config_snippet"))):
+        lines = [line for line in snippet.splitlines() if line.strip()] or ["1"]
+        total_lines = min(12, len(lines))
+        chunk = max(1, math.ceil(total_lines / max(1, beat_count)))
+        start_line = min(total_lines, beat_index * chunk + 1)
+        end_line = min(total_lines, start_line + chunk - 1)
+        return (
+            "code-line-focus",
+            {"start_line": start_line, "end_line": end_line, "total_lines": total_lines},
+            {
+                "mode": "pan-focus" if beat_count > 1 else "push-in",
+                "start_scale": 1.0,
+                "end_scale": 1.18,
+                "focus_box": {"x": 0.08, "y": round(0.15 + 0.55 * ((start_line - 1) / max(1, total_lines)), 3), "width": 0.84, "height": 0.32},
+            },
+        )
+
+    # 3. Terminal step
+    commands = [str(c).strip() for c in (section.get("command_list") or []) if str(c).strip()]
+    if commands and (hint == "terminal" or bool(commands)):
+        cmd_idx = min(len(commands) - 1, beat_index)
+        return (
+            "terminal-step",
+            {"command_index": cmd_idx, "command": commands[cmd_idx], "total_commands": len(commands)},
+            {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.16, "focus_box": {"x": 0.08, "y": 0.2, "width": 0.84, "height": 0.45}},
+        )
+
+    # 4. Progressive diagram node reveal (only when topology is valid)
+    nodes = section.get("diagram_nodes")
+    if isinstance(nodes, list) and len(nodes) >= 2 and validate_diagram_topology(section)["status"] == "pass":
+        node_ids = [str(n.get("id", "")).strip() for n in nodes if isinstance(n, dict) and str(n.get("id", "")).strip()]
+        reveal_count = max(1, math.ceil(len(node_ids) * (beat_index + 1) / max(1, beat_count)))
+        revealed_nodes = node_ids[:reveal_count]
+        active_node = revealed_nodes[-1] if revealed_nodes else node_ids[0]
+        return (
+            "diagram-reveal-node",
+            {"active_node_id": active_node, "revealed_node_ids": revealed_nodes, "total_nodes": len(node_ids)},
+            {"mode": "pan-focus", "start_scale": 1.0, "end_scale": 1.2, "focus_box": {"x": 0.1, "y": 0.15, "width": 0.8, "height": 0.7}},
+        )
+
+    # 5. Comparison or table row focus
+    comparisons = section.get("comparison_items")
+    table_rows = section.get("table_rows")
+    if (isinstance(comparisons, list) and len(comparisons) >= 2) or (isinstance(table_rows, list) and table_rows):
+        item_count = len(comparisons) if isinstance(comparisons, list) and comparisons else len(table_rows)
+        focus_idx = min(max(0, item_count - 1), beat_index)
+        return (
+            "compare-row",
+            {"focus_index": focus_idx, "total_items": item_count},
+            {"mode": "pan-focus", "start_scale": 1.0, "end_scale": 1.15, "focus_box": {"x": 0.1, "y": 0.2, "width": 0.8, "height": 0.5}},
+        )
+
+    # 6. Sourced kinetic stat when beat words contain a backed numeric token
+    beat_numbers = numeric_tokens(beat_text)
+    if beat_numbers and claim_ids:
+        return (
+            "kinetic-stat",
+            {"stat_value": beat_numbers[0], "claim_id": claim_ids[0]},
+            {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.22, "focus_box": {"x": 0.15, "y": 0.22, "width": 0.7, "height": 0.56}},
+        )
+
+    # 7. Sourced quote card when section references a verified claim with an excerpt
+    if claim_ids and beat_index == beat_count - 1 and beat_count > 1:
+        claim = verified_claims_by_id[claim_ids[0]]
+        supports = claim.get("supports") or []
+        excerpt = supports[0].get("excerpt", claim.get("text", "")) if supports and isinstance(supports[0], dict) else claim.get("text", "")
+        source_id = supports[0].get("source_id", "verified_source") if supports and isinstance(supports[0], dict) else "verified_source"
+        return (
+            "quote-card",
+            {"quote_text": str(excerpt)[:240], "source_id": str(source_id), "claim_id": claim_ids[0]},
+            {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.14, "focus_box": {"x": 0.12, "y": 0.2, "width": 0.76, "height": 0.6}},
+        )
+
+    # 8. Cold open hook on section 0 beat 0
+    if section_index == 0 and beat_index == 0:
+        return (
+            "cold-open-hook",
+            {"headline": str(section.get("section_title", "")).strip() or "Key Takeaway", "key_point_index": 0},
+            {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.18, "focus_box": {"x": 0.1, "y": 0.18, "width": 0.8, "height": 0.64}},
+        )
+
+    # 9. Default concept focus with progressive key_point_index
+    key_points = section.get("key_points") if isinstance(section.get("key_points"), list) else []
+    kp_idx = min(max(0, len(key_points) - 1), beat_index) if key_points else 0
+    return (
+        "concept-focus",
+        {"key_point_index": kp_idx, "total_key_points": len(key_points)},
+        {"mode": "push-in" if beat_index % 2 == 0 else "steady", "start_scale": 1.0, "end_scale": 1.12 if beat_index % 2 == 0 else 1.0, "focus_box": {"x": 0.1, "y": 0.16, "width": 0.8, "height": 0.68}},
+    )
+
+
+def plan_beat_sheet(
+    script: dict[str, Any],
+    prepared_tts: Optional[dict[str, Any]] = None,
+    *,
+    verified_claims: Optional[list[dict[str, Any]]] = None,
+    evidence_manifests: Optional[list[dict[str, Any]]] = None,
+    spine_template: str = "",
+    stinger_duration_seconds: Optional[float] = None,
+    topic: str = "",
+) -> dict[str, Any]:
+    """Plan deterministic 3-8s visual beats bound to 0-based word/token index ranges."""
+    if not isinstance(script, dict) or not isinstance(script.get("sections"), list) or not script["sections"]:
+        raise BeatContractError("empty_script_sections")
+
+    spine = str(spine_template or script.get("spine_template") or "").strip().lower()
+    if spine and spine not in NARRATIVE_SPINE_SPECS:
+        raise BeatContractError("invalid_spine_template")
+
+    stinger_sec = 0.0 if stinger_duration_seconds is None else float(stinger_duration_seconds)
+    cold_open_report = validate_cold_open(script["sections"], stinger_duration_seconds=stinger_sec)
+
+    claims_list = verified_claims if isinstance(verified_claims, list) else []
+    claims_by_id = {
+        str(c["claim_id"]): c
+        for c in claims_list
+        if isinstance(c, dict) and isinstance(c.get("claim_id"), str)
+    }
+    evidence_by_claim: dict[str, dict[str, Any]] = {}
+    for ev in evidence_manifests or []:
+        if isinstance(ev, dict) and isinstance(ev.get("claim_id"), str) and ev.get("status", "pass") == "pass":
+            evidence_by_claim[ev["claim_id"]] = ev
+
+    prepared_sections = (
+        prepared_tts.get("sections", [])
+        if isinstance(prepared_tts, dict) and isinstance(prepared_tts.get("sections"), list)
+        else []
+    )
+
+    section_plans: list[dict[str, Any]] = []
+    all_beat_durations: list[float] = []
+
+    for sec_idx, section in enumerate(script["sections"]):
+        if not isinstance(section, dict) or not isinstance(section.get("text"), str) or not section["text"].strip():
+            raise BeatContractError("invalid_script_section")
+        section_id = str(section.get("id") or f"section_{sec_idx + 1}").strip()
+        display_text = section["text"].strip()
+
+        prep_sec = None
+        if sec_idx < len(prepared_sections) and isinstance(prepared_sections[sec_idx], dict) and prepared_sections[sec_idx].get("id") == section_id:
+            prep_sec = prepared_sections[sec_idx]
+        else:
+            for candidate in prepared_sections:
+                if isinstance(candidate, dict) and candidate.get("id") == section_id:
+                    prep_sec = candidate
+                    break
+
+        if isinstance(prep_sec, dict) and "words" in prep_sec and "pronunciation_mappings" in prep_sec:
+            try:
+                validated_prep = validate_prepared_spoken_section(deepcopy(prep_sec), expected_display_text=display_text)
+            except SpeechContractError as exc:
+                raise BeatContractError(str(exc)) from None
+        else:
+            spoken_override = prep_sec.get("text") if isinstance(prep_sec, dict) and isinstance(prep_sec.get("text"), str) else None
+            try:
+                validated_prep = prepare_spoken_section(
+                    section_id,
+                    display_text,
+                    prepared_text=spoken_override,
+                    glossary=COMMAND_PRONUNCIATIONS,
+                )
+            except SpeechContractError as exc:
+                raise BeatContractError(str(exc)) from None
+
+        words = validated_prep["words"]
+        word_count = len(words)
+        if word_count < 1:
+            raise BeatContractError("empty_section_words")
+
+        raw_dur = section.get("duration_seconds", 8.0)
+        if isinstance(raw_dur, bool) or not isinstance(raw_dur, (int, float)) or not math.isfinite(raw_dur) or raw_dur <= 0:
+            raw_dur = 8.0
+        section_duration = float(max(MIN_BEAT_SECONDS, raw_dur))
+
+        explicit_hold_reason = str(section.get("hold_reason") or "").strip() or None
+        has_dense_code = bool(
+            (isinstance(section.get("code"), str) and len(section["code"].strip().splitlines()) >= 6)
+            or (isinstance(section.get("config_snippet"), str) and len(section["config_snippet"].strip().splitlines()) >= 6)
+        )
+        beat_count = _choose_section_beat_count(
+            section_duration,
+            word_count,
+            is_dense_code=bool(has_dense_code and explicit_hold_reason and section_duration <= MAX_CODE_HOLD_SECONDS),
+        )
+
+        section_claim_ids = [cid for cid in (section.get("claim_ids") or []) if isinstance(cid, str) and cid.strip()]
+        beats: list[dict[str, Any]] = []
+        for b_idx in range(beat_count):
+            w_start = (word_count * b_idx) // beat_count
+            w_end = word_count - 1 if b_idx == beat_count - 1 else max(w_start, (word_count * (b_idx + 1)) // beat_count - 1)
+            beat_words = words[w_start : w_end + 1]
+            word_ids = [w["word_id"] for w in beat_words]
+
+            b_start_sec = round(section_duration * b_idx / beat_count, 6)
+            b_end_sec = round(section_duration if b_idx == beat_count - 1 else section_duration * (b_idx + 1) / beat_count, 6)
+            b_dur_sec = round(b_end_sec - b_start_sec, 6)
+
+            beat_type, focal_target, camera_motion = _select_beat_type_and_focus(
+                section,
+                section_index=sec_idx,
+                beat_index=b_idx,
+                beat_count=beat_count,
+                beat_words=beat_words,
+                verified_claims_by_id=claims_by_id,
+                evidence_by_claim_id=evidence_by_claim,
+            )
+
+            hold_reason = None
+            requires_review_hold = False
+            if b_dur_sec > MAX_BEAT_SECONDS:
+                if b_dur_sec <= MAX_CODE_HOLD_SECONDS and (explicit_hold_reason or beat_type == "code-line-focus"):
+                    hold_reason = explicit_hold_reason or "dense_code_reading_hold: multi-line snippet requires extended hold for legibility"
+                    requires_review_hold = True
+                else:
+                    raise BeatContractError("beat_exceeds_max_hold_without_reason")
+
+            all_beat_durations.append(b_dur_sec)
+            beats.append({
+                "beat_id": f"{section_id}_beat_{b_idx}",
+                "section_id": section_id,
+                "beat_index": b_idx,
+                "beat_type": beat_type,
+                "scene": beat_type,
+                "visual_intent": beat_type,
+                "word_start_index": w_start,
+                "word_end_index": w_end,
+                "start_word_id": words[w_start]["word_id"],
+                "end_word_id": words[w_end]["word_id"],
+                "word_ids": word_ids,
+                "target_start_seconds": b_start_sec,
+                "target_end_seconds": b_end_sec,
+                "target_duration_seconds": b_dur_sec,
+                "estimated_duration_seconds": b_dur_sec,
+                "claim_ids": list(section_claim_ids),
+                "focal_target": focal_target,
+                "camera_motion": camera_motion,
+                "requires_review_hold": requires_review_hold,
+                "hold_reason": hold_reason,
+            })
+
+        section_plans.append({
+            "section_id": section_id,
+            "section_index": sec_idx,
+            "section_title": str(section.get("section_title") or f"Part {sec_idx + 1}").strip(),
+            "visual_hint": str(section.get("visual_hint", "concept")).strip().lower() or "concept",
+            "word_count": word_count,
+            "target_duration_seconds": section_duration,
+            "substantive_anchor": check_substantive_anchor(section, verified_claims=claims_list),
+            "banned_prose_lint": lint_banned_prose(display_text, section=section, verified_claims=claims_list),
+            "diagram_topology": validate_diagram_topology(section, topic=topic or str(script.get("title", ""))),
+            "beats": beats,
+        })
+
+    median_sec = round(float(statistics.median(all_beat_durations)), 6) if all_beat_durations else 0.0
+    max_sec = round(max(all_beat_durations), 6) if all_beat_durations else 0.0
+    min_sec = round(min(all_beat_durations), 6) if all_beat_durations else 0.0
+
+    sheet = {
+        "schema_version": BEATS_SCHEMA_VERSION,
+        "planner_version": BEATS_PLANNER_VERSION,
+        "beats_version": BEATS_PLANNER_VERSION,
+        "house_style_version": HOUSE_STYLE_VERSION,
+        "spine_template": spine or None,
+        "cold_open": cold_open_report,
+        "stinger": {
+            "enabled": stinger_sec > 0.0,
+            "duration_seconds": round(stinger_sec, 4),
+            "placement": "after_cold_open" if stinger_sec > 0.0 else "none",
+        },
+        "summary": {
+            "total_sections": len(section_plans),
+            "total_beats": len(all_beat_durations),
+            "min_beat_seconds": min_sec,
+            "median_beat_seconds": median_sec,
+            "median_beat_duration_seconds": median_sec,
+            "max_beat_seconds": max_sec,
+        },
+        "script_sha256": _canonical_sha256(script),
+        "prepared_tts_sha256": _canonical_sha256(prepared_tts) if isinstance(prepared_tts, dict) else None,
+        "sections": section_plans,
+    }
+    return validate_beat_sheet(sheet, script=script, prepared_tts=prepared_tts)
+
+
+def validate_beat_sheet(
+    sheet: Any,
+    *,
+    script: Optional[dict[str, Any]] = None,
+    prepared_tts: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Validate a beat sheet contract (word-range partition, claim refs, hold bounds, median <= 6s)."""
+    if (
+        not isinstance(sheet, dict)
+        or type(sheet.get("schema_version")) is not int
+        or sheet["schema_version"] != BEATS_SCHEMA_VERSION
+        or sheet.get("planner_version") != BEATS_PLANNER_VERSION
+        or sheet.get("house_style_version") != HOUSE_STYLE_VERSION
+        or not isinstance(sheet.get("sections"), list)
+        or not sheet["sections"]
+    ):
+        raise BeatContractError("invalid_beat_sheet_schema")
+
+    spine = sheet.get("spine_template")
+    if spine is not None and (not isinstance(spine, str) or spine not in NARRATIVE_SPINE_SPECS):
+        raise BeatContractError("invalid_beat_sheet_spine")
+
+    stinger = sheet.get("stinger")
+    if not isinstance(stinger, dict):
+        raise BeatContractError("invalid_beat_sheet_stinger")
+    stinger_dur = stinger.get("duration_seconds", 0.0)
+    if (
+        isinstance(stinger_dur, bool)
+        or not isinstance(stinger_dur, (int, float))
+        or not math.isfinite(stinger_dur)
+        or stinger_dur < 0.0
+        or stinger_dur > MAX_STINGER_SECONDS
+    ):
+        raise BeatContractError("stinger_exceeds_one_second")
+
+    script_sections = script.get("sections", []) if isinstance(script, dict) and isinstance(script.get("sections"), list) else None
+    if script_sections is not None and len(script_sections) != len(sheet["sections"]):
+        raise BeatContractError("beat_sheet_section_count_mismatch")
+
+    prepared_sections = (
+        prepared_tts.get("sections", [])
+        if isinstance(prepared_tts, dict) and isinstance(prepared_tts.get("sections"), list)
+        else None
+    )
+
+    durations: list[float] = []
+    non_review_durations: list[float] = []
+
+    for sec_idx, sec_plan in enumerate(sheet["sections"]):
+        if not isinstance(sec_plan, dict) or sec_plan.get("section_index") != sec_idx:
+            raise BeatContractError("invalid_beat_section_plan")
+        sec_id = sec_plan.get("section_id")
+        word_count = sec_plan.get("word_count")
+        beats = sec_plan.get("beats")
+        if (
+            not isinstance(sec_id, str)
+            or not sec_id
+            or type(word_count) is not int
+            or word_count < 1
+            or not isinstance(beats, list)
+            or not beats
+        ):
+            raise BeatContractError("invalid_beat_section_plan")
+
+        allowed_claims: Optional[set[str]] = None
+        if script_sections is not None:
+            script_sec = script_sections[sec_idx]
+            if script_sec.get("id") and script_sec.get("id") != sec_id:
+                raise BeatContractError("beat_section_id_mismatch")
+            allowed_claims = set(script_sec.get("claim_ids") or [])
+
+        expected_words: Optional[list[dict[str, Any]]] = None
+        if prepared_sections is not None and sec_idx < len(prepared_sections):
+            prep_sec = prepared_sections[sec_idx]
+            if isinstance(prep_sec, dict) and isinstance(prep_sec.get("words"), list):
+                expected_words = prep_sec["words"]
+                if len(expected_words) != word_count:
+                    raise BeatContractError("beat_word_count_mismatch")
+
+        w_cursor = 0
+        for b_idx, beat in enumerate(beats):
+            if not isinstance(beat, dict) or beat.get("beat_index") != b_idx or beat.get("section_id") != sec_id:
+                raise BeatContractError("invalid_beat_entry")
+            beat_type = beat.get("beat_type")
+            if beat_type not in VALID_BEAT_TYPES:
+                raise BeatContractError("invalid_beat_type")
+            w_start = beat.get("word_start_index")
+            w_end = beat.get("word_end_index")
+            word_ids = beat.get("word_ids")
+            if (
+                type(w_start) is not int
+                or type(w_end) is not int
+                or w_start != w_cursor
+                or w_end < w_start
+                or w_end >= word_count
+                or not isinstance(word_ids, list)
+                or len(word_ids) != (w_end - w_start + 1)
+                or beat.get("start_word_id") != word_ids[0]
+                or beat.get("end_word_id") != word_ids[-1]
+            ):
+                raise BeatContractError("invalid_beat_word_range")
+
+            if expected_words is not None:
+                expected_slice_ids = [expected_words[i]["word_id"] for i in range(w_start, w_end + 1)]
+                if word_ids != expected_slice_ids:
+                    raise BeatContractError("beat_word_id_mismatch")
+
+            claim_ids = beat.get("claim_ids")
+            if not isinstance(claim_ids, list) or any(not isinstance(c, str) or not c for c in claim_ids):
+                raise BeatContractError("invalid_beat_claim_ids")
+            if allowed_claims is not None and not set(claim_ids).issubset(allowed_claims):
+                raise BeatContractError("dangling_beat_claim_reference")
+
+            dur = beat.get("estimated_duration_seconds") if "estimated_duration_seconds" in beat else beat.get("target_duration_seconds")
+            if isinstance(dur, bool) or not isinstance(dur, (int, float)) or not math.isfinite(dur) or dur <= 0:
+                raise BeatContractError("invalid_beat_duration")
+            dur_f = float(dur)
+            hold_reason = beat.get("hold_reason")
+            requires_review_hold = beat.get("requires_review_hold") is True or bool(isinstance(hold_reason, str) and hold_reason.strip())
+            if dur_f > MAX_BEAT_SECONDS:
+                if (
+                    dur_f > MAX_CODE_HOLD_SECONDS
+                    or not requires_review_hold
+                    or not isinstance(hold_reason, str)
+                    or not hold_reason.strip()
+                ):
+                    raise BeatContractError("beat_exceeds_max_hold_without_reason")
+            else:
+                non_review_durations.append(dur_f)
+            durations.append(dur_f)
+            w_cursor = w_end + 1
+
+        if w_cursor != word_count:
+            raise BeatContractError("incomplete_beat_word_partition")
+
+    if non_review_durations and statistics.median(non_review_durations) > MAX_MEDIAN_BEAT_SECONDS:
+        raise BeatContractError("median_beat_duration_exceeds_limit")
+
+    return sheet

@@ -73,6 +73,7 @@ SYNTHETIC_MEDIA_FIXTURE_PREFIXES = (
 STAGE_DOWNSTREAM_ARTIFACTS = {
     "script": (
         "prepared_tts.json",
+        "beats.json",
         "final_text_checks.json",
         "semantic_input.json",
         "semantic_review.json",
@@ -501,17 +502,65 @@ def _build_section_beat_anchors(
     start_frame: int,
     end_frame: int,
     words: list[dict[str, Any]],
+    *,
+    planned_beats: Optional[list[dict[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
     """Build deterministic beat anchors covering [start_frame, end_frame) in 3-8s windows."""
     total_frames = end_frame - start_frame
     if total_frames <= 0 or not words:
         raise TimelineContractError("invalid_section_beat_bounds")
+    word_count = len(words)
+
+    if isinstance(planned_beats, list) and planned_beats:
+        beat_count = len(planned_beats)
+        anchors = []
+        cursor = start_frame
+        for b_idx, beat in enumerate(planned_beats):
+            if not isinstance(beat, dict):
+                raise TimelineContractError("invalid_timeline_beat_anchors")
+            w_start = beat.get("word_start_index")
+            w_end = beat.get("word_end_index")
+            if type(w_start) is not int or type(w_end) is not int or not (0 <= w_start <= w_end < word_count):
+                raise TimelineContractError("invalid_timeline_beat_anchors")
+            b_start = cursor
+            if b_idx == beat_count - 1:
+                b_end = end_frame
+            else:
+                remaining_beats = beat_count - b_idx - 1
+                max_end = max(b_start + 1, end_frame - remaining_beats)
+                word_end_sec = float(words[w_end]["timeline_end_seconds"])
+                candidate_end = _frame_from_seconds(word_end_sec)
+                if candidate_end <= b_start:
+                    candidate_end = start_frame + (total_frames * (b_idx + 1)) // beat_count
+                b_end = max(b_start + 1, min(max_end, candidate_end))
+            cursor = b_end
+            anchor: dict[str, Any] = {
+                "anchor_id": str(beat.get("beat_id") or f"{section_id}_beat_{b_idx}"),
+                "section_id": section_id,
+                "beat_index": b_idx,
+                "start_frame": b_start,
+                "end_frame": b_end,
+                "duration_frames": b_end - b_start,
+                "start_seconds": frames_to_seconds(b_start),
+                "end_seconds": frames_to_seconds(b_end),
+                "word_start_index": w_start,
+                "word_end_index": w_end,
+                "start_word_id": words[w_start]["word_id"],
+                "end_word_id": words[w_end]["word_id"],
+            }
+            for extra_key in ("beat_type", "scene", "visual_intent", "word_ids", "claim_ids", "focal_target", "camera_motion", "requires_review_hold", "hold_reason"):
+                if extra_key in beat:
+                    anchor[extra_key] = deepcopy(beat[extra_key])
+            if "scene" not in anchor and "beat_type" in anchor:
+                anchor["scene"] = anchor["beat_type"]
+            anchors.append(anchor)
+        return anchors
+
     target_beat_frames = 150  # 5.0s target beat window (within 3-8s range)
     beat_count = max(1, total_frames // target_beat_frames)
     if beat_count > 1 and total_frames / beat_count < 90:
         beat_count = max(1, total_frames // 90)
     anchors = []
-    word_count = len(words)
     for b_idx in range(beat_count):
         b_start = start_frame + (total_frames * b_idx) // beat_count
         b_end = end_frame if b_idx == beat_count - 1 else start_frame + (total_frames * (b_idx + 1)) // beat_count
@@ -663,6 +712,9 @@ def build_timeline(
     *,
     prepared_tts: Optional[dict[str, Any]] = None,
     speech_provenance: Optional[dict[str, Any]] = None,
+    beat_sheet: Optional[dict[str, Any]] = None,
+    stinger_duration_seconds: Optional[float] = None,
+    cold_open: bool = False,
     prepare_fn=None,
 ) -> dict[str, Any]:
     """Build and validate the authoritative timeline.json structure."""
@@ -678,7 +730,28 @@ def build_timeline(
     prepared_tts_hash = _canonical_sha256(prepared_tts) if isinstance(prepared_tts, dict) else None
     speech_provenance_hash = _canonical_sha256(speech_provenance) if isinstance(speech_provenance, dict) else None
 
-    intro_frames = _frame_from_seconds(INTRO_SECONDS)
+    if beat_sheet is not None:
+        from .beats import BeatContractError, validate_beat_sheet
+        try:
+            validate_beat_sheet(beat_sheet, prepared_tts=prepared_tts)
+        except BeatContractError as exc:
+            raise TimelineContractError(str(exc)) from None
+        if stinger_duration_seconds is None and isinstance(beat_sheet.get("stinger"), dict):
+            stinger_duration_seconds = beat_sheet["stinger"].get("duration_seconds")
+
+    stinger_frames = 0
+    if stinger_duration_seconds is not None:
+        if (
+            isinstance(stinger_duration_seconds, bool)
+            or not isinstance(stinger_duration_seconds, (int, float))
+            or not math.isfinite(stinger_duration_seconds)
+            or stinger_duration_seconds < 0.0
+            or stinger_duration_seconds > 1.0
+        ):
+            raise TimelineContractError("invalid_timeline_stinger")
+        stinger_frames = _frame_from_seconds(float(stinger_duration_seconds)) if stinger_duration_seconds > 0 else 0
+
+    intro_frames = 0 if cold_open else _frame_from_seconds(INTRO_SECONDS)
     intro = {
         "start_frame": 0,
         "end_frame": intro_frames,
@@ -690,8 +763,23 @@ def build_timeline(
     }
 
     cursor = intro_frames
+    stinger_record: Optional[dict[str, Any]] = None
+    if not cold_open and stinger_frames > 0:
+        stinger_record = {
+            "start_frame": cursor,
+            "end_frame": cursor + stinger_frames,
+            "duration_frames": stinger_frames,
+            "start_seconds": frames_to_seconds(cursor),
+            "end_seconds": frames_to_seconds(cursor + stinger_frames),
+            "start_sample": frames_to_samples(cursor),
+            "end_sample": frames_to_samples(cursor + stinger_frames),
+            "placement": "after_intro",
+        }
+        cursor += stinger_frames
+
     section_entries: list[dict[str, Any]] = []
     timing_modes: list[str] = []
+    beat_sections = beat_sheet.get("sections", []) if isinstance(beat_sheet, dict) and isinstance(beat_sheet.get("sections"), list) else []
 
     for idx, section in enumerate(visible):
         section_id = str(section.get("id") or f"section_{idx}").strip() or f"section_{idx}"
@@ -784,7 +872,19 @@ def build_timeline(
         audio_end_sample = audio_start_sample + seconds_to_samples(audio_duration_sec)
         audio_path = section.get("audio_path")
 
-        beat_anchors = _build_section_beat_anchors(section_id, start_frame, end_frame, words)
+        planned_sec_beats = None
+        if idx < len(beat_sections) and isinstance(beat_sections[idx], dict):
+            planned_sec_beats = beat_sections[idx].get("beats")
+        elif isinstance(section.get("beats"), list):
+            planned_sec_beats = section.get("beats")
+
+        beat_anchors = _build_section_beat_anchors(
+            section_id,
+            start_frame,
+            end_frame,
+            words,
+            planned_beats=planned_sec_beats,
+        )
 
         section_entries.append({
             "section_index": idx,
@@ -832,6 +932,19 @@ def build_timeline(
             "beat_anchors": beat_anchors,
         })
 
+        if cold_open and idx == 0 and stinger_frames > 0:
+            stinger_record = {
+                "start_frame": cursor,
+                "end_frame": cursor + stinger_frames,
+                "duration_frames": stinger_frames,
+                "start_seconds": frames_to_seconds(cursor),
+                "end_seconds": frames_to_seconds(cursor + stinger_frames),
+                "start_sample": frames_to_samples(cursor),
+                "end_sample": frames_to_samples(cursor + stinger_frames),
+                "placement": "after_cold_open",
+            }
+            cursor += stinger_frames
+
     outro_frames = _frame_from_seconds(OUTRO_SECONDS)
     outro_start = cursor
     total_frames = outro_start + outro_frames
@@ -852,7 +965,7 @@ def build_timeline(
         if "word_aligned" in timing_modes
         else "estimated"
     )
-    timeline = {
+    timeline: dict[str, Any] = {
         "schema_version": TIMELINE_SCHEMA_VERSION,
         "timeline_version": TIMELINE_VERSION,
         "fps": FPS,
@@ -872,6 +985,19 @@ def build_timeline(
         "render_frame_range": f"0-{max(1, total_frames - 1)}",
         "chapters": [],
     }
+    if stinger_record is not None or stinger_duration_seconds is not None or cold_open:
+        timeline["stinger"] = stinger_record or {
+            "start_frame": intro_frames,
+            "end_frame": intro_frames,
+            "duration_frames": 0,
+            "start_seconds": frames_to_seconds(intro_frames),
+            "end_seconds": frames_to_seconds(intro_frames),
+            "start_sample": frames_to_samples(intro_frames),
+            "end_sample": frames_to_samples(intro_frames),
+            "placement": "none",
+        }
+    if beat_sheet is not None:
+        timeline["beats_sha256"] = _canonical_sha256(beat_sheet)
     timeline["chapters"] = timeline_chapters(timeline)
     return validate_timeline(timeline)
 
@@ -897,9 +1023,11 @@ def validate_timeline(timeline: Any) -> dict[str, Any]:
         "render_frame_range",
         "chapters",
     }
+    optional_top = {"stinger", "beats_sha256"}
     if (
         not isinstance(timeline, dict)
-        or set(timeline) != required_top
+        or not required_top.issubset(set(timeline))
+        or not set(timeline).issubset(required_top | optional_top)
         or type(timeline.get("schema_version")) is not int
         or timeline["schema_version"] != TIMELINE_SCHEMA_VERSION
         or timeline["timeline_version"] != TIMELINE_VERSION
@@ -912,23 +1040,55 @@ def validate_timeline(timeline: Any) -> dict[str, Any]:
     ):
         raise TimelineContractError("invalid_timeline_schema")
 
+    stinger = timeline.get("stinger")
+    has_cold_open_or_stinger = stinger is not None
     intro = timeline["intro"]
     expected_intro_frames = _frame_from_seconds(INTRO_SECONDS)
+    if not isinstance(intro, dict):
+        raise TimelineContractError("invalid_timeline_intro")
+    intro_dur = intro.get("duration_frames")
     if (
-        not isinstance(intro, dict)
+        type(intro_dur) is not int
+        or (not has_cold_open_or_stinger and intro_dur != expected_intro_frames)
+        or (has_cold_open_or_stinger and intro_dur not in {0, expected_intro_frames})
         or intro.get("start_frame") != 0
-        or intro.get("end_frame") != expected_intro_frames
-        or intro.get("duration_frames") != expected_intro_frames
+        or intro.get("end_frame") != intro_dur
         or intro.get("start_sample") != 0
-        or intro.get("end_sample") != frames_to_samples(expected_intro_frames)
+        or intro.get("end_sample") != frames_to_samples(intro_dur)
     ):
         raise TimelineContractError("invalid_timeline_intro")
+
+    stinger_dur_frames = 0
+    stinger_placement = "none"
+    if stinger is not None:
+        if not isinstance(stinger, dict):
+            raise TimelineContractError("invalid_timeline_stinger")
+        s_start = stinger.get("start_frame")
+        s_end = stinger.get("end_frame")
+        s_dur = stinger.get("duration_frames")
+        stinger_placement = str(stinger.get("placement", "none"))
+        if (
+            any(type(v) is not int for v in (s_start, s_end, s_dur))
+            or s_dur < 0
+            or s_dur > FPS  # <= 1.0 second (30 frames at 30 fps)
+            or s_end - s_start != s_dur
+            or stinger_placement not in {"none", "after_intro", "after_cold_open"}
+            or stinger.get("start_sample") != frames_to_samples(s_start)
+            or stinger.get("end_sample") != frames_to_samples(s_end)
+        ):
+            raise TimelineContractError("invalid_timeline_stinger")
+        stinger_dur_frames = s_dur
 
     sections = timeline["sections"]
     if not isinstance(sections, list) or not sections:
         raise TimelineContractError("empty_timeline_sections")
 
-    cursor = expected_intro_frames
+    cursor = intro_dur
+    if stinger is not None and stinger_placement == "after_intro":
+        if stinger.get("start_frame") != cursor:
+            raise TimelineContractError("invalid_timeline_stinger")
+        cursor += stinger_dur_frames
+
     for idx, entry in enumerate(sections):
         if not isinstance(entry, dict) or entry.get("section_index") != idx:
             raise TimelineContractError("invalid_timeline_section")
@@ -995,6 +1155,10 @@ def validate_timeline(timeline: Any) -> dict[str, Any]:
         if b_cursor != end_f:
             raise TimelineContractError("invalid_timeline_beat_anchors")
         cursor = end_f
+        if idx == 0 and stinger is not None and stinger_placement == "after_cold_open":
+            if stinger.get("start_frame") != cursor:
+                raise TimelineContractError("invalid_timeline_stinger")
+            cursor += stinger_dur_frames
 
     outro = timeline["outro"]
     expected_outro_frames = _frame_from_seconds(OUTRO_SECONDS)
