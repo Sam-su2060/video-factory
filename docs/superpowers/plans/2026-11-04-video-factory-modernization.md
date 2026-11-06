@@ -222,14 +222,16 @@ Each package is a separately reviewable change with targeted tests. Do not mix a
 
 **Paths:** `providers/tts.py`, `providers/llm.py`, audio artifacts/provenance, secrets wiring and evaluation fixtures.
 
-- [ ] Define a small speech result contract: audio, raw/normalized alignment, approved spoken text hash, provider/model/voice/settings and timing capability. Adapt current providers before adding a candidate.
+- [x] Define a small speech result contract: audio, raw/normalized alignment, approved spoken text hash, provider/model/voice/settings and timing capability. Adapt current providers before adding a candidate (C2a).
 - [ ] Run approved short A/B samples on the corpus: ElevenLabs native character timestamps first; supported OpenAI replacement second if useful. Check actual account/model compatibility, commercial rights, cost/minute, latency, pronunciation, script fidelity and alignment errors.
 - [ ] Aggregate character timing into words with explicit normalization mapping. Store exact display text, spoken text and pronunciation mappings; captions describe actual speech without corrupting code labels.
 - [ ] Check omissions/substitutions with independent transcript/listening samples, especially if a generative Realtime path is evaluated. Forced alignment alone does not prove the model read every approved word.
-- [ ] Select one qualified primary and a qualified fallback policy. Lock provider/model/voice for a job; a mid-job switch fails or regenerates all narration under a new revision, never mixes voices silently.
+- [ ] Select one qualified primary and a qualified fallback policy. Lock provider/model/voice for a job; a mid-job switch fails or regenerates all narration under a new revision, never mixes voices silently (enforced for existing adapters in C2a; candidate qualification pending).
 - [ ] Evaluate current OpenRouter routes on structured-output validity, supported claims, style rubric, latency and cost. Confirm route/model IDs in the live catalog; do not select defaults from names in a document alone.
 
 **Verify:** saved section audio/alignment/provenance reproduce the brief; operator approves voice; production has a supported narration route by November 27 target. Credential acquisition and paid tests are explicit operator dependencies.
+
+**C2a speech-contract checkpoint (2026-11-06, `cf07b16`):** Stdlib `video_factory/providers/tts.py` defines schema-1 speech results, raw-provider byte archiving (`audio/raw/section_N.mp3`), per-section receipts (`audio/section_N.speech.json`) and job-level `speech_provenance.json` for the existing OpenAI MP3 and `edge-tts` adapters. Results bind exact prepared-text SHA-256, requested `(provider, model, voice)` (`model: null` for `edge-tts`), non-secret pacing settings and provider MP3 byte hashes/sizes while keeping `timing_capability: "none"`, `raw_alignment: null` and `normalized_alignment: null` explicit. Fresh runs reject mid-job provider, model or voice drift before rendering, archive raw provider bytes before `normalize_audio_loudness`, and distinguish raw vs processed audio with `normalization_outcome` (`applied_unmeasured`/`failed`/`unknown`) and `decode`/`speech_fidelity`/`alignment: not_run`. Cached runs restore `(tts_provider, tts_model, tts_voice)` only when all section receipts are `byte_bound` and consistent; legacy untracked or stale/mixed caches keep identity `null` and never qualify cache reuse or `upload_qc.json`. **587 locked tests including real ASGI/SDK fixtures, no skips**, Node 24 typecheck, memory and staged checks pass. No live/paid speech calls or candidate provider/voice qualification occurred.
 
 ### C3 — Authoritative timeline and reliable checkpoints
 
