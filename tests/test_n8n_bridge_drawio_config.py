@@ -37,7 +37,7 @@ class N8nBridgeYoutubeUploadTest(unittest.TestCase):
         module = load_bridge_module_without_drawio_env()
 
         cmd, extra_env = module._build_youtube_upload(
-            {"file": "/tmp/render.mp4", "title": "Render"},
+            {"file": "/tmp/render.mp4", "title": "Render", "dry_run": True},
             access_token="n8n-oauth-token",
         )
 

@@ -249,7 +249,7 @@ class YouTubeUploadOAuthEnvTest(unittest.TestCase):
         spec.loader.exec_module(module)
 
         cmd = module._build_youtube_upload(
-            {"file": "/tmp/render.mp4", "title": "Render"},
+            {"file": "/tmp/render.mp4", "title": "Render", "dry_run": True},
             access_token="secret-oauth-token",
         )
 
@@ -265,7 +265,7 @@ class YouTubeUploadOAuthEnvTest(unittest.TestCase):
         spec.loader.exec_module(module)
 
         cmd, env = module._build_youtube_upload(
-            {"file": "/tmp/render.mp4", "title": "Render"},
+            {"file": "/tmp/render.mp4", "title": "Render", "dry_run": True},
             access_token="secret-oauth-token",
         )
 
@@ -280,7 +280,7 @@ class YouTubeUploadOAuthEnvTest(unittest.TestCase):
         spec.loader.exec_module(module)
 
         cmd, env = module._build_youtube_upload(
-            {"file": "/tmp/render.mp4", "title": "Render"},
+            {"file": "/tmp/render.mp4", "title": "Render", "dry_run": True},
             access_token="",
         )
 

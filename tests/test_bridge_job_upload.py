@@ -4,6 +4,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +24,10 @@ class BridgeJobUploadResolutionTest(unittest.TestCase):
         self.data_root = Path(self._tmp.name)
         self.bridge = load_bridge_module("n8n_bridge_job_upload_test")
         self.bridge.VIDEO_FACTORY_DATA_ROOT = str(self.data_root)
+        # Path/command construction only; real QC admission has separate tests.
+        self.qc = patch.object(self.bridge, "require_upload_qc", return_value={"binding_digest": "fixture-qc"})
+        self.qc.start()
+        self.addCleanup(self.qc.stop)
 
     def tearDown(self):
         self._tmp.cleanup()

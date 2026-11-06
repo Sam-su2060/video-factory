@@ -50,6 +50,7 @@ from .stages.narration import (
     FITTER_VERSION, RewriteBudget, fit_narration, sentence_prefix, narration_projection, narration_policy,
     MAX_REWRITE_OUTPUT_TOKENS, MAX_REWRITE_RESPONSE_BYTES, REWRITE_TIMEOUT_SECONDS,
 )
+from .upload_qc import write_upload_qc, metadata_for_seo
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -4083,6 +4084,14 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 )
 
             stage = "finalize"
+            qc_record = write_upload_qc(job_dir,
+                [p for p in (output_mp4, compressed_mp4, selected_output) if p.exists()] +
+                ([youtube_output] if youtube_exported and youtube_output.exists() else []),
+                metadata_for_seo(seo_metadata), {
+                    "preferred_domains": RESEARCH_PREFERRED_DOMAINS, "source_owners": RESEARCH_SOURCE_OWNERS,
+                    "min_corroboration": RESEARCH_MIN_CORROBORATION,
+                    "required_network_policy": "public-pinned-v1" if RESEARCH_STRICT_FETCH else None,
+                })
             selected_size = selected_output.stat().st_size if selected_output.exists() else 0
             update_status(
                 job_dir,
@@ -4106,6 +4115,9 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "youtube_exported": youtube_exported,
                     "youtube_source": youtube_source_label,
                     "draft": draft,
+                    "upload_qc_status": qc_record["status"],
+                    "upload_eligible": qc_record["upload_eligible"],
+                    "upload_qc_reason": qc_record["reason"],
                 },
             )
 

@@ -35,6 +35,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("app/video_factory/stages/critic.py", manifest["files"])
         self.assertIn("app/video_factory/stages/semantic.py", manifest["files"])
         self.assertIn("app/video_factory/stages/narration.py", manifest["files"])
+        self.assertIn("app/video_factory/upload_qc.py", manifest["files"])
         self.assertIn("remotion/src/claimReferences.ts", manifest["files"])
         self.assertIn("remotion/src/fonts/manifest.json", manifest["files"])
         self.assertFalse(any("node_modules" in p or p.startswith("data/") or ".env" in p and p != "runtime.env" for p in manifest["files"]))

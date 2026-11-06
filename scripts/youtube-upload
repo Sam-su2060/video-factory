@@ -21,7 +21,8 @@ for _app in (_source_root / "video-factory/app", _source_root / "app"):
     if _app.is_dir():
         sys.path.insert(0, str(_app))
         break
-from video_factory.state import StateError, StateConflict, atomic_write_json, job_lock, read_json, utc_now
+from video_factory.state import StateError, StateConflict, atomic_write_json, job_lock, read_json, utc_now, digest
+from video_factory.upload_qc import UploadQCError, require_upload_qc
 
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -197,6 +198,15 @@ def upload_video(job_dir, video_path, metadata, token_factory, *, timeout_secs=1
             raise UploadError("Upload outcome requires operator reconciliation; refusing another insert", 409, "needs_reconciliation")
         if not force and youtube.get("media_sha256") and current_hash != youtube["media_sha256"]:
             raise StateConflict("Media changed during an upload; operator reconciliation required")
+        def checked_qc():
+            try:
+                return require_upload_qc(job_dir, video_path, metadata)
+            except UploadQCError as exc:
+                raise UploadError(str(exc), 409, "blocked_qc") from None
+
+        qc = checked_qc()  # Before OAuth refresh, channel lookup or state mutation.
+        if youtube.get("session_uri") and youtube.get("metadata_sha256") != digest(metadata):
+            raise UploadError("Upload metadata is unbound or changed; reconcile the saved session", 409, "needs_reconciliation")
         if not isinstance(youtube.get("history", []), list):
             raise StateError("Invalid upload attempt history")
         history = list(youtube.get("history", []))
@@ -220,7 +230,8 @@ def upload_video(job_dir, video_path, metadata, token_factory, *, timeout_secs=1
         if youtube.get("size_bytes", size) != size:
             raise StateConflict("Upload media size changed")
         youtube.update(enabled=True, channel_id=channel_id, media_sha256=current_hash, size_bytes=size,
-                       privacy_status=youtube.get("privacy_status", metadata["status"]["privacyStatus"]), history=history)
+                       privacy_status=youtube.get("privacy_status", metadata["status"]["privacyStatus"]), history=history,
+                       metadata_sha256=digest(metadata), qc_binding_digest=qc["binding_digest"])
         delivery["schema_version"] = 1
         delivery["youtube"] = youtube
 
@@ -242,6 +253,7 @@ def upload_video(job_dir, video_path, metadata, token_factory, *, timeout_secs=1
             return _upload_result(youtube)
 
         try:
+            checked_qc()  # Recheck if artifacts changed during channel authorization.
             offset = 0
             uri = youtube.get("session_uri")
             if uri:
@@ -273,6 +285,7 @@ def upload_video(job_dir, video_path, metadata, token_factory, *, timeout_secs=1
                 save()  # Must be durable before the first media byte leaves the host.
             youtube.update(status="uploading", bytes_confirmed=offset)
             save()
+            checked_qc()  # Includes a fresh streamed media hash before sending bytes.
             with video_path.open("rb") as stream:
                 stream.seek(offset)
                 code, payload, _ = youtube_request(uri, method="PUT", token=token, data=stream,
@@ -351,6 +364,12 @@ def main() -> int:
     if args.dry_run:
         if size is None:
             return fail("Video file does not exist")
+        try:
+            dry_job = args.job_dir.resolve() if args.job_dir else video_path.parent
+            require_upload_qc(dry_job, video_path, metadata)
+            qc = {"upload_eligible": True, "status": "pass"}
+        except UploadQCError as exc:
+            qc = {"upload_eligible": False, "status": "blocked", "reason": exc.code}
         emit(
             {
                 "ok": True,
@@ -359,6 +378,8 @@ def main() -> int:
                 "bytes": size,
                 "mime_type": mime_type,
                 "metadata": metadata,
+                "qc": qc,
+                "upload_eligible": qc["upload_eligible"],
             }
         )
         return 0
@@ -366,7 +387,7 @@ def main() -> int:
     try:
         if args.job_dir:
             job_dir = args.job_dir.resolve()
-        elif video_path.parent.name.startswith("job_"):
+        elif video_path.parent.name.startswith("job_") or (video_path.parent / "upload_qc.json").exists():
             job_dir = video_path.parent
         else:
             job_dir = video_path.parent / (".youtube-upload-" + hashlib.sha256(str(video_path).encode()).hexdigest()[:16])

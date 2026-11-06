@@ -24,6 +24,7 @@ for _app in (_source_root / "video-factory/app", _source_root / "app"):
         sys.path.insert(0, str(_app))
         break
 from video_factory.state import read_json as read_state_json
+from video_factory.upload_qc import UploadQCError, require_upload_qc
 
 
 HOST = os.environ.get("N8N_BRIDGE_HOST", "127.0.0.1").strip() or "127.0.0.1"
@@ -360,6 +361,26 @@ def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tu
         cmd.append("--made-for-kids")
     if bool(body.get("dry_run", False)):
         cmd.append("--dry-run")
+
+    if not bool(body.get("dry_run", False)):
+        # Existing-ID discovery performs no remote work; the uploader retains
+        # the final authority under its job lease and rechecks before requests.
+        qc_job = _job_dir_for(job_id) if job_id else Path(file_path).parent
+        existing = read_state_json(qc_job / "delivery.json").get("youtube", {}) if job_id else {}
+        if not (isinstance(existing, dict) and existing.get("video_id")):
+            tag_values = [tag.strip() for tag in str(tags).split(",") if tag.strip()]
+            snippet = {"title": title, "description": str(body.get("description") or seo.get("youtube_description") or ""),
+                       "categoryId": str(body.get("category_id", "28"))}
+            if tag_values:
+                snippet["tags"] = tag_values
+            metadata = {"snippet": snippet, "status": {"privacyStatus": privacy,
+                        "selfDeclaredMadeForKids": bool(body.get("made_for_kids", False))}}
+            try:
+                require_upload_qc(qc_job, Path(file_path), metadata)
+            except UploadQCError as exc:
+                raise BridgeRequestError(str(exc), 409) from None
+            if not job_id:
+                cmd.extend(["--job-dir", str(qc_job)])
 
     if access_token:
         extra_env["YOUTUBE_ACCESS_TOKEN"] = access_token

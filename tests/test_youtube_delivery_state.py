@@ -32,6 +32,11 @@ class YoutubeDeliveryTest(unittest.TestCase):
         (self.job / "status.json").write_text('{"status":"completed"}')
         (self.job / "delivery.json").write_text('{"schema_version":1,"telegram":{"status":"sent","message_id":7},"youtube":{"status":"disabled","video_id":null}}')
         self.uploader = load_uploader()
+        # Isolate the existing delivery state machine; real admission is covered
+        # end to end in test_upload_qc.py with current-artifact fixtures.
+        qc = patch.object(self.uploader, "require_upload_qc", return_value={"binding_digest": "fixture-qc"})
+        qc.start()
+        self.addCleanup(qc.stop)
         self.metadata = {"snippet": {"title": "Fixture"}, "status": {"privacyStatus": "private"}}
         self.token = Mock(return_value="test-token")
         self.calls = []
@@ -121,7 +126,8 @@ class YoutubeDeliveryTest(unittest.TestCase):
 
     def test_expired_or_unknown_session_never_starts_another_insert(self):
         state = {"youtube": {"status": "resumable", "session_uri": "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=old",
-                             "channel_id": "channel-test", "size_bytes": 10, "media_sha256": self.uploader.file_sha256(self.file)}}
+                             "channel_id": "channel-test", "size_bytes": 10, "media_sha256": self.uploader.file_sha256(self.file),
+                             "metadata_sha256": self.uploader.digest(self.metadata)}}
         (self.job / "delivery.json").write_text(json.dumps(state))
         expired = urllib.error.HTTPError("https://www.googleapis.com", 404, "Expired", {}, io.BytesIO(b"{}"))
         self.addCleanup(expired.close)

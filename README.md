@@ -81,9 +81,9 @@ Upload a rendered MP4 to YouTube:
 }
 ```
 
-Passing `job_id` is preferred: the bridge resolves the completed job's YouTube-ready output itself and falls back to the job's generated SEO metadata for `title`, `description`, and `tags` (any of which you can still override in the body). A direct `file` path is also accepted, but only for paths inside the uploader allowlist (`/tmp` by default).
+Passing `job_id` is preferred: the bridge resolves the completed job's YouTube-ready output and generated SEO metadata. New uploads require current, qualified QC bound to that media and metadata; unreviewed title/description/tag overrides are rejected. Direct `file` inputs remain accepted within the allowlist (`/tmp` by default), but must satisfy the same job/artifact QC contract. Dry-run planning is not approval.
 
-The repository bridge upload route accepts **private uploads only**; public or unlisted requests are rejected. Publishing is a separate operator action after review. The standalone uploader CLI also defaults to private, while retaining explicit operator-selected privacy options. Repository changes require deployment before live services adopt them.
+The repository bridge upload route accepts **private uploads only**; public or unlisted requests are rejected. Publishing is a separate operator action after review. The standalone CLI retains privacy options for planning, but its actual uploads also require QC-bound reviewed private metadata; `--force` or privacy flags cannot grant QC/publication approval. Repository changes require deployment before live services adopt them. **No production QC profile is approved yet, so the new repository gate blocks all new uploads until qualification.**
 
 Example diagram response:
 
@@ -159,8 +159,9 @@ not accepted inside `--brief-json`. Deploy helpers, service configuration and
 templates together; these repository changes do not modify live workflows.
 
 Seed sources, narrative spines and second-based targets are described below.
-Final claim/QC enforcement remains pending; brief transport does not certify
-source credibility or block all failed-QC uploads yet.
+Brief transport does not certify source credibility. Final-text diagnostics and
+fail-closed upload admission are described below; production qualification is
+still pending.
 
 ### Narrative spine and second targets
 
@@ -220,7 +221,7 @@ existing job artifacts is performed by this repository change.
 
 **This is excerpt provenance, not factual certification.** Semantic claim support,
 final spoken/on-screen/SEO validation and
-production upload-QC enforcement remain pending. URL checks here are structural,
+production qualification remain pending. URL checks here are structural,
 not a qualified DNS/redirect/subresource network boundary. Caller seed-URL
 fetching is accepted only through the opt-in strict acquisition path below.
 
@@ -324,8 +325,8 @@ Historical scripts without claim metadata remain diagnostic
 verification. `claim_linkage: tracked` means reference integrity only. Empty
 reference lists do not prove that a section makes no factual assertions, and
 retained IDs do not prove a trimmed/paraphrased statement is supported. Semantic
-coverage and fail-closed production upload QC still require remaining C1 work
-and human review; deterministic final-text diagnostics are described below.
+coverage still requires qualified model/human review; deterministic diagnostics
+and fail-closed upload admission are described below.
 
 ### Content classifications and final-text diagnostics
 
@@ -362,10 +363,10 @@ matching text does not prove that an existing audio cache actually speaks it.
 The overall report is **fail or unknown**, never an upload approval, and always
 has `upload_eligible: false`. Status exposes the result/digest for review.
 
-These are draft diagnostics, not the production upload gate: a diagnostic draft
-may complete rendering while its text report fails. Model calibration, measured
-duration/audio-cache binding, rendered-pixel/OCR checks and bridge/uploader
-enforcement still require later plan work. No production/provider/media or visual
+These are draft diagnostics, not upload approval: a diagnostic draft may finish
+rendering while its text report fails. The separate upload gate below refuses
+unqualified artifacts. Model calibration, measured duration/audio-cache binding
+and rendered-pixel/OCR qualification still require later plan work. No production/provider/media or visual
 qualification is implied by the offline/stubbed tests.
 
 ### Input-bound semantic critic (opt-in, uncalibrated)
@@ -406,8 +407,8 @@ provider/budget failure. `reviewed` is **not pass/certification**: `calibrated` 
 false, the combined report remains fail/unknown, audio fidelity remains not_run,
 and `upload_eligible` stays false. Deterministic failures cannot be overridden.
 The human-authored semantic corpus tests this contract with stubbed responses,
-not actual reasoning quality. Live calibration, human review and production upload
-gating remain unfinished plan work.
+not actual reasoning quality. Live calibration, human review and production grader
+qualification remain unfinished plan work; upload admission now fails closed.
 
 ### Sentence-aware refitting and optional rewrite budgets
 
@@ -456,6 +457,56 @@ response text at **64 KiB**, and HTTP timeout at **90 seconds**, with no SDK ret
 or provider fallback loop. Missing/unpriced/insufficient/corrupt budgets skip the
 optional rewrite and retain original narration; corrupt state is not overwritten.
 This timeout is not a process wall-clock deadline. No live settings were changed.
+
+### Production upload QC gate
+
+`video_factory/upload_qc.py` is a stdlib-only gate shared by the bridge and direct
+uploader. Finalization writes private schema-1 `upload_qc.json` snapshots **after**
+media exports/metadata embedding. They bind request, research, script, prepared
+speech, props, SEO, fitting/text/semantic evidence, canonical semantic attempt,
+section audio, selected deliverable variants and exact upload metadata. Hashes
+bind files, not factual truth or grader accuracy.
+
+**The release-owned `QUALIFIED_PROFILES` registry is empty.** No profile, model,
+audio or media grader is approved by this checkpoint. Current generation can
+complete as a diagnostic draft with `upload_qc_status: blocked` and
+`upload_eligible: false`; authenticated preview/download remains available.
+Deploying this gate before qualification blocks new uploads, intentionally.
+Job-side flags, copied snapshots, `--force`, direct-file inputs and service/request
+environment toggles cannot register an approved profile.
+
+A future separately qualified profile must name the approved research policy,
+critic model/prompt, narration pace and audio/media grader policy contracts. The
+gate independently revalidates current source excerpts/claim links, duration/fit
+policy, final-text input hashes and complete semantic verdicts; explicit failures,
+unknown classifications and missing/stale/partial evidence block admission.
+`audio_qc.json` must attest speech/voice checks against exact prepared text and
+current section files. `media_qc.json` must attest decode/quality/measured duration
+against current media **and** props/audio/text-check input hashes. Those report
+producers and actual qualification remain later plan work, not simulated passes.
+An empty or merely self-declared `pass`/`calibrated` field cannot qualify a job.
+
+The bridge rejects QC failures before launching the uploader. The uploader holds
+the job lease, checks before OAuth/channel work, then rechecks before session/media
+requests. Changed files/metadata, expired/draft/incomplete jobs, missing grader
+evidence or revoked profiles fail closed. JSON is bounded to 2 MiB per artifact;
+media/audio hashes stream in 1 MiB chunks, symlinks/nonregular files are refused,
+and read-time file replacement/mutation is detected. This assumes the existing
+same-account job-lease model, not protection against a privileged actor able to
+rewrite application code or trusted grader files.
+
+Upload session state binds exact metadata as well as media/QC digests. Old sessions
+without metadata binding require reconciliation, not blind resume. Existing
+recorded YouTube IDs may still be returned **without network or new upload**, even
+after local media/QC expires. A forced new upload does not get that exception.
+Privacy/publishing review remains separate from generation and upload admission.
+
+CLI `--dry-run` still returns a planning result without credentials/network, with
+explicit `qc` and `upload_eligible` fields. `status: dry_run`/`ok: true` is not upload
+approval. Live failures return `blocked_qc`/409 using stable non-sensitive codes.
+The positive offline QC fixture patches in a synthetic profile and grader records;
+it tests the admission contract only, not real decoding, speech fidelity, model
+accuracy, production channel grants or a live upload. No actual uploads are run.
 
 ## Timing and offline verification
 
