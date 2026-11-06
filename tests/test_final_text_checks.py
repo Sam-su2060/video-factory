@@ -15,6 +15,7 @@ from video_factory.claims import ClaimReferenceError, claim_id_for_text, apply_t
 from video_factory.stages.critic import build_final_text_report, input_digest, numeric_tokens, VISIBLE_FIELDS, SEO_FIELDS
 import test_claim_references as claim_fixtures
 from test_claim_references import CATALOG, sections as old_sections
+from test_video_style_server import approved_rewrite_budget
 
 
 def fixture(text="The timeout is 5 seconds."):
@@ -243,7 +244,7 @@ class FinalTextPipelineTest(unittest.TestCase):
         case = claim_fixtures.ServerClaimFlowTest()
         client = case.client({"sections": [{"id": "s1", "text": "Controllers deliver 99 percent improvement."}]})
         with patch.object(self.server, "make_openrouter_client", return_value=client):
-            polished = self.server._polish_narration(original, "Synthetic", "", claim_catalog=CATALOG)
+            polished = self.server._polish_narration(original, "Synthetic", "", claim_catalog=CATALOG, rewrite_budget=approved_rewrite_budget(self))
         self.assertEqual(original[0]["claim_ids"], polished[0]["claim_ids"])
         script = {"claim_schema_version": 1, "claim_catalog": CATALOG, "sections": polished}
         report = build_final_text_report(script, {"schema_version": 1, "sections": [
@@ -253,7 +254,7 @@ class FinalTextPipelineTest(unittest.TestCase):
         # Optional rewriters also reject attempts to reclassify a factual section.
         client = case.client({"sections": [{"id": "s1", "text": "Suppose a hypothetical example.", "content_kind": "illustrative"}]})
         with patch.object(self.server, "make_openrouter_client", return_value=client):
-            self.assertEqual(original, self.server._polish_narration(original, "Synthetic", "", claim_catalog=CATALOG))
+            self.assertEqual(original, self.server._polish_narration(original, "Synthetic", "", claim_catalog=CATALOG, rewrite_budget=approved_rewrite_budget(self)))
 
     def test_cached_checks_are_recomputed_instead_of_trusting_a_stored_pass(self):
         script = {"claim_schema_version": 1, "claim_catalog": CATALOG, "sections": old_sections()}

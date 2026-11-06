@@ -3,6 +3,7 @@ from copy import deepcopy
 import hashlib
 import importlib
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -15,7 +16,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "video-factory/app"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_video_style_server import load_server_module
+from test_video_style_server import load_server_module, approved_rewrite_budget, approved_rewrite_environment
 
 TEXT = "Controllers reconcile desired state with observed state."
 CLAIM_ID = "claim_" + hashlib.sha256(" ".join(TEXT.split()).casefold().encode()).hexdigest()[:24]
@@ -129,8 +130,9 @@ class ServerClaimFlowTest(unittest.TestCase):
 
     def client(self, payload):
         client = Mock()
-        client.chat.completions.create.return_value = SimpleNamespace(choices=[SimpleNamespace(
-            message=SimpleNamespace(content=json.dumps(payload)))])
+        client.with_options.return_value = client
+        client.chat.completions.create.return_value = SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop",
+            message=SimpleNamespace(content=json.dumps(payload), refusal=None))])
         return client
 
     def job(self, root, script=None):
@@ -164,31 +166,33 @@ class ServerClaimFlowTest(unittest.TestCase):
                 self.server.normalize_sections(bad, 2, claim_catalog=CATALOG)
 
     def test_expansion_and_polishing_keep_ids_and_original_inputs_unchanged(self):
+        budget = approved_rewrite_budget(self)
         original = sections()
         saved = deepcopy(original)
         expanded = " ".join(["Controllers continuously reconcile desired and observed state."] * 20)
         expand_client = self.client({"sections": [{"id": "s1", "text": expanded}]})
         polish_client = self.client({"sections": [{"id": "s1", "text": "Controllers reconcile the desired state continuously."}]})
         with patch.object(self.server, "get_script_candidates", return_value=[(expand_client, "fixture", "fixture")]):
-            updated, changed = self.server._expand_underfilled_narration(original, "Synthetic", 2, "", claim_catalog=CATALOG)
+            updated, changed = self.server._expand_underfilled_narration(original, "Synthetic", 2, "", claim_catalog=CATALOG, rewrite_budget=budget)
         self.assertTrue(changed)
         self.assertEqual(saved, original)
         self.assertEqual([CLAIM_ID], updated[0]["claim_ids"])
         with patch.object(self.server, "make_openrouter_client", return_value=polish_client):
-            polished = self.server._polish_narration(updated, "Synthetic", "", claim_catalog=CATALOG)
+            polished = self.server._polish_narration(updated, "Synthetic", "", claim_catalog=CATALOG, rewrite_budget=budget)
         self.assertEqual([CLAIM_ID], polished[0]["claim_ids"])
         self.assertIn(CLAIM_ID, expand_client.chat.completions.create.call_args.kwargs["messages"][0]["content"])
         self.assertIn(CLAIM_ID, polish_client.chat.completions.create.call_args.kwargs["messages"][0]["content"])
 
     def test_optional_rewriters_reject_metadata_poisoning_without_partial_mutation(self):
+        budget = approved_rewrite_budget(self)
         original, saved = sections(), sections()
         client = self.client({"sections": [{"id": "s1", "text": "A much longer invented narration with extra details.", "claim_ids": [UNKNOWN]}]})
         with patch.object(self.server, "get_script_candidates", return_value=[(client, "fixture", "fixture")]):
-            updated, changed = self.server._expand_underfilled_narration(original, "Synthetic", 2, "", claim_catalog=CATALOG)
+            updated, changed = self.server._expand_underfilled_narration(original, "Synthetic", 2, "", claim_catalog=CATALOG, rewrite_budget=budget)
         self.assertFalse(changed)
         self.assertEqual(saved, updated)
         with patch.object(self.server, "make_openrouter_client", return_value=client):
-            polished = self.server._polish_narration(original, "Synthetic", "", claim_catalog=CATALOG)
+            polished = self.server._polish_narration(original, "Synthetic", "", claim_catalog=CATALOG, rewrite_budget=budget)
         self.assertEqual(saved, polished)
         self.assertEqual(saved, original)
 
@@ -299,7 +303,7 @@ class ServerClaimFlowTest(unittest.TestCase):
                      self.client({"sections": [{"id": "s1", "text": expanded}]}).chat.completions.create.return_value]
         client.chat.completions.create.side_effect = responses
         polish_client = self.client({"sections": [{"id": "s1", "text": "Controllers continuously reconcile desired and observed state."}]})
-        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp, \
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp, patch.dict(os.environ, approved_rewrite_environment()), \
              patch.object(self.server, "generate_video_blueprint", return_value=None), \
              patch.object(self.server, "get_script_candidates", return_value=[(client, "fixture", "fixture")]), \
              patch.object(self.server, "make_openrouter_client", return_value=polish_client), \

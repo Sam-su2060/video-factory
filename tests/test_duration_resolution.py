@@ -12,7 +12,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_video_style_server import load_server_module  # noqa: E402
+from test_video_style_server import load_server_module, approved_rewrite_budget  # noqa: E402
 
 
 class TopicDurationParseTest(unittest.TestCase):
@@ -183,16 +183,18 @@ class NarrationExpansionTest(unittest.TestCase):
                 expanded = " ".join(["substance"] * 80)
                 payload = {"sections": [{"id": "s1", "text": expanded}, {"id": "s2", "text": expanded}]}
                 message = type("M", (), {"content": json.dumps(payload)})()
-                choice = type("C", (), {"message": message})()
+                choice = type("C", (), {"message": message, "finish_reason": "stop"})()
                 return type("R", (), {"choices": [choice]})()
 
         class FakeClient:
             chat = type("Chat", (), {"completions": FakeCompletions()})()
+            def with_options(self, **kwargs):
+                return self
 
         original = server.get_script_candidates
         server.get_script_candidates = lambda key: [(FakeClient(), "fake-model", "fake")]
         try:
-            out, changed = server._expand_underfilled_narration(self._short_sections(), "topic", 4, "")
+            out, changed = server._expand_underfilled_narration(self._short_sections(), "topic", 4, "", rewrite_budget=approved_rewrite_budget(self))
         finally:
             server.get_script_candidates = original
 
@@ -210,12 +212,14 @@ class NarrationExpansionTest(unittest.TestCase):
 
         class BoomClient:
             chat = type("Chat", (), {"completions": BoomCompletions()})()
+            def with_options(self, **kwargs):
+                return self
 
         original = server.get_script_candidates
         server.get_script_candidates = lambda key: [(BoomClient(), "fake-model", "fake")]
         try:
             sections = self._short_sections()
-            out, changed = server._expand_underfilled_narration(sections, "topic", 4, "")
+            out, changed = server._expand_underfilled_narration(sections, "topic", 4, "", rewrite_budget=approved_rewrite_budget(self))
         finally:
             server.get_script_candidates = original
 

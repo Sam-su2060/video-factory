@@ -60,7 +60,7 @@ class SemanticReviewError(ValueError):
 
 def prepare_semantic_packet(script, prepared_tts, verified_claims, report, *, composition, seo):
     inputs = {"script": script, "prepared_tts": prepared_tts, "verified_claims": verified_claims,
-              "composition": composition, "seo": seo}
+              "composition": composition, "seo": seo, "narration_policy": report.get("narration_policy")}
     hashes = {key: input_digest(value) if value is not None else None for key, value in inputs.items()}
     if (report.get("checker_version") != CHECKER_VERSION or report.get("input_hashes") != hashes or
             report.get("input_digest") != input_digest(hashes)):

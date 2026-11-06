@@ -6,6 +6,7 @@ import tempfile
 import types
 import unittest
 from types import SimpleNamespace
+import json
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +22,22 @@ STUBBED_MODULES = (
     "openai",
     "pydantic",
 )
+
+
+def approved_rewrite_environment():
+    """Synthetic ceilings for offline stubs only, never actual provider prices."""
+    models = ("fixture", "fake-model", "openai/gpt-4o", "openai/gpt-4o-mini")
+    return {"VIDEO_FACTORY_REWRITE_BUDGET_USD": "1", "VIDEO_FACTORY_REWRITE_MODEL_PRICES": json.dumps({
+        model: {"input_per_million": "0.01", "output_per_million": "0.01"} for model in models
+    })}
+
+
+def approved_rewrite_budget(test_case):
+    from video_factory.stages.narration import RewriteBudget
+    temporary = tempfile.TemporaryDirectory(dir="/tmp/opencode")
+    test_case.addCleanup(temporary.cleanup)
+    env = approved_rewrite_environment()
+    return RewriteBudget(Path(temporary.name), env["VIDEO_FACTORY_REWRITE_BUDGET_USD"], env["VIDEO_FACTORY_REWRITE_MODEL_PRICES"])
 
 
 def install_server_dependency_stubs():
@@ -661,7 +678,7 @@ class VideoStyleServerTest(unittest.TestCase):
         self.assertTrue(all(len(item["value"]) <= 36 for item in sections[0]["comparison_items"]))
         self.assertTrue(all(len(item["detail"]) <= 80 for item in sections[0]["comparison_items"]))
 
-    def test_duration_budget_trims_verbose_sections(self):
+    def test_duration_budget_preserves_indivisible_verbose_sections_and_identities(self):
         server = load_server_module()
         long_text = " ".join(f"word{i}" for i in range(90)) + "."
         raw_sections = [
@@ -679,10 +696,14 @@ class VideoStyleServerTest(unittest.TestCase):
 
         sections = server.normalize_sections(raw_sections, 3, topic="Developer environment mastery guide")
 
-        self.assertLessEqual(len(sections), 6)
-        self.assertLessEqual(sum(section["duration_seconds"] for section in sections), 170)
-        max_words = server._max_words_for_section(170 / len(sections))
-        self.assertTrue(all(len(section["text"].split()) <= max_words for section in sections))
+        self.assertEqual([s["id"] for s in raw_sections], [s["id"] for s in sections])
+        self.assertTrue(all(section["text"] == server._sanitize_tts_text(long_text) for section in sections))
+        # A 90-word single sentence cannot be fitted by chopping its words or
+        # deleting later sections. Duration diagnostics must flag the overflow.
+        from video_factory.stages.narration import duration_checks
+        checks = duration_checks(sections, [], {"target_narration_seconds": 170,
+                    "words_per_second": server.effective_narration_wps()})
+        self.assertTrue(any(c["code"] == "section_word_budget" and c["status"] == "fail" for c in checks))
 
     def test_build_prompt_contains_hard_duration_budget(self):
         server = load_server_module()

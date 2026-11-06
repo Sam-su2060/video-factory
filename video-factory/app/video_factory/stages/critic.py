@@ -13,9 +13,10 @@ from ..claims import (
     ClaimReferenceError, INTERNAL_REFERENCE_RE, compact_claim_catalog,
     content_kind, validate_script_claims,
 )
+from .narration import duration_checks
 
 SCHEMA_VERSION = 1
-CHECKER_VERSION = "final-text-v1"
+CHECKER_VERSION = "final-text-v2"
 VISIBLE_FIELDS = ("section_title", "key_points", "code", "config_snippet", "command_list",
                   "table_headers", "table_rows", "comparison_items", "diagram_nodes", "diagram_edges")
 GLOBAL_FIELDS = ("title", "subtitle", "presenter", "callToAction")
@@ -76,7 +77,7 @@ def _strings(value, path):
                 yield from _strings(value[key], f"{path}.{key}")
 
 
-def build_final_text_report(script, prepared_tts, verified_claims, *, composition=None, seo=None):
+def build_final_text_report(script, prepared_tts, verified_claims, *, composition=None, seo=None, narration_policy=None):
     """Check exact inputs afresh. No stored model/check report can self-authorize."""
     checks, surfaces = [], []
 
@@ -84,7 +85,7 @@ def build_final_text_report(script, prepared_tts, verified_claims, *, compositio
         checks.append({"code": code, "path": path, "status": status, **evidence})
 
     inputs = {"script": script, "prepared_tts": prepared_tts, "verified_claims": verified_claims,
-              "composition": composition, "seo": seo}
+              "composition": composition, "seo": seo, "narration_policy": narration_policy}
     try:
         current = compact_claim_catalog(verified_claims)
         catalog, linkage = validate_script_claims(script, current)
@@ -128,6 +129,7 @@ def build_final_text_report(script, prepared_tts, verified_claims, *, compositio
                all(isinstance(p, dict) and p.get("id") == s.get("id") and isinstance(p.get("text"), str) and p["text"].strip()
                    for s, p in zip(sections, prepared_sections)))
     check("prepared_section_identity", "prepared_tts", "pass" if aligned else "fail")
+    checks.extend(duration_checks(sections, prepared_sections if aligned else [], narration_policy))
     for index, section in enumerate(sections):
         kind, ids = content_kind(section), section.get("claim_ids", []) if linkage == "tracked" else []
         path = f"script.sections[{index}]"
@@ -185,6 +187,7 @@ def build_final_text_report(script, prepared_tts, verified_claims, *, compositio
             "input_hashes": hashes, "input_digest": input_digest(hashes),
             "status": "fail" if deterministic == "fail" else "unknown", "deterministic_status": deterministic,
             "semantic_status": "not_run", "upload_eligible": False, "claim_linkage": linkage,
+            "narration_policy": narration_policy,
             "checks": checks, "surfaces": surfaces,
             "limitations": ["Numeric membership is not entailment, polarity, entity or unit-conversion verification",
                             "Only digit quantities and English zero through nineteen are extracted; no complete numeric-language coverage",

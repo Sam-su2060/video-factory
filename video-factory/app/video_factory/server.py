@@ -46,6 +46,10 @@ from .stages.semantic import (
     SemanticReviewError, prepare_semantic_packet, parse_semantic_response,
     validate_semantic_response, attach_semantic_review,
 )
+from .stages.narration import (
+    FITTER_VERSION, RewriteBudget, fit_narration, sentence_prefix, narration_projection, narration_policy,
+    MAX_REWRITE_OUTPUT_TOKENS, MAX_REWRITE_RESPONSE_BYTES, REWRITE_TIMEOUT_SECONDS,
+)
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -3210,22 +3214,17 @@ def _max_words_for_section(section_seconds: float) -> int:
 
 
 def _trim_text_to_word_budget(text: str, max_words: int) -> str:
-    words = text.split()
-    if len(words) <= max_words:
-        return text
-    trimmed = " ".join(words[:max_words]).rstrip(" ,;:")
-    if not trimmed.endswith(('.', '!', '?')):
-        trimmed += "."
-    return trimmed
+    return sentence_prefix(text, max_words)[0]
 
 
-def _fit_sections_to_duration_budget(sections: list[dict], target_minutes: float) -> list[dict]:
+def _fit_sections_to_duration_budget(sections: list[dict], target_minutes: float, *, fit_history=None, phase="normalization") -> list[dict]:
     if not sections:
         return sections
 
-    max_sections = _target_section_count(target_minutes)
-    fitted = sections[:max_sections]
     target_seconds = _target_narration_seconds(target_minutes)
+    fitted, fit_report = fit_narration(sections, target_seconds, effective_narration_wps())
+    if fit_history is not None:
+        fit_history.append({"phase": phase, **fit_report})
     section_budget = target_seconds / max(1, len(fitted))
 
     for section in fitted:
@@ -3236,7 +3235,6 @@ def _fit_sections_to_duration_budget(sections: list[dict], target_minutes: float
         duration = float(section.get("duration_seconds", section_budget))
         duration = max(8.0, min(max(duration, spoken_seconds), section_budget))
         section["duration_seconds"] = duration
-        section["text"] = _trim_text_to_word_budget(text, _max_words_for_section(section_budget))
 
     return fitted
 
@@ -3251,7 +3249,7 @@ def _normalize_snippet_text(value: str) -> str:
     return text.strip("\n")
 
 
-def normalize_sections(raw_sections: list[dict], target_minutes: float, topic: str = "", *, claim_catalog=None) -> list[dict]:
+def normalize_sections(raw_sections: list[dict], target_minutes: float, topic: str = "", *, claim_catalog=None, fit_history=None) -> list[dict]:
     catalog = compact_claim_catalog(claim_catalog) if claim_catalog is not None else None
     sections = []
     for idx, section in enumerate(raw_sections):
@@ -3339,16 +3337,42 @@ def normalize_sections(raw_sections: list[dict], target_minutes: float, topic: s
             }
         ]
 
-    sections = _fit_sections_to_duration_budget(sections, target_minutes)
+    sections = _fit_sections_to_duration_budget(sections, target_minutes, fit_history=fit_history)
     sections = _apply_professional_visual_balance(sections, topic)
     validate_sections(sections, catalog, require_fields=catalog is not None)
     return sections
 
 
-def _polish_narration(sections: list[dict], topic: str, api_key: str, *, claim_catalog=None) -> list[dict]:
+def _bounded_narration_rewrite(client, model, prompt, operation, budget):
+    if budget is None or not budget.reserve(operation, prompt, model):
+        return None
+    try:
+        configured = client.with_options(max_retries=0, timeout=REWRITE_TIMEOUT_SECONDS)
+        response = configured.chat.completions.create(
+            model=model, response_format={"type": "json_object"}, messages=[{"role": "user", "content": prompt}],
+            max_tokens=MAX_REWRITE_OUTPUT_TOKENS, timeout=REWRITE_TIMEOUT_SECONDS,
+        )
+        if len(response.choices) != 1 or response.choices[0].finish_reason != "stop" or getattr(response.choices[0].message, "refusal", None):
+            raise ValueError("Incomplete narration rewrite")
+        raw = response.choices[0].message.content
+        if not isinstance(raw, str) or len(raw.encode()) > MAX_REWRITE_RESPONSE_BYTES:
+            raise ValueError("Narration response exceeds budget")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("Narration rewrite is not an object")
+        budget.finish(operation, True)
+        return data
+    except Exception:
+        budget.finish(operation, False)  # No refund of an uncertain request.
+        return None
+
+
+def _polish_narration(sections: list[dict], topic: str, api_key: str, *, claim_catalog=None, rewrite_budget=None) -> list[dict]:
     if not sections:
         return sections
     validate_sections(sections, claim_catalog, require_fields=claim_catalog is not None)
+    if rewrite_budget is None or not rewrite_budget.approved:
+        return sections
 
     script_payload = []
     for sec in sections:
@@ -3383,16 +3407,9 @@ def _polish_narration(sections: list[dict], topic: str, api_key: str, *, claim_c
 
     try:
         client = make_openrouter_client(api_key)
-        response = client.chat.completions.create(
-            model=OPENROUTER_POLISH_MODEL,
-            response_format={"type": "json_object"},
-            messages=[{"role": "user", "content": polish_prompt}],
-            timeout=REQUEST_TIMEOUT,
-        )
-        raw_content = (response.choices[0].message.content or "").strip()
-        polished_data = json.loads(raw_content)
-        if isinstance(polished_data, str):
-            polished_data = json.loads(polished_data)
+        polished_data = _bounded_narration_rewrite(client, OPENROUTER_POLISH_MODEL, polish_prompt, "polish", rewrite_budget)
+        if polished_data is None:
+            return sections
         if not isinstance(polished_data, dict):
             print(f"Warning: polish response root is not a dict, skipping polish")
             return sections
@@ -3487,7 +3504,7 @@ def _expand_underfilled_narration(
     topic: str,
     duration_minutes: float,
     openai_api_key: str,
-    *, claim_catalog=None,
+    *, claim_catalog=None, rewrite_budget=None,
 ) -> tuple[list[dict], bool]:
     """One corrective pass when the script model underfills the word budget.
 
@@ -3497,6 +3514,8 @@ def _expand_underfilled_narration(
     if not sections:
         return sections, False
     validate_sections(sections, claim_catalog, require_fields=claim_catalog is not None)
+    if rewrite_budget is None or not rewrite_budget.approved:
+        return sections, False
     target_seconds = _target_narration_seconds(duration_minutes)
     target_words = int(target_seconds * effective_narration_wps())
     total_words = sum(len(str(s.get("text", "")).split()) for s in sections)
@@ -3525,32 +3544,26 @@ def _expand_underfilled_narration(
         f"Sections:\n{json.dumps({'sections': payload}, indent=2)}\n\n"
         f"Return ONLY valid JSON: {{\"sections\":[{{\"id\":\"...\",\"text\":\"...\"}}]}}"
     )
-    for client, model, _provider in get_script_candidates(openai_api_key):
-        try:
-            response = client.chat.completions.create(
-                model=model,
-                response_format={"type": "json_object"},
-                messages=[{"role": "user", "content": prompt}],
-                timeout=REQUEST_TIMEOUT,
-            )
-            data = json.loads((response.choices[0].message.content or "").strip())
-            if isinstance(data, str):
-                data = json.loads(data)
-            items = data.get("sections") if isinstance(data, dict) else None
-            if not isinstance(items, list):
-                continue
-            updated = apply_text_rewrites(sections, items, claim_catalog, only_expand=True)
-            for section in updated:
-                section["text"] = _sanitize_tts_text(section["text"])
-            validate_sections(updated, claim_catalog, require_fields=claim_catalog is not None)
-            changed = any(before["text"] != after["text"] for before, after in zip(sections, updated))
-            return updated, changed
-        except ClaimReferenceError:
-            print("Warning: narration expansion rejected invalid claim/section references; original retained")
+    try:
+        candidates = get_script_candidates(openai_api_key)
+        if not candidates:
             return sections, False
-        except Exception:
-            continue
-    return sections, False
+        client, model, _provider = candidates[0]  # No fallback/retry loop for optional corrections.
+        data = _bounded_narration_rewrite(client, model, prompt, "expansion", rewrite_budget)
+        items = data.get("sections") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return sections, False
+        updated = apply_text_rewrites(sections, items, claim_catalog, only_expand=True)
+        for section in updated:
+            section["text"] = _sanitize_tts_text(section["text"])
+        validate_sections(updated, claim_catalog, require_fields=claim_catalog is not None)
+        changed = any(before["text"] != after["text"] for before, after in zip(sections, updated))
+        return updated, changed
+    except ClaimReferenceError:
+        print("Warning: narration expansion rejected invalid claim/section references; original retained")
+        return sections, False
+    except Exception:
+        return sections, False
 
 
 def _verified_claims_for_job(job_dir: Path) -> list[dict]:
@@ -3628,10 +3641,10 @@ def _run_semantic_review(job_dir, script, prepared_tts, claims, report, composit
     return review
 
 
-def _write_final_text_checks(job_dir, script, prepared_tts, *, composition=None, seo=None, api_key=""):
+def _write_final_text_checks(job_dir, script, prepared_tts, *, composition=None, seo=None, api_key="", fit_policy=None):
     claims = _verified_claims_for_job(job_dir)
     report = build_final_text_report(script, prepared_tts, claims,
-                                     composition=composition, seo=seo)
+                                     composition=composition, seo=seo, narration_policy=fit_policy)
     if SEMANTIC_CRITIC_ENABLED and composition is not None and seo is not None:
         review = _run_semantic_review(job_dir, script, prepared_tts, claims, report, composition, seo, api_key)
         report = attach_semantic_review(report, review)
@@ -3781,13 +3794,16 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 if not isinstance(script_data, dict):
                     raise RuntimeError("script JSON root must be an object")
 
+                fit_history = []
+                rewrite_budget = RewriteBudget(job_dir, os.environ.get("VIDEO_FACTORY_REWRITE_BUDGET_USD", "0"),
+                                                os.environ.get("VIDEO_FACTORY_REWRITE_MODEL_PRICES", "{}"))
                 script_sections = normalize_sections(script_data.get("sections", []), duration_minutes,
-                                                       topic=topic, claim_catalog=claim_catalog)
+                                                       topic=topic, claim_catalog=claim_catalog, fit_history=fit_history)
                 script_sections, narration_expanded = _expand_underfilled_narration(
-                    script_sections, topic, duration_minutes, openai_api_key, claim_catalog=claim_catalog
+                    script_sections, topic, duration_minutes, openai_api_key, claim_catalog=claim_catalog,
+                    rewrite_budget=rewrite_budget,
                 )
-                if narration_expanded:
-                    script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes)
+                script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes, fit_history=fit_history, phase="expansion")
                 script_data["sections"] = script_sections
 
                 stage = "polish"
@@ -3797,14 +3813,26 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     stage=stage,
                     extra={"section_total": len(script_sections), "narration_expanded": narration_expanded},
                 )
-                script_sections = _polish_narration(script_sections, topic, openai_api_key, claim_catalog=claim_catalog)
+                script_sections = _polish_narration(script_sections, topic, openai_api_key, claim_catalog=claim_catalog, rewrite_budget=rewrite_budget)
+                script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes, fit_history=fit_history, phase="polish")
                 script_data["sections"] = script_sections
                 script_data.update(claim_schema_version=CLAIM_SCHEMA_VERSION, claim_catalog=claim_catalog)
                 validate_script_claims(script_data, claim_catalog)
                 _atomic_write_json(job_dir / "script.json", script_data)
+                _atomic_write_json(job_dir / "narration_fit.json", {
+                    "schema_version": 1, "fitter_version": FITTER_VERSION,
+                    "target_narration_seconds": _target_narration_seconds(duration_minutes),
+                    "words_per_second": effective_narration_wps(), "passes": fit_history,
+                    "final_digest": digest(narration_projection(script_sections)),
+                    "rewrite_budget_status": rewrite_budget.denial or "reserved_operations_complete",
+                })
                 claim_linkage = "tracked"
 
             context = claim_catalog if claim_linkage == "tracked" else None
+            # Cached text/audio is inspected, never silently rewritten by a new
+            # fitter. Missing/stale fit history stays explicitly unresolved.
+            fit_policy = narration_policy(script_sections, _target_narration_seconds(duration_minutes), effective_narration_wps(),
+                                            _read_json(job_dir / "narration_fit.json", default=None))
             validate_sections(script_sections, context, require_fields=claim_linkage == "tracked")
             update_status(job_dir, extra={"claim_linkage": claim_linkage, "claim_catalog_size": len(claim_catalog),
                                           "claim_reference_count": sum(len(s.get("claim_ids", [])) for s in script_sections)})
@@ -3815,7 +3843,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 {"id": section["id"], "text": _prepare_tts_text(section["text"])} for section in script_sections
             ]}
             _atomic_write_json(job_dir / "prepared_tts.json", prepared_tts)
-            _write_final_text_checks(job_dir, script_data, prepared_tts)
+            _write_final_text_checks(job_dir, script_data, prepared_tts, fit_policy=fit_policy)
             stage = "audio"
             audio_dir = job_dir / "audio"
             audio_dir.mkdir(exist_ok=True)
@@ -3976,7 +4004,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
 
             stage = "text_checks"
             _write_final_text_checks(job_dir, script_data, prepared_tts,
-                                     composition=composition_data, seo=seo_metadata, api_key=openai_api_key)
+                                     composition=composition_data, seo=seo_metadata, api_key=openai_api_key, fit_policy=fit_policy)
 
             stage = "render"
             update_status(

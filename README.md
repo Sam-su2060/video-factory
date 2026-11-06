@@ -363,8 +363,8 @@ The overall report is **fail or unknown**, never an upload approval, and always
 has `upload_eligible: false`. Status exposes the result/digest for review.
 
 These are draft diagnostics, not the production upload gate: a diagnostic draft
-may complete rendering while its text report fails. Model calibration, sentence-aware
-refitting, audio/cache binding, rendered-pixel/OCR checks and bridge/uploader
+may complete rendering while its text report fails. Model calibration, measured
+duration/audio-cache binding, rendered-pixel/OCR checks and bridge/uploader
 enforcement still require later plan work. No production/provider/media or visual
 qualification is implied by the offline/stubbed tests.
 
@@ -408,6 +408,54 @@ and `upload_eligible` stays false. Deterministic failures cannot be overridden.
 The human-authored semantic corpus tests this contract with stubbed responses,
 not actual reasoning quality. Live calibration, human review and production upload
 gating remain unfinished plan work.
+
+### Sentence-aware refitting and optional rewrite budgets
+
+New narration is fitted after normalization, expansion and polishing, before the
+final script is persisted or prepared for TTS. The fitter keeps complete sentence
+prefixes, conservatively handles abbreviations/decimals/versions/quotes/code and
+does not invent a period at a word cutoff. It never drops/reorders sections or
+changes their claim IDs/classifications. An oversized first sentence, ambiguous
+boundary or detected protective qualifier in a removed suffix leaves the text
+intact and over-budget; it is not silently made to appear fitted.
+
+Private `narration_fit.json` records all three phases, text/projection hashes,
+word budgets and reasons. Final-text checker `final-text-v2` binds the current
+duration policy/audit and checks both final-script and exact prepared-speech word
+counts before audio and after SEO. Overflow fails the diagnostic; underfill and
+missing/stale fit history remain unknown. Cached scripts/audio are inspected,
+not silently refitted to new text. Semantic review input hashes include the
+duration policy, so changed fitting targets invalidate old review bindings.
+
+This is estimated word-budget fitting, not exact encoded runtime, natural-language
+proof of safe cuts or measured audio alignment. The qualifier heuristic is
+deliberately conservative and incomplete; semantic/human review remains required.
+No padding, infinite corrective loop or extra refit model call is introduced.
+
+Optional expansion/polish now require both service-side settings:
+
+- `VIDEO_FACTORY_REWRITE_BUDGET_USD`: approved per-job reservation limit (default
+  **0**, so optional paid rewrites are skipped).
+- `VIDEO_FACTORY_REWRITE_MODEL_PRICES`: JSON object mapping exact model IDs to
+  `input_per_million` and `output_per_million` nonnegative decimal USD ceiling
+  values. Default `{}` means unpriced and skipped; no prices are inferred/fetched.
+
+The caller must separately approve/qualify those ceilings for the actual route;
+repository implementation is not that approval. This policy covers narration
+corrections only, **not initial generation, research, SEO, critic or TTS spend**.
+Conservative reservations use prompt UTF-8 bytes plus 1024 framing tokens and the
+8192-token output cap at configured ceilings. They are local accounting under
+operator assumptions, not authoritative tokenization, a provider bill or a hard
+dollar guarantee if a configured rate/route is wrong.
+
+Private `narration_rewrite_budget.json` reserves before the request, allows at most
+**one expansion and one polish for the entire job**, and never refunds uncertain,
+failed, truncated or rejected responses. Requeues/input/model changes do not reset
+the operations. Requests cap prompt text at **64 KiB**, output at **8192 tokens**,
+response text at **64 KiB**, and HTTP timeout at **90 seconds**, with no SDK retries
+or provider fallback loop. Missing/unpriced/insufficient/corrupt budgets skip the
+optional rewrite and retain original narration; corrupt state is not overwritten.
+This timeout is not a process wall-clock deadline. No live settings were changed.
 
 ## Timing and offline verification
 
