@@ -1,4 +1,5 @@
 import copy
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -9,20 +10,36 @@ from unittest.mock import patch
 
 from tests import test_claim_references as claim_fixtures
 from video_factory.providers.tts import (
+    ALIGNMENT_SCHEMA_VERSION,
+    COMMAND_PRONUNCIATIONS,
     IDENTITY_BASIS,
+    PREPARATION_VERSION,
+    PRONUNCIATION_GLOSSARY_VERSION,
     SPEECH_SCHEMA_VERSION,
     SpeechContractError,
+    aggregate_character_alignment,
     archive_provider_speech,
+    build_aligned_subtitle_cues,
+    build_prepared_tts,
     edge_rate_from_speed,
     file_artifact,
     inspect_speech_receipt,
+    normalize_raw_character_alignment,
+    prepare_spoken_section,
+    prepare_tts_text,
+    prepare_tts_text_with_mappings,
+    pronunciation_glossary_sha256,
+    reconstruct_spoken_text,
     speech_identity,
     speech_receipt,
     speech_result,
     summarize_speech_provenance,
     text_sha256,
+    validate_normalized_alignment,
+    validate_prepared_spoken_section,
     validate_speech_result,
 )
+from video_factory.stages.critic import build_final_text_report
 
 
 class SpeechContractUnitTest(unittest.TestCase):
@@ -449,6 +466,216 @@ class SpeechPipelineProvenanceTest(unittest.TestCase):
         inspected = inspect_speech_receipt(job, 0, prepared[0]["text"], filter_spec)
         self.assertEqual("invalid_or_stale", inspected["provenance_status"])
         self.assertIsNone(inspected["provider"])
+
+
+def _char_alignment_for(spoken_text: str, step: float = 0.04) -> dict:
+    chars = list(spoken_text)
+    starts = [round(i * step, 6) for i in range(len(chars))]
+    ends = [round((i + 1) * step, 6) for i in range(len(chars))]
+    return {
+        "characters": chars,
+        "character_start_times_seconds": starts,
+        "character_end_times_seconds": ends,
+    }
+
+
+class SpeechPronunciationAndAlignmentTest(unittest.TestCase):
+    def setUp(self):
+        self.server = claim_fixtures.load_server_module()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp/opencode")))
+
+    def test_pronunciation_mappings_match_server_prepare_tts_and_reconstruct_spoken_text(self):
+        samples = [
+            "Well, running the command `kubectl get events --sort-by=.metadata.creationTimestamp` checks H T T P health.",
+            "Using the command 'journalctl -u app.service --since 10m' and \"systemctl status nginx\" with soo doo and w get.",
+            "Compare kubectl, etcdctl, and nerdctl with iptables, ufw, ssh, scp, rsync, npm, npx, and yaml in slash etsy.",
+            "Inspect kubectl get events --sort-by=.lastTimestamp and systemctl status kubelet before ch mod.",
+            "Plain prose without any CLI tokens stays untouched.",
+        ]
+        for idx, display_text in enumerate(samples):
+            with self.subTest(idx=idx):
+                expected_spoken = self.server._prepare_tts_text(display_text)
+                spoken, mappings, words = prepare_tts_text_with_mappings(
+                    display_text, section_id=f"s{idx}", glossary=COMMAND_PRONUNCIATIONS
+                )
+                self.assertEqual(expected_spoken, spoken)
+                self.assertEqual(expected_spoken, prepare_tts_text(display_text))
+                self.assertEqual(spoken, reconstruct_spoken_text(display_text, mappings))
+                section_payload = prepare_spoken_section(f"s{idx}", display_text)
+                self.assertEqual(spoken, section_payload["text"])
+                self.assertEqual(display_text, section_payload["display_text"])
+                self.assertEqual(" ".join(w["text"] for w in words), " ".join(spoken.split()))
+
+    def test_invalid_pronunciation_mappings_and_word_bindings_fail_closed(self):
+        display_text = "Inspect kubectl and systemctl status nginx."
+        section = prepare_spoken_section("s1", display_text)
+
+        # Overlapping or unsorted spans fail reconstruction.
+        overlap = deepcopy(section)
+        overlap["pronunciation_mappings"][1]["display_span"][0] = overlap["pronunciation_mappings"][0]["display_span"][0]
+        with self.assertRaisesRegex(SpeechContractError, "invalid_pronunciation_mapping"):
+            validate_prepared_spoken_section(overlap)
+
+        # Tampered spoken replacement that breaks reconstruction fails validation.
+        mismatch = deepcopy(section)
+        mismatch["pronunciation_mappings"][0]["spoken_text"] = "Wrong CLI"
+        mismatch["pronunciation_mappings"][0]["spoken_span"][1] = (
+            mismatch["pronunciation_mappings"][0]["spoken_span"][0] + len("Wrong CLI")
+        )
+        with self.assertRaisesRegex(SpeechContractError, "invalid_pronunciation_mapping|pronunciation_mapping_reconstruction_mismatch"):
+            validate_prepared_spoken_section(mismatch)
+
+        # Unknown mapping_id on a word fails validation.
+        bad_word = deepcopy(section)
+        bad_word["words"][0]["mapping_id"] = "s1_m999"
+        with self.assertRaisesRegex(SpeechContractError, "invalid_prepared_spoken_words"):
+            validate_prepared_spoken_section(bad_word)
+
+        # Critic fails prepared_section_identity when v2 pronunciation mappings are tampered.
+        script = {
+            "title": "Test",
+            "claim_schema_version": 1,
+            "claim_catalog": claim_fixtures.CATALOG,
+            "sections": [{
+                **claim_fixtures.sections()[0],
+                "id": "s1",
+                "text": display_text,
+                "content_kind": "explanatory",
+                "claim_ids": [],
+            }],
+        }
+        tampered_prepared = build_prepared_tts(script["sections"], prepare_fn=self.server._prepare_tts_text)
+        tampered_prepared["sections"][0]["pronunciation_mappings"][0]["display_text"] = "tampered"
+        report = build_final_text_report(script, tampered_prepared, [])
+        self.assertEqual(
+            "fail",
+            next(c["status"] for c in report["checks"] if c["code"] == "prepared_section_identity"),
+        )
+
+    def test_character_alignment_aggregates_into_monotonic_words_and_rejects_drift(self):
+        display_text = "Run `kubectl get events` via ssh."
+        prepared = prepare_spoken_section("s1", display_text)
+        spoken = prepared["text"]
+        self.assertEqual("Run the Kubernetes events command via S S H.", spoken)
+
+        raw_parallel = _char_alignment_for(spoken, step=0.05)
+        normalized = aggregate_character_alignment(prepared, raw_parallel, max_duration_seconds=5.0)
+        self.assertEqual(ALIGNMENT_SCHEMA_VERSION, normalized["schema_version"])
+        self.assertEqual("s1", normalized["section_id"])
+        self.assertEqual(len(prepared["words"]), normalized["word_count"])
+        self.assertEqual(
+            ["Run", "the", "Kubernetes", "events", "command", "via", "S", "S", "H."],
+            [w["text"] for w in normalized["words"]],
+        )
+        # Object-list character format normalizes identically.
+        raw_objects = {
+            "characters": [
+                {
+                    "char": ch,
+                    "start_seconds": raw_parallel["character_start_times_seconds"][i],
+                    "end_seconds": raw_parallel["character_end_times_seconds"][i],
+                }
+                for i, ch in enumerate(spoken)
+            ]
+        }
+        self.assertEqual(normalized, aggregate_character_alignment(prepared, raw_objects, max_duration_seconds=5.0))
+
+        # Character substitution or omission fails closed.
+        substituted = deepcopy(raw_parallel)
+        substituted["characters"][0] = "X"
+        with self.assertRaisesRegex(SpeechContractError, "alignment_text_mismatch"):
+            aggregate_character_alignment(prepared, substituted)
+
+        omitted = deepcopy(raw_parallel)
+        omitted["characters"].pop()
+        omitted["character_start_times_seconds"].pop()
+        omitted["character_end_times_seconds"].pop()
+        with self.assertRaisesRegex(SpeechContractError, "alignment_text_mismatch"):
+            aggregate_character_alignment(prepared, omitted)
+
+        # Non-monotonic or negative character timing fails closed.
+        non_monotonic = deepcopy(raw_parallel)
+        non_monotonic["character_start_times_seconds"][3] = 0.01
+        with self.assertRaisesRegex(SpeechContractError, "invalid_character_alignment_timing"):
+            aggregate_character_alignment(prepared, non_monotonic)
+
+        # Exceeding audio duration fails closed.
+        with self.assertRaisesRegex(SpeechContractError, "alignment_exceeds_audio_duration"):
+            aggregate_character_alignment(prepared, raw_parallel, max_duration_seconds=0.5)
+
+        # Non-MP3-only provider can validate character_aligned speech_result; OpenAI/edge-tts still reject it.
+        audio_path = self.root / "aligned.mp3"
+        audio_path.write_bytes(b"synthetic-aligned-mp3")
+        aligned_speech = speech_result(
+            spoken,
+            audio_path,
+            provider="elevenlabs-with-timestamps",
+            model="eleven_multilingual_v2",
+            voice="Rachel",
+            settings={"response_format": "mp3", "speed": 1.0},
+            timing_capability="character_aligned",
+            raw_alignment=raw_parallel,
+            prepared_section=prepared,
+            section_id="s1",
+            max_duration_seconds=5.0,
+        )
+        self.assertEqual("character_aligned", aligned_speech["timing_capability"])
+        self.assertEqual(normalized, aligned_speech["normalized_alignment"])
+
+        with self.assertRaisesRegex(SpeechContractError, "alignment_not_collected_by_mp3_adapter"):
+            validate_speech_result(
+                {**aligned_speech, "provider": "openai", "model": "tts-1"},
+                spoken,
+                audio_path,
+                prepared_section=prepared,
+            )
+
+    def test_subtitles_use_spoken_narration_or_word_alignment_without_mutating_visual_fields(self):
+        section = {
+            **claim_fixtures.sections()[0],
+            "id": "s1",
+            "text": "Inspect `kubectl get events` and systemctl status nginx.",
+            "code": "kubectl get events --sort-by=.metadata.creationTimestamp",
+            "command_list": ["kubectl get events", "systemctl status nginx"],
+            "config_snippet": "service: systemctl\ntool: kubectl",
+            "diagram_nodes": [
+                {"id": "n1", "label": "kubectl CLI", "kind": "client"},
+                {"id": "n2", "label": "API Server", "kind": "api"},
+                {"id": "n3", "label": "etcd Store", "kind": "database"},
+            ],
+            "diagram_edges": [{"from": "n1", "to": "n2"}, {"from": "n2", "to": "n3"}],
+            "duration_seconds": 6.0,
+            "audio_duration_seconds": 5.0,
+        }
+        prepared_tts = build_prepared_tts([section], prepare_fn=self.server._prepare_tts_text)
+        job_dir = self.root / "job_subs"
+        job_dir.mkdir()
+
+        # 1. Estimated subtitles use spoken text while visual fields remain literal.
+        self.server.generate_subtitles([section], job_dir, prepared_tts=prepared_tts)
+        subs_estimated = json.loads((job_dir / "subtitles.json").read_text())
+        self.assertEqual("estimated", subs_estimated["timing"])
+        combined_estimated = " ".join(c["text"].replace("\n", " ") for c in subs_estimated["cues"])
+        self.assertIn("Kubernetes events command", combined_estimated)
+        self.assertIn("system control status command", combined_estimated)
+        self.assertNotIn("`kubectl get events`", combined_estimated)
+        self.assertEqual("kubectl get events --sort-by=.metadata.creationTimestamp", section["code"])
+        self.assertEqual(["kubectl get events", "systemctl status nginx"], section["command_list"])
+
+        # 2. Word-aligned subtitles use normalized word timestamps offset by section audio start.
+        prepared_section = prepared_tts["sections"][0]
+        raw_alignment = _char_alignment_for(prepared_section["text"], step=0.04)
+        norm_alignment = aggregate_character_alignment(prepared_section, raw_alignment, max_duration_seconds=5.0)
+        aligned_section = {**section, "normalized_alignment": norm_alignment}
+        self.server.generate_subtitles([aligned_section], job_dir, prepared_tts=prepared_tts)
+        subs_aligned = json.loads((job_dir / "subtitles.json").read_text())
+        self.assertEqual("word_aligned", subs_aligned["timing"])
+        self.assertTrue(all("word_ids" in cue for cue in subs_aligned["cues"]))
+        # Section 0 audio starts after INTRO_SECONDS (90 frames) + SECTION_AUDIO_LEAD_IN_FRAMES (7 frames) = 97/30s.
+        self.assertAlmostEqual(97 / 30, subs_aligned["cues"][0]["start_seconds"], places=5)
+        self.assertEqual(PREPARATION_VERSION, prepared_tts["preparation_version"])
+        self.assertEqual(PRONUNCIATION_GLOSSARY_VERSION, prepared_tts["glossary_version"])
+        self.assertEqual(pronunciation_glossary_sha256(COMMAND_PRONUNCIATIONS), prepared_tts["glossary_sha256"])
 
 
 if __name__ == "__main__":

@@ -458,18 +458,37 @@ or provider fallback loop. Missing/unpriced/insufficient/corrupt budgets skip th
 optional rewrite and retain original narration; corrupt state is not overwritten.
 This timeout is not a process wall-clock deadline. No live settings were changed.
 
-### Speech-result contract and byte provenance
+### Speech-result contract, pronunciation mapping, and byte provenance
 
-`video_factory/providers/tts.py` defines the stdlib schema-1 speech-result and
-per-section receipt contract consumed by the existing OpenAI MP3 and `edge-tts`
-adapters. Every fresh synthesis result binds the exact prepared-text SHA-256,
-requested `(provider, model, voice)` identity (`model: null` for `edge-tts`,
-since its internal model is not reported), requested pacing settings (`speed`
-plus `rate` for `edge-tts`, never API credentials), and the provider MP3 file's
-SHA-256 and byte size. Current MP3-only adapters collect no timestamps, so
-`timing_capability: "none"`, `raw_alignment: null`, and
-`normalized_alignment: null` are enforced explicitly; non-null alignment on an
-MP3 adapter or empty/mismatched/symlinked artifacts fail closed.
+`video_factory/providers/tts.py` defines the stdlib schema-1 speech-result,
+pronunciation-mapping (`prepare-tts-v2`), character-to-word alignment, and
+per-section receipt contracts consumed by the TTS pipeline.
+
+Before synthesis, `build_prepared_tts` writes `prepared_tts.json` with
+`preparation_version: "prepare-tts-v2"`, `glossary_version: "command-glossary-v1"`,
+and `glossary_sha256`. Each section record binds `display_text`, spoken `text`,
+their SHA-256 digests, sorted non-overlapping `pronunciation_mappings`
+(`filler_opener`, `initial_capitalization`, `spaced_acronym`, `phonetic_fix`,
+`inline_shell_command`, `quoted_shell_command`, `plain_shell_command`,
+`command_pronunciation`, `ctl_suffix`, or `custom_preparation`), and tokenized
+spoken `words` with `spoken_span`, `display_span`, `display_text`, and
+`mapping_id`. `reconstruct_spoken_text` and `validate_prepared_spoken_section`
+verify that applying the recorded mappings to `display_text` reconstructs
+`text` byte-for-byte, and `stages/critic.py` fails `prepared_section_identity`
+if any mapping or word span is tampered. Visual payload fields (`code`,
+`command_list`, `config_snippet`, `diagram_nodes`) remain literal in
+`props.json` while `generate_subtitles` uses the prepared spoken text (or
+validated `normalized_alignment` word cues when present).
+
+For providers that return character timestamps, `normalize_raw_character_alignment`
+and `aggregate_character_alignment` validate exact character coverage of the
+prepared spoken text, monotonic non-negative character and word bounds, and
+optional audio duration ceilings, producing schema-1 word-level
+`normalized_alignment` records and `build_aligned_subtitle_cues` (`timing:
+"word_aligned"`). Current MP3-only adapters (`openai` and `edge-tts`) collect
+no timestamps, so `timing_capability: "none"`, `raw_alignment: null`, and
+`normalized_alignment: null` remain strictly enforced for them; non-null
+alignment on an MP3 adapter or empty/mismatched/symlinked artifacts fail closed.
 
 Before silence trimming and loudness normalization mutate `audio/section_N.mp3`,
 the pipeline archives raw provider bytes to private `audio/raw/section_N.mp3`

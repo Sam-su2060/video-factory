@@ -51,7 +51,12 @@ from .stages.narration import (
     MAX_REWRITE_OUTPUT_TOKENS, MAX_REWRITE_RESPONSE_BYTES, REWRITE_TIMEOUT_SECONDS,
 )
 from .providers.tts import (
-    SPEECH_SCHEMA_VERSION, IDENTITY_BASIS as SPEECH_IDENTITY_BASIS, SpeechContractError,
+    SPEECH_SCHEMA_VERSION, IDENTITY_BASIS as SPEECH_IDENTITY_BASIS,
+    PRONUNCIATION_GLOSSARY_VERSION, PREPARATION_VERSION, ALIGNMENT_SCHEMA_VERSION,
+    SpeechContractError, pronunciation_glossary_sha256,
+    prepare_tts_text_with_mappings, prepare_spoken_section, validate_prepared_spoken_section,
+    build_prepared_tts, normalize_raw_character_alignment, aggregate_character_alignment,
+    validate_normalized_alignment, build_aligned_subtitle_cues,
     edge_rate_from_speed, file_artifact, validate_speech_result, speech_result, speech_identity,
     archive_provider_speech, speech_receipt, inspect_speech_receipt, summarize_speech_provenance,
 )
@@ -954,20 +959,77 @@ def _subtitle_chunks(text: str, duration: float) -> list[str]:
     return chunks
 
 
-def generate_subtitles(sections: list[dict[str, Any]], job_dir: Path) -> Optional[Path]:
+def generate_subtitles(
+    sections: list[dict[str, Any]],
+    job_dir: Path,
+    prepared_tts: Optional[dict[str, Any]] = None,
+) -> Optional[Path]:
     if not SUBTITLE_GENERATION or not sections:
         return None
+    if prepared_tts is None and (job_dir / "prepared_tts.json").exists():
+        prepared_tts = _read_json(job_dir / "prepared_tts.json", default=None)
+    prepared_sections = (
+        prepared_tts.get("sections", [])
+        if isinstance(prepared_tts, dict) and isinstance(prepared_tts.get("sections"), list)
+        else []
+    )
     srt_lines: list[str] = []
     cues = []
-    for entry in build_composition_timing(sections)["sections"]:
+    timing_modes: list[str] = []
+    for idx, entry in enumerate(build_composition_timing(sections)["sections"]):
         section = entry["section"]
-        text = str(section.get("text", "")).strip()
+        section_id = str(section.get("id") or f"section_{idx}")
+        prepared_section = None
+        if idx < len(prepared_sections) and isinstance(prepared_sections[idx], dict) and prepared_sections[idx].get("id") == section.get("id"):
+            prepared_section = prepared_sections[idx]
+        else:
+            for candidate in prepared_sections:
+                if isinstance(candidate, dict) and candidate.get("id") == section.get("id"):
+                    prepared_section = candidate
+                    break
+        spoken_text = (
+            str(prepared_section.get("text", "")).strip()
+            if isinstance(prepared_section, dict) and str(prepared_section.get("text", "")).strip()
+            else _prepare_tts_text(str(section.get("text", "")).strip()).strip()
+        )
         duration = section.get("audio_duration_seconds", entry["duration_seconds"])
         if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0:
             duration = entry["duration_seconds"]
         start = entry["audio_start_frame"] / FPS
         duration = min(duration, entry["end_frame"] / FPS - start)
-        chunks = _subtitle_chunks(text, duration)
+        norm_alignment = section.get("normalized_alignment")
+        if norm_alignment is None and isinstance(prepared_section, dict):
+            norm_alignment = prepared_section.get("normalized_alignment")
+        if norm_alignment is not None:
+            section_ref = (
+                prepared_section
+                if isinstance(prepared_section, dict) and "words" in prepared_section
+                else prepare_spoken_section(
+                    section_id,
+                    str(section.get("text") or spoken_text),
+                    prepared_text=spoken_text,
+                    glossary=COMMAND_PRONUNCIATIONS,
+                )
+            )
+            validated_alignment = validate_normalized_alignment(
+                norm_alignment,
+                section_ref,
+                section_id=section_id,
+                max_duration_seconds=duration,
+            )
+            section_cues = build_aligned_subtitle_cues(validated_alignment, audio_start_seconds=start)
+            timing_modes.append("word_aligned")
+            for cue in section_cues:
+                cues.append(cue)
+                srt_lines.extend([
+                    str(len(cues)),
+                    f"{_format_srt_time(cue['start_seconds'])} --> {_format_srt_time(cue['end_seconds'])}",
+                    cue["text"],
+                    "",
+                ])
+            continue
+        timing_modes.append("estimated")
+        chunks = _subtitle_chunks(spoken_text, duration)
         weights = [len(chunk.replace("\n", " ")) for chunk in chunks]
         total_weight = sum(weights)
         cursor = 0
@@ -978,11 +1040,18 @@ def generate_subtitles(sections: list[dict[str, Any]], job_dir: Path) -> Optiona
             cps = weight / (cue_end - cue_start)
             cues.append({"text": chunk, "start_seconds": cue_start, "end_seconds": cue_end, "chars_per_second": cps})
             srt_lines.extend([str(len(cues)), f"{_format_srt_time(cue_start)} --> {_format_srt_time(cue_end)}", chunk, ""])
+    timing_label = (
+        "word_aligned"
+        if timing_modes and all(mode == "word_aligned" for mode in timing_modes)
+        else "mixed"
+        if "word_aligned" in timing_modes
+        else "estimated"
+    )
     srt_path = job_dir / "subtitles.srt"
     srt_path.write_text("\n".join(srt_lines), encoding="utf-8")
     _atomic_write_json(job_dir / "subtitles.json", {
         "schema_version": 1,
-        "timing": "estimated",
+        "timing": timing_label,
         "max_chars_per_second": SUBTITLE_MAX_CHARS_PER_SECOND,
         "reading_speed_exceeded": any(c["chars_per_second"] > SUBTITLE_MAX_CHARS_PER_SECOND for c in cues),
         "cues": cues,
@@ -3883,9 +3952,11 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             # Persist exactly what this run will pass to TTS, not just the visual
             # script. This does not attest that a legacy audio cache matches it.
             stage = "text_checks"
-            prepared_tts = {"schema_version": 1, "preparation_version": "prepare-tts-v1", "sections": [
-                {"id": section["id"], "text": _prepare_tts_text(section["text"])} for section in script_sections
-            ]}
+            prepared_tts = build_prepared_tts(
+                script_sections,
+                prepare_fn=_prepare_tts_text,
+                glossary=COMMAND_PRONUNCIATIONS,
+            )
             _atomic_write_json(job_dir / "prepared_tts.json", prepared_tts)
             _write_final_text_checks(job_dir, script_data, prepared_tts, fit_policy=fit_policy)
             stage = "audio"
@@ -4132,7 +4203,11 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             update_status(job_dir, status="running", stage=stage)
 
             # Subtitles are cheap and useful for previews, so generate them in draft too.
-            subtitle_path = generate_subtitles(composition_data.get("sections", []), job_dir)
+            subtitle_path = generate_subtitles(
+                composition_data.get("sections", []),
+                job_dir,
+                prepared_tts=prepared_tts,
+            )
 
             music_applied = False
             thumbnail_path: Optional[Path] = None
@@ -4211,7 +4286,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "seo": seo_metadata,
                     "music_applied": music_applied,
                     "subtitle_path": str(subtitle_path) if subtitle_path else None,
-                    "subtitle_timing": "estimated" if subtitle_path else None,
+                    "subtitle_timing": _read_json(job_dir / "subtitles.json").get("timing", "estimated") if subtitle_path else None,
                     "subtitle_reading_speed_exceeded": _read_json(job_dir / "subtitles.json").get("reading_speed_exceeded") if subtitle_path else None,
                     "thumbnail_path": str(thumbnail_path) if thumbnail_path else None,
                     "youtube_exported": youtube_exported,

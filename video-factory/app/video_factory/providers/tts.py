@@ -6,6 +6,7 @@ extension. Provider/model/voice identify requested settings, not verified echoes
 """
 from copy import deepcopy
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -15,12 +16,898 @@ import stat
 from ..state import read_json
 
 SPEECH_SCHEMA_VERSION = 1
+ALIGNMENT_SCHEMA_VERSION = 1
+PREPARATION_VERSION = "prepare-tts-v2"
+PRONUNCIATION_GLOSSARY_VERSION = "pronunciation-glossary-v1"
 IDENTITY_BASIS = "requested_parameters_not_verified_echo"
 MAX_RECEIPT_BYTES = 64 * 1024
+
+COMMAND_PRONUNCIATIONS = {
+    "kubectl": "Kubernetes CLI",
+    "journalctl": "systemd journal",
+    "systemctl": "system control",
+    "etcdctl": "E T C D control",
+    "iptables": "I P tables",
+    "ufw": "U F W",
+    "ssh": "S S H",
+    "scp": "S C P",
+    "rsync": "R sync",
+    "npm": "N P M",
+    "npx": "N P X",
+    "yaml": "YAML",
+}
+
+PRONUNCIATION_RULES = {
+    "filler_opener",
+    "whitespace_trim",
+    "spaced_acronym",
+    "phonetic_fix",
+    "inline_shell_command",
+    "quoted_shell_command",
+    "plain_shell_command",
+    "command_pronunciation",
+    "ctl_suffix",
+    "custom_preparation",
+}
+
+_FILLER_OPENERS_RE = re.compile(
+    r"^(?:Exactly|Absolutely|Sure|Alright|Well|Great|Right|So|Now|Next|Then|Finally|Furthermore|Moreover|Ultimately|OK|Okay|Indeed|Certainly|Of course|Definitely)"
+    r"[,\.!\s]*",
+    re.IGNORECASE,
+)
+
+_SPACED_CAPS_RE = re.compile(
+    r"\b([A-Z])(?:\s([A-Z])){1,7}\b",
+)
+
+_QUOTED_COMMAND_PATTERN = (
+    r"(?P<quote>[`'\"])(?P<command>(?:[$#>]\s*)?(?:kubectl|journalctl|systemctl|curl)\b[^`'\"]{0,160})(?P=quote)"
+)
 
 
 class SpeechContractError(ValueError):
     """Only stable non-sensitive codes cross the adapter boundary."""
+
+
+def pronunciation_glossary_sha256(glossary=None):
+    mapping = COMMAND_PRONUNCIATIONS if glossary is None else glossary
+    if not isinstance(mapping, dict) or not mapping or any(
+        not isinstance(k, str) or not k.strip() or not isinstance(v, str) or not v.strip()
+        for k, v in mapping.items()
+    ):
+        raise SpeechContractError("invalid_pronunciation_glossary")
+    canonical = {str(k).strip().lower(): str(v).strip() for k, v in mapping.items()}
+    return hashlib.sha256(
+        json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    ).hexdigest()
+
+
+def describe_inline_shell_command(command):
+    command = " ".join(str(command or "").strip().split())
+    command = re.sub(r"^(?:[$#>]\s*)+", "", command).strip()
+    lower = command.lower()
+    if lower.startswith("kubectl get events"):
+        return "Kubernetes events command"
+    if lower.startswith("kubectl "):
+        return "Kubernetes command"
+    if lower.startswith("journalctl "):
+        if "app.service" in lower and "--since" in lower:
+            return "systemd journal command for recent app service logs"
+        return "systemd journal command"
+    if lower.startswith("systemctl "):
+        return "system control command"
+    if lower.startswith("curl "):
+        return "HTTP request command"
+    return None
+
+
+def _rejoin_spaced_acronyms(text):
+    return _SPACED_CAPS_RE.sub(lambda m: m.group(0).replace(" ", ""), text)
+
+
+def sanitize_tts_text(text):
+    if not text:
+        return text
+    text = _FILLER_OPENERS_RE.sub("", text).strip()
+    if text and text[0].islower():
+        text = text[0].upper() + text[1:]
+    text = _rejoin_spaced_acronyms(text)
+    text = re.sub(r"\bsoo\s+doo\b", "sudo", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bw\s+get\b", "wget", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bch\s+mod\b", "chmod", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bslash\s+etsy\b", "/etc", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bslash\s+etc\b", "/etc", text, flags=re.IGNORECASE)
+    return text
+
+
+def summarize_inline_shell_commands_for_tts(text):
+    def _replace_action(m):
+        label = describe_inline_shell_command(m.group(2))
+        return f"{m.group(1)} the {label}" if label else m.group(0)
+
+    def _replace_command_noun(m):
+        label = describe_inline_shell_command(m.group(2))
+        return f"{m.group(1)} {label}" if label else m.group(0)
+
+    def _replace_remaining(m):
+        label = describe_inline_shell_command(m.group(1))
+        return f"the {label}" if label else m.group(0)
+
+    text = re.sub(r"\b([Rr]unning|[Uu]sing|[Ee]xecuting) the command\s+`([^`]+)`", _replace_action, text)
+    text = re.sub(r"\b([Tt]he) command\s+`([^`]+)`", _replace_command_noun, text)
+    return re.sub(r"`([^`]+)`", _replace_remaining, text)
+
+
+def summarize_quoted_shell_commands_for_tts(text):
+    def _replace_action(m):
+        label = describe_inline_shell_command(m.group("command"))
+        return f"{m.group('verb')} the {label}" if label else m.group(0)
+
+    def _replace_command_noun(m):
+        label = describe_inline_shell_command(m.group("command"))
+        return f"{m.group('article')} {label}" if label else m.group(0)
+
+    def _replace(m):
+        label = describe_inline_shell_command(m.group("command"))
+        return f"the {label}" if label else m.group(0)
+
+    text = re.sub(
+        rf"\b(?P<verb>[Rr]unning|[Uu]sing|[Ee]xecuting) the command\s+{_QUOTED_COMMAND_PATTERN}",
+        _replace_action,
+        text,
+    )
+    text = re.sub(
+        rf"\b(?P<article>[Tt]he) command\s+{_QUOTED_COMMAND_PATTERN}",
+        _replace_command_noun,
+        text,
+    )
+    return re.sub(_QUOTED_COMMAND_PATTERN, _replace, text, flags=re.IGNORECASE)
+
+
+def summarize_plain_shell_commands_for_tts(text):
+    text = re.sub(
+        r"\bkubectl\s+get\s+events(?:\s+--sort-by[=\s][^\s,;]+)?",
+        "the Kubernetes events command",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"\bjournalctl\s+-u\s+app\.service\s+--since\s+[^\s,;]+",
+        "the systemd journal command for recent app service logs",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"\bsystemctl\s+status\s+[^\s,;]+",
+        "the system control status command",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return text
+
+
+def _split_identity_chunk(chunks, pos):
+    cursor = 0
+    out = []
+    for chunk in chunks:
+        length = len(chunk["text"])
+        end = cursor + length
+        if chunk["rule"] is None and cursor < pos < end:
+            offset = pos - cursor
+            out.append({
+                "d_start": chunk["d_start"],
+                "d_end": chunk["d_start"] + offset,
+                "text": chunk["text"][:offset],
+                "rule": None,
+            })
+            out.append({
+                "d_start": chunk["d_start"] + offset,
+                "d_end": chunk["d_end"],
+                "text": chunk["text"][offset:],
+                "rule": None,
+            })
+        else:
+            out.append(chunk)
+        cursor = end
+    return out
+
+
+def _apply_tracked_edits(chunks, edits):
+    if not edits:
+        return chunks
+    for start, end, _replacement, _rule in edits:
+        chunks = _split_identity_chunk(chunks, start)
+        chunks = _split_identity_chunk(chunks, end)
+    spans = []
+    cursor = 0
+    for chunk in chunks:
+        next_cursor = cursor + len(chunk["text"])
+        spans.append((cursor, next_cursor, chunk))
+        cursor = next_cursor
+    grouped = []
+    for start, end, replacement, rule in edits:
+        first_idx = None
+        last_idx = None
+        for idx, (c_start, c_end, _chunk) in enumerate(spans):
+            if c_end <= start or c_start >= end:
+                continue
+            if first_idx is None:
+                first_idx = idx
+            last_idx = idx
+        if first_idx is None:
+            continue
+        if grouped and first_idx <= grouped[-1]["last_idx"]:
+            prev = grouped[-1]
+            gap_text = "".join(
+                spans[i][2]["text"] for i in range(prev["last_idx"] + 1, first_idx)
+            )
+            prev_end_in_last = min(end, spans[prev["last_idx"]][1])
+            in_chunk_gap = ""
+            if first_idx == prev["last_idx"]:
+                c_start = spans[first_idx][0]
+                in_chunk_gap = spans[first_idx][2]["text"][prev["raw_end"] - c_start:start - c_start]
+            prev["text"] = prev["text"] + gap_text + in_chunk_gap + replacement
+            prev["last_idx"] = max(prev["last_idx"], last_idx)
+            prev["raw_end"] = end
+            prev["rule"] = rule
+        else:
+            grouped.append({
+                "first_idx": first_idx,
+                "last_idx": last_idx,
+                "raw_start": start,
+                "raw_end": end,
+                "text": replacement,
+                "rule": rule,
+            })
+    out = []
+    idx = 0
+    edit_iter = iter(grouped)
+    current_edit = next(edit_iter, None)
+    while idx < len(spans):
+        if current_edit is not None and idx == current_edit["first_idx"]:
+            first_start, _first_end, first_chunk = spans[current_edit["first_idx"]]
+            last_start, last_end, last_chunk = spans[current_edit["last_idx"]]
+            prefix = first_chunk["text"][:max(0, current_edit["raw_start"] - first_start)]
+            suffix = last_chunk["text"][max(0, current_edit["raw_end"] - last_start):]
+            out.append({
+                "d_start": first_chunk["d_start"],
+                "d_end": last_chunk["d_end"],
+                "text": prefix + current_edit["text"] + suffix,
+                "rule": current_edit["rule"],
+            })
+            idx = current_edit["last_idx"] + 1
+            current_edit = next(edit_iter, None)
+        else:
+            out.append(spans[idx][2])
+            idx += 1
+    return out
+
+
+def _apply_regex_sub(chunks, pattern, repl_fn, rule, *, flags=0):
+    current = "".join(chunk["text"] for chunk in chunks)
+    edits = []
+    for match in re.finditer(pattern, current, flags=flags):
+        replacement = repl_fn(match) if callable(repl_fn) else match.expand(repl_fn)
+        if replacement != match.group(0):
+            edits.append((match.start(), match.end(), replacement, rule if isinstance(rule, str) else rule(match)))
+    return _apply_tracked_edits(chunks, edits)
+
+
+def _apply_Initial_sanitize(display_text):
+    chunks = [{"d_start": 0, "d_end": len(display_text), "text": display_text, "rule": None}]
+    opener_match = re.match(
+        r"^\s*(?:(?:Exactly|Absolutely|Sure|Alright|Well|Great|Right|So|Now|Next|Then|Finally|Furthermore|Moreover|Ultimately|OK|Okay|Indeed|Certainly|Of course|Definitely)[,\.!\s]*)?\s*",
+        display_text,
+        flags=re.IGNORECASE,
+    )
+    lead_len = opener_match.end() if opener_match else 0
+    trail_len = len(display_text) - len(display_text.rstrip())
+    if lead_len > 0 and lead_len < len(display_text) - trail_len:
+        first_word_match = re.match(r"\S+", display_text[lead_len:len(display_text) - trail_len])
+        word_len = first_word_match.end() if first_word_match else 1
+        end_pos = lead_len + word_len
+        word_text = display_text[lead_len:end_pos]
+        if word_text and word_text[0].islower():
+            word_text = word_text[0].upper() + word_text[1:]
+        rule_name = "filler_opener" if _FILLER_OPENERS_RE.match(display_text.lstrip()) else "whitespace_trim"
+        chunks = _apply_tracked_edits(chunks, [(0, end_pos, word_text, rule_name)])
+    elif display_text and display_text[0].islower() and _FILLER_OPENERS_RE.match(display_text):
+        first_word = re.match(r"\S+", display_text)
+        end_pos = first_word.end() if first_word else 1
+        word_text = display_text[:end_pos]
+        chunks = _apply_tracked_edits(chunks, [(0, end_pos, word_text[0].upper() + word_text[1:], "filler_opener")])
+    if trail_len > 0:
+        current = "".join(c["text"] for c in chunks)
+        if len(current) > trail_len:
+            tail_match = re.search(r"\S+\s+$", current)
+            if tail_match:
+                chunks = _apply_tracked_edits(
+                    chunks,
+                    [(tail_match.start(), tail_match.end(), tail_match.group(0).rstrip(), "whitespace_trim")],
+                )
+    return chunks
+
+
+def _merge_empty_or_adjacent_chunks(chunks, display_text):
+    merged = []
+    for chunk in chunks:
+        if chunk["rule"] is not None and chunk["text"] == display_text[chunk["d_start"]:chunk["d_end"]]:
+            chunk = {**chunk, "rule": None}
+        if not chunk["text"] and merged:
+            prev = merged[-1]
+            merged[-1] = {
+                "d_start": prev["d_start"],
+                "d_end": chunk["d_end"],
+                "text": prev["text"],
+                "rule": chunk["rule"] or prev["rule"] or "whitespace_trim",
+            }
+        elif merged and not merged[-1]["text"]:
+            prev = merged[-1]
+            merged[-1] = {
+                "d_start": prev["d_start"],
+                "d_end": chunk["d_end"],
+                "text": chunk["text"],
+                "rule": prev["rule"] or chunk["rule"] or "whitespace_trim",
+            }
+        else:
+            merged.append(chunk)
+    return merged
+
+
+def prepare_tts_text_with_mappings(display_text, *, section_id="section_0", glossary=None):
+    if not isinstance(display_text, str) or not display_text.strip():
+        raise SpeechContractError("empty_spoken_input")
+    _identifier(section_id)
+    mapping_dict = COMMAND_PRONUNCIATIONS if glossary is None else glossary
+    pronunciation_glossary_sha256(mapping_dict)
+    canonical_glossary = {str(k).strip().lower(): str(v).strip() for k, v in mapping_dict.items()}
+
+    chunks = _apply_Initial_sanitize(display_text)
+    chunks = _apply_regex_sub(chunks, _SPACED_CAPS_RE, lambda m: m.group(0).replace(" ", ""), "spaced_acronym")
+    for pattern, repl in (
+        (r"\bsoo\s+doo\b", "sudo"),
+        (r"\bw\s+get\b", "wget"),
+        (r"\bch\s+mod\b", "chmod"),
+        (r"\bslash\s+etsy\b", "/etc"),
+        (r"\bslash\s+etc\b", "/etc"),
+    ):
+        chunks = _apply_regex_sub(chunks, pattern, lambda _m, r=repl: r, "phonetic_fix", flags=re.IGNORECASE)
+
+    chunks = _apply_regex_sub(
+        chunks,
+        r"\b([Rr]unning|[Uu]sing|[Ee]xecuting) the command\s+`([^`]+)`",
+        lambda m: f"{m.group(1)} the {describe_inline_shell_command(m.group(2))}"
+        if describe_inline_shell_command(m.group(2)) else m.group(0),
+        "inline_shell_command",
+    )
+    chunks = _apply_regex_sub(
+        chunks,
+        r"\b([Tt]he) command\s+`([^`]+)`",
+        lambda m: f"{m.group(1)} {describe_inline_shell_command(m.group(2))}"
+        if describe_inline_shell_command(m.group(2)) else m.group(0),
+        "inline_shell_command",
+    )
+    chunks = _apply_regex_sub(
+        chunks,
+        r"`([^`]+)`",
+        lambda m: f"the {describe_inline_shell_command(m.group(1))}"
+        if describe_inline_shell_command(m.group(1)) else m.group(0),
+        "inline_shell_command",
+    )
+
+    chunks = _apply_regex_sub(
+        chunks,
+        rf"\b(?P<verb>[Rr]unning|[Uu]sing|[Ee]xecuting) the command\s+{_QUOTED_COMMAND_PATTERN}",
+        lambda m: f"{m.group('verb')} the {describe_inline_shell_command(m.group('command'))}"
+        if describe_inline_shell_command(m.group('command')) else m.group(0),
+        "quoted_shell_command",
+    )
+    chunks = _apply_regex_sub(
+        chunks,
+        rf"\b(?P<article>[Tt]he) command\s+{_QUOTED_COMMAND_PATTERN}",
+        lambda m: f"{m.group('article')} {describe_inline_shell_command(m.group('command'))}"
+        if describe_inline_shell_command(m.group('command')) else m.group(0),
+        "quoted_shell_command",
+    )
+    chunks = _apply_regex_sub(
+        chunks,
+        _QUOTED_COMMAND_PATTERN,
+        lambda m: f"the {describe_inline_shell_command(m.group('command'))}"
+        if describe_inline_shell_command(m.group('command')) else m.group(0),
+        "quoted_shell_command",
+        flags=re.IGNORECASE,
+    )
+
+    for pattern, repl in (
+        (r"\bkubectl\s+get\s+events(?:\s+--sort-by[=\s][^\s,;]+)?", "the Kubernetes events command"),
+        (r"\bjournalctl\s+-u\s+app\.service\s+--since\s+[^\s,;]+", "the systemd journal command for recent app service logs"),
+        (r"\bsystemctl\s+status\s+[^\s,;]+", "the system control status command"),
+    ):
+        chunks = _apply_regex_sub(chunks, pattern, lambda _m, r=repl: r, "plain_shell_command", flags=re.IGNORECASE)
+
+    command_pattern = (
+        r"\b(?:" + "|".join(re.escape(cmd) for cmd in canonical_glossary) + r"|[A-Za-z][A-Za-z0-9_-]*ctl)\b"
+    )
+
+    def _replace_cmd(m):
+        token = m.group(0)
+        replacement = canonical_glossary.get(token.lower())
+        if replacement:
+            return replacement
+        if token.lower().endswith("ctl") and len(token) > 3:
+            return f"{token[:-3]} control"
+        return token
+
+    def _cmd_rule(m):
+        token = m.group(0).lower()
+        return "command_pronunciation" if token in canonical_glossary else "ctl_suffix"
+
+    chunks = _apply_regex_sub(chunks, command_pattern, _replace_cmd, _cmd_rule, flags=re.IGNORECASE)
+    chunks = _merge_empty_or_adjacent_chunks(chunks, display_text)
+    spoken_text = "".join(chunk["text"] for chunk in chunks)
+    if not spoken_text.strip():
+        raise SpeechContractError("empty_spoken_input")
+
+    mappings = []
+    s_cursor = 0
+    chunk_records = []
+    for chunk in chunks:
+        s_start = s_cursor
+        s_end = s_cursor + len(chunk["text"])
+        s_cursor = s_end
+        mapping_id = None
+        if chunk["rule"] is not None:
+            mapping_id = f"{section_id}_m{len(mappings)}"
+            mappings.append({
+                "mapping_id": mapping_id,
+                "rule": chunk["rule"],
+                "display_span": [chunk["d_start"], chunk["d_end"]],
+                "display_text": display_text[chunk["d_start"]:chunk["d_end"]],
+                "spoken_span": [s_start, s_end],
+                "spoken_text": chunk["text"],
+            })
+        chunk_records.append({**chunk, "s_start": s_start, "s_end": s_end, "mapping_id": mapping_id})
+
+    words = _build_word_tokens(section_id, display_text, spoken_text, chunk_records)
+    return spoken_text, mappings, words
+
+
+def _build_word_tokens(section_id, display_text, spoken_text, chunk_records):
+    words = []
+    for idx, match in enumerate(re.finditer(r"\S+", spoken_text)):
+        w_start, w_end = match.start(), match.end()
+        d_starts = []
+        d_ends = []
+        mapping_ids = []
+        for chunk in chunk_records:
+            if chunk["s_end"] <= w_start or chunk["s_start"] >= w_end:
+                continue
+            ov_start = max(w_start, chunk["s_start"])
+            ov_end = min(w_end, chunk["s_end"])
+            if chunk["rule"] is None:
+                d_starts.append(chunk["d_start"] + (ov_start - chunk["s_start"]))
+                d_ends.append(chunk["d_start"] + (ov_end - chunk["s_start"]))
+            else:
+                d_starts.append(chunk["d_start"])
+                d_ends.append(chunk["d_end"])
+                if chunk["mapping_id"] and chunk["mapping_id"] not in mapping_ids:
+                    mapping_ids.append(chunk["mapping_id"])
+        if not d_starts:
+            raise SpeechContractError("unmapped_spoken_word")
+        d_span = [min(d_starts), max(d_ends)]
+        words.append({
+            "word_id": f"{section_id}_w{idx}",
+            "index": idx,
+            "text": match.group(0),
+            "spoken_span": [w_start, w_end],
+            "display_span": d_span,
+            "display_text": display_text[d_span[0]:d_span[1]],
+            "mapping_id": mapping_ids[0] if len(mapping_ids) == 1 else (mapping_ids if mapping_ids else None),
+        })
+    if not words:
+        raise SpeechContractError("empty_spoken_input")
+    return words
+
+
+def prepare_tts_text(display_text, *, glossary=None):
+    if not display_text or not str(display_text).strip():
+        return str(display_text or "")
+    spoken_text, _mappings, _words = prepare_tts_text_with_mappings(str(display_text), glossary=glossary)
+    return spoken_text
+
+
+def reconstruct_spoken_text(display_text, pronunciation_mappings):
+    if not isinstance(display_text, str) or not isinstance(pronunciation_mappings, list):
+        raise SpeechContractError("invalid_pronunciation_mapping")
+    out = []
+    d_cursor = 0
+    s_cursor = 0
+    for item in pronunciation_mappings:
+        if not isinstance(item, dict) or set(item) != {
+            "mapping_id", "rule", "display_span", "display_text", "spoken_span", "spoken_text"
+        }:
+            raise SpeechContractError("invalid_pronunciation_mapping")
+        _identifier(item["mapping_id"])
+        if item["rule"] not in PRONUNCIATION_RULES:
+            raise SpeechContractError("invalid_pronunciation_mapping")
+        d_span, s_span = item["display_span"], item["spoken_span"]
+        if (
+            not isinstance(d_span, list) or len(d_span) != 2
+            or not isinstance(s_span, list) or len(s_span) != 2
+            or any(type(v) is not int for v in (*d_span, *s_span))
+            or not (d_cursor <= d_span[0] < d_span[1] <= len(display_text))
+            or not (s_cursor <= s_span[0] < s_span[1])
+        ):
+            raise SpeechContractError("invalid_pronunciation_mapping")
+        unchanged = display_text[d_cursor:d_span[0]]
+        if s_cursor + len(unchanged) != s_span[0]:
+            raise SpeechContractError("invalid_pronunciation_mapping")
+        if display_text[d_span[0]:d_span[1]] != item["display_text"]:
+            raise SpeechContractError("invalid_pronunciation_mapping")
+        if not isinstance(item["spoken_text"], str) or len(item["spoken_text"]) != s_span[1] - s_span[0]:
+            raise SpeechContractError("invalid_pronunciation_mapping")
+        if item["display_text"] == item["spoken_text"]:
+            raise SpeechContractError("invalid_pronunciation_mapping")
+        out.append(unchanged)
+        out.append(item["spoken_text"])
+        d_cursor = d_span[1]
+        s_cursor = s_span[1]
+    out.append(display_text[d_cursor:])
+    return "".join(out)
+
+
+def prepare_spoken_section(section_id, display_text, *, prepared_text=None, glossary=None):
+    _identifier(section_id)
+    if not isinstance(display_text, str) or not display_text.strip():
+        raise SpeechContractError("empty_spoken_input")
+    mapping_dict = COMMAND_PRONUNCIATIONS if glossary is None else glossary
+    glossary_hash = pronunciation_glossary_sha256(mapping_dict)
+    spoken_text, mappings, words = prepare_tts_text_with_mappings(
+        display_text, section_id=section_id, glossary=mapping_dict
+    )
+    if prepared_text is not None and prepared_text != spoken_text:
+        if not isinstance(prepared_text, str) or not prepared_text.strip():
+            raise SpeechContractError("empty_spoken_input")
+        spoken_text = prepared_text
+        if spoken_text == display_text:
+            mappings = []
+            chunk_records = [{
+                "d_start": 0, "d_end": len(display_text), "s_start": 0, "s_end": len(spoken_text),
+                "text": spoken_text, "rule": None, "mapping_id": None,
+            }]
+        else:
+            mappings = [{
+                "mapping_id": f"{section_id}_m0",
+                "rule": "custom_preparation",
+                "display_span": [0, len(display_text)],
+                "display_text": display_text,
+                "spoken_span": [0, len(spoken_text)],
+                "spoken_text": spoken_text,
+            }]
+            chunk_records = [{
+                "d_start": 0, "d_end": len(display_text), "s_start": 0, "s_end": len(spoken_text),
+                "text": spoken_text, "rule": "custom_preparation", "mapping_id": f"{section_id}_m0",
+            }]
+        words = _build_word_tokens(section_id, display_text, spoken_text, chunk_records)
+    payload = {
+        "id": section_id,
+        "display_text": display_text,
+        "text": spoken_text,
+        "display_text_sha256": text_sha256(display_text),
+        "spoken_text_sha256": text_sha256(spoken_text),
+        "glossary_version": PRONUNCIATION_GLOSSARY_VERSION,
+        "glossary_sha256": glossary_hash,
+        "pronunciation_mappings": mappings,
+        "words": words,
+    }
+    return validate_prepared_spoken_section(payload, expected_display_text=display_text)
+
+
+def validate_prepared_spoken_section(section_payload, *, expected_display_text=None):
+    required = {
+        "id", "display_text", "text", "display_text_sha256", "spoken_text_sha256",
+        "glossary_version", "glossary_sha256", "pronunciation_mappings", "words",
+    }
+    if not isinstance(section_payload, dict) or not required.issubset(section_payload):
+        raise SpeechContractError("invalid_prepared_spoken_section")
+    section_id = section_payload["id"]
+    _identifier(section_id)
+    display_text = section_payload["display_text"]
+    spoken_text = section_payload["text"]
+    if expected_display_text is not None and display_text != expected_display_text:
+        raise SpeechContractError("prepared_display_text_mismatch")
+    if (
+        section_payload["display_text_sha256"] != text_sha256(display_text)
+        or section_payload["spoken_text_sha256"] != text_sha256(spoken_text)
+        or section_payload["glossary_version"] != PRONUNCIATION_GLOSSARY_VERSION
+        or not isinstance(section_payload["glossary_sha256"], str)
+        or not re.fullmatch(r"[0-9a-f]{64}", section_payload["glossary_sha256"])
+    ):
+        raise SpeechContractError("invalid_prepared_spoken_section")
+    reconstructed = reconstruct_spoken_text(display_text, section_payload["pronunciation_mappings"])
+    if reconstructed != spoken_text:
+        raise SpeechContractError("pronunciation_mapping_reconstruction_mismatch")
+    mapping_ids = {item["mapping_id"] for item in section_payload["pronunciation_mappings"]}
+    if len(mapping_ids) != len(section_payload["pronunciation_mappings"]):
+        raise SpeechContractError("duplicate_pronunciation_mapping_id")
+    words = section_payload["words"]
+    expected_tokens = list(re.finditer(r"\S+", spoken_text))
+    if not isinstance(words, list) or not words or len(words) != len(expected_tokens):
+        raise SpeechContractError("invalid_prepared_spoken_words")
+    for idx, (word, match) in enumerate(zip(words, expected_tokens)):
+        if (
+            not isinstance(word, dict)
+            or set(word) != {"word_id", "index", "text", "spoken_span", "display_span", "display_text", "mapping_id"}
+            or word["word_id"] != f"{section_id}_w{idx}"
+            or type(word["index"]) is not int or word["index"] != idx
+            or word["text"] != match.group(0)
+            or word["spoken_span"] != [match.start(), match.end()]
+        ):
+            raise SpeechContractError("invalid_prepared_spoken_words")
+        d_span = word["display_span"]
+        if (
+            not isinstance(d_span, list) or len(d_span) != 2
+            or any(type(v) is not int for v in d_span)
+            or not (0 <= d_span[0] < d_span[1] <= len(display_text))
+            or word["display_text"] != display_text[d_span[0]:d_span[1]]
+        ):
+            raise SpeechContractError("invalid_prepared_spoken_words")
+        mid = word["mapping_id"]
+        if mid is not None:
+            mids = [mid] if isinstance(mid, str) else mid
+            if not isinstance(mids, list) or not mids or any(m not in mapping_ids for m in mids):
+                raise SpeechContractError("invalid_prepared_spoken_words")
+    return section_payload
+
+
+def build_prepared_tts(sections, *, prepare_fn=None, glossary=None):
+    if not isinstance(sections, list) or not sections:
+        raise SpeechContractError("empty_spoken_input")
+    mapping_dict = COMMAND_PRONUNCIATIONS if glossary is None else glossary
+    glossary_hash = pronunciation_glossary_sha256(mapping_dict)
+    prepared_sections = []
+    for section in sections:
+        if not isinstance(section, dict) or not isinstance(section.get("id"), str) or not isinstance(section.get("text"), str):
+            raise SpeechContractError("invalid_speech_section")
+        display_text = section["text"]
+        custom_text = prepare_fn(display_text) if prepare_fn is not None else None
+        prepared_sections.append(
+            prepare_spoken_section(section["id"], display_text, prepared_text=custom_text, glossary=mapping_dict)
+        )
+    return {
+        "schema_version": 1,
+        "preparation_version": PREPARATION_VERSION,
+        "glossary_version": PRONUNCIATION_GLOSSARY_VERSION,
+        "glossary_sha256": glossary_hash,
+        "sections": prepared_sections,
+    }
+
+
+def _finite_nonnegative_seconds(value):
+    if type(value) not in {int, float} or not math.isfinite(value) or value < 0:
+        raise SpeechContractError("invalid_character_alignment_timing")
+    return float(value)
+
+
+def normalize_raw_character_alignment(raw_alignment, spoken_text, *, max_duration_seconds=None):
+    if not isinstance(spoken_text, str) or not spoken_text.strip():
+        raise SpeechContractError("empty_spoken_input")
+    if not isinstance(raw_alignment, dict):
+        raise SpeechContractError("invalid_raw_alignment")
+    if set(raw_alignment) == {"characters", "character_start_times_seconds", "character_end_times_seconds"}:
+        chars = raw_alignment["characters"]
+        starts = raw_alignment["character_start_times_seconds"]
+        ends = raw_alignment["character_end_times_seconds"]
+        if not (isinstance(chars, list) and isinstance(starts, list) and isinstance(ends, list)):
+            raise SpeechContractError("invalid_raw_alignment")
+        if not (len(chars) == len(starts) == len(ends) == len(spoken_text)):
+            raise SpeechContractError("alignment_text_mismatch")
+    elif set(raw_alignment) == {"characters"} and isinstance(raw_alignment["characters"], list) and raw_alignment["characters"] and isinstance(raw_alignment["characters"][0], dict):
+        items = raw_alignment["characters"]
+        if len(items) != len(spoken_text):
+            raise SpeechContractError("alignment_text_mismatch")
+        chars, starts, ends = [], [], []
+        for item in items:
+            if not isinstance(item, dict) or set(item) != {"char", "start_seconds", "end_seconds"}:
+                raise SpeechContractError("invalid_raw_alignment")
+            chars.append(item["char"])
+            starts.append(item["start_seconds"])
+            ends.append(item["end_seconds"])
+    else:
+        raise SpeechContractError("invalid_raw_alignment")
+
+    if any(not isinstance(ch, str) or len(ch) != 1 for ch in chars) or "".join(chars) != spoken_text:
+        raise SpeechContractError("alignment_text_mismatch")
+
+    norm_starts = []
+    norm_ends = []
+    prev_end = 0.0
+    for start_raw, end_raw in zip(starts, ends):
+        start = _finite_nonnegative_seconds(start_raw)
+        end = _finite_nonnegative_seconds(end_raw)
+        if end < start or start < prev_end:
+            raise SpeechContractError("invalid_character_alignment_timing")
+        norm_starts.append(round(start, 6))
+        norm_ends.append(round(end, 6))
+        prev_end = end
+
+    if max_duration_seconds is not None:
+        limit = _finite_nonnegative_seconds(max_duration_seconds)
+        if limit <= 0 or norm_ends[-1] > limit + 1e-6:
+            raise SpeechContractError("alignment_exceeds_audio_duration")
+
+    return {
+        "characters": list(chars),
+        "character_start_times_seconds": norm_starts,
+        "character_end_times_seconds": norm_ends,
+    }
+
+
+def aggregate_character_alignment(prepared_section_or_text, raw_alignment, *, section_id="section_0", max_duration_seconds=None):
+    if isinstance(prepared_section_or_text, str):
+        prepared = prepare_spoken_section(section_id, prepared_section_or_text)
+    else:
+        prepared = validate_prepared_spoken_section(deepcopy(prepared_section_or_text))
+    normalized_raw = normalize_raw_character_alignment(
+        raw_alignment, prepared["text"], max_duration_seconds=max_duration_seconds
+    )
+    starts = normalized_raw["character_start_times_seconds"]
+    ends = normalized_raw["character_end_times_seconds"]
+    aligned_words = []
+    prev_word_end = 0.0
+    for word in prepared["words"]:
+        s_start, s_end = word["spoken_span"]
+        word_start = starts[s_start]
+        word_end = ends[s_end - 1]
+        if word_end <= word_start or word_start < prev_word_end:
+            raise SpeechContractError("invalid_word_alignment_timing")
+        aligned_words.append({
+            "word_id": word["word_id"],
+            "index": word["index"],
+            "text": word["text"],
+            "spoken_span": list(word["spoken_span"]),
+            "display_span": list(word["display_span"]),
+            "display_text": word["display_text"],
+            "mapping_id": deepcopy(word["mapping_id"]),
+            "start_seconds": word_start,
+            "end_seconds": word_end,
+        })
+        prev_word_end = word_end
+
+    alignment = {
+        "schema_version": ALIGNMENT_SCHEMA_VERSION,
+        "section_id": prepared["id"],
+        "display_text_sha256": prepared["display_text_sha256"],
+        "spoken_text_sha256": prepared["spoken_text_sha256"],
+        "glossary_version": prepared["glossary_version"],
+        "glossary_sha256": prepared["glossary_sha256"],
+        "word_count": len(aligned_words),
+        "start_seconds": aligned_words[0]["start_seconds"],
+        "end_seconds": aligned_words[-1]["end_seconds"],
+        "words": aligned_words,
+    }
+    return validate_normalized_alignment(alignment, prepared, max_duration_seconds=max_duration_seconds)
+
+
+def validate_normalized_alignment(alignment, prepared_section_or_text, *, section_id="section_0", max_duration_seconds=None):
+    if isinstance(prepared_section_or_text, str):
+        prepared = prepare_spoken_section(
+            alignment.get("section_id", section_id) if isinstance(alignment, dict) else section_id,
+            prepared_section_or_text,
+        )
+    else:
+        prepared = validate_prepared_spoken_section(deepcopy(prepared_section_or_text))
+    keys = {
+        "schema_version", "section_id", "display_text_sha256", "spoken_text_sha256",
+        "glossary_version", "glossary_sha256", "word_count", "start_seconds", "end_seconds", "words",
+    }
+    if (
+        not isinstance(alignment, dict) or set(alignment) != keys
+        or type(alignment.get("schema_version")) is not int or alignment["schema_version"] != ALIGNMENT_SCHEMA_VERSION
+    ):
+        raise SpeechContractError("invalid_normalized_alignment")
+    if (
+        alignment["section_id"] != prepared["id"]
+        or alignment["display_text_sha256"] != prepared["display_text_sha256"]
+        or alignment["spoken_text_sha256"] != prepared["spoken_text_sha256"]
+        or alignment["glossary_version"] != prepared["glossary_version"]
+        or alignment["glossary_sha256"] != prepared["glossary_sha256"]
+    ):
+        raise SpeechContractError("alignment_section_binding_mismatch")
+    words = alignment["words"]
+    if (
+        not isinstance(words, list) or not words
+        or type(alignment.get("word_count")) is not int
+        or alignment["word_count"] != len(words)
+        or len(words) != len(prepared["words"])
+    ):
+        raise SpeechContractError("invalid_normalized_alignment")
+    prev_end = 0.0
+    for actual, expected in zip(words, prepared["words"]):
+        if not isinstance(actual, dict) or set(actual) != {
+            "word_id", "index", "text", "spoken_span", "display_span", "display_text", "mapping_id",
+            "start_seconds", "end_seconds",
+        }:
+            raise SpeechContractError("invalid_normalized_alignment")
+        for key in ("word_id", "index", "text", "spoken_span", "display_span", "display_text", "mapping_id"):
+            if actual[key] != expected[key]:
+                raise SpeechContractError("alignment_word_binding_mismatch")
+        start = _finite_nonnegative_seconds(actual["start_seconds"])
+        end = _finite_nonnegative_seconds(actual["end_seconds"])
+        if end <= start or start < prev_end:
+            raise SpeechContractError("invalid_word_alignment_timing")
+        prev_end = end
+    if (
+        round(_finite_nonnegative_seconds(alignment["start_seconds"]), 6) != round(words[0]["start_seconds"], 6)
+        or round(_finite_nonnegative_seconds(alignment["end_seconds"]), 6) != round(words[-1]["end_seconds"], 6)
+    ):
+        raise SpeechContractError("invalid_word_alignment_timing")
+    if max_duration_seconds is not None:
+        limit = _finite_nonnegative_seconds(max_duration_seconds)
+        if limit <= 0 or words[-1]["end_seconds"] > limit + 1e-6:
+            raise SpeechContractError("alignment_exceeds_audio_duration")
+    return alignment
+
+
+def build_aligned_subtitle_cues(
+    normalized_alignment,
+    *,
+    audio_start_seconds=0.0,
+    max_cue_seconds=6.0,
+    max_line_chars=42,
+    max_lines=2,
+):
+    offset = _finite_nonnegative_seconds(audio_start_seconds)
+    words = normalized_alignment["words"] if isinstance(normalized_alignment, dict) else None
+    if not isinstance(words, list) or not words:
+        raise SpeechContractError("invalid_normalized_alignment")
+    cues = []
+    current_words = []
+
+    def _wrap_words(word_items):
+        lines = []
+        for item in word_items:
+            token = item["text"]
+            if not lines:
+                lines.append(token)
+            elif len(lines[-1]) + 1 + len(token) <= max_line_chars:
+                lines[-1] = f"{lines[-1]} {token}"
+            else:
+                lines.append(token)
+        return lines
+
+    def _flush(items):
+        if not items:
+            return
+        lines = _wrap_words(items)
+        text = "\n".join(lines)
+        start = round(offset + items[0]["start_seconds"], 6)
+        end = round(offset + items[-1]["end_seconds"], 6)
+        duration = max(1e-6, end - start)
+        char_count = len(text.replace("\n", " "))
+        cues.append({
+            "text": text,
+            "start_seconds": start,
+            "end_seconds": end,
+            "chars_per_second": char_count / duration,
+            "word_ids": [w["word_id"] for w in items],
+        })
+
+    for word in words:
+        start = _finite_nonnegative_seconds(word["start_seconds"])
+        end = _finite_nonnegative_seconds(word["end_seconds"])
+        if end <= start:
+            raise SpeechContractError("invalid_word_alignment_timing")
+        candidate = [*current_words, word]
+        lines = _wrap_words(candidate)
+        duration = candidate[-1]["end_seconds"] - candidate[0]["start_seconds"]
+        if current_words and (len(lines) > max_lines or duration > max_cue_seconds):
+            _flush(current_words)
+            current_words = [word]
+        else:
+            current_words = candidate
+    _flush(current_words)
+    return cues
 
 
 def text_sha256(text):
@@ -69,7 +956,14 @@ def edge_rate_from_speed(speed):
     return f"{int(round((speed - 1) * 100)):+d}%"
 
 
-def validate_speech_result(result, spoken_text, expected_audio_path):
+def validate_speech_result(
+    result,
+    spoken_text,
+    expected_audio_path,
+    *,
+    prepared_section=None,
+    max_duration_seconds=None,
+):
     keys = {"schema_version", "provider", "model", "voice", "settings", "identity_basis", "spoken_text_sha256",
             "audio", "timing_capability", "raw_alignment", "normalized_alignment"}
     if not isinstance(result, dict) or set(result) != keys or type(result.get("schema_version")) is not int or result["schema_version"] != 1:
@@ -91,21 +985,76 @@ def validate_speech_result(result, spoken_text, expected_audio_path):
         raise SpeechContractError("edge_model_is_unreported")
     if result["provider"] == "openai" and (result["model"] is None or "rate" in settings):
         raise SpeechContractError("invalid_openai_speech_settings")
-    if result["timing_capability"] != "none" or result["raw_alignment"] is not None or result["normalized_alignment"] is not None:
-        raise SpeechContractError("alignment_not_collected_by_mp3_adapter")
+    if result["provider"] in {"openai", "edge-tts"}:
+        if result["timing_capability"] != "none" or result["raw_alignment"] is not None or result["normalized_alignment"] is not None:
+            raise SpeechContractError("alignment_not_collected_by_mp3_adapter")
+    elif result["timing_capability"] == "none":
+        if result["raw_alignment"] is not None or result["normalized_alignment"] is not None:
+            raise SpeechContractError("unexpected_speech_alignment")
+    elif result["timing_capability"] == "character_aligned":
+        if result["raw_alignment"] is None or result["normalized_alignment"] is None:
+            raise SpeechContractError("missing_character_alignment")
+        expected_raw = normalize_raw_character_alignment(
+            result["raw_alignment"], spoken_text, max_duration_seconds=max_duration_seconds
+        )
+        section_id = (
+            result["normalized_alignment"].get("section_id", "section_0")
+            if isinstance(result["normalized_alignment"], dict)
+            else "section_0"
+        )
+        section_ref = prepared_section if prepared_section is not None else spoken_text
+        expected_norm = aggregate_character_alignment(
+            section_ref, expected_raw, section_id=section_id, max_duration_seconds=max_duration_seconds
+        )
+        if result["raw_alignment"] != expected_raw or result["normalized_alignment"] != expected_norm:
+            raise SpeechContractError("speech_alignment_binding_mismatch")
+    else:
+        raise SpeechContractError("invalid_timing_capability")
     expected = {**file_artifact(expected_audio_path), "format": "mp3", "stage": "provider_output"}
     if result["audio"] != expected:
         raise SpeechContractError("speech_audio_binding_mismatch")
     return result
 
 
-def speech_result(spoken_text, audio_path, *, provider, model, voice, settings):
+def speech_result(
+    spoken_text,
+    audio_path,
+    *,
+    provider,
+    model,
+    voice,
+    settings,
+    timing_capability="none",
+    raw_alignment=None,
+    prepared_section=None,
+    section_id="section_0",
+    max_duration_seconds=None,
+):
+    normalized_raw = None
+    normalized_alignment = None
+    if timing_capability == "character_aligned" and provider not in {"openai", "edge-tts"}:
+        normalized_raw = normalize_raw_character_alignment(
+            raw_alignment, spoken_text, max_duration_seconds=max_duration_seconds
+        )
+        section_ref = prepared_section if prepared_section is not None else spoken_text
+        normalized_alignment = aggregate_character_alignment(
+            section_ref, normalized_raw, section_id=section_id, max_duration_seconds=max_duration_seconds
+        )
+    elif raw_alignment is not None:
+        normalized_raw = deepcopy(raw_alignment)
     result = {"schema_version": SPEECH_SCHEMA_VERSION, "provider": provider, "model": model, "voice": voice,
               "settings": deepcopy(settings), "identity_basis": IDENTITY_BASIS,
               "spoken_text_sha256": text_sha256(spoken_text),
               "audio": {**file_artifact(audio_path), "format": "mp3", "stage": "provider_output"},
-              "timing_capability": "none", "raw_alignment": None, "normalized_alignment": None}
-    return validate_speech_result(result, spoken_text, audio_path)
+              "timing_capability": timing_capability, "raw_alignment": normalized_raw,
+              "normalized_alignment": normalized_alignment}
+    return validate_speech_result(
+        result,
+        spoken_text,
+        audio_path,
+        prepared_section=prepared_section,
+        max_duration_seconds=max_duration_seconds,
+    )
 
 
 def speech_identity(result):

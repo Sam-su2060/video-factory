@@ -13,6 +13,7 @@ from ..claims import (
     ClaimReferenceError, INTERNAL_REFERENCE_RE, compact_claim_catalog,
     content_kind, validate_script_claims,
 )
+from ..providers.tts import SpeechContractError, validate_prepared_spoken_section
 from .narration import duration_checks
 
 SCHEMA_VERSION = 1
@@ -124,10 +125,25 @@ def build_final_text_report(script, prepared_tts, verified_claims, *, compositio
 
     sections = script["sections"]
     prepared_sections = prepared_tts.get("sections", []) if isinstance(prepared_tts, dict) else []
+
+    def _valid_prepared_section(script_sec, prep_sec):
+        if not (
+            isinstance(prep_sec, dict)
+            and prep_sec.get("id") == script_sec.get("id")
+            and isinstance(prep_sec.get("text"), str)
+            and prep_sec["text"].strip()
+        ):
+            return False
+        if any(k in prep_sec for k in ("display_text", "pronunciation_mappings", "words")):
+            try:
+                validate_prepared_spoken_section(prep_sec, expected_display_text=script_sec.get("text"))
+            except SpeechContractError:
+                return False
+        return True
+
     aligned = (isinstance(prepared_tts, dict) and type(prepared_tts.get("schema_version")) is int and
                prepared_tts["schema_version"] == 1 and len(prepared_sections) == len(sections) and
-               all(isinstance(p, dict) and p.get("id") == s.get("id") and isinstance(p.get("text"), str) and p["text"].strip()
-                   for s, p in zip(sections, prepared_sections)))
+               all(_valid_prepared_section(s, p) for s, p in zip(sections, prepared_sections)))
     check("prepared_section_identity", "prepared_tts", "pass" if aligned else "fail")
     checks.extend(duration_checks(sections, prepared_sections if aligned else [], narration_policy))
     for index, section in enumerate(sections):
