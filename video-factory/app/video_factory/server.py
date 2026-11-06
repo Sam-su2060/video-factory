@@ -175,6 +175,9 @@ DEFAULT_RESEARCH_PREFERRED = [
     # AI / ML primary sources
     "pytorch.org", "tensorflow.org", "huggingface.co", "arxiv.org", "openai.com", "anthropic.com",
     "ai.google.dev", "platform.openai.com", "docs.anthropic.com",
+    # Ranking only: hosting-platform authority requires a curated project,
+    # immutable revision, selected raw path and controlled plain-text acquisition.
+    "github.com", "raw.githubusercontent.com", "gitlab.com",
 ]
 RESEARCH_PREFERRED_DOMAINS = _domains_from_env("VIDEO_FACTORY_RESEARCH_PREFERRED", DEFAULT_RESEARCH_PREFERRED)
 RESEARCH_SOURCE_OWNERS = dict(DEFAULT_SOURCE_OWNERS)
@@ -1939,7 +1942,8 @@ def _distill_research(topic: str, documents: list[dict[str, Any]], openai_api_ke
     """
     corpus = "\n\n".join(
         json.dumps({"source_id": d["source_id"], "title": d.get("title", ""),
-                    "url": d["url"], "text": d["text"]}, ensure_ascii=True)
+                    "url": d["url"], "text": d["text"],
+                    "repository_publication": d.get("repository_publication")}, ensure_ascii=True)
         for d in documents
     )
     prompt = (
@@ -1952,6 +1956,8 @@ def _distill_research(topic: str, documents: list[dict[str, Any]], openai_api_ke
         "list supports using ONLY the supplied source_id values and an exact, contiguous, "
         "verbatim excerpt of 16-1200 characters from each snapshot. Do not invent URLs, "
         "IDs, quotations, or facts. Keep distinct supports for independent sources. "
+        "Repository publication metadata identifies a project publisher and historical revision, "
+        "not an individual's statement or current support status. Never infer 'latest' from an approved revision. "
         "Prefer claims supported by more than one source, and prefer primary/official "
         "documentation over secondary commentary. "
         "Return ONLY valid JSON: "

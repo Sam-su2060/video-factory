@@ -9,10 +9,13 @@ import json
 import re
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
+from ..repository_sources import POLICY_VERSION as REPOSITORY_POLICY_VERSION
+from ..repository_sources import eligible_repository_publication, repository_publication
+
 
 # Conservative editorial-owner groups. Unmapped sites remain review-only. Parent
 # organizations share an ID so two domains from one vendor cannot corroborate.
-# Hosted repositories/papers need project/author curation in a later policy step.
+# Hosted content needs the separate project/publication policy below.
 DEFAULT_SOURCE_OWNERS = {
     "python.org": "psf", "go.dev": "google", "rust-lang.org": "rust-foundation",
     "nodejs.org": "openjs", "developer.mozilla.org": "mozilla",
@@ -32,7 +35,7 @@ DEFAULT_SOURCE_OWNERS = {
     "ai.google.dev": "google",
 }
 HOSTED_CONTENT_DOMAINS = (
-    "github.com", "github.io", "gitlab.com", "huggingface.co", "arxiv.org",
+    "github.com", "raw.githubusercontent.com", "github.io", "gitlab.com", "huggingface.co", "arxiv.org",
     "medium.com", "substack.com", "wordpress.com", "blogspot.com", "readthedocs.io",
 )
 RETRIEVAL_METHODS = {"tavily_raw_content", "jina_reader", "public_http_text"}
@@ -88,14 +91,17 @@ def _source_id(url, final_url, content_hash):
     return "src_" + _sha256(identity)[:24]
 
 
-def _source_policy(url, preferred_domains, source_owners):
+def _source_policy(url, preferred_domains, source_owners, retrieval_method=None, content_type=None):
     host = urlsplit(url).hostname or ""
+    publication = eligible_repository_publication(url, retrieval_method, content_type)
+    if publication:
+        return publication["owner_id"], "primary" if _matches(host, preferred_domains) else "secondary", publication
     if _matches(host, HOSTED_CONTENT_DOMAINS):
-        return None, "secondary"
+        return None, "secondary", None
     matching = [domain for domain in source_owners if _matches(host, [domain])]
     owner = source_owners[max(matching, key=len)] if matching else None
     primary = bool(owner) and urlsplit(url).scheme == "https" and _matches(host, preferred_domains)
-    return owner, "primary" if primary else "secondary"
+    return owner, "primary" if primary else "secondary", None
 
 
 def _acquisition_metadata(item, url, final_url):
@@ -110,8 +116,21 @@ def _acquisition_metadata(item, url, final_url):
         raise ValueError("Invalid source redirect chain")
     if any(urlsplit(a).scheme == "https" and urlsplit(b).scheme != "https" for a, b in zip(chain, chain[1:])):
         raise ValueError("Source TLS downgrade")
-    return {"network_policy": "public-pinned-v1", "redirect_chain": list(chain), "body_sha256": body_hash,
-            "final_url_basis": "observed_redirect_chain", "subresources_fetched": 0}
+    metadata = {"network_policy": "public-pinned-v1", "redirect_chain": list(chain), "body_sha256": body_hash,
+                "final_url_basis": "observed_redirect_chain", "subresources_fetched": 0}
+    content_type = item.get("source_content_type")
+    if content_type is not None:
+        if not isinstance(content_type, str) or content_type not in {"text/plain", "text/html", "application/xhtml+xml"}:
+            raise ValueError("Invalid acquired content type")
+        metadata["source_content_type"] = content_type
+    requested_url = item.get("requested_url", url)
+    if requested_url != url:
+        publication = repository_publication(requested_url)
+        if (validate_source_url(requested_url) != requested_url or not publication or
+                publication["canonical_url"] != url or item.get("normalization_policy") != REPOSITORY_POLICY_VERSION):
+            raise ValueError("Invalid repository source normalization")
+        metadata.update(requested_url=requested_url, normalization_policy=REPOSITORY_POLICY_VERSION)
+    return metadata
 
 
 def make_source_document(item, text, *, retrieval_method, retrieved_at, preferred_domains,
@@ -120,7 +139,8 @@ def make_source_document(item, text, *, retrieval_method, retrieved_at, preferre
         raise ValueError("Missing fetched research source text")
     url = validate_source_url(item.get("url"))
     final_url = validate_source_url(item["final_url"]) if item.get("final_url") else None
-    owner, tier = _source_policy(final_url or url, preferred_domains, source_owners)
+    owner, tier, publication = _source_policy(final_url or url, preferred_domains, source_owners,
+                                              retrieval_method, item.get("source_content_type"))
     limit = max(1, min(int(max_chars), MAX_SNAPSHOT_CHARS))
     text = text.strip()
     truncated = len(text) > limit
@@ -143,6 +163,8 @@ def make_source_document(item, text, *, retrieval_method, retrieved_at, preferre
         record.update(_acquisition_metadata(item, url, final_url),
                       text_truncated=truncated or bool(item.get("text_truncated")))
         record["owner_basis"] = "observed_final_url"
+    if publication:
+        record["repository_publication"] = {k: v for k, v in publication.items() if k not in {"canonical_url", "is_canonical_raw"}}
     return record
 
 
@@ -172,8 +194,13 @@ def _checked_documents(documents, preferred_domains, source_owners, required_net
             except (TypeError, ValueError):
                 continue
         # Re-evaluate ownership/tier, never trust cached self-asserted authority.
-        owner, tier = _source_policy(final or url, preferred_domains, source_owners)
-        checked[source_id] = {**document, "url": url, "final_url": final, "owner_id": owner, "tier": tier}
+        owner, tier, publication = _source_policy(final or url, preferred_domains, source_owners,
+                                                  document.get("retrieval_method"), document.get("source_content_type"))
+        current = {**document, "url": url, "final_url": final, "owner_id": owner, "tier": tier}
+        current.pop("repository_publication", None)
+        if publication:
+            current["repository_publication"] = {k: v for k, v in publication.items() if k not in {"canonical_url", "is_canonical_raw"}}
+        checked[source_id] = current
     return checked
 
 

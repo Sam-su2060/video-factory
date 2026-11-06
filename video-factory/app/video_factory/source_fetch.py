@@ -14,6 +14,7 @@ import sys
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 from .stages.research import validate_source_url
+from .repository_sources import POLICY_VERSION as REPOSITORY_POLICY_VERSION, repository_publication
 
 POLICY_VERSION = "public-pinned-v1"
 MAX_BYTES = 512 * 1024
@@ -120,7 +121,9 @@ def fetch_public_source(url, *, allowed_domains=(), excluded_domains=(), timeout
     """Use only inside a hard-deadline caller; fetch text without executing HTML."""
     allowed_domains = [domain.strip().lower().rstrip(".") for domain in allowed_domains]
     excluded_domains = [domain.strip().lower().rstrip(".") for domain in excluded_domains]
-    current = _checked_url(url, allowed_domains, excluded_domains)
+    submitted = _checked_url(url, allowed_domains, excluded_domains)
+    publication = repository_publication(submitted)
+    current = _checked_url(publication["canonical_url"] if publication else submitted, allowed_domains, excluded_domains)
     requested, chain = current, []
     try:
         for hop in range(MAX_REDIRECTS + 1):
@@ -176,13 +179,17 @@ def fetch_public_source(url, *, allowed_domains=(), excluded_domains=(), timeout
                 if any(marker in (title + " " + text[:500]).lower() for marker in
                        ("verify you are human", "just a moment...", "access denied", "attention required!")):
                     raise SourceFetchError("source_access_challenge")
-                return {
+                result = {
                     "url": requested, "final_url": current, "redirect_chain": chain,
+                    "requested_url": submitted, "source_content_type": media_type,
                     "network_policy": POLICY_VERSION, "subresources_fetched": 0,
                     "retrieval_method": "public_http_text", "title": title,
                     "body_sha256": hashlib.sha256(body).hexdigest(),
                     "text": text.strip()[:MAX_CHARS], "text_truncated": len(text.strip()) > MAX_CHARS,
                 }
+                if submitted != requested:
+                    result["normalization_policy"] = REPOSITORY_POLICY_VERSION
+                return result
             finally:
                 connection.close()
     except SourceFetchError:

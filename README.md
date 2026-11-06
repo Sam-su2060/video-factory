@@ -207,9 +207,10 @@ retain Unicode-codepoint offsets and snapshot hashes; duplicate unchanged claims
 one claim ID with multiple supports. Secondary grounding requires known distinct
 owner groups, not two URLs from one vendor; identical mirrored text does not
 establish independence. The conservative owner registry lives in
-`video-factory/app/video_factory/stages/research.py`. Unmapped sites and shared
-repository/paper platforms remain review-only; a preferred-domain setting alone
-does not grant authority. Source/project ownership additions need code review.
+`video-factory/app/video_factory/stages/research.py`. Unmapped sites, unapproved
+repository publications and shared paper platforms remain review-only; a
+preferred-domain setting alone does not grant authority. Source/project ownership
+additions need code review; repository exceptions follow the policy below.
 
 Unverified claims no longer become grounding key points. Description attribution
 rechecks snapshot hashes, IDs, exact spans and current ownership policy for the
@@ -253,6 +254,42 @@ No live acquisition or production/browser qualification is implied by the offlin
 fixtures. Browser capture needs the separate D2 isolation/egress tests. Provider
 mode remains available but does not accept caller seeds; rollout and paid/live
 provider qualification remain separately approved operations.
+
+### Repository publisher and content policy
+
+`video-factory/app/video_factory/repository_sources.py` contains the reviewed
+publication profiles. Authority requires an exact project, approved immutable
+commit and selected file classified as documentation or release notes. Controlled
+`text/plain` acquisition is required; provider-managed text and repository HTML
+views cannot gain that authority. Domain preference alone still cannot approve a
+hosting platform, arbitrary repository, fork, branch, commit or document path.
+
+Initial historical profiles, checked using public read-only ref/path metadata on
+2026-11-06 (**not latest/supported-version recommendations**):
+
+| Project | Reviewed ref → pinned commit | Selected files |
+|---|---|---|
+| `kubernetes/kubernetes` | `v1.30.0` → `7c48c2bd72b9bf5c44d21d7338cc7bea77d0ad2a` | `README.md`; `CHANGELOG/CHANGELOG-1.30.md` |
+| `prometheus/prometheus` | `v2.52.0` → `879d80922a227c37df502e7315fad8ceb10a986d` | `README.md`; `CHANGELOG.md` |
+
+Approved display/tag URLs are mapped to pinned raw files before acquisition.
+Both submitted and canonical hosts must satisfy allow/exclude policy; the
+submitted URL and normalization policy are recorded separately from the actual
+redirect chain. Redirect targets still undergo all network checks. Cached
+publication metadata is recomputed from current policy, so revoked profiles stop
+attribution rather than trusting an old publisher/tier label.
+
+The author role is **project publication**, not an inferred individual. Snapshot
+metadata records publisher, revision and content type, with individual authorship
+unknown. It does not assert a verified signature. Issues, comments, discussions,
+PRs, wikis, gists and supplied maintainer-looking names never grant automatic
+project authority. The two initial projects retain the same conservative owner
+group, so separate repositories do not establish independent corroboration.
+
+GitLab parsing is tested with an explicit synthetic profile; no GitLab project is
+approved by default. Adding projects, revisions, authorship roles or file scopes
+requires reviewed evidence and tests. Origin policy does not certify excerpt
+meaning, factual truth, currentness or production upload readiness.
 
 ## Timing and offline verification
 
