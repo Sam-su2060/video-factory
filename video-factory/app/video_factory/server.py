@@ -41,6 +41,7 @@ from .claims import (
 )
 from .stages.critic import build_final_text_report
 from .stages.evidence import load_preview_receipts
+from .stages.qc import write_quality_report
 from .stages.beats import (
     BEATS_SCHEMA_VERSION, BEATS_PLANNER_VERSION, HOUSE_STYLE_VERSION,
     BeatContractError, NARRATIVE_SPINE_SPECS, NON_SYSTEM_DIAGRAM_TOPIC_RE,
@@ -4703,6 +4704,11 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             )
             _atomic_write_json(job_dir / "media_verification.json", media_verification)
 
+            stage = _enter_stage("visual_qc")
+            quality_report = write_quality_report(job_dir, output_mp4, run_subprocess_fn=run_subprocess,
+                media_verification=media_verification, probe_timeout=FFPROBE_TIMEOUT_SECONDS,
+                media_timeout=min(FFMPEG_TIMEOUT_SECONDS, 180))
+            stage = _enter_stage("finalize")
             checkpoint_manifest = build_checkpoint_manifest(
                 job_dir,
                 fingerprints={
@@ -4762,6 +4768,9 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "checkpoint_contract_satisfied": checkpoint_manifest["checkpoint_contract_satisfied"],
                     "media_verified": media_verification["status"] == "pass",
                     "media_decode_status": media_verification["status"],
+                    "quality_status": quality_report["status"],
+                    "quality_diagnostic_status": quality_report["diagnostic_status"],
+                    "quality_report_path": "quality.json",
                     "upload_qc_status": qc_record["status"],
                     "upload_eligible": qc_record["upload_eligible"],
                     "upload_qc_reason": qc_record["reason"],

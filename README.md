@@ -621,6 +621,68 @@ The production upload-profile registry remains empty. Live acquisition, genuine
 OCR, official-site, privacy/rights, phone/reference-episode and upload qualification
 are separate, unapproved gates.
 
+### Offline visual diagnostics (D3a, advisory only)
+
+After master verification the pipeline writes private `quality.json` using
+`stages/qc.py`. It binds the current master, `timeline.json` and `props.json`,
+requires matching timeline/renderer beat schedules, and samples:
+
+- The first/last frame and both sides of scene and beat boundaries (exclusive
+  end means `end_frame - 1`, never a nonexistent final frame).
+- Every scene/beat midpoint, each section's longest hold, and its highest static
+  text-load estimate, including explicit code-focus windows beyond line 12.
+
+Text load is a conservative source-field estimate, **not** rendered-pixel/OCR
+measurement or an exhaustive search for the worst animation frame. Sampling is
+deterministic, deduplicated and capped at 240 frames. Caps retain spread-out
+scene/longest/worst-text priorities; omitted frame indices are recorded and
+coverage becomes `unknown`, never a full-coverage pass.
+
+Before extracting, FFprobe checks the actual decoded video frame count and every
+presentation timestamp against the 30 fps timeline. Wrong-FPS, shifted/VFR,
+short/extra or malformed media cannot silently resample into apparent alignment.
+FFmpeg selects exact frame indices with frame-rate resampling disabled, scales
+to 640×360 without cropping/distortion, and drops inherited metadata. Full PNG
+decode checks cover every sample and 2×3 paginated contact sheet. Private
+`quality/visual-*-complete/` artifacts include PNGs and an offline HTML index with
+frame/time/reason and page/row/column mappings. The sheet does not shrink each
+tile below 640×360; open individual samples at native size for review.
+
+Reports store per-check `pass` / `fail` / `not_run` / `unknown`, tool versions,
+input/plan/artifact hashes and evidence. A technical `diagnostic_status: pass`
+means extraction/contact-sheet generation succeeded—not that the video is
+publishable. Overall `status` remains `unknown` (or `fail` on diagnostic failure),
+`advisory_only` stays true and `upload_eligible` is always false. Local OCR,
+operator/semantic visual review and final audio-mix checks stay unresolved.
+`quality.json` is **not** `media_qc.json` or a qualified upload grader.
+
+Expected tool/input/storage/coverage failures are recorded without blocking a
+diagnostic download. Stubbed/unverified master media never generates pretend
+PNG passes. Reruns do not trust old quality reports; changed upstream inputs
+invalidate `quality.json`, while prior review images are retained. Only a unique
+failed temporary attempt is cleaned up; no retention timer is enabled. Work is
+bounded by frame/JSON/sample/output limits, subprocess deadlines and a 512 MiB
+free-space floor in addition to the pipeline's existing admission policy.
+
+Opt-in full synthetic Remotion export and exact-frame/contact-cell check:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 tests/run_visual_diagnostics_check.py --image sha256:<existing-development-image-id>
+```
+
+This uses the existing immutable image with networking disabled and no live job
+or credential mounts. The test fixture uses one render worker and a 60-second
+readiness deadline; production rendering settings are unchanged. Actual local
+OCR tooling, human phone/reference-episode approval, licensed sound assets and
+final audio-mix measurement remain separate D3 work/qualification gates.
+
+The full-export check also exercises local-font startup beyond the old 30-second
+timer horizon. `fonts.ts` registers its font-readiness handles in a microtask
+after synchronous pinned-renderer bootstrap; otherwise a later bootstrap reset
+can orphan import-time handles and cancel a healthy long export. Fonts still
+block readiness until loaded, and missing fonts still cancel the render. A real
+TypeScript regression reproduces that reset and checks for zero orphan timers.
+
 ### Production upload QC gate
 
 `video_factory/upload_qc.py` is a stdlib-only gate shared by the bridge and direct

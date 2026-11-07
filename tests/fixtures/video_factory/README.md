@@ -7,6 +7,27 @@
 - `test_video_factory_offline_media.py`: local synthetic H.264/AAC export, full decode, faststart, CLI privacy dry-run, and execution of the real TSX timing/Root metadata through TypeScript. Font loading is stubbed for this last check; this is not a browser rendering test.
 - `test_phone_first_visuals.py` / `remotion_d1b_contract.cjs`: actual TS/React frame/density/evidence contracts with frame/font stubs, exact code windows and graph honesty; no claim of visual/font qualification from these unit tests.
 - `capture/tasks.html` / `test_source_receipts.py`: explicitly synthetic cross-node Python Tasks HTML plus source/HTML/excerpt/PNG/digest/geometry/isolation/draft/QC contracts. Synthetic decodable PNGs are protocol fixtures, not genuine source screenshots.
+- `test_visual_diagnostics.py`: deterministic exclusive-boundary/midpoint/longest-hold/static-worst-text plans, explicit coverage caps, stale-input/cache handling and real FFmpeg frame-to-PNG-to-contact-cell equality. Includes silent synthetic AAC/video, wrong-FPS/short media, intact-header/corrupt PNG, missing output, unavailable tool and output-budget failures. These are diagnostics, not OCR/readability/audio qualification.
+
+Opt-in D3a full synthetic Remotion export/contact-sheet check:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 tests/run_visual_diagnostics_check.py --image sha256:<existing-development-image-id>
+```
+
+The helper freezes current source and real timeline/beat props, renders the full
+intro/stinger/code-focus/comparison/outro clip at 1440p with no network/provider/
+production mounts, and runs the actual quality writer. It checks complete video
+decode and exact encoded-frame/phone-PNG/contact-cell RGB equality. Reports bind
+renderer/QC source hashes and tools; overall quality stays `unknown`, OCR/audio/
+operator checks unresolved, and uploads ineligible. Test-only concurrency/readiness
+settings do not change production defaults.
+
+`remotion_font_readiness.cjs` executes actual `fonts.ts` with the pinned TypeScript
+compiler, reproduces the renderer's post-import handle reset and verifies deferred
+font readiness, cleared timers and fail-closed font errors. The full export runs
+longer than the original timeout horizon; short stills/clips alone did not expose
+the orphaned import-time timer bug.
 
 Opt-in D2a checks use only an existing immutable development image:
 
