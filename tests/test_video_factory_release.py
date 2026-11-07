@@ -42,6 +42,8 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("app/video_factory/stages/mix.py", manifest["files"])
         self.assertIn("app/video_factory/stages/normalize.py", manifest["files"])
         self.assertIn("helpers/normalize_video_mix.py", manifest["files"])
+        self.assertIn("app/video_factory/stages/sound.py", manifest["files"])
+        self.assertIn("helpers/mix_video_assets.py", manifest["files"])
         for name in ("worker.cjs", "dom.cjs"):
             self.assertIn("capture/" + name, manifest["files"])
         from video_factory.stages.evidence import capture_worker_dir

@@ -10,6 +10,21 @@
 - `test_visual_diagnostics.py`: deterministic exclusive-boundary/midpoint/longest-hold/static-worst-text plans, explicit coverage caps, stale-input/cache handling and real FFmpeg frame-to-PNG-to-contact-cell equality. Includes silent synthetic AAC/video, wrong-FPS/short media, intact-header/corrupt PNG, missing output, unavailable tool and output-budget failures. These are diagnostics, not OCR/readability/audio qualification.
 - `test_mix_diagnostics.py`: generated original synthetic AAC/ALAC mixes, per-encoded-variant input LUFS/true-peak checks, complete decode progress/duration, intersample overshoot, boundary rounding uncertainty and explicit silent/short/missing/ambiguous states. Corrupt `mdat`, stale/mutating bytes, unavailable/malformed/duplicate/oversized output, timeouts and partial-success records cannot qualify audio. Current mix summaries preserve unresolved rights/speech/listener/OCR/operator checks; no provider voices or external music are used.
 - `test_final_mix_normalization.py`: opt-in bound two-pass candidates, independent encoded remeasurement, actual linear/dynamic modes, copied video payload/timing continuity, attribution/chapter preservation and refusal of changed/stale/partial/failed/target-missing artifacts. Includes inactive-job/artifact-lease CLI protection, stdlib-only imports, owned subprocess deadlines, source preservation and retained prior reviews. No runtime output selection or qualification is enabled.
+- `test_sound_assets.py`: original pulsed-narration/music/cue tones and local declaration-only license snapshots. Strict manifests, hashes, paths, roles, explicit references, gains, frame/sample bounds and no-overlap/no-loop refusal; actual encoded ducking/recovery/tail/dry-gain/cue contrast and exact PCM scheduling/repeat identity. Includes stale/self-approved rights, disguised playlists, partial/missing tools, source/license mutation, attribution/chapters and retained reviews. A valid fixture never grants rights or production qualification.
+
+Opt-in D3d synthetic manifest/ducking check:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 tests/run_sound_assets_check.py --image sha256:<existing-development-image-id>
+```
+
+The immutable read-only-rootfs/network-none worker has only frozen source/harness
+and private disposable output. Synthetic frequency separation measures music
+attenuation/recovery/tail, dry narration preservation and encoded SFX contrast.
+Exact PCM cue-window differences and repeat identity catch scheduler/EOF regressions
+that midpoint loudness tests miss. All source/asset/license bytes remain unchanged,
+declarations cannot self-approve rights, and overall quality remains unknown/upload
+false. No real assets, speech/listening/legal or production calibration is implied.
 
 Opt-in D3c candidate-generation check in an existing immutable image:
 

@@ -78,7 +78,7 @@ class FinalMixNormalizationTest(unittest.TestCase):
         self.assertEqual("pass", row["status"])
         self.assertEqual(report["source_video"], row["evidence"])
         candidate = normalize.validated_candidate(self.root, report)
-        self.assertEqual(normalize._video_manifest(self.files["quiet"], runner, 20), normalize._video_manifest(candidate, runner, 20))
+        self.assertEqual(normalize.video_manifest(self.files["quiet"], runner, 20), normalize.video_manifest(candidate, runner, 20))
         stream = next(c["evidence"] for c in report["remeasurement"]["checks"] if c["code"] == "audio_stream")
         self.assertEqual(("aac", 48000, 2), (stream["codec"], stream["sample_rate_hz"], stream["channels"]))
 

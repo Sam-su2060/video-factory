@@ -118,7 +118,7 @@ def _run(command, runner, timeout):
 
 
 def _audio_stream(path, runner, timeout):
-    result = _run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
+    result = _run(["ffprobe", "-protocol_whitelist", "file,pipe", "-f", "mov", "-v", "error", "-select_streams", "a", "-show_entries",
         "stream=index,codec_name,sample_rate,channels,start_time,duration:format=duration", "-of", "json", str(path)], runner, timeout)
     probe = json.loads(result.stdout, object_pairs_hook=_strict_object)
     streams = probe.get("streams", [])
@@ -173,7 +173,7 @@ def measure_encoded_mix(path, *, run_subprocess_fn, probe_timeout=120, audio_tim
         _check(checks, active, "pass", **stream)
         active = "full_audio_decode"
         result = _run(["ffmpeg", "-hide_banner", "-nostdin", "-nostats", "-v", "info", "-xerror", "-err_detect", "explode",
-            "-i", str(path), "-map", "0:a:0", "-vn", "-af", FILTER, "-progress", "pipe:1", "-f", "null", "-"], runner, audio_timeout)
+            "-protocol_whitelist", "file,pipe", "-f", "mov", "-i", str(path), "-map", "0:a:0", "-vn", "-af", FILTER, "-progress", "pipe:1", "-f", "null", "-"], runner, audio_timeout)
         decoded_seconds = completed_audio_seconds(result.stdout)
         if abs(decoded_seconds - stream["audio_duration_seconds"]) > .1:
             raise MixDiagnosticError("decoded_audio_duration_mismatch")

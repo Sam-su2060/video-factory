@@ -794,6 +794,41 @@ refusals, preserves every source byte, and records actual linear/dynamic modes,
 encoded measurements and current source/output hashes. Synthetic success is not
 meter calibration, real-speech/listening, asset rights or production approval.
 
+### Offline asset declarations and narration ducking (D3d)
+
+The opt-in `stages/sound.py` / `scripts/mix_video_assets.py` tool accepts a strict
+job-local manifest, not a directory scan or URL list. Narration, explicit PCM WAV
+music/SFX, local license snapshots, rightsholder/credit/use declarations and their
+hashes are bound and rechecked. Missing/ambiguous/stale/unsafe/extra fields and
+self-approved rights refuse use. A declaration—even a known license ID—is **not
+rights clearance**; all rights/credit delivery/listener/production checks stay unrun.
+
+```bash
+python3 scripts/mix_video_assets.py --job-dir /path/to/offline-job-copy --manifest sound_assets.json
+```
+
+Only the music bed is sidechain-compressed from the declared narration signal;
+dry narration remains unity gain and summing uses `normalize=0`. Cues use bounded,
+non-overlapping integer sample/frame windows. There is no implicit looping,
+download, inferred permission, automatic normalization or default pipeline/delivery
+switch. Full decode, copied video payload/timestamps, attribution metadata/chapters,
+current input/output hashes and independent encoded LUFS/true peak are checked.
+Private attempts and `sound_mix.json` distinguish a complete diagnostic artifact
+from a target-passing technical candidate; source files and old reviews remain.
+
+See [offline sound operations/schema](docs/operations/video-factory-offline-sound.md)
+for input limits, manifest fields, attribution obligations, safety and qualification
+gates. The required `narration_only` label is an assertion, not a content classifier.
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 tests/run_sound_assets_check.py --image sha256:<existing-development-image-id>
+```
+
+The existing-image/network-none fixture measures actual ducking/recovery, narration
+gain and encoded cue contrast, then checks exact pre-encode PCM cue timing and
+repeat identity. No real music, voices, legal clearance or production approval is
+provided by these synthetic checks. Wider OCR/delivery/review work remains open.
+
 ### Production upload QC gate
 
 `video_factory/upload_qc.py` is a stdlib-only gate shared by the bridge and direct

@@ -69,8 +69,8 @@ def second_pass_filter(first):
     return "loudnorm=I=-14:TP=-3:LRA=11:offset=0:linear=true:dual_mono=false:print_format=json:" + ":".join(f"{key}={value}" for key, value in params.items())
 
 
-def _video_manifest(path, runner, timeout):
-    result = _run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_packets", "-show_data_hash", "sha256",
+def video_manifest(path, runner, timeout):
+    result = _run(["ffprobe", "-protocol_whitelist", "file,pipe", "-f", "mov", "-v", "error", "-select_streams", "v", "-show_packets", "-show_data_hash", "sha256",
         "-read_intervals", "%+#19801", "-show_entries",
         "stream=codec_name,width,height,time_base,nb_frames,r_frame_rate,duration:packet=pts,dts,duration,data_hash", "-of", "json", str(path)],
         runner, timeout, limit=8 * 1024 * 1024)
@@ -139,7 +139,7 @@ def normalize_final_mix(job_dir, source_path, *, run_subprocess_fn, probe_timeou
             tools[tool] = _run([tool, "-version"], run_subprocess_fn, 10).stdout.splitlines()[0][:300]
         check(active, "pass", **tools)
         active = "video_manifest"
-        source_video = _video_manifest(source, run_subprocess_fn, probe_timeout)
+        source_video = video_manifest(source, run_subprocess_fn, probe_timeout)
         report["source_video"] = source_video
         check(active, "pass", **source_video)
         active = "first_pass"
@@ -152,7 +152,7 @@ def normalize_final_mix(job_dir, source_path, *, run_subprocess_fn, probe_timeou
         active = "second_pass"
         output_limit = binding["size_bytes"] + 32 * 1024**2
         result = _run(["ffmpeg", "-hide_banner", "-nostdin", "-nostats", "-v", "info", "-xerror", "-err_detect", "explode",
-            "-i", str(source), "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy", "-af", audio_filter,
+            "-protocol_whitelist", "file,pipe", "-f", "mov", "-i", str(source), "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy", "-af", audio_filter,
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-map_metadata", "0", "-map_chapters", "0",
             "-movflags", "+faststart", "-fs", str(output_limit), "-progress", "pipe:1", "-n", str(partial)], run_subprocess_fn, media_timeout)
         completed = mix.completed_audio_seconds(result.stdout)
@@ -166,7 +166,7 @@ def normalize_final_mix(job_dir, source_path, *, run_subprocess_fn, probe_timeou
             raise NormalizationError("normalization_output_size_limit")
         check(active, "pass", actual_mode=summary["normalization_type"], completed_seconds=completed)
         active = "video_continuity"
-        output_video = _video_manifest(partial, run_subprocess_fn, probe_timeout)
+        output_video = video_manifest(partial, run_subprocess_fn, probe_timeout)
         if output_video != source_video:
             raise NormalizationError("video_packets_or_timing_changed")
         check(active, "pass", **output_video)
