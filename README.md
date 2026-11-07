@@ -738,6 +738,62 @@ peak violation. Reports confirm source bytes remain unchanged and qualifications
 remain unresolved. Synthetic fixtures and cross-version tool checks are not
 real-speech, production-reference, rights/listening or meter calibration approval.
 
+### Offline two-pass normalization candidates (D3c, opt-in only)
+
+`stages/normalize.py` and the stdlib-only local helper generate a **new private
+candidate**, never rewrite or select a master/delivery file. There is no server
+request flag, automatic pipeline call, upload or live configuration change:
+
+```bash
+python3 scripts/normalize_video_mix.py --job-dir /path/to/offline-job-copy --source output.mp4
+```
+
+Use an inactive offline/copied job. The helper acquires the shared artifact lease,
+refuses active/unknown job states, and gives every explicit invocation a new
+`normalizations/mix-*/` attempt. Prior attempts and review artifacts are retained;
+only its own incomplete candidate is cleaned up. Private `report.json` and latest
+`normalization.json` bind source, policy, tools, both passes and encoded output.
+Upstream invalidation removes the latest pointer, not prior candidates. Call
+`validated_candidate` to recheck current source/output bytes before technical use.
+
+The first pass requires full, current, finite original-input measurements from
+D3b. Those input LUFS/true-peak/LRA/threshold values—not job flags or normalized
+output scores—become the measured parameters of one second pass. Offset is
+explicitly zero. Linear mode is requested, but FFmpeg may legitimately fall back
+to dynamic mode; the **actual mode** is recorded. No adaptive repair/re-encode
+loop runs if acceptance fails. The internal limiter targets −3 dBTP to leave
+encoder headroom; delivery acceptance still requires −14 LUFS ±1 LU and ≤−1 dBTP.
+
+The candidate encodes AAC at 192 kb/s / 48 kHz while copying video and retaining
+global attribution metadata/chapters. Exact H.264 packet payloads and rational
+PTS/DTS/duration, frame count, rate and dimensions must remain unchanged. The
+encoded MP4 must pass full audio/video decode and **independent D3b remeasurement
+of the encoded audio**; a normalizer's output statistics cannot pass this check.
+Missing, short, silent, ambiguous, stale, partial, changed-video or target-missing
+results never advertise a usable candidate. Source/candidate hashes are checked
+again before acceptance. Current support is bounded H.264/30 fps, mono/stereo,
+3–660s programmes within loudnorm's measured-parameter ranges; unsupported values
+are refused, not clamped or preconditioned silently.
+
+Storage, media/frame/log limits, a 5 GiB free-space floor, no-overwrite encoding
+and process-group deadlines bound the work. `candidate_usable: true` is only
+**technical offline usability**. Overall `status` stays unknown/fail,
+`upload_eligible` stays false, and production/speech/rights/listening/effects/OCR/
+phone/operator qualification remains unrun. Neither `quality.json`, `audio_qc.json`,
+delivery state nor any default output selection is promoted by this tool. Runtime
+adoption and real asset/voice/reference approval remain separate gates.
+
+Opt-in original synthetic fixtures in the existing immutable network-none image:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 tests/run_final_mix_normalization_check.py --image sha256:<existing-development-image-id>
+```
+
+This checks quiet, target-level and peak-heavy encoded candidates plus explicit
+refusals, preserves every source byte, and records actual linear/dynamic modes,
+encoded measurements and current source/output hashes. Synthetic success is not
+meter calibration, real-speech/listening, asset rights or production approval.
+
 ### Production upload QC gate
 
 `video_factory/upload_qc.py` is a stdlib-only gate shared by the bridge and direct

@@ -53,8 +53,8 @@ def _strict_object(pairs):
     return result
 
 
-def parse_input_stats(log):
-    """Only the one complete loudnorm INPUT record; output targets cannot pass."""
+def parse_loudnorm_record(log):
+    """Validate the one complete summary; never choose among ambiguous records."""
     if not isinstance(log, str) or len(log.encode()) > MAX_LOG_BYTES:
         raise MixDiagnosticError("measurement_output_limit")
     candidates = []
@@ -69,6 +69,12 @@ def parse_input_stats(log):
         raise MixDiagnosticError("invalid_measurement_value")
     if record["normalization_type"] not in {"linear", "dynamic"}:
         raise MixDiagnosticError("unsupported_measurement_format")
+    return record
+
+
+def parse_input_stats(log):
+    """Only loudnorm INPUT measurements can satisfy the diagnostic targets."""
+    record = parse_loudnorm_record(log)
     metrics = {}
     for key, name in (("input_i", "integrated_lufs"), ("input_tp", "true_peak_dbtp"),
                       ("input_lra", "loudness_range_lu"), ("input_thresh", "relative_threshold_lufs")):
@@ -154,7 +160,11 @@ def completed_audio_seconds(progress):
     return int(raw) / 1000000
 
 
-def _measure(path, binding, runner, probe_timeout, audio_timeout):
+def measure_encoded_mix(path, *, run_subprocess_fn, probe_timeout=120, audio_timeout=180):
+    """Read-only, current single-file measurement shared with offline normalization."""
+    path = Path(path)
+    binding = _artifact(path)
+    runner = run_subprocess_fn
     checks = []
     item = {"name": path.name, "binding": binding, "status": "not_run", "checks": checks, "measurements": None}
     active = "audio_stream"
@@ -228,7 +238,8 @@ def write_mix_diagnostics(job_dir, media_paths, *, run_subprocess_fn, source_ver
                 tools[tool] = _run([tool, "-version"], run_subprocess_fn, 10).stdout.splitlines()[0][:300]
             _check(checks, active, "pass", **tools)
             for path in paths:
-                files.append(_measure(path, bindings[path.name], run_subprocess_fn, probe_timeout, audio_timeout))
+                files.append(measure_encoded_mix(path, run_subprocess_fn=run_subprocess_fn,
+                    probe_timeout=probe_timeout, audio_timeout=audio_timeout))
             _check(checks, "audio_measurement", _status([item["status"] for item in files]), measured_variants=len(files))
         active = "current_bindings"
         if any(_artifact(root / name) != binding for name, binding in bindings.items()):

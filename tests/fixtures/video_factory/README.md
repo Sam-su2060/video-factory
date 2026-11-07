@@ -9,6 +9,20 @@
 - `capture/tasks.html` / `test_source_receipts.py`: explicitly synthetic cross-node Python Tasks HTML plus source/HTML/excerpt/PNG/digest/geometry/isolation/draft/QC contracts. Synthetic decodable PNGs are protocol fixtures, not genuine source screenshots.
 - `test_visual_diagnostics.py`: deterministic exclusive-boundary/midpoint/longest-hold/static-worst-text plans, explicit coverage caps, stale-input/cache handling and real FFmpeg frame-to-PNG-to-contact-cell equality. Includes silent synthetic AAC/video, wrong-FPS/short media, intact-header/corrupt PNG, missing output, unavailable tool and output-budget failures. These are diagnostics, not OCR/readability/audio qualification.
 - `test_mix_diagnostics.py`: generated original synthetic AAC/ALAC mixes, per-encoded-variant input LUFS/true-peak checks, complete decode progress/duration, intersample overshoot, boundary rounding uncertainty and explicit silent/short/missing/ambiguous states. Corrupt `mdat`, stale/mutating bytes, unavailable/malformed/duplicate/oversized output, timeouts and partial-success records cannot qualify audio. Current mix summaries preserve unresolved rights/speech/listener/OCR/operator checks; no provider voices or external music are used.
+- `test_final_mix_normalization.py`: opt-in bound two-pass candidates, independent encoded remeasurement, actual linear/dynamic modes, copied video payload/timing continuity, attribution/chapter preservation and refusal of changed/stale/partial/failed/target-missing artifacts. Includes inactive-job/artifact-lease CLI protection, stdlib-only imports, owned subprocess deadlines, source preservation and retained prior reviews. No runtime output selection or qualification is enabled.
+
+Opt-in D3c candidate-generation check in an existing immutable image:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 tests/run_final_mix_normalization_check.py --image sha256:<existing-development-image-id>
+```
+
+Eight original synthetic inputs yield three independently remeasured candidates
+(quiet/target/peak-heavy) and five explicit refusals (silence/short/no-audio/
+multiple tracks/out-of-range input measurements). The read-only-rootfs/network-none
+worker uses frozen source/harness copies and private output only. Reports preserve
+source bytes, actual mode, copied video packet/timestamp hashes and unresolved
+qualification; no automatic repair retry, delivery selection, provider or deployment.
 
 Opt-in D3b synthetic final-mix diagnostics in an existing immutable image:
 
