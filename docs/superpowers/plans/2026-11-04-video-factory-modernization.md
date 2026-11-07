@@ -310,6 +310,8 @@ The original end-to-end/production D2 gates below are intentionally still open:
 
 The remaining real-asset/credit/runtime/OCR/calibrated-reference gates are intentionally open:
 
+**Coordination exploration (2026-11-07, `td-30d807`):** User authorized capability/model queries and one bounded read-only Codex review of D3d `858f53c`, not general provider usage or native agent/config/upgrade changes. Installed 0.98.0 catalog/protocol discovery succeeded; the one static-review attempt timed out without a completed report. No review/qualification approval or additional model attempt is inferred. See `docs/operations/codex-coordination.md` and canonical handoff for actual capabilities, unresolved inference/usage and retry-approval boundary. This exploration does not check off the remaining human/production gates.
+
 - [ ] Add operator-supplied licensed music/SFX with license/attribution metadata and narration ducking. Do not download arbitrary tracks or treat platform library membership as blanket rights clearance.
 - [ ] Measure and normalize the **final mix**, including music/SFX, to -14 LUFS ±1 LU and true peak ≤-1 dBTP. Recheck encoded deliverables; do not use a fixed LUFS target as the sole short-SFX loudness criterion.
 - [ ] Generate contact sheets and sample beat midpoints, scene boundaries and longest/worst-case text frames at phone size. Use local OCR first; optional paid vision checks require budget and redaction approval.
