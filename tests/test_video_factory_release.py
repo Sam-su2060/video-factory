@@ -39,6 +39,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("app/video_factory/stages/beats.py", manifest["files"])
         self.assertIn("app/video_factory/stages/evidence.py", manifest["files"])
         self.assertIn("app/video_factory/stages/qc.py", manifest["files"])
+        self.assertIn("app/video_factory/stages/ocr.py", manifest["files"])
         self.assertIn("app/video_factory/stages/mix.py", manifest["files"])
         self.assertIn("app/video_factory/stages/normalize.py", manifest["files"])
         self.assertIn("helpers/normalize_video_mix.py", manifest["files"])

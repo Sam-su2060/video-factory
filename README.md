@@ -666,6 +666,50 @@ failed temporary attempt is cleaned up; no retention timer is enabled. Work is
 bounded by frame/JSON/sample/output limits, subprocess deadlines and a 512 MiB
 free-space floor in addition to the pipeline's existing admission policy.
 
+#### Optional offline OCR diagnostics (D3e, uncalibrated)
+
+`VIDEO_FACTORY_LOCAL_OCR=1` opts the visual writer into `stages/ocr.py` (default
+off). Only an **already-installed** local Tesseract executable with `eng` data
+is used; nothing installs, downloads or calls a provider. Missing engine/language
+is explicitly `not_run`; process, schema, PNG or binding errors are `fail`.
+The command is `tesseract <PNG> stdout -l eng --psm 6 tsv`. Execution uses a
+credential-free fixed environment, one OpenMP thread, a 60-second shared deadline,
+3 seconds per process, 256 KiB combined output per process, 4096 TSV rows and at
+most 24 phone samples. All paths must be safe local retained phone PNGs. Current
+master/timeline/props/plan/sample hashes and full bounded PNG decoding revalidate
+before/after execution; stale reports are never cached as success.
+The shared deadline includes pre/post input validation, binary hashing, PNG
+decoding, plan reconstruction and OCR parsing/execution. Local regular-file reads
+and hashes use at most 64 KiB chunks, with time checks before/after reads and
+validation steps. Caps are 4 GiB per master, 2 MiB per JSON, 128 MiB per executable
+and 1,217,536 bytes per PNG. Expiration rejects the result and clears statistics.
+These are cooperative checks between bounded local IO/CPU steps, **not a guarantee
+that a blocked disk syscall can be interrupted at 60 seconds**; late-returning IO
+is rejected immediately on return. Report persistence is outside the diagnostic
+deadline.
+
+Private `ocr_diagnostics.json` stores current input/policy/binary hashes, a bounded
+numeric engine version, counts, confidence/word-box statistics and uncalibrated
+concern flags, **not recognized text, recognized-text/TSV hashes** or raw engine
+output. Parsed words are counted then discarded, not collected for later use.
+`quality.json` binds that report and records `local_ocr` independently of visual
+extraction. TSV accepts the official 12-column header, bounded hierarchy/geometry,
+word-level confidence 0–100 and non-word confidence −1. Small boxes (<10 px) or
+low confidence (<60) are heuristics, not calibrated readability judgments; no words
+is not proof of blankness. Capped/omitted samples leave coverage `unknown`.
+Even complete sampled OCR execution is not all-frame verification or phone
+readability: `phone_legibility` remains `unknown`, calibration/human/rights/
+production qualification remain `not_run`, and upload eligibility stays false.
+OCR text never enters prompts or the HTML gallery. Upstream invalidation removes
+the report, not prior PNG reviews. This does not alter source-screenshot evidence
+eligibility, qualified graders, delivery selection or upload policy.
+
+`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_ocr_diagnostics.py'`
+tests original synthetic clear/tiny/blank PNGs with explicitly synthetic TSV stubs,
+real PNG decoding, missing-engine/language behavior and bounded dummy processes.
+These fixtures do **not** calibrate Tesseract; actual engine/readability qualification
+remains unrun when no existing engine/data is available.
+
 Opt-in full synthetic Remotion export and exact-frame/contact-cell check:
 
 ```bash

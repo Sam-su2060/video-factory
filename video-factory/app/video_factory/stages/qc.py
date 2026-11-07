@@ -1,8 +1,9 @@
-"""Bounded offline visual diagnostics, not OCR, truth or production approval."""
+"""Bounded offline visual diagnostics, not truth or production approval."""
 from fractions import Fraction
 import html
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -200,7 +201,7 @@ def _image(path, size):
     return {**artifact, "width": size[0], "height": size[1]}
 
 
-def write_quality_report(job_dir, video_path, *, run_subprocess_fn, media_verification=None, probe_timeout=120, media_timeout=180, max_samples=MAX_SAMPLES):
+def write_quality_report(job_dir, video_path, *, run_subprocess_fn, media_verification=None, probe_timeout=120, media_timeout=180, max_samples=MAX_SAMPLES, ocr_enabled=None):
     """Always write fresh advisory state, never borrow a stored quality pass.
 
     Run under the job lease. Expected diagnostic errors leave generation/download
@@ -294,7 +295,7 @@ def write_quality_report(job_dir, video_path, *, run_subprocess_fn, media_verifi
                     "sample_count": min(6, len(images) - index * 6), "grid": list(GRID)} for index, (sheet, record) in enumerate(zip(sheets, sheet_records))]
                 gallery = ["<!doctype html><meta charset='utf-8'><title>Offline visual diagnostics</title>",
                     "<h1>Advisory phone samples — not readability or production approval</h1>",
-                    "<p>Each tile is 640×360. Open individual samples at native size; the index maps rows/columns to exact encoded frames. OCR and human review have not run.</p>"]
+                    "<p>Each tile is 640×360. Open individual samples at native size; the index maps rows/columns to exact encoded frames. Optional OCR execution is recorded separately; human readability review has not run.</p>"]
                 for index, sheet in enumerate(sheets):
                     gallery.append(f"<h2>Page {index + 1}</h2><img src='{sheet.name}' alt='Contact sheet page {index + 1}'><ol>")
                     for item in artifacts["samples"][index * 6:(index + 1) * 6]:
@@ -322,8 +323,7 @@ def write_quality_report(job_dir, video_path, *, run_subprocess_fn, media_verifi
     for code in TECHNICAL_CHECKS:
         if code not in seen:
             check(code, "not_run", reason="prerequisite_not_pass")
-    for code, status, reason in (("local_ocr", "not_run", "local_ocr_not_configured"),
-            ("phone_legibility", "unknown", "sample_generation_is_not_readability_verification"),
+    for code, status, reason in (("phone_legibility", "unknown", "sample_generation_and_ocr_are_not_readability_verification"),
             ("operator_review", "not_run", "requires_explicit_human_review"),
             ("semantic_visual_review", "not_run", "no_calibrated_reviewer"),
             ("final_audio_mix", "not_run", "not_measured_by_visual_diagnostics")):
@@ -332,5 +332,13 @@ def write_quality_report(job_dir, video_path, *, run_subprocess_fn, media_verifi
     report["diagnostic_status"] = "fail" if "fail" in technical else "unknown" if "unknown" in technical else "not_run" if "not_run" in technical else "pass"
     report["status"] = "fail" if report["diagnostic_status"] == "fail" else "unknown"
     report["binding_digest"] = digest(bindings)
+    from .ocr import write_ocr_diagnostics
+    ocr = write_ocr_diagnostics(root, report, enabled=os.environ.get("VIDEO_FACTORY_LOCAL_OCR") == "1" if ocr_enabled is None else ocr_enabled)
+    report["ocr_diagnostics"] = {"path": "ocr_diagnostics.json", **_artifact(root / "ocr_diagnostics.json"),
+                                 "diagnostic_status": ocr["diagnostic_status"], "advisory_only": True}
+    check("local_ocr", ocr["diagnostic_status"], reason=ocr["reason"], report_sha256=report["ocr_diagnostics"]["sha256"],
+          readability_verified=False, calibration="not_run")
+    if ocr["diagnostic_status"] == "fail":
+        report["status"] = "fail"
     atomic_write_json(root / "quality.json", report)
     return report
