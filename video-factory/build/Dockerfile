@@ -45,6 +45,7 @@ RUN cd /app/remotion && npm run typecheck
 
 # Copy server code
 COPY app/ /app/
+COPY capture/ /app/capture/
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1
 RUN mkdir -p /app/data /tmp/opencode && python -c "from video_factory.server import app; assert app"

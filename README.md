@@ -566,6 +566,61 @@ and `operator_visual_approval: not_run`. Unit/React checks, developer inspection
 and synthetic renders do not approve a reference episode, phone readability,
 speech alignment, rights or production upload. Existing qualification gates remain.
 
+### Offline source receipts (D2a, diagnostic drafts only)
+
+`stages/evidence.py` accepts a supplied HTML snapshot only when its bytes match
+the controlled research source's `body_sha256` and a currently revalidated claim
+support. Initial URL scope is exactly the Python 3.11 asyncio-task documentation.
+`offline_snapshot` does **not** mean a live site was visited; `offline_fixture`
+explicitly labels synthetic HTML. There is no capture API or automatic crawler.
+
+The broker launches an existing immutable image with rootless Podman, UID/GID
+1000, no capabilities, read-only rootfs, bounded tmpfs/CPU/memory/pids/lifetime,
+and **network=none**. `--userns=host` reuses the rootless engine's namespace,
+not privileged host execution; the worker independently checks its rootless UID
+map. Only a fresh, bounded read-only handoff is mounted. Image bytes return over
+bounded stdout, with no host-writable capture mount or runtime credentials.
+Browser requests/scripts/downloads/service workers are denied independently.
+
+Capture refuses active navigation/embeds, walls/challenges, ambiguous/changed/
+hidden or occluded excerpts, missing images/styles/fonts and detected incidental
+email/token text. It performs no wall bypass, cosmetic cleanup or PII redaction;
+refusal means no accepted artifact. These checks are conservative diagnostics,
+not exhaustive privacy review. Exact, case-sensitive, whitespace-normalized
+cross-node DOM ranges yield crop/DPR/pixel rectangles. PNG CRCs and bounded full
+scanline decompression, hashes, geometry and receipt digest must all validate.
+
+Local opt-in verification, with no browser download or live source request:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 tests/run_source_receipt_check.py --image sha256:<existing-development-image-id>
+PYTHONDONTWRITEBYTECODE=1 python3 tests/run_evidence_shot_preview.py --image sha256:<existing-development-image-id> --receipt-report /tmp/opencode/<capture-check-dir>/report.json
+```
+
+The security harness uses a real loopback sentinel and tests denial **without**
+the URL validator or CSP; it also exercises private/metadata/IPv6/DNS/subresources,
+scripts and a redirect that must never be reached. This is a deny-all boundary,
+not public-egress/rebinding or live-site qualification. Reports retain exact
+source/browser hashes and a full FFmpeg PNG/clip decode.
+
+For a local draft, the validated PNG/JSON pair lives in `job_dir/evidence/`.
+The pipeline rechecks current source/support and local bytes before staging only
+the image into `public/generated/<job_id>/evidence/`. No HTML or full manifest is
+made public. The planner requires explicit draft mode and validated protocol
+fields, never an absent/self-declared `status: pass`. `EvidenceShot` shares one
+pixel-space transform for image/highlights under the camera and shows offline,
+OCR and rights/privacy status. Invalid/unavailable screenshots fall back only to
+a current native matched quote, otherwise an explicit missing-evidence diagnostic.
+
+**OCR is not configured and stays `not_run`; live-site verification is false.**
+Rights/privacy/human review are not run, and offline receipts are always preview-
+only. Final-text QC explicitly fails screenshot production qualification even
+if a receipt self-claims a pass. Screenshot pixels never become model instructions
+or prompt inputs; checked title/excerpt strings remain current research text.
+The production upload-profile registry remains empty. Live acquisition, genuine
+OCR, official-site, privacy/rights, phone/reference-episode and upload qualification
+are separate, unapproved gates.
+
 ### Production upload QC gate
 
 `video_factory/upload_qc.py` is a stdlib-only gate shared by the bridge and direct

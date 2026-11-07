@@ -23,7 +23,7 @@ async function main() {
       await renderStill({serveUrl,composition,inputProps:item.props,frame:item.frame,
         output:path.join(out,`${item.name}.png`),scale:4/3,imageFormat:'png',puppeteerInstance:browser,
         browserExecutable:browserInfo.path,onBrowserDownload:noDownload});
-      if(item.name==='code') await renderMedia({serveUrl,composition,inputProps:item.props,
+      if(item.name==='code' || item.render_motion) await renderMedia({serveUrl,composition,inputProps:item.props,
         outputLocation:path.join(out,'motion.mp4'),codec:'h264',frameRange:[0,179],scale:4/3,
         imageFormat:'png',concurrency:2,puppeteerInstance:browser,browserExecutable:browserInfo.path,onBrowserDownload:noDownload});
     }

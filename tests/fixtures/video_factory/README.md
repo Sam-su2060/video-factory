@@ -6,6 +6,23 @@
 - `test_video_factory_timing.py`: expected integer scene boundaries, estimated caption formatting and eligible YouTube chapters.
 - `test_video_factory_offline_media.py`: local synthetic H.264/AAC export, full decode, faststart, CLI privacy dry-run, and execution of the real TSX timing/Root metadata through TypeScript. Font loading is stubbed for this last check; this is not a browser rendering test.
 - `test_phone_first_visuals.py` / `remotion_d1b_contract.cjs`: actual TS/React frame/density/evidence contracts with frame/font stubs, exact code windows and graph honesty; no claim of visual/font qualification from these unit tests.
+- `capture/tasks.html` / `test_source_receipts.py`: explicitly synthetic cross-node Python Tasks HTML plus source/HTML/excerpt/PNG/digest/geometry/isolation/draft/QC contracts. Synthetic decodable PNGs are protocol fixtures, not genuine source screenshots.
+
+Opt-in D2a checks use only an existing immutable development image:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 tests/run_source_receipt_check.py --image sha256:<existing-development-image-id>
+PYTHONDONTWRITEBYTECODE=1 python3 tests/run_evidence_shot_preview.py --image sha256:<existing-development-image-id> --receipt-report /tmp/opencode/<capture-check-dir>/report.json
+```
+
+The first runs the real broker plus independent network/script/DOM refusal probes
+in the identical non-root/read-only/network-none sandbox, with a loopback sentinel
+and full PNG decode. The second stages that current receipt through the real
+loader, renders EvidenceShot camera/highlight start/mid/end and matched-quote
+fallback stills, plus a decoded 180-frame 1440p clip and 640×360 samples. No live
+fetch/provider/image build or production mount occurs. All screenshots remain
+offline preview-only: OCR/privacy/rights/operator review are `not_run`, and public
+egress/live-site/production qualification is not established.
 
 Opt-in D1b browser samples use an existing development image, with networking,
 pulls, host credentials and live job mounts disabled:

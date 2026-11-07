@@ -37,12 +37,17 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("app/video_factory/stages/narration.py", manifest["files"])
         self.assertIn("app/video_factory/stages/timeline.py", manifest["files"])
         self.assertIn("app/video_factory/stages/beats.py", manifest["files"])
+        self.assertIn("app/video_factory/stages/evidence.py", manifest["files"])
+        for name in ("worker.cjs", "dom.cjs"):
+            self.assertIn("capture/" + name, manifest["files"])
+        from video_factory.stages.evidence import capture_worker_dir
+        self.assertEqual(release / "capture", capture_worker_dir(release / "app/video_factory/stages/evidence.py"))
         self.assertIn("app/video_factory/providers/__init__.py", manifest["files"])
         self.assertIn("app/video_factory/providers/tts.py", manifest["files"])
         self.assertIn("app/video_factory/upload_qc.py", manifest["files"])
         self.assertIn("remotion/src/claimReferences.ts", manifest["files"])
         for file in ("theme/tokens.ts", "visualBeats.ts", "components/CameraFrame.tsx", "components/ProgressiveFocus.tsx",
-                     "scenes/QuoteCard.tsx", "scenes/KineticStat.tsx", "scenes/LogoRow.tsx"):
+                     "scenes/QuoteCard.tsx", "scenes/KineticStat.tsx", "scenes/LogoRow.tsx", "scenes/EvidenceShot.tsx"):
             self.assertIn("remotion/src/" + file, manifest["files"])
         self.assertIn("remotion/src/fonts/manifest.json", manifest["files"])
         self.assertFalse(any("node_modules" in p or p.startswith("data/") or ".env" in p and p != "runtime.env" for p in manifest["files"]))

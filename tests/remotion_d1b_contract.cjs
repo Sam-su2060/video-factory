@@ -131,4 +131,29 @@ if(data.check === 'focus') {
   assert.throws(()=>render(composition.SectionVisual,{section,theme,topic:'Lease',sectionStartFrame:90,evidence:data.evidence}));
   names.push('exclusive frame beat selection','actual progressive code window','no partial typing','missing-evidence preview only');
 }
+if(data.check === 'receipts') {
+  const item=data.receipts[0], evidence=data.evidence[0];
+  const target={claim_id:item.claim_id,source_id:item.source_id,evidence_id:item.evidence_id};
+  assert.equal(beats.findPreviewReceipt(data.receipts,target,evidence),item);
+  for(const changes of [{image_path:'https://example.com/arbitrary.png'},{image_path:'generated/../secret.png'},
+    {preview_only:false},{ocr_status:'pass'},{source_id:'src_'+'a'.repeat(24)},
+    {rects_pixels:[{x:99999,y:0,width:10,height:10}]}]) {
+    assert.equal(beats.findPreviewReceipt([{...item,...changes}],target,evidence),undefined);
+  }
+  const section={id:'s1',text:evidence.excerpt,claim_ids:[item.claim_id],content_kind:'factual',section_title:'Inspect the source',
+    visual_hint:'concept',visual_icon:'file',duration_seconds:6,audio_path:'',beats:[{anchor_id:'b1',section_id:'s1',
+    start_frame:0,end_frame:180,scene:'evidence-shot',claim_ids:[item.claim_id],focal_target:target,
+    camera_motion:{mode:'push-in',start_scale:1,end_scale:1.04}}]};
+  const props={section,theme,topic:'Tasks',sectionStartFrame:0,evidence:data.evidence,receipts:data.receipts};
+  const html=render(composition.SectionVisual,props);
+  assert(html.includes('data-scene="evidence-shot"')); assert(html.includes('data-evidence-pixel-space'));
+  assert(html.includes('data-evidence-highlight')); assert(html.includes('OCR not run')); assert(html.includes('Synthetic offline fixture'));
+  const fallback=render(composition.SectionVisual,{...props,receipts:[]});
+  assert(fallback.includes('data-scene="quote-card"')); assert(!fallback.includes('<img'));
+  const missing=render(composition.SectionVisual,{...props,evidence:[]});
+  assert(missing.includes('Evidence unavailable')); assert(!missing.includes('<img'));
+  const scene=source('scenes/EvidenceShot.tsx');
+  assert.equal(scene.evidenceShotLayout({...item,rects_pixels:[{x:0,y:0,width:10,height:2}]}),undefined);
+  names.push('strict local receipt paths/linkage','shared image/highlight pixel transform','native matched quote fallback','explicit offline/OCR/rights status');
+}
 console.log(JSON.stringify({checks:names}));

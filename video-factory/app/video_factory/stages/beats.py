@@ -614,7 +614,7 @@ def _select_beat_type_and_focus(
             ev = evidence_by_claim_id[cid]
             return (
                 "evidence-shot",
-                {"evidence_id": ev.get("evidence_id", cid), "claim_id": cid, "domain": ev.get("domain", "")},
+                {"evidence_id": ev["evidence_id"], "claim_id": cid, "source_id": ev["source_id"]},
                 {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.28, "focus_box": {"x": 0.12, "y": 0.18, "width": 0.76, "height": 0.54}},
             )
 
@@ -730,6 +730,7 @@ def plan_beat_sheet(
     *,
     verified_claims: Optional[list[dict[str, Any]]] = None,
     evidence_manifests: Optional[list[dict[str, Any]]] = None,
+    draft: bool = False,
     spine_template: str = "",
     stinger_duration_seconds: Optional[float] = None,
     topic: str = "",
@@ -751,9 +752,10 @@ def plan_beat_sheet(
         for c in claims_list
         if isinstance(c, dict) and isinstance(c.get("claim_id"), str)
     }
+    from .evidence import preview_receipt_matches
     evidence_by_claim: dict[str, dict[str, Any]] = {}
     for ev in evidence_manifests or []:
-        if isinstance(ev, dict) and isinstance(ev.get("claim_id"), str) and ev.get("status", "pass") == "pass":
+        if draft and isinstance(ev, dict) and preview_receipt_matches(ev, claims_by_id.get(ev.get("claim_id"))):
             evidence_by_claim[ev["claim_id"]] = ev
 
     prepared_sections = (

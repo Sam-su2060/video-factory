@@ -40,6 +40,7 @@ from .claims import (
     content_kind,
 )
 from .stages.critic import build_final_text_report
+from .stages.evidence import load_preview_receipts
 from .stages.beats import (
     BEATS_SCHEMA_VERSION, BEATS_PLANNER_VERSION, HOUSE_STYLE_VERSION,
     BeatContractError, NARRATIVE_SPINE_SPECS, NON_SYSTEM_DIAGRAM_TOPIC_RE,
@@ -4472,10 +4473,22 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 },
             )
 
+            current_claims = [c for c in _verified_claims_for_job(job_dir)
+                              if c["claim_id"] in {entry["claim_id"] for entry in claim_catalog}]
+            current_documents = _read_json(job_dir / "research.json", default={}).get("documents", [])
+            receipts, receipt_warnings = load_preview_receipts(
+                job_dir, current_claims, current_documents,
+                REMOTION_DIR / "public" / "generated" / job_id / "evidence", draft=draft,
+            )
+            composition_data["evidence_shots"] = receipts
+            if receipt_warnings:
+                composition_data["evidence_warnings"] = receipt_warnings
             beat_sheet = plan_beat_sheet(
                 {"title": composition_data.get("title", topic), "sections": composition_data["sections"]},
                 prepared_tts,
-                verified_claims=_verified_claims_for_job(job_dir),
+                verified_claims=current_claims,
+                evidence_manifests=receipts,
+                draft=draft,
                 spine_template=str(request_meta.get("spine_template", "")),
                 topic=topic,
             )
@@ -4506,8 +4519,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     for entry in timeline["sections"]],
             }
             composition_data["visual_evidence"] = build_visual_evidence(
-                [c for c in _verified_claims_for_job(job_dir) if c["claim_id"] in {entry["claim_id"] for entry in claim_catalog}],
-                _read_json(job_dir / "research.json", default={}).get("documents", []),
+                current_claims,
+                current_documents,
             )
             for sec_idx, sec_payload in enumerate(composition_data["sections"]):
                 if sec_idx < len(timeline["sections"]):

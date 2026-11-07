@@ -39,6 +39,8 @@ def release_sources(repo):
         sources[f"remotion/{name}"] = repo / "video-factory/remotion" / name
     for name in ("requirements.in", "requirements.lock", "build/Dockerfile", "build/ensure-browser.cjs"):
         sources[name] = repo / "video-factory" / name
+    for name in ("worker.cjs", "dom.cjs"):
+        sources[f"capture/{name}"] = repo / "video-factory/capture" / name
     for name in ("videojob.py", "youtube-upload", "n8n_bridge.py", "prune_video_factory_jobs.py", "drawio_diagram.py"):
         sources[f"helpers/{name}"] = repo / "scripts" / name
     for name in ("video-factory.service", "n8n-bridge.service", "video-factory-prune.service"):

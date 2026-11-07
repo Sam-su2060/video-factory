@@ -8,7 +8,7 @@ export type VisualBeat = {
   word_start_index?: number; word_end_index?: number;
   focal_target?: { source_field?: "code" | "config_snippet"; start_line?: number; end_line?: number; command_index?: number; focus_index?: number;
     active_node_id?: string; revealed_node_ids?: string[]; key_point_index?: number;
-    claim_id?: string; source_id?: string; quote_text?: string; stat_value?: string };
+    claim_id?: string; source_id?: string; evidence_id?: string; quote_text?: string; stat_value?: string };
   camera_motion?: CameraMotion;
 };
 export type FrameInterval = { start_frame: number; end_frame: number };
@@ -22,6 +22,40 @@ export type VisualEvidence = {
   content_sha256: string; excerpt: string; stat_values: string[]; rights_status: "review_required";
 };
 export type LogoBadge = { name: string; asset_kind: "text_badge"; trademark_notice: string; attribution: string };
+export type EvidenceShotReceipt = {
+  evidence_id: string; claim_id: string; source_id: string; source_title: string; source_url: string;
+  content_sha256: string; excerpt: string; image_path: string;
+  image: { width: number; height: number; sha256: string; size_bytes: number };
+  rects_pixels: Array<{ x: number; y: number; width: number; height: number }>;
+  validation: "offline-receipt-v1"; receipt_digest: string; network_policy: "offline-deny-all-v1";
+  preview_only: true; live_site_verified: false; byte_dom_status: "pass";
+  capture_mode: "offline_fixture" | "offline_snapshot"; ocr_status: "not_run"; rights_review: "not_run";
+};
+
+// Props are not a production qualification. File hashes/decoding are checked
+// by the Python loader; the renderer independently refuses unsafe/unlinked paths.
+export const findPreviewReceipt = (shots: EvidenceShotReceipt[] | undefined, target: VisualBeat["focal_target"], evidence: VisualEvidence | undefined) => {
+  if (!Array.isArray(shots) || !evidence || !target?.evidence_id) return undefined;
+  return shots.find(item => {
+    if (!item || item.evidence_id !== target.evidence_id || !/^ev_[0-9a-f]{24}$/.test(item.evidence_id) ||
+        item.validation !== "offline-receipt-v1" || item.network_policy !== "offline-deny-all-v1" ||
+        item.preview_only !== true || item.live_site_verified !== false || item.byte_dom_status !== "pass" ||
+        item.ocr_status !== "not_run" || item.rights_review !== "not_run" || !["offline_fixture", "offline_snapshot"].includes(item.capture_mode) ||
+        !/^[0-9a-f]{64}$/.test(item.receipt_digest) || item.claim_id !== evidence.claim_id || item.source_id !== evidence.source_id ||
+        item.content_sha256 !== evidence.content_sha256 || item.excerpt !== evidence.excerpt ||
+        item.source_title !== evidence.source_title || item.source_url !== evidence.source_url ||
+        item.source_url !== "https://docs.python.org/3.11/library/asyncio-task.html" ||
+        typeof item.image_path !== "string" || !new RegExp(`^generated/job_[A-Za-z0-9_-]+/evidence/${item.evidence_id}\\.png$`).test(item.image_path)) return false;
+    const image = item.image;
+    if (!image || !Number.isSafeInteger(image.width) || image.width < 1 || image.width > 2560 ||
+        !Number.isSafeInteger(image.height) || image.height < 1 || image.height > 1920 ||
+        !Number.isSafeInteger(image.size_bytes) || image.size_bytes < 57 || image.size_bytes > 8 * 1024 * 1024 ||
+        !/^[0-9a-f]{64}$/.test(image.sha256) || !Array.isArray(item.rects_pixels) || !item.rects_pixels.length || item.rects_pixels.length > 64) return false;
+    return item.rects_pixels.every(rect => rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) &&
+      rect.x >= 0 && rect.y >= 0 && rect.width > 0 && rect.height > 0 &&
+      rect.x + rect.width <= image.width + 1 && rect.y + rect.height <= image.height + 1);
+  });
+};
 
 const integer = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 export const resolveRenderTiming = (

@@ -1,11 +1,12 @@
 import { dmSansFontFamily, jetBrainsFontFamily } from "../fonts";
 import { validateClaimReferences, type ClaimCatalogEntry, type ContentKind } from "../claimReferences";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, FONT_SIZE_HEADING, SAFE_FRAME, requireTextDensity, lineWindow } from "../theme/tokens";
-import { activeVisualBeat, resolveRenderTiming, validateVisualBeats, validateVisualEvidence,
-  type VisualBeat, type RenderTiming, type VisualEvidence, type LogoBadge } from "../visualBeats";
+import { activeVisualBeat, resolveRenderTiming, validateVisualBeats, validateVisualEvidence, findPreviewReceipt,
+  type VisualBeat, type RenderTiming, type VisualEvidence, type LogoBadge, type EvidenceShotReceipt } from "../visualBeats";
 import { CameraFrame } from "../components/CameraFrame";
 import { ProgressiveFocus } from "../components/ProgressiveFocus";
 import { QuoteCard } from "../scenes/QuoteCard";
+import { EvidenceShot, evidenceShotLayout } from "../scenes/EvidenceShot";
 import { KineticStat } from "../scenes/KineticStat";
 import { LogoRow } from "../scenes/LogoRow";
 import { noise2D } from "@remotion/noise";
@@ -65,6 +66,7 @@ export type AgentSkillsVideoProps = {
   claim_schema_version?: 1;
   render_timing?: RenderTiming;
   visual_evidence?: VisualEvidence[];
+  evidence_shots?: EvidenceShotReceipt[];
 };
 
 const FPS = 30;
@@ -1273,12 +1275,14 @@ export const SectionVisual: React.FC<{
   topic: string;
   sectionStartFrame: number;
   evidence: VisualEvidence[];
+  receipts?: EvidenceShotReceipt[];
 }> = ({
   section,
   theme,
   topic,
   sectionStartFrame,
   evidence,
+  receipts,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -1318,9 +1322,10 @@ export const SectionVisual: React.FC<{
   const iconMap = icons as Record<string, LucideIcon>;
   const SectionIcon = iconMap[toPascalCase(section.visual_icon)] ?? icons.Zap;
   const scene = beat?.scene ?? beat?.beat_type;
-  if (scene === "quote-card" || scene === "kinetic-stat") {
+  if (scene === "quote-card" || scene === "kinetic-stat" || scene === "evidence-shot") {
     const target = beat?.focal_target;
     const item = evidence.find(e => e.claim_id === target?.claim_id && (!target.source_id || e.source_id === target.source_id));
+    const receipt = findPreviewReceipt(receipts, target, item);
     return <AbsoluteFill style={{ padding: "48px 96px 24px", display: "flex", flexDirection: "column", gap: 12 }}>
       <h1 style={{ margin: 0, fontSize: FONT_SIZE_HEADING }}>{section.section_title}</h1>
       <div data-visual-hint style={{ fontSize: FONT_SIZE_SECONDARY, color: theme.accent }}>
@@ -1328,7 +1333,8 @@ export const SectionVisual: React.FC<{
       </div>
       <CameraFrame motion={beat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
         {!item ? <div data-evidence-missing style={{ fontSize: FONT_SIZE_BODY }}>Evidence unavailable · preview only</div> :
-          scene === "quote-card" ? <QuoteCard evidence={item} quote={target?.quote_text || item.excerpt} accent={theme.accent} /> :
+          scene === "evidence-shot" && receipt && evidenceShotLayout(receipt) ? <EvidenceShot receipt={receipt} accent={theme.accent} beatStart={beatStart} /> :
+          scene === "quote-card" || scene === "evidence-shot" ? <QuoteCard evidence={item} quote={target?.quote_text || item.excerpt} accent={theme.accent} /> :
           <KineticStat evidence={item} value={target?.stat_value || ""} label={section.section_title} accent={theme.accent} />}
       </CameraFrame>
     </AbsoluteFill>;
@@ -1666,6 +1672,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
   claim_schema_version,
   render_timing,
   visual_evidence = [],
+  evidence_shots = [],
 }) => {
   const normalized = normalizeSections(sections, claim_catalog, claim_schema_version);
   validateVisualEvidence(visual_evidence, claim_catalog);
@@ -1717,7 +1724,8 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
                   theme={theme}
                    topic={title}
                    sectionStartFrame={range.start_frame}
-                   evidence={visual_evidence}
+                    evidence={visual_evidence}
+                    receipts={evidence_shots}
                 />
               </SectionDissolve>
             </Sequence>

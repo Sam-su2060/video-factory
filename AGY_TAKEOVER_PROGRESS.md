@@ -141,3 +141,9 @@ The incoming agent should proceed with **D1b** from `docs/superpowers/plans/2026
 - Network-none existing development-image smoke: seven 2560×1440 stills/640×360 samples and a decoded 180-frame visual-only clip. Current source hashes match `/tmp/opencode/phone-first-preview-um_pq3iw/report.json`.
 - Operator phone/reference-episode review remains **not_run**. Rights, real speech, provider, capture and production QC qualification remain unapproved; no live services, provider calls, publishing or push.
 - Next pickup: **D2 smallest isolated source-receipt slice using offline fixtures**. Canonical current state remains `HANDOFF.md`, `VIDEO_FACTORY_HANDOFF.md` and the active modernization plan.
+
+## 9. OpenCode Continuation — D2a offline vertical
+
+- `td-789931`: source/HTML/excerpt-bound rootless non-root/read-only/network-none capture, exact unique DOM ranges, PNG CRC/bitstream/hash/geometry/digest validation, draft-only staging/EvidenceShot and current native quote fallback are implemented. Offline screenshots explicitly fail production QC; immutable release/image source includes capture scripts (no new image built).
+- Verified **631 tests/no skips**, Node 24 typecheck, memory/dependencies, actual 1614×162 PNG/full decode and **15 independent sandbox/browser/DOM checks** (loopback positive control, zero browser hits/responses). Four 1440p stills/640×360 samples and fully decoded 180-frame clip pass. Reports: `/tmp/opencode/source-receipt-check-jfq7zqnm/report.json`, `/tmp/opencode/evidence-shot-preview-zwma2k3v/report.json`.
+- Checkpoint pending; OCR is unavailable (`not_run`), live-site verification false, privacy/rights/operator review not run, receipts preview-only and production QC profiles empty. Broad D2 live/public-egress/OCR qualification remains open. No live/provider/build/deployment/publish/deletion/timer/push. Follow canonical handoffs for the commit hash and next approved work.

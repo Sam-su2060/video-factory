@@ -20,7 +20,7 @@ SCHEMA_VERSION = 1
 CHECKER_VERSION = "final-text-v2"
 VISIBLE_FIELDS = ("section_title", "key_points", "code", "config_snippet", "command_list",
                   "table_headers", "table_rows", "comparison_items", "diagram_nodes", "diagram_edges", "beats", "logo_row")
-GLOBAL_FIELDS = ("title", "subtitle", "presenter", "callToAction", "visual_evidence")
+GLOBAL_FIELDS = ("title", "subtitle", "presenter", "callToAction", "visual_evidence", "evidence_shots")
 SEO_FIELDS = ("youtube_title", "youtube_description", "youtube_tags", "hashtags", "chapters",
               "pinned_comment", "thumbnail_text", "search_keywords")
 SMALL_NUMBERS = dict(zip(
@@ -230,6 +230,14 @@ def build_final_text_report(
         check("composition_checked", "composition", "not_run")
     else:
         rendered = composition.get("sections", [])
+        if composition.get("evidence_shots"):
+            # Pixel content is not checked by text/semantic prompts. D2a's
+            # offline receipts cannot be qualified by a later model opinion.
+            check("screenshot_production_qualification", "composition.evidence_shots", "fail",
+                  reason="Offline diagnostic screenshots require OCR, live-site, privacy, rights and human review")
+        elif any(beat.get("scene", beat.get("beat_type")) == "evidence-shot"
+                 for section in rendered for beat in section.get("beats", [])):
+            check("screenshot_production_qualification", "composition.evidence_shots", "fail", reason="Missing screenshot receipts")
         parity = len(rendered) == len(sections) and all(
             all(s.get(key) == r.get(key) for key in ("id", "text", "claim_ids")) and content_kind(s) == content_kind(r)
             for s, r in zip(sections, rendered))
