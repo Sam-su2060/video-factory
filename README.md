@@ -653,7 +653,9 @@ input/plan/artifact hashes and evidence. A technical `diagnostic_status: pass`
 means extraction/contact-sheet generation succeeded—not that the video is
 publishable. Overall `status` remains `unknown` (or `fail` on diagnostic failure),
 `advisory_only` stays true and `upload_eligible` is always false. Local OCR,
-operator/semantic visual review and final audio-mix checks stay unresolved.
+operator/semantic visual review and production audio qualification stay unresolved.
+The standalone visual writer leaves audio unrun; finalization attaches the current
+separate D3b engineering-mix result described below.
 `quality.json` is **not** `media_qc.json` or a qualified upload grader.
 
 Expected tool/input/storage/coverage failures are recorded without blocking a
@@ -674,7 +676,7 @@ This uses the existing immutable image with networking disabled and no live job
 or credential mounts. The test fixture uses one render worker and a 60-second
 readiness deadline; production rendering settings are unchanged. Actual local
 OCR tooling, human phone/reference-episode approval, licensed sound assets and
-final audio-mix measurement remain separate D3 work/qualification gates.
+qualified final-mix normalization/listening remain separate D3 gates.
 
 The full-export check also exercises local-font startup beyond the old 30-second
 timer horizon. `fonts.ts` registers its font-readiness handles in a microtask
@@ -682,6 +684,59 @@ after synchronous pinned-renderer bootstrap; otherwise a later bootstrap reset
 can orphan import-time handles and cancel a healthy long export. Fonts still
 block readiness until loaded, and missing fonts still cancel the render. A real
 TypeScript regression reproduces that reset and checks for zero orphan timers.
+
+### Final encoded-mix diagnostics (D3b, advisory only)
+
+`stages/mix.py` measures the actual final encoded master and delivery variants
+after export/metadata work. A deduplicated set of at most four job-local MP4s is
+individually hash-bound before/after analysis; it is not a reused section-TTS or
+premix measurement. Upstream changes invalidate private `mix_diagnostics.json`.
+No music/SFX is added, no audio file is rewritten, and no normalization is applied
+to the deliverable by this diagnostic stage.
+
+FFprobe requires one unambiguous audio track with bounded duration/rate/channels
+and programme coverage. FFmpeg then fully decodes that track with fatal decode
+errors enabled and sends a `loudnorm` analysis pass to a null sink. Only its
+**input** integrated LUFS, true peak (dBTP), loudness range and relative threshold
+are read; normalized output statistics cannot satisfy a target. Dynamic-mode
+true-peak analysis upsamples internally to 192 kHz. Machine progress must end
+and its completed audio duration must match the track, not merely return a zero
+exit code or parse valid container headers. Timings, tool versions, policy and
+input/statistic/report hashes are recorded without raw logs/metadata.
+
+Programme target checks are **−14 LUFS ±1 LU** and **true peak ≤−1 dBTP**.
+The entire interval implied by printed numeric rounding must satisfy each target:
+for example a reported `-1.00` dBTP is boundary-uncertain, not rounded into a pass.
+Silence/nonfinite values become JSON `null`/`unknown`, not fabricated zeroes.
+Clips shorter than three seconds do not receive a fixed programme-LUFS pass;
+short-SFX suitability still needs its own review. Missing/ambiguous audio, timing
+coverage gaps, malformed/duplicate/incomplete statistics, incomplete decoding,
+timeouts, stale bytes and unavailable tools are explicit failed/unresolved checks.
+Encoded channels are measured without inferred dual-mono/platform playback gain.
+
+`quality.json.final_audio_mix` may now contain a current engineering result,
+while `mix_diagnostic_status` remains separate from visual `diagnostic_status`.
+The quality checks bind the saved mix report and revalidate every referenced
+encoded file before attachment. **Overall quality is still unknown/fail and
+`upload_eligible` is always false.** Speech fidelity, rights, human listening,
+short-SFX suitability and production audio qualification remain unresolved;
+OCR/phone/operator checks are not promoted. This is not `audio_qc.json`, a
+production grader or approval to normalize/publish. Qualification profiles remain
+empty. A measured target miss remains visible; diagnostic download can continue.
+
+Opt-in eight-case synthetic check in an **existing** immutable development image:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 tests/run_mix_diagnostics_check.py --image sha256:<existing-development-image-id>
+```
+
+The read-only-rootfs/network-none worker sees only frozen Python source/harness
+copies and a fresh bounded output directory, not live jobs or credentials. It
+checks encoded target/quiet/hot-peak/silent/short/no-audio/multiple-track mixes and
+an ALAC intersample-overshoot signal whose sample peak alone would miss the true-
+peak violation. Reports confirm source bytes remain unchanged and qualifications
+remain unresolved. Synthetic fixtures and cross-version tool checks are not
+real-speech, production-reference, rights/listening or meter calibration approval.
 
 ### Production upload QC gate
 

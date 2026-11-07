@@ -8,6 +8,21 @@
 - `test_phone_first_visuals.py` / `remotion_d1b_contract.cjs`: actual TS/React frame/density/evidence contracts with frame/font stubs, exact code windows and graph honesty; no claim of visual/font qualification from these unit tests.
 - `capture/tasks.html` / `test_source_receipts.py`: explicitly synthetic cross-node Python Tasks HTML plus source/HTML/excerpt/PNG/digest/geometry/isolation/draft/QC contracts. Synthetic decodable PNGs are protocol fixtures, not genuine source screenshots.
 - `test_visual_diagnostics.py`: deterministic exclusive-boundary/midpoint/longest-hold/static-worst-text plans, explicit coverage caps, stale-input/cache handling and real FFmpeg frame-to-PNG-to-contact-cell equality. Includes silent synthetic AAC/video, wrong-FPS/short media, intact-header/corrupt PNG, missing output, unavailable tool and output-budget failures. These are diagnostics, not OCR/readability/audio qualification.
+- `test_mix_diagnostics.py`: generated original synthetic AAC/ALAC mixes, per-encoded-variant input LUFS/true-peak checks, complete decode progress/duration, intersample overshoot, boundary rounding uncertainty and explicit silent/short/missing/ambiguous states. Corrupt `mdat`, stale/mutating bytes, unavailable/malformed/duplicate/oversized output, timeouts and partial-success records cannot qualify audio. Current mix summaries preserve unresolved rights/speech/listener/OCR/operator checks; no provider voices or external music are used.
+
+Opt-in D3b synthetic final-mix diagnostics in an existing immutable image:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 tests/run_mix_diagnostics_check.py --image sha256:<existing-development-image-id>
+```
+
+Eight encoded cases exercise programme targets, a peak violation despite in-band
+LUFS, silence, short clips, missing/multiple audio tracks and intersample overshoot
+missed by sample peak. The rootfs is read-only, networking denied, and only fresh
+copied Python source/harness plus disposable output are mounted. Reports bind the
+actual tool/source/input bytes, confirm no audio rewriting, and retain unknown
+overall quality/upload ineligibility. They are not meter, rights, speech or human
+listening calibration/qualification.
 
 Opt-in D3a full synthetic Remotion export/contact-sheet check:
 

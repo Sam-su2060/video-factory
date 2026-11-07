@@ -42,6 +42,7 @@ from .claims import (
 from .stages.critic import build_final_text_report
 from .stages.evidence import load_preview_receipts
 from .stages.qc import write_quality_report
+from .stages.mix import write_mix_diagnostics, attach_mix_summary
 from .stages.beats import (
     BEATS_SCHEMA_VERSION, BEATS_PLANNER_VERSION, HOUSE_STYLE_VERSION,
     BeatContractError, NARRATIVE_SPINE_SPECS, NON_SYSTEM_DIAGRAM_TOPIC_RE,
@@ -4704,10 +4705,18 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             )
             _atomic_write_json(job_dir / "media_verification.json", media_verification)
 
+            final_media_paths = list(dict.fromkeys(
+                [output_mp4, selected_output] + ([compressed_mp4] if compressed_mp4.exists() else []) +
+                ([youtube_output] if youtube_exported and youtube_output.exists() else [])))
+            stage = _enter_stage("mix_diagnostics")
+            mix_report = write_mix_diagnostics(job_dir, final_media_paths, run_subprocess_fn=run_subprocess,
+                source_verification=media_verification, probe_timeout=FFPROBE_TIMEOUT_SECONDS,
+                audio_timeout=min(FFMPEG_TIMEOUT_SECONDS, 180))
             stage = _enter_stage("visual_qc")
             quality_report = write_quality_report(job_dir, output_mp4, run_subprocess_fn=run_subprocess,
                 media_verification=media_verification, probe_timeout=FFPROBE_TIMEOUT_SECONDS,
                 media_timeout=min(FFMPEG_TIMEOUT_SECONDS, 180))
+            quality_report = attach_mix_summary(job_dir, quality_report, mix_report)
             stage = _enter_stage("finalize")
             checkpoint_manifest = build_checkpoint_manifest(
                 job_dir,
@@ -4725,8 +4734,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             )
 
             qc_record = write_upload_qc(job_dir,
-                [p for p in (output_mp4, compressed_mp4, selected_output) if p.exists()] +
-                ([youtube_output] if youtube_exported and youtube_output.exists() else []),
+                final_media_paths,
                 metadata_for_seo(seo_metadata), {
                     "preferred_domains": RESEARCH_PREFERRED_DOMAINS, "source_owners": RESEARCH_SOURCE_OWNERS,
                     "min_corroboration": RESEARCH_MIN_CORROBORATION,
@@ -4771,6 +4779,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "quality_status": quality_report["status"],
                     "quality_diagnostic_status": quality_report["diagnostic_status"],
                     "quality_report_path": "quality.json",
+                    "mix_diagnostic_status": mix_report["diagnostic_status"],
+                    "mix_diagnostics_path": "mix_diagnostics.json",
                     "upload_qc_status": qc_record["status"],
                     "upload_eligible": qc_record["upload_eligible"],
                     "upload_qc_reason": qc_record["reason"],
