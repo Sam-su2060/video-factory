@@ -350,26 +350,39 @@ def decide_review(job_dir, *, expected_revision, decision, actor, notes="", sour
     _text(actor, POLICY["actor_characters"])
     _text(notes, POLICY["notes_characters"], decision == "rejected")
     with _lease(job_dir, timeout) as (root, deadline):
-        source = source or a.remotion_root()
-        snapshot, prior, pointer = _current(root, source, deadline)
-        if pointer["revision"] != expected_revision:
-            raise ReviewError("review_stale_expected_revision")
-        if prior is not None or pointer["state"] != "awaiting_review":
-            raise ReviewError("review_decision_replay")
-        if decision == "approved":
-            _approvable(snapshot)
-        record = _sealed({"schema_version": 1, "revision": expected_revision,
-                          "snapshot_digest": snapshot["record_digest"], "from_state": "awaiting_review",
-                          "state": decision, "actor": actor, "at": _timestamp(), "notes": notes, **_fixed()})
-        _validate_decision(record, snapshot)
-        _recheck(root, snapshot["inputs"], source, deadline)
-        directory = a._safe(root / "reviews" / expected_revision)
-        _create(directory / "decision.json", record, deadline)
-        _recheck(root, snapshot["inputs"], source, deadline)
-        pointer = _pointer(snapshot, record)
-        _write_pointer(root, pointer, deadline)
-        # Completion survives latest-pointer invalidation; never infer it from decision.json alone.
-        _recheck(root, snapshot["inputs"], source, deadline)
-        _create(directory / "decided.json", _completion(snapshot, record), deadline)
-        a._deadline(deadline)
-        return {"snapshot": snapshot, "decision": record, "review": pointer}
+        return _decide_review_locked(root, deadline, expected_revision=expected_revision, decision=decision,
+                                     actor=actor, notes=notes, source=source or a.remotion_root())
+
+
+def _decide_review_locked(root, deadline, *, expected_revision, decision, actor, notes, source,
+                          before_write=None, at=None):
+    """Private seam: caller owns the one lease and has validated arguments.
+
+    The optional hook runs only after E1b's full validation, before decision bytes.
+    Public self-declared review semantics and persistence order remain unchanged.
+    """
+    snapshot, prior, pointer = _current(root, source, deadline)
+    if pointer["revision"] != expected_revision:
+        raise ReviewError("review_stale_expected_revision")
+    if prior is not None or pointer["state"] != "awaiting_review":
+        raise ReviewError("review_decision_replay")
+    if decision == "approved":
+        _approvable(snapshot)
+    record = _sealed({"schema_version": 1, "revision": expected_revision,
+                      "snapshot_digest": snapshot["record_digest"], "from_state": "awaiting_review",
+                      "state": decision, "actor": actor, "at": _timestamp() if at is None else at,
+                      "notes": notes, **_fixed()})
+    _validate_decision(record, snapshot)
+    _recheck(root, snapshot["inputs"], source, deadline)
+    if before_write is not None:
+        before_write(snapshot, record, pointer)
+    directory = a._safe(root / "reviews" / expected_revision)
+    _create(directory / "decision.json", record, deadline)
+    _recheck(root, snapshot["inputs"], source, deadline)
+    pointer = _pointer(snapshot, record)
+    _write_pointer(root, pointer, deadline)
+    # Completion survives latest-pointer invalidation; never infer it from decision.json alone.
+    _recheck(root, snapshot["inputs"], source, deadline)
+    _create(directory / "decided.json", _completion(snapshot, record), deadline)
+    a._deadline(deadline)
+    return {"snapshot": snapshot, "decision": record, "review": pointer}

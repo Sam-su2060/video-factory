@@ -64,6 +64,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("app/video_factory/providers/tts.py", manifest["files"])
         self.assertIn("app/video_factory/upload_qc.py", manifest["files"])
         self.assertIn("app/video_factory/youtube_attachments.py", manifest["files"])
+        self.assertIn("app/video_factory/review_actions.py", manifest["files"])
         self.assertIn("remotion/src/claimReferences.ts", manifest["files"])
         for file in ("theme/tokens.ts", "visualBeats.ts", "components/CameraFrame.tsx", "components/ProgressiveFocus.tsx",
                      "scenes/QuoteCard.tsx", "scenes/KineticStat.tsx", "scenes/LogoRow.tsx", "scenes/EvidenceShot.tsx"):
@@ -139,6 +140,15 @@ assert preflight_sources(time.monotonic()+5)['preflight_video_delivery.py'] == h
 from video_factory.youtube_attachments import _sources as attachment_sources
 assert attachment_sources(time.monotonic()+5)['youtube-upload'] == hashlib.sha256((root/'helpers/youtube-upload').read_bytes()).hexdigest()
 assert attachment_sources(time.monotonic()+5)['youtube_attachments.py'] == hashlib.sha256((root/'app/video_factory/youtube_attachments.py').read_bytes()).hexdigest()
+from video_factory.review_actions import SyntheticReviewActions, ReviewActionError
+try:
+    SyntheticReviewActions().issue(root/'missing-job')
+except ReviewActionError:
+    pass
+else:
+    raise AssertionError('review actions must default disabled')
+assert not (root/'missing-job').exists()
+assert not any(n in sys.modules for n in ('fastapi','pydantic','openai','httpx','google.auth'))
 from video_factory.timing import build_composition_timing
 assert build_composition_timing([])['total_duration_frames'] == 437
 """

@@ -982,6 +982,20 @@ eight qualification checks not_run. No server/uploader/default delivery changes.
 CLI summaries omit private notes/rationale/actors/artifacts. See
 [offline review operations](docs/operations/video-factory-offline-review.md).
 
+### Disabled synthetic authenticated-review actions (E1g)
+
+`video_factory.review_actions.SyntheticReviewActions` is offline and disabled
+unless a trusted synthetic principal adapter, exact 32-byte key, integer UTC clock
+and exact 1..64-principal allowlist are explicitly injected. There is no production
+adapter, endpoint, CLI/env switch or server/uploader/workflow integration. Confirmed
+POST approve/reject only; body identity is rejected. Private HMAC tokens bind current
+job/path/revision/raw review bytes/action/notes/nonce/expiry/policy/source. One job
+lease covers durable nonce consumption before E1b decisions and digest-bound applied
+markers; partial/uncertain history blocks new actions, with no replay/repair/deletion.
+All live checks remain not_run, overall unknown and action flags false. The E1b helper
+source change invalidates old latest reviews; immutable history remains, **no
+migration**. See [synthetic action contracts, limits and crash tests](docs/operations/video-factory-synthetic-review-actions.md).
+
 ### Production upload QC gate
 
 `video_factory/upload_qc.py` is a stdlib-only gate shared by the bridge and direct
