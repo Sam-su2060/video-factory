@@ -325,7 +325,7 @@ The remaining real-asset/credit/runtime/OCR/calibrated-reference gates are inten
 
 **Paths:** host uploader/delivery code, `ThumbnailStill.tsx`, workflow templates, QC/review endpoints, review state tests.
 
-- [x] **E1g disabled authenticated-review action contract software (`td-784214`, verified 2026-11-08; checkpoint pending).**
+- [x] **E1g disabled authenticated-review action contract software (`td-784214`, `00b7592`, verified 2026-11-08).**
   Explicit trusted synthetic principal/session/CSRF adapter,32-byte key/integer UTC clock/exact operator allowlist only; defaults refuse before IO/callbacks. Confirmed POST approve/reject, canonical domain-separated HMAC/constant-time verification binds current job/path/revision/pointer/snapshot/action/notes/nonce/1–300s expiry/policy/source. One lease durably consumes nonce before shared E1b decision rules, then applied completion binds durable decision/decided records; replay/stale/expiry/revocation/orphan/crash states refuse without repair. **926 locked tests/no skips**,35 parent security tests/typecheck/dependencies; independent scoped review PASS and source-bound seven-child/four-SIGKILL proof in handoffs. No raw token/key persistence, live identity/endpoint/Telegram/CLI/env activation or publish/schedule action; qualification remains unresolved/action flags false. E1b source change invalidates pre-change latest reviews without migration; real identity/key/time/session/CSRF/adoption and broader gates below remain open. Unrelated OpenCode config/HANDOFF hunk excluded from commits.
 
 - [x] **E1f disabled host attachment substep simulation software (`td-837c37`, `3a66cf8`, verified 2026-11-08).**
