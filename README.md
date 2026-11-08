@@ -903,6 +903,28 @@ replacing it safely in the live pipeline remains a separate runtime task.
 See [offline attachment operations](docs/operations/video-factory-offline-attachments.md)
 for schema, limits and remaining qualification gates.
 
+### Offline disclosure/review intent (E1b)
+
+`python3 -S scripts/review_video_job.py open|show|decide --help` provides opt-in
+local review of a current E1a attachment preparation. Private create-once
+`reviews/<revision>/` snapshots/decisions bind job identity, attachments, explicit
+disclosure/reason/realism, selected source/QC artifact presence and source/policy
+versions. Missing evidence appearing later invalidates intent. The shared job
+lease, current-input rechecks and expected revision reject stale/replayed,
+concurrent, interrupted, corrupt and unsafe operations; old history survives
+invalidation of latest `review.json`. Durable decision-completion markers keep
+interrupted decisions blocked even after that pointer is removed. Cooperative
+persistence deadline checks refuse late returns; a refusal is not proof that a
+final completion marker did not persist, and never authorizes automatic retry.
+
+Only `awaiting_review -> approved|rejected` is supported. Actors are self-declared,
+not authenticated; rejection requires notes, and unknown disclosure or realistic/
+unknown realism cannot approve. **Local approval never clears QC, rights, remote
+attachments or production review:** overall stays unknown, uploads false, all
+eight qualification checks not_run. No server/uploader/default delivery changes.
+CLI summaries omit private notes/rationale/actors/artifacts. See
+[offline review operations](docs/operations/video-factory-offline-review.md).
+
 ### Production upload QC gate
 
 `video_factory/upload_qc.py` is a stdlib-only gate shared by the bridge and direct
