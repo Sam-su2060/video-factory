@@ -63,6 +63,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("app/video_factory/providers/__init__.py", manifest["files"])
         self.assertIn("app/video_factory/providers/tts.py", manifest["files"])
         self.assertIn("app/video_factory/upload_qc.py", manifest["files"])
+        self.assertIn("app/video_factory/youtube_attachments.py", manifest["files"])
         self.assertIn("remotion/src/claimReferences.ts", manifest["files"])
         for file in ("theme/tokens.ts", "visualBeats.ts", "components/CameraFrame.tsx", "components/ProgressiveFocus.tsx",
                      "scenes/QuoteCard.tsx", "scenes/KineticStat.tsx", "scenes/LogoRow.tsx", "scenes/EvidenceShot.tsx"):
@@ -135,6 +136,9 @@ from video_factory.stages.review_digest import _sources as digest_sources
 assert digest_sources(time.monotonic()+5)['prepare_review_digest.py']['sha256'] == hashlib.sha256((root/'helpers/prepare_review_digest.py').read_bytes()).hexdigest()
 from video_factory.stages.delivery_preflight import _sources as preflight_sources
 assert preflight_sources(time.monotonic()+5)['preflight_video_delivery.py'] == hashlib.sha256((root/'helpers/preflight_video_delivery.py').read_bytes()).hexdigest()
+from video_factory.youtube_attachments import _sources as attachment_sources
+assert attachment_sources(time.monotonic()+5)['youtube-upload'] == hashlib.sha256((root/'helpers/youtube-upload').read_bytes()).hexdigest()
+assert attachment_sources(time.monotonic()+5)['youtube_attachments.py'] == hashlib.sha256((root/'app/video_factory/youtube_attachments.py').read_bytes()).hexdigest()
 from video_factory.timing import build_composition_timing
 assert build_composition_timing([])['total_duration_frames'] == 437
 """

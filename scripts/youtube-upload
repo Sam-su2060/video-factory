@@ -161,15 +161,26 @@ def _upload_result(youtube, *, reused=False):
             "privacy_status": youtube.get("privacy_status", "private"), "reused": reused}
 
 
-def upload_video(job_dir, video_path, metadata, token_factory, *, timeout_secs=120, force=False):
+def upload_video(job_dir, video_path, metadata, token_factory, *, timeout_secs=120, force=False,
+                 attachment_transport=None, attachment_request=None):
     """At-most-one active upload attempt per job; uncertain completion never reinserts.
 
     Session URLs live only in private delivery state, never in returned payloads.
-    Thumbnail/caption substeps will extend this same state in E1.
+    Attachment simulation is available only through explicit injected fixtures.
     """
     job_dir, video_path = Path(job_dir), Path(video_path)
-    job_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    attachment_injected = attachment_transport is not None or attachment_request is not None
+    if attachment_injected:
+        if attachment_transport is None or attachment_request is None or force:
+            raise UploadError("Attachment simulation requires both fixture injections and forbids force", 409, "blocked_attachment_simulation")
+        from video_factory.youtube_attachments import simulate_attachments_locked, validate_simulation_job_dir
+        job_dir = validate_simulation_job_dir(job_dir)
+    else:
+        job_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     with job_lock(job_dir):
+        if attachment_injected:
+            return simulate_attachments_locked(job_dir, video_path, metadata,
+                transport=attachment_transport, request=attachment_request, timeout=timeout_secs)
         delivery = read_json(job_dir / "delivery.json")
         youtube = delivery.get("youtube", {})
         if not isinstance(youtube, dict):

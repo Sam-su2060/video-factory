@@ -912,6 +912,19 @@ replacing it safely in the live pipeline remains a separate runtime task.
 See [offline attachment operations](docs/operations/video-factory-offline-attachments.md)
 for schema, limits and remaining qualification gates.
 
+### Disabled host attachment simulation (E1f)
+
+The host uploader has an **injection-only mock seam**: both keyword-only
+`attachment_transport` and `attachment_request` must be explicitly supplied.
+There is no CLI/environment/live adapter. Normal video upload and expired-ID
+discovery are unchanged. Fixture-only existing ledger/current approved E1b/E1e
+bindings and explicit blocked-QC fixture injection gate a separate private sealed
+`youtube_attachment_simulation.json`; canonical delivery/video state is unchanged.
+Independent durable thumbnail/caption attempts refuse replay after uncertainty;
+explicit reconciliation retains observations/track conflicts without retry or
+reinsertion. Overall unknown, eight live checks not_run, upload/transmission/retry/
+insertion false always. See [host simulation contracts and verification](docs/operations/video-factory-host-attachment-simulation.md).
+
 ### Offline delivery preflight (E1e)
 
 `python3 -S scripts/preflight_video_delivery.py context|evaluate --help` is opt-in,

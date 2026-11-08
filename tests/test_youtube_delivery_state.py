@@ -79,6 +79,19 @@ class YoutubeDeliveryTest(unittest.TestCase):
         self.token.assert_not_called()
         self.assertTrue(result["reused"])
 
+    def test_explicit_none_injections_preserve_uploaded_id_discovery_without_qc(self):
+        with patch.object(self.uploader, "youtube_request", side_effect=self.request):
+            self.upload()
+        before = (self.job / "delivery.json").read_bytes()
+        self.file.unlink()
+        self.token.reset_mock()
+        with patch.object(self.uploader, "require_upload_qc", side_effect=AssertionError("QC forbidden")), \
+                patch.object(self.uploader, "youtube_request", side_effect=AssertionError("network forbidden")):
+            result = self.upload(attachment_transport=None, attachment_request=None)
+        self.assertTrue(result["reused"])
+        self.assertEqual(before, (self.job / "delivery.json").read_bytes())
+        self.token.assert_not_called()
+
     def test_concurrent_uploaders_create_one_session(self):
         with patch.object(self.uploader, "youtube_request", side_effect=self.request):
             with ThreadPoolExecutor(2) as pool:
