@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "provenance": "synthetic_fixture",
+  "context_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "declared_gates": {
+    "oauth": "yes", "video_grant": "yes", "thumbnail_grant": "yes", "caption_grant": "yes",
+    "channel": "yes", "custom_thumbnail": "yes", "processing": "yes", "disclosure": "yes",
+    "qc": "yes", "rights": "yes", "operator": "yes", "production": "yes"
+  },
+  "simulated_gates": {
+    "oauth": "pass", "video_grant": "pass", "thumbnail_grant": "pass", "caption_grant": "pass",
+    "channel": "pass", "custom_thumbnail": "pass", "processing": "pass", "disclosure": "pass",
+    "qc": "pass", "rights": "pass", "operator": "pass", "production": "pass"
+  },
+  "video": {
+    "video_id": "fixture-video-alpha", "channel_id": "fixture-channel-alpha",
+    "media_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "metadata_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "thumbnail_attempts": [{
+    "attempt_id": "fixture-attempt-thumbnail",
+    "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "events": [{"sequence": 1, "state": "pending"}, {"sequence": 2, "state": "in_progress"}, {"sequence": 3, "state": "acknowledged"}],
+    "reconciliation": {
+      "outcome": "match", "observations": [{
+        "video_id": "fixture-video-alpha", "channel_id": "fixture-channel-alpha",
+        "media_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "metadata_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }]
+    }
+  }],
+  "caption_attempts": [{
+    "attempt_id": "fixture-attempt-caption",
+    "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "events": [{"sequence": 1, "state": "pending"}, {"sequence": 2, "state": "in_progress"}, {"sequence": 3, "state": "acknowledged"}],
+    "reconciliation": {
+      "outcome": "match", "observations": [{
+        "video_id": "fixture-video-alpha", "channel_id": "fixture-channel-alpha", "track_id": "fixture-track-alpha",
+        "media_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "metadata_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }]
+    }
+  }]
+}

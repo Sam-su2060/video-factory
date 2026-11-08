@@ -912,6 +912,22 @@ replacing it safely in the live pipeline remains a separate runtime task.
 See [offline attachment operations](docs/operations/video-factory-offline-attachments.md)
 for schema, limits and remaining qualification gates.
 
+### Offline delivery preflight (E1e)
+
+`python3 -S scripts/preflight_video_delivery.py context|evaluate --help` is opt-in,
+stdlib-only and read-only: exact current E1b revision, shared lease and recheck;
+no preflight sidecars, delivery-ledger reads, network or remote integration.
+Context hashes bind current review pointer/attachments/media/canonical metadata/
+thumbnail/SRT/disclosure/policy/module/CLI. Strict bounded synthetic packets keep
+declarations separate from simulated observations and actual shared upload QC.
+Independent attachment histories preserve uncertainty and cross-attempt caption
+track conflicts, never last-wins success or retry/reinsert permission. Outputs
+contain hashes/enums, not private metadata/actors/reasons/notes or raw IDs.
+**Even all-pass is simulation only:** live checks stay not_run, overall unknown,
+uploads/transmission/retry/video insertion false. See
+[offline preflight contracts](docs/operations/video-factory-offline-delivery-preflight.md)
+for schema, synthetic fixture, limits and documented caption/thumbnail scope differences.
+
 ### Offline sanitized review digest (E1c)
 
 `python3 -S scripts/prepare_review_digest.py prepare|show --help` is an opt-in,

@@ -51,6 +51,8 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("helpers/review_video_job.py", manifest["files"])
         self.assertIn("app/video_factory/stages/review_digest.py", manifest["files"])
         self.assertIn("helpers/prepare_review_digest.py", manifest["files"])
+        self.assertIn("app/video_factory/stages/delivery_preflight.py", manifest["files"])
+        self.assertIn("helpers/preflight_video_delivery.py", manifest["files"])
         self.assertIn("remotion/render-thumbnail.cjs", manifest["files"])
         self.assertIn("remotion/src/compositions/ThumbnailStill.tsx", manifest["files"])
         self.assertIn("remotion/src/thumbnail-index.tsx", manifest["files"])
@@ -123,7 +125,7 @@ class ReleaseTest(unittest.TestCase):
 import runpy,sys
 from pathlib import Path
 root=Path(sys.argv[1])
-for name in ('youtube-upload','n8n_bridge.py','prune_video_factory_jobs.py','review_video_job.py','prepare_review_digest.py'):
+for name in ('youtube-upload','n8n_bridge.py','prune_video_factory_jobs.py','review_video_job.py','prepare_review_digest.py','preflight_video_delivery.py'):
     runpy.run_path(str(root/'helpers'/name),run_name='helper_import_test')
 assert not any(n in sys.modules for n in ('fastapi','pydantic','openai','google.auth'))
 from video_factory.stages.review import _sources
@@ -131,6 +133,8 @@ import hashlib,time
 assert _sources(time.monotonic()+5)['review_video_job.py']['sha256'] == hashlib.sha256((root/'helpers/review_video_job.py').read_bytes()).hexdigest()
 from video_factory.stages.review_digest import _sources as digest_sources
 assert digest_sources(time.monotonic()+5)['prepare_review_digest.py']['sha256'] == hashlib.sha256((root/'helpers/prepare_review_digest.py').read_bytes()).hexdigest()
+from video_factory.stages.delivery_preflight import _sources as preflight_sources
+assert preflight_sources(time.monotonic()+5)['preflight_video_delivery.py'] == hashlib.sha256((root/'helpers/preflight_video_delivery.py').read_bytes()).hexdigest()
 from video_factory.timing import build_composition_timing
 assert build_composition_timing([])['total_duration_frames'] == 437
 """
