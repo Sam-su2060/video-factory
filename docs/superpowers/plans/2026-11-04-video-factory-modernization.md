@@ -325,7 +325,7 @@ The remaining real-asset/credit/runtime/OCR/calibrated-reference gates are inten
 
 **Paths:** host uploader/delivery code, `ThumbnailStill.tsx`, workflow templates, QC/review endpoints, review state tests.
 
-- [x] **E1e offline delivery-preflight/attachment-reconciliation software (`td-75ec37`, verified 2026-11-08; checkpoint pending).**
+- [x] **E1e offline delivery-preflight/attachment-reconciliation software (`td-75ec37`, `86b6195`, verified 2026-11-08).**
   Pure opt-in read-only context/evaluate, exact current E1a/E1b/media/metadata/thumbnail/SRT/policy/source binding, fixture-only identities/strict bounded declarations/observations. Full independent attempt histories preserve uncertainty/active attempts/track conflicts; real shared QC remains separate/blocked. Reviewer-found ledger hardlink-alias/pre-encoding allocation gaps fixed and re-reviewed; bounded traversal/single-link regular pre-read checks assume cooperating writers, not hostile swaps. Redundant disclosure fingerprint removed. **851 locked tests/no skips**, Node 24 typecheck/dependencies; parent15 actual audited CLI cases/current-source proof in handoffs. No sidecar authority/ledger or credential/network reads, runtime/uploader/bridge/workflow/QC/review changes, OAuth/attachment/upload/publish operations or retry/insertion permission. Overall unknown, eight live checks not_run, profiles empty; live preflight/reconciliation/qualification gates below stay open.
 
 - [x] **E1d optional-MP4/job-ID sanitized preview software (`td-de4a43`, `993bb97`, verified 2026-11-08).**
