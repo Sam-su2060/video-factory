@@ -45,6 +45,11 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("helpers/normalize_video_mix.py", manifest["files"])
         self.assertIn("app/video_factory/stages/sound.py", manifest["files"])
         self.assertIn("helpers/mix_video_assets.py", manifest["files"])
+        self.assertIn("helpers/prepare_video_attachments.py", manifest["files"])
+        self.assertIn("app/video_factory/stages/attachments.py", manifest["files"])
+        self.assertIn("remotion/render-thumbnail.cjs", manifest["files"])
+        self.assertIn("remotion/src/compositions/ThumbnailStill.tsx", manifest["files"])
+        self.assertIn("remotion/src/thumbnail-index.tsx", manifest["files"])
         for name in ("worker.cjs", "dom.cjs"):
             self.assertIn("capture/" + name, manifest["files"])
         from video_factory.stages.evidence import capture_worker_dir

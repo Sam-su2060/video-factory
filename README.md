@@ -873,6 +873,36 @@ gain and encoded cue contrast, then checks exact pre-encode PCM cue timing and
 repeat identity. No real music, voices, legal clearance or production approval is
 provided by these synthetic checks. Wider OCR/delivery/review work remains open.
 
+### Offline thumbnail/SRT preparation (E1a)
+
+The opt-in stdlib helper uses a dedicated **1280×720 Remotion Still**, never
+FFmpeg `drawtext`, a sampled video frame, HTML injection or remote assets. Literal
+printable-ASCII title/subtitle text uses bundled local fonts and conservative
+density refusal rather than clipping, shrinking or truncation. On an inactive
+offline job copy, supply `thumbnail_props.json` with exactly `title` and `subtitle`:
+
+```bash
+python3 scripts/prepare_video_attachments.py --job-dir /path/to/offline-job-copy --image sha256:<existing-local-image-id>
+python3 tests/run_thumbnail_preparation_check.py --image sha256:<existing-local-image-id>
+```
+
+The root job lease, storage/path/deadline gates, full MP4/PNG decode, strict SRT
+timing and current timeline/metadata/props/media/render-source hashes bind private
+`attachments/prepare-*/receipt.json` and latest `attachments.json`. Inputs and old
+reviews remain unchanged; upstream invalidation removes only the latest pointer.
+Revalidate with `validate_preparation` before local use: a saved pass is not current
+after source or artifact mutations. The browser runs non-root in an existing
+immutable read-only/network-none container with frozen sources and no downloads.
+
+**Preparation pass is not remote attachment success:** OAuth/grants/remote
+thumbnail/captions/rights/operator/production reviews stay `not_run`, overall
+`status` is unknown and `upload_eligible` is always false. No remote IDs are
+invented. No uploader, delivery selection or server call is changed. The legacy
+`server.generate_thumbnail` FFmpeg path is **not used** by this offline tool;
+replacing it safely in the live pipeline remains a separate runtime task.
+See [offline attachment operations](docs/operations/video-factory-offline-attachments.md)
+for schema, limits and remaining qualification gates.
+
 ### Production upload QC gate
 
 `video_factory/upload_qc.py` is a stdlib-only gate shared by the bridge and direct

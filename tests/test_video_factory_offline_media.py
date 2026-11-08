@@ -95,6 +95,7 @@ const composition = load('src/compositions/AgentSkillsVideo.tsx', {
 });
 const root = load('src/Root.tsx', {
   './compositions/AgentSkillsVideo': composition,
+  './compositions/ThumbnailStill': {ThumbnailStill: () => null},
   './compositions/MainVideo': {MainVideo: () => null},
   './data/narration_timeline.json': {},
 });

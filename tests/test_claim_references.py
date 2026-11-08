@@ -362,6 +362,7 @@ const composition = load('src/compositions/AgentSkillsVideo.tsx', {
   '../claimReferences':references,
 });
 const root = load('src/Root.tsx', {'./compositions/AgentSkillsVideo':composition,
+  './compositions/ThumbnailStill':{ThumbnailStill:()=>null},
   './compositions/MainVideo':{MainVideo:()=>null},'./data/narration_timeline.json':{}});
 const element=root.Root().props.children.find(c=>c.props.id==='AgentSkillsVideo');
 const input=JSON.parse(fs.readFileSync(0,'utf8'));

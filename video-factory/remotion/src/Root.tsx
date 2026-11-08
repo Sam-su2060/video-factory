@@ -1,8 +1,9 @@
 import React from "react";
-import { Composition, type CalculateMetadataFunction } from "remotion";
+import { Composition, Still, type CalculateMetadataFunction } from "remotion";
 import timeline from "./data/narration_timeline.json";
 import { MainVideo, type MainVideoProps } from "./compositions/MainVideo";
 import { AgentSkillsVideo, getAgentSkillsDurationInFrames, type AgentSkillsVideoProps } from "./compositions/AgentSkillsVideo";
+import { ThumbnailStill } from "./compositions/ThumbnailStill";
 
 const FPS = 30;
 
@@ -33,6 +34,8 @@ export const Root: React.FC = () => {
 
   return (
     <>
+      <Still id="ThumbnailStill" component={ThumbnailStill} width={1280} height={720}
+        defaultProps={{ title: "Offline thumbnail", subtitle: "Preparation only" }} />
       <Composition
         id="MainVideo"
         component={MainVideo}

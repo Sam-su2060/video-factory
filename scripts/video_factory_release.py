@@ -37,11 +37,12 @@ def release_sources(repo):
             sources[str(path.relative_to(repo / "video-factory"))] = path
     for name in ("package.json", "package-lock.json", "tsconfig.json", "remotion.config.ts", ".node-version"):
         sources[f"remotion/{name}"] = repo / "video-factory/remotion" / name
+    sources["remotion/render-thumbnail.cjs"] = repo / "video-factory/remotion/render-thumbnail.cjs"
     for name in ("requirements.in", "requirements.lock", "build/Dockerfile", "build/ensure-browser.cjs"):
         sources[name] = repo / "video-factory" / name
     for name in ("worker.cjs", "dom.cjs"):
         sources[f"capture/{name}"] = repo / "video-factory/capture" / name
-    for name in ("videojob.py", "youtube-upload", "n8n_bridge.py", "prune_video_factory_jobs.py", "drawio_diagram.py", "normalize_video_mix.py", "mix_video_assets.py"):
+    for name in ("videojob.py", "youtube-upload", "n8n_bridge.py", "prune_video_factory_jobs.py", "drawio_diagram.py", "normalize_video_mix.py", "mix_video_assets.py", "prepare_video_attachments.py"):
         sources[f"helpers/{name}"] = repo / "scripts" / name
     for name in ("video-factory.service", "n8n-bridge.service", "video-factory-prune.service"):
         sources[f"systemd/{name}"] = repo / "systemd" / name
