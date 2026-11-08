@@ -19,6 +19,7 @@ If `N8N_BRIDGE_TOKEN` is set, send it as `X-N8N-Bridge-Token`.
 - `GET /health`
 - `POST /diagram/render`
 - `GET /videojob/status/{job_id}`
+- `GET /videojob/status/{job_id}?view=preview` — strict, authenticated allowlist projection
 - `GET /videojob/download/{job_id}`
 - `POST /videojob/start`
 - `POST /videojob/run`
@@ -124,9 +125,17 @@ Use `workflows/video-factory-run-and-preview.json` when you want the simplest po
 1. Edit `Video Inputs.topic` in the n8n portal.
 2. Run the workflow manually.
 3. `Start Video Job` queues the render, then a `Wait` + `Check Status` loop polls until the job completes. Full renders use PNG frames at a default scale of `4/3` (2560×1440); multi-minute videos can still take tens of minutes on this CPU host.
-4. `Download MP4` fetches the final video as binary data through the authenticated n8n bridge.
-5. Open the binary `data` field from `Preview Summary` in the execution view to preview or download the MP4.
-6. `upload_to_youtube` defaults to `true`, sending the `job_id` through `Upload to YouTube` for a private upload. Set it to `false` to skip upload; public publishing always requires a separate review decision.
+4. `download_mp4` defaults to `true` for compatibility. Only literal boolean `true` runs `Download MP4` through the authenticated bridge; every other value goes directly to `Preview Summary` without fetching media.
+5. Both branches retain the validated job ID and an allowlisted summary. The download branch also retains the producer's binary `data`; the job-only branch needs no binary. QC enums are **reported_unverified**, SEO title/thumbnail/pinned-comment fields are presence-only **unassessed**, and upload eligibility is always false. A relative download descriptor requires header auth; it is not a browser link, availability check or approval.
+6. `upload_to_youtube` defaults to **false**. Explicit literal `true` sends only the job ID and private upload controls; title/description/tags come from the bridge's canonical job metadata, not summary/input overrides. QC still gates admission; publishing is separate.
+
+The status poll opts into `?view=preview`; legacy status without a view and
+streaming downloads are unchanged. Adopt the **bridge and template atomically**
+under separate approval: an old bridge does not enforce this view. The workflow
+targets pinned n8n **2.11.2**, HTTP Request **4.2**, Set **3.4**, IF **1**.
+Repository tests execute JavaScript expressions and simulate branches; actual n8n
+import/execution has **not** been run. See [preview operations and adoption
+gates](docs/operations/video-factory-preview-summary.md).
 
 Keep using `workflows/video-factory-start-render.json` if you want a lighter start-only workflow that returns quickly with a `job_id`.
 

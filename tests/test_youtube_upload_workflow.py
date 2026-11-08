@@ -8,8 +8,8 @@ WORKFLOW_PATH = ROOT / "workflows" / "video-factory-run-and-preview.json"
 
 
 class YouTubeUploadWorkflowTest(unittest.TestCase):
-    def test_workflow_uploads_private_by_default(self):
-        # Generation uploads privately; publishing is a separate operator action.
+    def test_workflow_upload_is_opt_in_and_private(self):
+        # Upload defaults off; private admission and publishing remain separate.
         workflow = json.loads(WORKFLOW_PATH.read_text(encoding="utf-8"))
         nodes = {node["name"]: node for node in workflow["nodes"]}
 
@@ -31,14 +31,15 @@ class YouTubeUploadWorkflowTest(unittest.TestCase):
                 "youtube_dry_run",
             }.issubset(assignment_names)
         )
-        self.assertIs(True, assignments_by_name["upload_to_youtube"]["value"])
+        self.assertIs(False, assignments_by_name["upload_to_youtube"]["value"])
+        self.assertIs(True, assignments_by_name["download_mp4"]["value"])
         self.assertEqual("private", assignments_by_name["youtube_privacy_status"]["value"])
         self.assertIs(False, assignments_by_name["youtube_made_for_kids"]["value"])
         self.assertIs(False, assignments_by_name["youtube_dry_run"]["value"])
 
         gate = nodes["Should Upload to YouTube"]
         gate_condition = gate["parameters"]["conditions"]["boolean"][0]
-        self.assertEqual('={{ $node["Video Inputs"].json["upload_to_youtube"] }}', gate_condition["value1"])
+        self.assertEqual('={{ $node["Video Inputs"].json["upload_to_youtube"] === true }}', gate_condition["value1"])
         self.assertIs(True, gate_condition["value2"])
 
         upload = nodes["Upload to YouTube"]
@@ -53,12 +54,11 @@ class YouTubeUploadWorkflowTest(unittest.TestCase):
                 for header in upload_headers
             )
         )
-        self.assertIn('job_id: $node["Start Video Job"].json["job_id"]', upload["parameters"]["jsonBody"])
+        self.assertIn('job_id: $json.job_id', upload["parameters"]["jsonBody"])
         self.assertNotIn('json["path"]', upload["parameters"]["jsonBody"])
-        self.assertIn('$node["Check Status"].json["seo"]?.youtube_title', upload["parameters"]["jsonBody"])
-        self.assertIn('$node["Check Status"].json["seo"]?.youtube_description', upload["parameters"]["jsonBody"])
-        self.assertIn('$node["Check Status"].json["seo"]?.youtube_tags', upload["parameters"]["jsonBody"])
-        self.assertIn('$node["Video Inputs"].json["youtube_title"]', upload["parameters"]["jsonBody"])
+        for field in ('title:', 'description:', 'tags:', 'seo', 'youtube_title', 'youtube_description', 'youtube_tags'):
+            self.assertNotIn(field, upload["parameters"]["jsonBody"])
+        self.assertEqual({"youTubeOAuth2Api": {"id": "uM1kJq7q9N4HB3yG", "name": "YouTube account"}}, upload["credentials"])
         self.assertIn('$node["Video Inputs"].json["youtube_privacy_status"]', upload["parameters"]["jsonBody"])
         self.assertIn('|| "private"', upload["parameters"]["jsonBody"])
         self.assertNotIn('"unlisted"', upload["parameters"]["jsonBody"])

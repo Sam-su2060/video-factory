@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -113,6 +114,70 @@ def _command_http_status(path: str, exit_code: int, payload: dict[str, Any]) -> 
     if payload.get("status_code") in {400, 401, 403, 404, 409, 410, 429, 503, 504, 507}:
         return HTTPStatus(payload["status_code"])
     return HTTPStatus.BAD_GATEWAY
+
+
+PREVIEW_JOB_ID = re.compile(r"job_[0-9a-f]{8}")
+PREVIEW_STATUSES = {"queued", "processing", "running", "completed", "failed"}
+
+
+def _preview_summary(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Project helper reports, not evidence of availability or QC approval."""
+    if (payload.get("ok") is not True or payload.get("job_id") != job_id
+            or not isinstance(payload.get("status"), str)
+            or payload["status"] not in PREVIEW_STATUSES):
+        raise ValueError("invalid preview report")
+    seo = payload.get("seo")
+    seo = seo if isinstance(seo, dict) else {}
+
+    def present(name: str) -> bool:
+        value = seo.get(name)
+        return isinstance(value, str) and bool(value.strip())
+
+    def reported(name: str, allowed: set[str]) -> str:
+        value = payload.get(name)
+        return value if isinstance(value, str) and value in allowed else "unknown"
+
+    location = None
+    # Missing expiry is the legacy unexpired state; malformed flags fail closed.
+    if TOKEN and payload["status"] == "completed" and payload.get("artifacts_expired", False) is False:
+        location = {"path": f"/videojob/download/{job_id}", "header_auth_required": True}
+    return {
+        "ok": True,
+        "job_id": job_id,
+        "status": payload["status"],
+        "qc": {
+            "assessment": "reported_unverified",
+            "upload_qc_status": reported("upload_qc_status", {"blocked", "pass", "unknown"}),
+            "quality_status": reported("quality_status", {"pass", "fail", "unknown", "not_run"}),
+        },
+        "seo": {
+            "assessment": "unassessed",
+            "title_present": present("youtube_title"),
+            "thumbnail_text_present": present("thumbnail_text"),
+            "pinned_comment_present": present("pinned_comment"),
+        },
+        "download": location,
+        "upload_eligible": False,
+    }
+
+
+def _preview_status(handler: BaseHTTPRequestHandler, path: str, query: str) -> None:
+    job_id = path.removeprefix("/videojob/status/")
+    if (query != "view=preview" or handler.path != path + "?view=preview"
+            or PREVIEW_JOB_ID.fullmatch(job_id) is None):
+        _json_response(handler, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_preview_request"})
+        return
+    try:
+        exit_code, payload = _run_json_command([VIDEOJOB_BIN, "status", "--job-id", job_id])
+        if exit_code != 0:
+            code = HTTPStatus.GATEWAY_TIMEOUT if exit_code == 124 else HTTPStatus.BAD_GATEWAY
+            _json_response(handler, code, {"ok": False, "error": "preview_status_unavailable"})
+            return
+        summary = _preview_summary(job_id, payload)
+    except Exception:
+        _json_response(handler, HTTPStatus.BAD_GATEWAY, {"ok": False, "error": "preview_status_unavailable"})
+        return
+    _json_response(handler, HTTPStatus.OK, summary)
 
 
 def _stream_video_download(handler: BaseHTTPRequestHandler, job_id: str) -> None:
@@ -454,6 +519,9 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if parsed.path.startswith("/videojob/status/"):
+            if parsed.query or "?" in self.path:
+                _preview_status(self, parsed.path, parsed.query)
+                return
             job_id = parsed.path.rsplit("/", 1)[-1].strip()
             if not job_id:
                 _json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "job_id is required"})

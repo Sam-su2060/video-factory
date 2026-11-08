@@ -106,6 +106,12 @@
               "id": "2e1f52ec-acee-4f86-a712-89ebc7ad5b7a",
               "name": "upload_to_youtube",
               "type": "boolean",
+              "value": false
+            },
+            {
+              "id": "44990125-24eb-4ff4-ac8c-c6f253143110",
+              "name": "download_mp4",
+              "type": "boolean",
               "value": true
             },
             {
@@ -215,7 +221,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "=http://10.0.2.2:50092/videojob/status/{{$node[\"Start Video Job\"].json[\"job_id\"]}}",
+        "url": "=http://10.0.2.2:50092/videojob/status/{{$node[\"Start Video Job\"].json[\"job_id\"]}}?view=preview",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -285,7 +291,6 @@
             }
           ]
         },
-        "responseFormat": "file",
         "options": {
           "timeout": 1800000,
           "allowUnauthorizedCerts": false,
@@ -297,6 +302,8 @@
           },
           "response": {
             "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data",
               "neverError": false
             }
           }
@@ -316,90 +323,86 @@
     },
     {
       "parameters": {
-        "options": {},
+        "options": {"stripBinary": false},
         "assignments": {
           "assignments": [
             {
               "id": "64039f4f-d55d-4b69-988a-f92b5779b9f3",
               "name": "preview_ready",
               "type": "boolean",
-              "value": "={{ !!$binary.data }}"
+              "value": "={{ !!$binary?.data }}"
             },
             {
               "id": "8c7ce273-b58e-47c6-b83e-a259b6f53c3a",
               "name": "job_id",
               "type": "string",
-              "value": "={{ $node[\"Start Video Job\"].json[\"job_id\"] }}"
+              "value": "={{ typeof $node[\"Check Status\"].json.job_id === 'string' && $node[\"Check Status\"].json.job_id.length === 12 && /^job_[0-9a-f]{8}$/.test($node[\"Check Status\"].json.job_id) ? $node[\"Check Status\"].json.job_id : '' }}"
             },
             {
               "id": "ec4d0f84-0c6f-4fa3-b7f7-36cc4ac70518",
-              "name": "n8n_execution_id",
-              "type": "string",
-              "value": "={{ $node[\"Start Video Job\"].json[\"n8n_execution_id\"] || $execution.id }}"
-            },
-            {
-              "id": "2c4db03e-151e-4783-aa60-6b8a40a14072",
               "name": "render_status",
               "type": "string",
-              "value": "={{ $node[\"Check Status\"].json[\"status\"] }}"
+              "value": "={{ ['queued','processing','running','completed','failed'].includes($node[\"Check Status\"].json.status) ? $node[\"Check Status\"].json.status : 'unknown' }}"
             },
             {
               "id": "c1420f57-6217-450a-9d05-5f02208144f3",
-              "name": "render_stage",
+              "name": "qc_assessment",
               "type": "string",
-              "value": "={{ $node[\"Check Status\"].json[\"stage\"] }}"
+              "value": "reported_unverified"
             },
             {
               "id": "9b78000d-6e76-44ab-8064-fb3ef8ef7f25",
-              "name": "topic",
+              "name": "upload_qc_status",
               "type": "string",
-              "value": "={{ $node[\"Video Inputs\"].json[\"topic\"] }}"
+              "value": "={{ ['blocked','pass','unknown'].includes($node[\"Check Status\"].json.qc?.upload_qc_status) ? $node[\"Check Status\"].json.qc.upload_qc_status : 'unknown' }}"
             },
             {
               "id": "290b837a-6f79-4da1-bb5b-216613e1c0d7",
-              "name": "duration_minutes",
-              "type": "number",
-              "value": "={{ $node[\"Video Inputs\"].json[\"duration_minutes\"] }}"
+              "name": "quality_status",
+              "type": "string",
+              "value": "={{ ['pass','fail','unknown','not_run'].includes($node[\"Check Status\"].json.qc?.quality_status) ? $node[\"Check Status\"].json.qc.quality_status : 'unknown' }}"
             },
             {
               "id": "56737d75-9d12-44f6-a2d6-a11f3964f79f",
-              "name": "rendered_video_path",
+              "name": "seo_assessment",
               "type": "string",
-              "value": "={{ $node[\"Check Status\"].json[\"selected_output_path\"] || $node[\"Check Status\"].json[\"output_path\"] }}"
+              "value": "unassessed"
             },
             {
               "id": "5e391c30-6a23-4c69-ab72-cb1c11fc19f0",
-              "name": "download_endpoint",
-              "type": "string",
-              "value": "={{ $node[\"Check Status\"].json[\"download_endpoint\"] }}"
+              "name": "title_present",
+              "type": "boolean",
+              "value": "={{ $node[\"Check Status\"].json.seo?.title_present === true }}"
             },
             {
               "id": "7a3eb4d1-2c94-4a58-b1d8-b5fc44ff13fe",
-              "name": "bridge_download_url",
-              "type": "string",
-              "value": "={{ 'http://10.0.2.2:50092/videojob/download/' + $node[\"Start Video Job\"].json[\"job_id\"] }}"
+              "name": "thumbnail_text_present",
+              "type": "boolean",
+              "value": "={{ $node[\"Check Status\"].json.seo?.thumbnail_text_present === true }}"
             },
             {
               "id": "96a0cd0d-e5fe-4b36-84cf-f29407f95e3c",
-              "name": "preview_note",
-              "type": "string",
-              "value": "Open the binary `data` field in this execution to preview or download the rendered MP4 from the n8n portal. This preview now downloads through the authenticated n8n bridge path."
+              "name": "pinned_comment_present",
+              "type": "boolean",
+              "value": "={{ $node[\"Check Status\"].json.seo?.pinned_comment_present === true }}"
             },
             {
               "id": "8f2c652c-11f7-491e-9101-4d1fe35bb4b3",
-              "name": "next_step",
+              "name": "download_path",
               "type": "string",
-              "value": "If the preview looks good, reuse the job metadata for upload or approval workflows."
+              "value": "={{ typeof $node[\"Check Status\"].json.job_id === 'string' && $node[\"Check Status\"].json.job_id.length === 12 && /^job_[0-9a-f]{8}$/.test($node[\"Check Status\"].json.job_id) && $node[\"Check Status\"].json.status === 'completed' && $node[\"Check Status\"].json.download?.header_auth_required === true && $node[\"Check Status\"].json.download?.path === '/videojob/download/' + $node[\"Check Status\"].json.job_id ? '/videojob/download/' + $node[\"Check Status\"].json.job_id : '' }}"
             },
             {
               "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-              "name": "error_hint",
-              "type": "string",
-              "value": "Common failure causes: bridge unreachable, video factory container unhealthy, missing edge_tts, invalid topic/duration, or job timeout exceeded. With --scale 1.5 and PNG frames, a 2-minute video can take 25-35 minutes to render. Check n8n-bridge.service and video-factory.service logs first. If timed out, the job may still be rendering—check status via the bridge and download later."
+              "name": "upload_eligible",
+              "type": "boolean",
+              "value": false
             }
           ]
         },
-        "includeOtherFields": true
+        "includeOtherFields": true,
+        "include": "selected",
+        "includeFields": ""
       },
       "id": "4dfe2c67-d7f6-4ff1-a7c9-681262800087",
       "name": "Preview Summary",
@@ -415,7 +418,7 @@
         "conditions": {
           "boolean": [
             {
-              "value1": "={{ $node[\"Video Inputs\"].json[\"upload_to_youtube\"] }}",
+              "value1": "={{ $node[\"Video Inputs\"].json[\"upload_to_youtube\"] === true }}",
               "value2": true
             }
           ]
@@ -447,7 +450,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ job_id: $node[\"Start Video Job\"].json[\"job_id\"], title: $node[\"Check Status\"].json[\"seo\"]?.youtube_title || $node[\"Video Inputs\"].json[\"youtube_title\"] || $node[\"Video Inputs\"].json[\"topic\"] || \"Video Factory Render\", description: $node[\"Check Status\"].json[\"seo\"]?.youtube_description || $node[\"Video Inputs\"].json[\"youtube_description\"], privacy_status: $node[\"Video Inputs\"].json[\"youtube_privacy_status\"] || \"private\", tags: $node[\"Check Status\"].json[\"seo\"]?.youtube_tags || $node[\"Video Inputs\"].json[\"youtube_tags\"], made_for_kids: $node[\"Video Inputs\"].json[\"youtube_made_for_kids\"], dry_run: $node[\"Video Inputs\"].json[\"youtube_dry_run\"], timeout: 600 }) }}",
+        "jsonBody": "={{ JSON.stringify({ job_id: $json.job_id, privacy_status: $node[\"Video Inputs\"].json[\"youtube_privacy_status\"] || \"private\", made_for_kids: $node[\"Video Inputs\"].json[\"youtube_made_for_kids\"] === true, dry_run: $node[\"Video Inputs\"].json[\"youtube_dry_run\"] === true, timeout: 600 }) }}",
         "options": {
           "timeout": 900000,
           "allowUnauthorizedCerts": false,
@@ -495,25 +498,19 @@
               "id": "65040d42-5074-4db9-b6c5-62d317621616",
               "name": "youtube_upload_result",
               "type": "string",
-              "value": "={{ JSON.stringify($node[\"Upload to YouTube\"].json) }}"
+              "value": "reported_unverified"
             },
             {
               "id": "40138360-78e9-43a8-9e90-ef9fc0a9c293",
               "name": "job_id",
               "type": "string",
-              "value": "={{ $node[\"Start Video Job\"].json[\"job_id\"] }}"
+              "value": "={{ $node[\"Preview Summary\"].json.job_id }}"
             },
             {
               "id": "82b67d94-7172-423b-9046-c541eb1ee1ac",
-              "name": "youtube_title",
-              "type": "string",
-              "value": "={{ $node[\"Video Inputs\"].json[\"youtube_title\"] }}"
-            },
-            {
-              "id": "7c3f6e2d-9719-4e94-bf3d-673c094346e5",
               "name": "youtube_privacy_status",
               "type": "string",
-              "value": "={{ $node[\"Video Inputs\"].json[\"youtube_privacy_status\"] }}"
+              "value": "private"
             }
           ]
         }
@@ -565,25 +562,25 @@
               "id": "b1c2d3e4-0001-4000-8000-000000000001",
               "name": "job_id",
               "type": "string",
-              "value": "={{ $node[\"Start Video Job\"].json[\"job_id\"] }}"
+              "value": "={{ typeof $node[\"Check Status\"].json.job_id === 'string' && $node[\"Check Status\"].json.job_id.length === 12 && /^job_[0-9a-f]{8}$/.test($node[\"Check Status\"].json.job_id) ? $node[\"Check Status\"].json.job_id : '' }}"
             },
             {
               "id": "b1c2d3e4-0002-4000-8000-000000000002",
               "name": "render_status",
               "type": "string",
-              "value": "={{ $node[\"Check Status\"].json[\"status\"] }}"
+              "value": "failed"
             },
             {
               "id": "b1c2d3e4-0003-4000-8000-000000000003",
               "name": "error_message",
               "type": "string",
-              "value": "={{ $node[\"Check Status\"].json[\"error\"] || \"Job failed with no error message\" }}"
+              "value": "preview_job_not_completed"
             },
             {
               "id": "b1c2d3e4-0004-4000-8000-000000000004",
-              "name": "error_hint",
-              "type": "string",
-              "value": "The video job failed. Check bridge and video-factory logs for details. Common causes: render OOM, TTS failure, invalid topic/duration, or container crash."
+              "name": "upload_eligible",
+              "type": "boolean",
+              "value": false
             }
           ]
         }
@@ -596,6 +593,23 @@
         2160,
         500
       ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $node[\"Video Inputs\"].json[\"download_mp4\"] === true }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "44990125-24eb-4ff4-ac8c-c6f253143111",
+      "name": "Should Download MP4?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1740, 180]
     }
   ],
   "pinData": {},
@@ -659,7 +673,7 @@
       "main": [
         [
           {
-            "node": "Download MP4",
+            "node": "Should Download MP4?",
             "type": "main",
             "index": 0
           }
@@ -700,6 +714,12 @@
             "index": 0
           }
         ]
+      ]
+    },
+    "Should Download MP4?": {
+      "main": [
+        [{"node": "Download MP4", "type": "main", "index": 0}],
+        [{"node": "Preview Summary", "type": "main", "index": 0}]
       ]
     },
     "Preview Summary": {
