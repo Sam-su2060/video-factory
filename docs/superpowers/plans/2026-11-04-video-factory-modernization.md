@@ -325,7 +325,7 @@ The remaining real-asset/credit/runtime/OCR/calibrated-reference gates are inten
 
 **Paths:** host uploader/delivery code, `ThumbnailStill.tsx`, workflow templates, QC/review endpoints, review state tests.
 
-- [x] **E1f disabled host attachment substep simulation software (`td-837c37`, verified 2026-11-08; checkpoint pending).**
+- [x] **E1f disabled host attachment substep simulation software (`td-837c37`, `3a66cf8`, verified 2026-11-08).**
   Paired keyword-only fixture/mock seam, no CLI/env switch/real adapter, normal uploaded-ID/video behavior preserved. Separate sealed diagnostic state binds canonical ledger bytes/current approved nonrealistic E1b/E1e/media/metadata/artifacts/policy/sources, persists pending before callbacks and ack before return, refuses replay and preserves explicit reconciliation/track conflicts without video re-upload or canonical state changes. Reviewer path-ordering finding fixed with pre-IO admission/zero-write tests; parent review passes, independent re-review usage-limit/no verdict pending. **891 locked tests/no skips**, Node 24 typecheck/dependencies; parentfour audited child executions including actual SIGKILL and source-bound proof in handoffs. Overall unknown/live checks not_run/action flags false; trusted mocks/cooperating writers and cooperative deadlines, not live qualification. No OAuth/transmission/upload/publish/deploy; real adapters/canonical ledger integration/adoption and remaining E1/qualification gates stay open.
 
 - [x] **E1e offline delivery-preflight/attachment-reconciliation software (`td-75ec37`, `86b6195`, verified 2026-11-08).**
