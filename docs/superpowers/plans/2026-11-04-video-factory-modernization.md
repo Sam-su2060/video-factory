@@ -325,7 +325,7 @@ The remaining real-asset/credit/runtime/OCR/calibrated-reference gates are inten
 
 **Paths:** host uploader/delivery code, `ThumbnailStill.tsx`, workflow templates, QC/review endpoints, review state tests.
 
-- [x] **E1d optional-MP4/job-ID sanitized preview software (`td-de4a43`, verified 2026-11-08; checkpoint pending).**
+- [x] **E1d optional-MP4/job-ID sanitized preview software (`td-de4a43`, `993bb97`, verified 2026-11-08).**
   Repository-only template and strict opt-in existing authenticated bridge status projection; literal-true optional download retains producer binary, all other values preserve ID without media. Unverified enum-only QC/presence-only unassessed SEO/fixed errors, relative header-auth target only for completed/unexpired configured-token reports—not browser access/availability/review approval. n8n 2.11.2 pinned source file/binary semantics corrected; upload default false, canonical ID/controls and private/QC/credential/retry gates retained. **810 locked tests/no skips**,29 parent targeted tests/typecheck/dependencies; fresh source-bound40 handler/10 expression-branch checks in handoffs after offline scratch restoration. Parent local review complete; independent reviewer usage-limit/no verdict remains pending. Actual n8n import/execution unrun, legacy raw status/streaming/start-only unchanged; coordinated bridge/template adoption and all live/authenticated review/qualification gates below remain open. No live import/transmission/OAuth/upload/publish/deploy/production approval.
 
 - [x] **E1c offline sanitized review-digest preparation software (`td-0f852f`, `f3da326`, verified 2026-11-08).**
