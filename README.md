@@ -903,6 +903,25 @@ replacing it safely in the live pipeline remains a separate runtime task.
 See [offline attachment operations](docs/operations/video-factory-offline-attachments.md)
 for schema, limits and remaining qualification gates.
 
+### Offline sanitized review digest (E1c)
+
+`python3 -S scripts/prepare_review_digest.py prepare|show --help` is an opt-in,
+offline-only projection of current E1a attachments/E1b review. Both commands
+require `--expected-revision` exactly. Private unique bounded attempts under
+`review_digests/` plus latest `review_digest.json` bind current review-pointer,
+policy and module/CLI bytes; stale/partial/unsafe/concurrent work refuses without
+repair, retaining originals/history. CLI output only contains up to two existing
+titles, thumbnail suggestion/actual still text, pinned comment, disclosure/realism,
+self-declared intent, unassessed source/QC presence and validated caption summary.
+Unsafe text is withheld whole, never truncated or replaced with generated prose.
+Text policy v2 conservatively withholds any ASCII digit or 11+ character
+`[A-Za-z0-9_-]` run anywhere in text, including video-ID shapes and short numeric/
+mixed IDs. Benign numbers/long words can be withheld; semantic privacy is unproven.
+**Screening is not privacy clearance:** text privacy review/all eight qualification
+checks remain `not_run`, transmission unauthorized, overall unknown and uploads
+false. No delivery/remote/server integration. See
+[offline digest operations](docs/operations/video-factory-offline-review-digest.md).
+
 ### Offline disclosure/review intent (E1b)
 
 `python3 -S scripts/review_video_job.py open|show|decide --help` provides opt-in
