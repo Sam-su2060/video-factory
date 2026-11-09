@@ -325,7 +325,7 @@ The remaining real-asset/credit/runtime/OCR/calibrated-reference gates are inten
 
 **Paths:** host uploader/delivery code, `ThumbnailStill.tsx`, workflow templates, QC/review endpoints, review state tests.
 
-- [x] **E1h disabled canonical fixture attachment ledger software (`td-61ce53`, verified 2026-11-09; checkpoint pending).**
+- [x] **E1h disabled canonical fixture attachment ledger software (`td-61ce53`, `88a6fe1`, verified 2026-11-09).**
   Explicit Python-only marker plus paired fixture transport/request writes the actual canonical owned `youtube.attachments.synthetic_fixture` namespace through the shared E1f engine (synthetic/`live_verified:false`, no sidecar). Protected other-provider/video/ID/status/history JSON values, exact raw-byte pre/post checks and precomputed serializer/private readback refuse lost/substituted writes; no self-invalidating hash or automatic reset/migration. Pending/ack durability, uncertain replay/refusal, explicit reconciliation and track conflicts preserve identity without another mutation/video insert. Default None/CLI/env/sidecar/expired-ID behavior unchanged; mixed/foreign/legacy states refuse. **955 locked tests/no skips**,29 focused canonical cases/typecheck/dependencies, independent scoped review PASS; parent five-child/four-SIGKILL source-bound proof in handoffs. Trusted mocks/cooperating writers/cooperative deadlines, not hostile CAS or live qualification; action flags false, no real adapter/OAuth/upload/publish/adoption. Unrelated config/HANDOFF paragraph excluded from commits; remaining live/formal/qualification gates stay open.
 
 - [x] **E1g disabled authenticated-review action contract software (`td-784214`, `00b7592`, verified 2026-11-08).**
