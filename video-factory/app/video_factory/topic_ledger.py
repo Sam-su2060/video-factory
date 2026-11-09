@@ -455,7 +455,7 @@ def _connect(path, deadline, *, readonly):
         raise
 
 
-def _validate_store(path, deadline):
+def _validate_store(path, deadline, *, connection=None):
     owner = _decode(_read(path / "owner.json", 1024, deadline, private=True), deadline)
     _keys(owner, "schema_version store_uuid application_id")
     if (type(owner["schema_version"]) is not int or owner["schema_version"] != 1
@@ -474,11 +474,18 @@ def _validate_store(path, deadline):
             _refuse()
     finally:
         os.close(fd)
-    conn = _connect(path, deadline, readonly=True)
+    conn = _connect(path, deadline, readonly=True) if connection is None else connection
     try:
+        # Bound schema/marker material before fetching it, including corrupt stores.
+        if (conn.execute("SELECT count(*), coalesce(sum(length(CAST(type AS BLOB))+length(CAST(name AS BLOB))+length(CAST(tbl_name AS BLOB))+coalesce(length(CAST(sql AS BLOB)),0)),0) FROM sqlite_schema").fetchone()
+                != (len(EXPECTED_SCHEMA), sum(len(value) for row in EXPECTED_SCHEMA for value in row if value is not None))):
+            _refuse()
         if (conn.execute("PRAGMA application_id").fetchone() != (APP_ID,)
                 or conn.execute("PRAGMA user_version").fetchone() != (1,)
                 or set(conn.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema")) != EXPECTED_SCHEMA):
+            _refuse()
+        count, size = conn.execute("SELECT count(*), coalesce(max(length(CAST(key AS BLOB))+length(CAST(value AS BLOB))),0) FROM meta").fetchone()
+        if count != 2 or size > 1024:
             _refuse()
         if dict(conn.execute("SELECT key,value FROM meta")) != {"store_uuid": owner["store_uuid"], "schema_version": "1"}:
             _refuse()
@@ -487,8 +494,26 @@ def _validate_store(path, deadline):
             _refuse()
         _check(deadline)
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()
     return owner["store_uuid"]
+
+
+@contextmanager
+def readonly_snapshot(store, *, deadline):
+    """One existing-store lease/schema check/immutable connection; never repair."""
+    try:
+        _check(deadline)
+        with _locked(store, deadline) as path:
+            conn = _connect(path, deadline, readonly=True)
+            try:
+                _validate_store(path, deadline, connection=conn)
+                yield conn
+                _check(deadline)
+            finally:
+                conn.close()
+    except (OSError, sqlite3.Error):
+        _refuse()
 
 
 def init_store(store, *, timeout=60):

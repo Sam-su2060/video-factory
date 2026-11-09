@@ -3,13 +3,20 @@
 This workspace is the source of truth for the local `n8n` service, bridge,
 video factory runtime, workflow templates, and rendered video job data.
 
-## Offline synthetic topic ledger (F1a)
+## Offline synthetic topic ledger and coverage ranking (F1a/F1b)
 
-`scripts/scout_topics.py` provides only `init --store`, `ingest --store --fixture`
-and `show --store` for a new private local SQLite store. Strict bounded schema-1
+`scripts/scout_topics.py` provides `init --store`, `ingest --store --fixture`,
+`show --store` and `rank --store --as-of` for a private local SQLite store.
+`init` requires a new store. Strict bounded schema-1
 fixtures use `fixture-` IDs and `.example` feed/item URLs; exact batch replay is
 read-only, topic declarations are immutable and disagreements remain observations.
-No live collection, scoring, reservations, generation, upload, transmission,
+`rank --store PATH --as-of YYYY-MM-DDTHH:MM:SSZ` reads existing validated history
+without changes and returns up to five fixture topic IDs/hashes/integer coverage
+scores/explanation enums. Frozen `synthetic-coverage-v1` awards 10 each for complete
+owner, authority and time declarations (maximum 30), not truth or predicted demand.
+Unknown editorial/live checks remain `not_run`; autoeligibility is `not_evaluated`.
+See [ranking limits and advisory contract](docs/operations/video-factory-offline-topic-scoring.md).
+No live collection, reservations, generation, upload, transmission,
 scheduling or publishing is enabled. Ownership, authority and timestamps remain
 unverified. See [the contract and safe-storage instructions](docs/operations/video-factory-offline-topic-ledger.md).
 

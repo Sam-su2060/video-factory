@@ -1,5 +1,13 @@
 # Video factory baseline fixtures
 
+- `topic_scoring_synthetic.json` / `test_topic_scoring.py`: six original synthetic
+  topics freeze `synthetic-coverage-v1` scores 30/30/20/10/0/0 and ASCII tie/top-five
+  ordering. Tests retain missing/conflicting duplicate declarations, filter future
+  observations only after full integrity validation, bind all logical history and
+  verify read-only bounded snapshots and audited `-S` CLI/release operation.
+  These are coverage contracts, not truth, live topic qualification or predictions.
+  See [F1b operations](../../../docs/operations/video-factory-offline-topic-scoring.md).
+
 - `topic_feed_synthetic.json` / `test_topic_ledger.py`: original synthetic schema-1
   feed declarations with fixture-prefixed identities and reserved `.example`
   URLs only. Equivalent URLs share identity while owner/authority/time

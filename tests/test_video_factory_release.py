@@ -54,6 +54,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("app/video_factory/stages/delivery_preflight.py", manifest["files"])
         self.assertIn("helpers/preflight_video_delivery.py", manifest["files"])
         self.assertIn("app/video_factory/topic_ledger.py", manifest["files"])
+        self.assertIn("app/video_factory/topic_scoring.py", manifest["files"])
         self.assertIn("helpers/scout_topics.py", manifest["files"])
         self.assertIn("remotion/render-thumbnail.cjs", manifest["files"])
         self.assertIn("remotion/src/compositions/ThumbnailStill.tsx", manifest["files"])
@@ -189,6 +190,19 @@ assert build_composition_timing([])['total_duration_frames'] == 437
         self.assertEqual(["initialized", "ingested", "observed", "replayed"], [value["status"] for value in results])
         self.assertEqual(verify_release(release)["files"]["app/video_factory/topic_ledger.py"], results[1]["producer_sha256"])
         self.assertEqual(results[1]["counts"], results[3]["counts"])
+        before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in store.iterdir()}
+        result = subprocess.run([sys.executable, "-S", str(helper), "rank", "--store", str(store),
+                                 "--as-of", "2026-11-09T12:00:00Z"], capture_output=True, text=True,
+                                timeout=10, env={"PYTHONDONTWRITEBYTECODE": "1"})
+        self.assertEqual(0, result.returncode, result.stderr)
+        ranked = json.loads(result.stdout)
+        self.assertEqual("ranked", ranked["status"])
+        self.assertEqual("fixture-topic-alpha", ranked["proposals"][0]["topic_id"])
+        self.assertEqual(0, ranked["proposals"][0]["score"])
+        for name in ("topic_ledger.py", "topic_scoring.py"):
+            self.assertEqual(verify_release(release)["files"]["app/video_factory/" + name], ranked["sources"][name])
+        self.assertEqual(verify_release(release)["files"]["helpers/scout_topics.py"], ranked["sources"]["scout_topics.py"])
+        self.assertEqual(before, {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in store.iterdir()})
 
     def test_selection_preserves_unrelated_pointer_files(self):
         release = self.stage()

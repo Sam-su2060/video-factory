@@ -19,7 +19,9 @@ python3 -S scripts/scout_topics.py ingest --store "$private_parent/ledger" \
 python3 -S scripts/scout_topics.py show --store "$private_parent/ledger"
 ```
 
-Only `init`, `ingest --fixture` and `show` exist. Output contains fixed status and
+F1a provides `init`, `ingest --fixture` and `show`. F1b adds the read-only
+[`rank --as-of` coverage projection](video-factory-offline-topic-scoring.md),
+not a collector or selection trigger. F1a output contains fixed status and
 qualification flags, counts and ingestion hashes, never supplied IDs, URLs,
 owners, labels, timestamps, paths or exception text. Invalid arguments and
 refusals exit 2 with fixed private JSON; no environment activation exists.

@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "mode": "synthetic_fixture",
+  "batch_id": "fixture-coverage",
+  "observed_at": "2026-11-09T12:00:00Z",
+  "feeds": [{
+    "feed_id": "fixture-coverage-feed",
+    "url": "https://coverage.example/feed",
+    "items": [
+      {"item_id":"fixture-a","url":"https://coverage.example/a","topic":{"topic_id":"fixture-topic-a","entity":"fixture-entity-a","version":"1","label":"Synthetic A"},"declared_owner":"fixture-owner-a","declared_authority":"claimed_primary","published_at":"2026-11-08T00:00:00Z"},
+      {"item_id":"fixture-b","url":"https://coverage.example/b","topic":{"topic_id":"fixture-topic-b","entity":"fixture-entity-b","version":"1","label":"Synthetic B"},"declared_owner":"fixture-owner-b","declared_authority":"claimed_secondary","published_at":"2026-11-08T00:00:00Z"},
+      {"item_id":"fixture-c","url":"https://coverage.example/c","topic":{"topic_id":"fixture-topic-c","entity":"fixture-entity-c","version":"1","label":"Synthetic C"},"declared_owner":"fixture-owner-c","declared_authority":"claimed_primary","published_at":null},
+      {"item_id":"fixture-d","url":"https://coverage.example/d","topic":{"topic_id":"fixture-topic-d","entity":"fixture-entity-d","version":"1","label":"Synthetic D"},"declared_owner":null,"declared_authority":"unknown","published_at":"2026-11-08T00:00:00Z"},
+      {"item_id":"fixture-e","url":"https://coverage.example/e","topic":{"topic_id":"fixture-topic-e","entity":"fixture-entity-e","version":"1","label":"Synthetic E"},"declared_owner":null,"declared_authority":"unknown","published_at":null},
+      {"item_id":"fixture-f","url":"https://coverage.example/f","topic":{"topic_id":"fixture-topic-f","entity":"fixture-entity-f","version":"1","label":"Synthetic F"},"declared_owner":null,"declared_authority":"unknown","published_at":null}
+    ]
+  }]
+}
