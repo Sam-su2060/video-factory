@@ -1,5 +1,15 @@
 # Video factory baseline fixtures
 
+- `topic_feed_synthetic.json` / `test_topic_ledger.py`: original synthetic schema-1
+  feed declarations with fixture-prefixed identities and reserved `.example`
+  URLs only. Equivalent URLs share identity while owner/authority/time
+  disagreements remain separate unverified observations. Tests exercise strict
+  input/storage/schema bounds, exact read-only replay, transactional conflicts,
+  real competing children and actual pre/post-COMMIT SIGKILL; audited `-S` CLI
+  permits no network/job/credential access. No live feeds, approved watchlist,
+  scoring, generation, reservations or delivery. See
+  [F1a operations](../../../docs/operations/video-factory-offline-topic-ledger.md).
+
 - `baseline_script.json`: frozen synthetic code, illustrative diagram and native evidence-layout card. This is not a researched episode, and deliberately fast placeholder prose should trigger caption reading-speed warnings.
 - `evaluation_corpus.json`: five fixed evaluation briefs. Release/advisory versions must be selected and fetched before real evaluations. Unit tests never fetch these seed URLs.
 - `semantic_cases.json`: eight human-authored expectations for supported paraphrase, polarity reversal, entity/currentness/quote overreach, misleading illustration, prepared-speech qualifier loss and uncertain commands. Stubbed critic responses verify complete input-bound verdict propagation only; they do not measure model accuracy, prompt-injection robustness or calibration.

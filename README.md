@@ -3,6 +3,16 @@
 This workspace is the source of truth for the local `n8n` service, bridge,
 video factory runtime, workflow templates, and rendered video job data.
 
+## Offline synthetic topic ledger (F1a)
+
+`scripts/scout_topics.py` provides only `init --store`, `ingest --store --fixture`
+and `show --store` for a new private local SQLite store. Strict bounded schema-1
+fixtures use `fixture-` IDs and `.example` feed/item URLs; exact batch replay is
+read-only, topic declarations are immutable and disagreements remain observations.
+No live collection, scoring, reservations, generation, upload, transmission,
+scheduling or publishing is enabled. Ownership, authority and timestamps remain
+unverified. See [the contract and safe-storage instructions](docs/operations/video-factory-offline-topic-ledger.md).
+
 ## Services
 
 - `n8n.service` exposes the n8n editor on `http://127.0.0.1:5678`

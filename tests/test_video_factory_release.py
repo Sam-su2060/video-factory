@@ -53,6 +53,8 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("helpers/prepare_review_digest.py", manifest["files"])
         self.assertIn("app/video_factory/stages/delivery_preflight.py", manifest["files"])
         self.assertIn("helpers/preflight_video_delivery.py", manifest["files"])
+        self.assertIn("app/video_factory/topic_ledger.py", manifest["files"])
+        self.assertIn("helpers/scout_topics.py", manifest["files"])
         self.assertIn("remotion/render-thumbnail.cjs", manifest["files"])
         self.assertIn("remotion/src/compositions/ThumbnailStill.tsx", manifest["files"])
         self.assertIn("remotion/src/thumbnail-index.tsx", manifest["files"])
@@ -127,7 +129,7 @@ class ReleaseTest(unittest.TestCase):
 import runpy,sys
 from pathlib import Path
 root=Path(sys.argv[1])
-for name in ('youtube-upload','n8n_bridge.py','prune_video_factory_jobs.py','review_video_job.py','prepare_review_digest.py','preflight_video_delivery.py'):
+for name in ('youtube-upload','n8n_bridge.py','prune_video_factory_jobs.py','review_video_job.py','prepare_review_digest.py','preflight_video_delivery.py','scout_topics.py'):
     runpy.run_path(str(root/'helpers'/name),run_name='helper_import_test')
 assert not any(n in sys.modules for n in ('fastapi','pydantic','openai','google.auth'))
 from video_factory.stages.review import _sources
@@ -152,6 +154,9 @@ except ReviewActionError:
 else:
     raise AssertionError('review actions must default disabled')
 assert not (root/'missing-job').exists()
+from video_factory.topic_ledger import normalize_url, fixed
+assert normalize_url('HTTPS://Feed.Example:443/a?b=2&a=1#fragment') == 'https://feed.example/a?b=2&a=1'
+assert not any(fixed()[key] for key in ('live_collection','generation','upload','transmission','schedule','publish'))
 assert not any(n in sys.modules for n in ('fastapi','pydantic','openai','httpx','google.auth'))
 from video_factory.timing import build_composition_timing
 assert build_composition_timing([])['total_duration_frames'] == 437
@@ -165,6 +170,25 @@ assert build_composition_timing([])['total_duration_frames'] == 437
         fonts = ROOT / "video-factory/remotion/src/fonts"
         for name, info in json.loads((fonts / "manifest.json").read_text()).items():
             self.assertEqual(info["sha256"], hashlib.sha256((fonts / name).read_bytes()).hexdigest())
+
+    def test_released_topic_helper_operates_with_site_packages_disabled(self):
+        release = self.stage()
+        # Safe store ancestry is intentional; the shared /tmp/opencode parent
+        # may be group-writable and is unsuitable for owned ledger storage.
+        private = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="released-topics-", dir="/tmp")))
+        store = private / "ledger"
+        helper = release / "helpers/scout_topics.py"
+        fixture = ROOT / "tests/fixtures/video_factory/topic_feed_synthetic.json"
+        results = []
+        for command, extra in (("init", []), ("ingest", ["--fixture", str(fixture)]), ("show", []),
+                               ("ingest", ["--fixture", str(fixture)])):
+            result = subprocess.run([sys.executable, "-S", str(helper), command, "--store", str(store), *extra],
+                capture_output=True, text=True, timeout=10, env={"PYTHONDONTWRITEBYTECODE": "1"})
+            self.assertEqual(0, result.returncode, result.stderr)
+            results.append(json.loads(result.stdout))
+        self.assertEqual(["initialized", "ingested", "observed", "replayed"], [value["status"] for value in results])
+        self.assertEqual(verify_release(release)["files"]["app/video_factory/topic_ledger.py"], results[1]["producer_sha256"])
+        self.assertEqual(results[1]["counts"], results[3]["counts"])
 
     def test_selection_preserves_unrelated_pointer_files(self):
         release = self.stage()

@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "mode": "synthetic_fixture",
+  "batch_id": "fixture-batch-alpha",
+  "observed_at": "2026-11-09T12:00:00Z",
+  "feeds": [
+    {
+      "feed_id": "fixture-feed-alpha",
+      "url": "https://publisher.example/releases.xml",
+      "items": [
+        {
+          "item_id": "fixture-item-alpha",
+          "url": "HTTPS://Publisher.Example:443/Release/%7eAlpha?b=2&a=1#summary",
+          "topic": {"topic_id": "fixture-topic-alpha", "entity": "fixture-project-alpha", "version": "1.0", "label": "Synthetic release alpha"},
+          "declared_owner": "fixture-owner-alpha",
+          "declared_authority": "claimed_primary",
+          "published_at": "2026-11-08T10:00:00Z"
+        }
+      ]
+    },
+    {
+      "feed_id": "fixture-feed-beta",
+      "url": "https://mirror.example/feed.xml",
+      "items": [
+        {
+          "item_id": "fixture-item-beta",
+          "url": "https://publisher.example/Release/~Alpha?b=2&a=1",
+          "topic": {"topic_id": "fixture-topic-alpha", "entity": "fixture-project-alpha", "version": "1.0", "label": "Synthetic release alpha"},
+          "declared_owner": "fixture-owner-beta",
+          "declared_authority": "unknown",
+          "published_at": null
+        }
+      ]
+    }
+  ]
+}
