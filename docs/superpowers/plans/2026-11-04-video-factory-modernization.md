@@ -365,7 +365,7 @@ The remaining real-asset/credit/runtime/OCR/calibrated-reference gates are inten
 
 **Paths:** a separate `Video Factory - Trend Scout` workflow, small collector/scoring module, topic ledger, sanitized feed fixtures.
 
-- [x] **F1b offline versioned coverage scoring/explained proposal software (`td-7a4405`, verified 2026-11-09; checkpoint pending).**
+- [x] **F1b offline versioned coverage scoring/explained proposal software (`td-7a4405`, `2bddf3b`, verified 2026-11-09).**
   Explicit-as-of read-only integrity-checked synthetic snapshot; frozen0–30 coverage rubric, stable top-five topic-ID ties, fixed explanations/unknowns/hashes without quantity/mirror/authority-preference bonuses. SQL-first4096-record/8-MiB budgets, raw-batch/derived-row reconstruction and logical history/source/rubric/as-of binding; no DB/history/report mutation. **1,023 locked tests/no skips**,75 focused cases/typecheck/dependencies; scoped independent review PASS (README note fixed). Parent actual held-lock refusal and seven audited CLI calls verify determinism/reversed-store order/replay/future metadata/byte preservation, proof in handoffs. Not truth/freshness/rights/pillars/independence/editorial calibration or production thresholds; autoeligibility not_evaluated/all live flags false. No collection/operator selection/generation/publish integration; formal acceptance and real scoring/calibration/live/shadow-mode gates below remain open, unrelated config/HANDOFF hunk excluded.
 
 - [x] **F1a offline URL normalization/dedup and transactional topic-ledger software (`td-1c1685`, `7d569cb`, verified 2026-11-09).**
