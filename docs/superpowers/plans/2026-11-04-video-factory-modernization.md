@@ -365,7 +365,7 @@ The remaining real-asset/credit/runtime/OCR/calibrated-reference gates are inten
 
 **Paths:** a separate `Video Factory - Trend Scout` workflow, small collector/scoring module, topic ledger, sanitized feed fixtures.
 
-- [x] **F1c offline synthetic shadow-mode evaluation software (`td-8a885d`, verified 2026-11-09; checkpoint pending).**
+- [x] **F1c offline synthetic shadow-mode evaluation software (`td-8a885d`, `eb41b62`, verified 2026-11-09).**
   Pure current-ranked-slate/result/proposal/source/protocol binding, required UTC cutoffs/half-open window and <=5 unique synthetic accept/reject/abstain intentions. Deterministic counts/exact fractions distinguish abstentions/unreviewed/unknown denominators; duplicate/conflicting/stale/out-of-window/tampered packets refuse, whole-packet replay/permutation idempotent without persistence. **1,051 locked tests/no skips**,103 focused cases/typecheck/dependencies; independent scoped review PASS, ten audited CLI/source-bound cases in handoffs. Not historical knowledge, authenticated decisions, accuracy/corpus recall/cost or real14-day qualification; no thresholds/selection/generation/publish authority, all live flags false. Ledger/scorer/runtime unchanged, unrelated config/HANDOFF hunk excluded. Formal acceptance and actual operator/cost/transmission/selection/shadow/calibration/threshold/budget/live gates below remain open.
 
 - [x] **F1b offline versioned coverage scoring/explained proposal software (`td-7a4405`, `2bddf3b`, verified 2026-11-09).**
