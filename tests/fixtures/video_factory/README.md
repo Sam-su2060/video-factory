@@ -1,5 +1,17 @@
 # Video factory baseline fixtures
 
+- `topic_shadow_synthetic.json` / `test_topic_shadow.py`: original F1c decision
+  **template**, not a ready-to-evaluate packet. Tests explicitly insert a freshly
+  recomputed `shadow-context` binding and each current proposal hash; empty binding
+  and zero placeholder hashes deliberately refuse unchanged. The F1b five-topic
+  slate yields N=5/A=2/R=1/B=1/V=4/U=1, including a declared synthetic 14-day window
+  that never qualifies real shadow operation. Tests cover empty/zero/reject/abstain,
+  half-open time bounds, duplicate/unknown-field refusal, permutation/idempotence,
+  stale/tampered/future/source bindings, bounded parsing/paths/deadlines, read-only
+  audited `-S` CLI and release operation. These are unauthenticated fixture intents,
+  not editorial accuracy, corpus recall, real costs or production qualification.
+  See [F1c operations](../../../docs/operations/video-factory-offline-topic-shadow.md).
+
 - `topic_scoring_synthetic.json` / `test_topic_scoring.py`: six original synthetic
   topics freeze `synthetic-coverage-v1` scores 30/30/20/10/0/0 and ASCII tie/top-five
   ordering. Tests retain missing/conflicting duplicate declarations, filter future

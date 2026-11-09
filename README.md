@@ -3,10 +3,19 @@
 This workspace is the source of truth for the local `n8n` service, bridge,
 video factory runtime, workflow templates, and rendered video job data.
 
-## Offline synthetic topic ledger and coverage ranking (F1a/F1b)
+## Offline synthetic topics: ledger, ranking and shadow evaluation (F1a/F1b/F1c)
 
 `scripts/scout_topics.py` provides `init --store`, `ingest --store --fixture`,
 `show --store` and `rank --store --as-of` for a private local SQLite store.
+It also provides `shadow-context --store --as-of` and
+`shadow-evaluate --store --as-of --evaluation-as-of --fixture` for pure,
+source-bound synthetic accept/reject/abstain counts and integer fractions.
+Evaluation recomputes one acquired current ranking snapshot, not historical
+knowledge or a ledger frozen until return. Slate review coverage is not corpus
+recall; top-1 intent agreement is advisory, not accuracy. No decisions/reports are
+persisted; repeated packets are idempotent and within-packet duplicates refuse.
+Costs and autoeligibility remain `not_evaluated`, 14-day qualification `not_run`.
+See [shadow protocol, metrics and limits](docs/operations/video-factory-offline-topic-shadow.md).
 `init` requires a new store. Strict bounded schema-1
 fixtures use `fixture-` IDs and `.example` feed/item URLs; exact batch replay is
 read-only, topic declarations are immutable and disagreements remain observations.

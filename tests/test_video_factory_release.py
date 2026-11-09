@@ -55,6 +55,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("helpers/preflight_video_delivery.py", manifest["files"])
         self.assertIn("app/video_factory/topic_ledger.py", manifest["files"])
         self.assertIn("app/video_factory/topic_scoring.py", manifest["files"])
+        self.assertIn("app/video_factory/topic_shadow.py", manifest["files"])
         self.assertIn("helpers/scout_topics.py", manifest["files"])
         self.assertIn("remotion/render-thumbnail.cjs", manifest["files"])
         self.assertIn("remotion/src/compositions/ThumbnailStill.tsx", manifest["files"])
@@ -202,6 +203,36 @@ assert build_composition_timing([])['total_duration_frames'] == 437
         for name in ("topic_ledger.py", "topic_scoring.py"):
             self.assertEqual(verify_release(release)["files"]["app/video_factory/" + name], ranked["sources"][name])
         self.assertEqual(verify_release(release)["files"]["helpers/scout_topics.py"], ranked["sources"]["scout_topics.py"])
+        self.assertEqual(before, {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in store.iterdir()})
+
+    def test_released_shadow_cli_binds_released_sources_and_evaluates_readonly(self):
+        release = self.stage()
+        private = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="released-shadow-", dir="/tmp")))
+        store, helper = private / "store", release / "helpers/scout_topics.py"
+        def cli(command, *extra):
+            result = subprocess.run([sys.executable, "-S", str(helper), command, "--store", str(store), *extra],
+                capture_output=True, text=True, timeout=10, env={"PYTHONDONTWRITEBYTECODE": "1"})
+            self.assertEqual(0, result.returncode, result.stderr)
+            return json.loads(result.stdout)
+        cli("init")
+        cli("ingest", "--fixture", str(ROOT / "tests/fixtures/video_factory/topic_scoring_synthetic.json"))
+        before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in store.iterdir()}
+        context = cli("shadow-context", "--as-of", "2026-11-09T12:00:00Z")
+        files = verify_release(release)["files"]
+        for name, relative in (("topic_shadow.py", "app/video_factory/topic_shadow.py"), ("scout_topics.py", "helpers/scout_topics.py")):
+            self.assertEqual(files[relative], context["binding"]["sources"][name])
+        packet = json.loads((ROOT / "tests/fixtures/video_factory/topic_shadow_synthetic.json").read_bytes())
+        packet["binding"] = context["binding"]
+        members = {p["topic_id"]: p["proposal_sha256"] for p in context["binding"]["slate"]}
+        for decision in packet["decisions"]:
+            decision["proposal_sha256"] = members[decision["topic_id"]]
+        path = private / "packet.json"
+        path.write_text(json.dumps(packet))
+        extra = ("--as-of", "2026-11-09T12:00:00Z", "--evaluation-as-of", "2026-11-23T12:00:00Z", "--fixture", str(path))
+        result = cli("shadow-evaluate", *extra)
+        self.assertEqual("shadow_evaluated", result["status"])
+        self.assertEqual({"N": 5, "A": 2, "R": 1, "B": 1, "V": 4, "U": 1}, result["counts"])
+        self.assertEqual(result, cli("shadow-evaluate", *extra))
         self.assertEqual(before, {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in store.iterdir()})
 
     def test_selection_preserves_unrelated_pointer_files(self):

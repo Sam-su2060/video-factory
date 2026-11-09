@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "mode": "synthetic_fixture",
+  "binding": {},
+  "window": {
+    "fixtureID": "fixture-shadow-window",
+    "start": "2026-11-09T12:00:00Z",
+    "end": "2026-11-23T12:00:00Z"
+  },
+  "decisions": [
+    {"window_id": "fixture-shadow-window", "topic_id": "fixture-topic-a", "proposal_sha256": "0000000000000000000000000000000000000000000000000000000000000000", "intent": "accept", "decided_at": "2026-11-09T12:00:00Z"},
+    {"window_id": "fixture-shadow-window", "topic_id": "fixture-topic-b", "proposal_sha256": "0000000000000000000000000000000000000000000000000000000000000000", "intent": "reject", "decided_at": "2026-11-10T12:00:00Z"},
+    {"window_id": "fixture-shadow-window", "topic_id": "fixture-topic-c", "proposal_sha256": "0000000000000000000000000000000000000000000000000000000000000000", "intent": "abstain", "decided_at": "2026-11-11T12:00:00Z"},
+    {"window_id": "fixture-shadow-window", "topic_id": "fixture-topic-d", "proposal_sha256": "0000000000000000000000000000000000000000000000000000000000000000", "intent": "accept", "decided_at": "2026-11-12T12:00:00Z"}
+  ]
+}
