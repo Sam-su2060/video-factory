@@ -162,25 +162,26 @@ def _upload_result(youtube, *, reused=False):
 
 
 def upload_video(job_dir, video_path, metadata, token_factory, *, timeout_secs=120, force=False,
-                 attachment_transport=None, attachment_request=None):
+                 attachment_transport=None, attachment_request=None, attachment_backend=None):
     """At-most-one active upload attempt per job; uncertain completion never reinserts.
 
     Session URLs live only in private delivery state, never in returned payloads.
     Attachment simulation is available only through explicit injected fixtures.
     """
     job_dir, video_path = Path(job_dir), Path(video_path)
-    attachment_injected = attachment_transport is not None or attachment_request is not None
+    attachment_injected = attachment_transport is not None or attachment_request is not None or attachment_backend is not None
     if attachment_injected:
         if attachment_transport is None or attachment_request is None or force:
             raise UploadError("Attachment simulation requires both fixture injections and forbids force", 409, "blocked_attachment_simulation")
-        from video_factory.youtube_attachments import simulate_attachments_locked, validate_simulation_job_dir
+        from video_factory.youtube_attachments import simulate_attachments_locked, validate_simulation_job_dir, validate_fixture_backend
+        validate_fixture_backend(attachment_backend, transport=attachment_transport, request=attachment_request)
         job_dir = validate_simulation_job_dir(job_dir)
     else:
         job_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     with job_lock(job_dir):
         if attachment_injected:
             return simulate_attachments_locked(job_dir, video_path, metadata,
-                transport=attachment_transport, request=attachment_request, timeout=timeout_secs)
+                transport=attachment_transport, request=attachment_request, backend=attachment_backend, timeout=timeout_secs)
         delivery = read_json(job_dir / "delivery.json")
         youtube = delivery.get("youtube", {})
         if not isinstance(youtube, dict):

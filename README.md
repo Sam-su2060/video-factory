@@ -925,6 +925,20 @@ explicit reconciliation retains observations/track conflicts without retry or
 reinsertion. Overall unknown, eight live checks not_run, upload/transmission/retry/
 insertion false always. See [host simulation contracts and verification](docs/operations/video-factory-host-attachment-simulation.md).
 
+### Disabled canonical fixture ledger (E1h)
+
+Python-only `attachment_backend=CanonicalFixtureLedger()` explicitly selects
+`delivery.json.youtube.attachments.synthetic_fixture` instead of the E1f sidecar;
+paired fixture transport/request injections are still required. Default `None`
+retains sidecar behavior and ordinary recorded-ID discovery. No CLI/environment/
+live adapter exists. The versioned synthetic-only envelope (`live_verified:false`)
+contains the same sealed E1f record/engine, never a second uploader. Other ledger
+values are protected; mixed, foreign, partial or stale authority refuses without
+repair. Exact raw-byte checks surround callbacks/writes, and private readback must
+match the precomputed atomic serialization before acknowledgement. This remains
+offline fixtures only: blocked real QC, unknown qualification and all live-action
+flags false. See [canonical fixture boundaries and tests](docs/operations/video-factory-canonical-fixture-ledger.md).
+
 ### Offline delivery preflight (E1e)
 
 `python3 -S scripts/preflight_video_delivery.py context|evaluate --help` is opt-in,

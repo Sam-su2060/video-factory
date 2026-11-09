@@ -1,5 +1,10 @@
 # E1f: disabled host attachment simulation
 
+The sidecar/default contract below remains E1f. E1h adds a separate explicit
+Python-only canonical fixture storage marker using the **same engine**, documented
+in [canonical fixture ledger](video-factory-canonical-fixture-ledger.md). It is
+not selected by default and does not supply a live adapter.
+
 This is an **injected mock protocol test**, not a YouTube client or live delivery
 feature. There is no real transport implementation, parser option, environment
 switch, bridge/workflow integration or credential access. Normal `upload_video`

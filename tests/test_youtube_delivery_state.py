@@ -87,7 +87,7 @@ class YoutubeDeliveryTest(unittest.TestCase):
         self.token.reset_mock()
         with patch.object(self.uploader, "require_upload_qc", side_effect=AssertionError("QC forbidden")), \
                 patch.object(self.uploader, "youtube_request", side_effect=AssertionError("network forbidden")):
-            result = self.upload(attachment_transport=None, attachment_request=None)
+            result = self.upload(attachment_transport=None, attachment_request=None, attachment_backend=None)
         self.assertTrue(result["reused"])
         self.assertEqual(before, (self.job / "delivery.json").read_bytes())
         self.token.assert_not_called()

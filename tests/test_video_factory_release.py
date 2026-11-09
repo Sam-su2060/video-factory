@@ -138,6 +138,10 @@ assert digest_sources(time.monotonic()+5)['prepare_review_digest.py']['sha256'] 
 from video_factory.stages.delivery_preflight import _sources as preflight_sources
 assert preflight_sources(time.monotonic()+5)['preflight_video_delivery.py'] == hashlib.sha256((root/'helpers/preflight_video_delivery.py').read_bytes()).hexdigest()
 from video_factory.youtube_attachments import _sources as attachment_sources
+from video_factory.youtube_attachments import CanonicalFixtureLedger
+import inspect
+assert 'attachment_backend' in inspect.signature(runpy.run_path(str(root/'helpers/youtube-upload'),run_name='canonical_import')['upload_video']).parameters
+assert type(CanonicalFixtureLedger()) is CanonicalFixtureLedger
 assert attachment_sources(time.monotonic()+5)['youtube-upload'] == hashlib.sha256((root/'helpers/youtube-upload').read_bytes()).hexdigest()
 assert attachment_sources(time.monotonic()+5)['youtube_attachments.py'] == hashlib.sha256((root/'app/video_factory/youtube_attachments.py').read_bytes()).hexdigest()
 from video_factory.review_actions import SyntheticReviewActions, ReviewActionError

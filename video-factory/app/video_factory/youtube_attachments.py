@@ -3,6 +3,8 @@
 There is deliberately no transport implementation, credential access or CLI flag.
 Hashes/seals detect stale/corrupt cooperating-writer state, not privileged forgery.
 """
+import hashlib
+import json
 import math
 from pathlib import Path
 import re
@@ -14,6 +16,7 @@ from .stages import attachments as a, delivery_preflight as d, review as r
 
 VERSION = "youtube-attachment-simulation-v1"
 NAME = "youtube_attachment_simulation.json"
+CANONICAL_VERSION = "youtube-canonical-fixture-ledger-v1"
 KINDS = ("thumbnail", "caption")
 POLICY = {"deadline_seconds": 60, "max_reconciliations": 4, "mutations_per_kind": 1,
           "json_bytes": 32768, "qc": "explicit_blocked_fixture_only"}
@@ -21,6 +24,11 @@ POLICY = {"deadline_seconds": 60, "max_reconciliations": 4, "mutations_per_kind"
 
 class AttachmentSimulationError(StateError):
     pass
+
+
+class CanonicalFixtureLedger:
+    """Explicit Python-only marker; no live adapter or configurable storage path."""
+    __slots__ = ()
 
 
 def _refuse():
@@ -62,6 +70,95 @@ def _json(path, deadline):
     return binding, d._packet(d._strict_json(raw), deadline)
 
 
+class _FixtureStorage:
+    """Storage only: both backends share the E1f engine and E1e reducer."""
+    def __init__(self, root, backend, deadline):
+        self.root, self.deadline = root, deadline
+        self.canonical = backend is not None
+        self.path = root / ("delivery.json" if self.canonical else NAME)
+        self.expected = None
+        if self.canonical:
+            self.expected, _ = self.ledger()
+
+    def ledger(self):
+        raw, ledger = _json(self.root / "delivery.json", self.deadline)
+        youtube = ledger.get("youtube")
+        if not isinstance(youtube, dict):
+            _refuse()
+        if self.canonical:
+            if a._safe(self.root / NAME).exists() or (self.expected is not None and raw != self.expected):
+                _refuse()
+            if "attachments" in youtube:
+                d._object(youtube["attachments"], {"synthetic_fixture"})
+                envelope = youtube["attachments"]["synthetic_fixture"]
+                d._object(envelope, {"schema_version", "version", "mode", "provenance", "live_verified", "record"})
+                if (type(envelope["schema_version"]) is not int or envelope["schema_version"] != 1 or
+                        envelope["version"] != CANONICAL_VERSION or envelope["mode"] != "synthetic_fixture" or
+                        envelope["provenance"] != "synthetic_fixture" or envelope["live_verified"] is not False or
+                        not isinstance(envelope["record"], dict)):
+                    _refuse()
+        elif "attachments" in youtube:
+            # No competing attachment authority, even an empty/legacy container.
+            _refuse()
+        return raw, ledger
+
+    def context_ledger(self):
+        raw, ledger = self.ledger()
+        if not self.canonical:
+            return raw, ledger
+        protected = {**ledger, "youtube": dict(ledger["youtube"])}
+        if "attachments" in protected["youtube"]:
+            remaining = {k: v for k, v in protected["youtube"]["attachments"].items() if k != "synthetic_fixture"}
+            if remaining:
+                protected["youtube"]["attachments"] = remaining
+            else:
+                del protected["youtube"]["attachments"]
+        # Only our namespace is omitted; its now-empty container is pruned.
+        return {"domain": CANONICAL_VERSION, "protected_sha256": digest({
+            "domain": CANONICAL_VERSION + ":protected-ledger", "ledger": protected})}, ledger
+
+    def load(self):
+        if self.canonical:
+            _, ledger = self.ledger()
+            return ledger["youtube"].get("attachments", {}).get("synthetic_fixture", {}).get("record")
+        path = a._safe(self.path)
+        if path.exists():
+            self.expected, record = _json(path, self.deadline)
+            if not isinstance(record, dict):
+                _refuse()
+            return record
+        return None
+
+    def check(self):
+        if self.canonical:
+            self.ledger()
+        elif self.expected is None:
+            if a._safe(self.path).exists():
+                _refuse()
+        elif _file(self.path, self.deadline)[0] != self.expected:
+            _refuse()
+
+    def save(self, record):
+        self.check()
+        if self.canonical:
+            # Reread immediately before merging: never overwrite another writer's bytes.
+            _, merged = self.ledger()
+            merged["youtube"]["attachments"] = {"synthetic_fixture": {
+                "schema_version": 1, "version": CANONICAL_VERSION, "mode": "synthetic_fixture",
+                "provenance": "synthetic_fixture", "live_verified": False, "record": record}}
+        else:
+            merged = record
+        bounded = d._packet(merged, self.deadline)  # Bound the ENTIRE ledger before encoding/writing.
+        raw = json.dumps(bounded, ensure_ascii=True, sort_keys=True, allow_nan=False).encode("utf-8")
+        expected = {"sha256": hashlib.sha256(raw).hexdigest(), "size_bytes": len(raw)}
+        self.check()
+        atomic_write_json(self.path, bounded)
+        actual, saved = _json(self.path, self.deadline)  # Private, strict, single-link readback.
+        if actual != expected or saved != bounded:
+            _refuse()
+        self.expected = expected  # Adopt only our exact serialized bytes, never a writer's substitution.
+
+
 def _sources(deadline):
     package = Path(__file__).absolute().parent
     base = package.parent.parent
@@ -74,8 +171,8 @@ def _sources(deadline):
             "upload_qc.py": a._read(package / "upload_qc.py", 1024**2, deadline)[0]["sha256"]}
 
 
-def _context(root, video_path, metadata, request, deadline):
-    ledger_binding, ledger = _json(root / "delivery.json", deadline)
+def _context(root, video_path, metadata, request, deadline, storage):
+    ledger_binding, ledger = storage.context_ledger()
     youtube = ledger.get("youtube")
     if (type(ledger.get("schema_version")) is not int or ledger["schema_version"] != 1 or
             not isinstance(youtube, dict) or youtube.get("session_uri") or youtube.get("status") != "uploaded"):
@@ -182,7 +279,7 @@ def _summary(record, packet, context, deadline):
             "binding_sha256": digest(record["binding"]), "shared_upload_qc": context["shared_upload_qc"], **d._fixed()}
 
 
-def _run(root, video_path, metadata, transport, request, deadline):
+def _run(root, video_path, metadata, transport, request, deadline, backend=None):
     request = d._packet(request, deadline)
     d._object(request, {"schema_version", "provenance", "operation", "expected_revision", "fixture_qc", "kinds", "packet"})
     if (type(request["schema_version"]) is not int or request["schema_version"] != 1 or
@@ -193,12 +290,11 @@ def _run(root, video_path, metadata, transport, request, deadline):
             len(set(request["kinds"])) != len(request["kinds"])):
         _refuse()
     d._sha(request["expected_revision"])
-    binding, context = _context(root, video_path, metadata, request, deadline)
+    storage = _FixtureStorage(root, backend, deadline)
+    binding, context = _context(root, video_path, metadata, request, deadline, storage)
     packet = request["packet"]
-    path = a._safe(root / NAME)
-    disk_binding = None
-    if path.exists():
-        disk_binding, record = _json(path, deadline)
+    record = storage.load()
+    if record is not None:
         _validate(record, binding, packet, context, deadline)
     else:
         record = {"schema_version": 1, "version": VERSION, "mode": "synthetic_simulation",
@@ -206,24 +302,15 @@ def _run(root, video_path, metadata, transport, request, deadline):
                   "attempts": {kind: None for kind in KINDS}, **d._fixed()}
 
     def check():
-        if _context(root, video_path, metadata, request, deadline) != (binding, context):
+        if _context(root, video_path, metadata, request, deadline, storage) != (binding, context):
             _refuse()
-        if disk_binding is None:
-            if a._safe(path).exists():
-                _refuse()
-        elif _file(path, deadline)[0] != disk_binding:
-            _refuse()
+        storage.check()
         a._deadline(deadline)
 
     def save():
-        nonlocal disk_binding
         check()
         record["record_digest"] = digest({k: v for k, v in record.items() if k != "record_digest"})
-        bounded = d._packet(record, deadline)
-        atomic_write_json(path, bounded)
-        disk_binding, saved = _json(path, deadline)
-        if saved != bounded:
-            _refuse()
+        storage.save(record)
         check()  # Includes current ledger/source bytes AFTER durable acknowledgement.
 
     kinds = request["kinds"]
@@ -290,7 +377,7 @@ def _run(root, video_path, metadata, transport, request, deadline):
     return _summary(record, packet, context, deadline)
 
 
-def simulate_attachments_locked(job_dir, video_path, metadata, *, transport, request, timeout=60):
+def simulate_attachments_locked(job_dir, video_path, metadata, *, transport, request, backend=None, timeout=60):
     """Only for explicit mock injection while the host uploader owns job_lock.
 
     The transport is trusted test code, not sandboxed. No bytes/paths/credentials
@@ -298,11 +385,20 @@ def simulate_attachments_locked(job_dir, video_path, metadata, *, transport, req
     cooperative before/after deadline checks refuse late acknowledgement.
     """
     try:
+        validate_fixture_backend(backend, transport=transport, request=request)
         if (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or
                 not math.isfinite(timeout) or timeout <= 0):
             _refuse()
         root = validate_simulation_job_dir(job_dir)
         return _run(root, video_path, metadata, transport, request,
-                    time.monotonic() + min(timeout, POLICY["deadline_seconds"]))
+                    time.monotonic() + min(timeout, POLICY["deadline_seconds"]), backend)
     except Exception:
+        _refuse()
+
+
+def validate_fixture_backend(backend, *, transport, request):
+    """No IO: an explicit backend cannot fall through to ordinary video upload."""
+    if backend is not None and (type(backend) is not CanonicalFixtureLedger or
+            getattr(transport, "provenance", None) != "synthetic_fixture" or
+            type(request) is not dict or request.get("provenance") != "synthetic_fixture"):
         _refuse()
