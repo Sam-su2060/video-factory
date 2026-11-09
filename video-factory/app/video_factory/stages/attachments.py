@@ -298,7 +298,8 @@ def prepare_attachments(job_dir, *, media_name="output.mp4", props_name="thumbna
             return runner(command, min(seconds, max(.01, deadline - time.monotonic())))
 
         media = verify_rendered_media(root / media_name, run_subprocess_fn=media_runner,
-            expected_duration_seconds=duration, duration_tolerance_seconds=.1, ffprobe_timeout=20, ffmpeg_timeout=60)
+            expected_duration_seconds=duration, duration_tolerance_seconds=.1, ffprobe_timeout=20, ffmpeg_timeout=60,
+            artifact_reader=lambda path: _read(path, POLICY["max_media_bytes"], deadline)[0])
         _deadline(deadline)
         if media.get("status") != "pass" or media.get("full_decode") is not True or media["sha256"] != before["files"][media_name]["sha256"]:
             raise AttachmentError("attachment_media_decode_failed")

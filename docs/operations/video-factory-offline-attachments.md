@@ -55,7 +55,13 @@ stream, scanline length and filter byte is validated, not just the IHDR header.
 
 The 180-second preparation budget is checked around capped 64 KiB local input
 reads/hashes and validation steps; a blocked kernel filesystem syscall is not
-claimed interruptible. Media subprocesses share remaining time with per-tool
+claimed interruptible. This includes the media verifier's pre-decode rehash:
+E1a supplies its capped, shared-deadline artifact reader rather than the legacy
+read-to-EOF helper. Reader errors propagate without fallback, before media tools
+or thumbnail rendering. Growing-file/expired-read refusals preserve the previous
+latest receipt, per-attempt receipt and PNG, and release the job lease. Other
+verifier callers retain the omitted/explicit-None default reader behavior.
+Media subprocesses share remaining time with per-tool
 20/60-second caps. Renderer lifetime is at most 120 seconds, outer call 125 seconds;
 its unique worker cleanup has a separate 10-second cap. Both output pipes are
 bounded while running; timed-out process groups are killed. No late result passes.
@@ -84,6 +90,9 @@ against privileged source/state rewriting.
 Revalidation refuses mutable image tags, missing/malformed browser identities and
 versions outside the pinned renderer/browser pair. This checks the recorded
 identity format; it does not independently attest an image or rerun the browser.
+Producer-source changes, including the bounded verification-reader correction,
+make earlier receipts stale. Preserve historical attempts and prepare a fresh
+current receipt; never relabel or rewrite an old receipt to bypass revalidation.
 
 `preparation_status: pass` only means local preparation passed. Overall `status`
 remains `unknown`; `upload_eligible` is always false. Remote thumbnail/caption

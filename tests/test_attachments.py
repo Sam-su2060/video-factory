@@ -1,6 +1,7 @@
 """Offline attachment byte/format contracts, not remote grants or production QC."""
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -9,12 +10,13 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "video-factory/app"))
 from video_factory.stages import attachments as a
+from video_factory.stages import timeline as timeline_stage
 from video_factory.stages.timeline import build_timeline, timeline_subtitles, STAGE_DOWNSTREAM_ARTIFACTS, invalidate_downstream_for_change
 from video_factory.providers.tts import build_prepared_tts
 from video_factory.state import atomic_write_json, digest, job_lock
@@ -100,6 +102,98 @@ class AttachmentTest(unittest.TestCase):
                 a.validate_thumbnail_props({"title": title, "subtitle": ""})
         with self.assertRaises(a.AttachmentError):
             a.validate_thumbnail_props({**props, "image": "https://example.invalid"})
+
+    def test_verification_rehash_growth_is_bounded_before_tools_and_preserves_prior_review(self):
+        report = self.prepare()
+        thumbnail = self.root / report["thumbnail"]["path"]
+        retained = {path: path.read_bytes() for path in
+                    (self.root / "attachments.json", thumbnail, thumbnail.with_name("receipt.json"))}
+        video = self.root / "output.mp4"
+        identity = (video.stat().st_dev, video.stat().st_ino)
+        cap = max(video.stat().st_size + 1, 131072)
+        original_read, verify = os.read, a.verify_rendered_media
+        verifying, reads = [False], []
+
+        def media_verification(*args, **kwargs):
+            self.assertTrue(callable(kwargs.get("artifact_reader")))
+            verifying[0] = True
+            return verify(*args, **kwargs)
+
+        def growing_read(fd, count):
+            info = os.fstat(fd)
+            if verifying[0] and (info.st_dev, info.st_ino) == identity:
+                with video.open("ab") as stream:
+                    stream.write(b"x" * (cap + 1))
+                chunk = original_read(fd, count)
+                reads.append((count, len(chunk)))
+                return chunk
+            return original_read(fd, count)
+
+        tools, renderer = Mock(side_effect=AssertionError("media tool forbidden")), Mock(side_effect=AssertionError("renderer forbidden"))
+        with patch.dict(a.POLICY, {"max_media_bytes": cap}), \
+                patch.object(a, "verify_rendered_media", side_effect=media_verification), \
+                patch.object(os, "read", side_effect=growing_read), \
+                patch.object(timeline_stage, "file_artifact", side_effect=AssertionError("unbounded fallback forbidden")) as legacy:
+            with self.assertRaisesRegex(ValueError, "ocr_input_limit"):
+                a.prepare_attachments(self.root, image=IMAGE, source=SOURCE, runner=tools, renderer=renderer)
+        self.assertEqual(cap + 1, sum(size for _, size in reads))
+        self.assertLessEqual(len(reads), cap // 65536 + 1)
+        self.assertTrue(all(0 < count <= 65536 for count, _ in reads))
+        for operation in (tools, renderer, legacy):
+            operation.assert_not_called()
+        self.assertEqual(retained, {path: path.read_bytes() for path in retained})
+        with job_lock(self.root, blocking=False):
+            pass
+
+    def test_verification_rehash_expiry_is_checked_after_read_before_tools(self):
+        report = self.prepare()
+        thumbnail = self.root / report["thumbnail"]["path"]
+        retained = {path: path.read_bytes() for path in
+                    (self.root / "attachments.json", thumbnail, thumbnail.with_name("receipt.json"))}
+        video = self.root / "output.mp4"
+        identity = (video.stat().st_dev, video.stat().st_ino)
+        original_read, verify = os.read, a.verify_rendered_media
+        verifying, clock, reads = [False], [0], []
+
+        def media_verification(*args, **kwargs):
+            self.assertTrue(callable(kwargs.get("artifact_reader")))
+            verifying[0] = True
+            return verify(*args, **kwargs)
+
+        def late_read(fd, count):
+            chunk = original_read(fd, count)
+            info = os.fstat(fd)
+            if verifying[0] and (info.st_dev, info.st_ino) == identity:
+                reads.append(len(chunk))
+                clock[0] = a.POLICY["deadline_seconds"] + 1
+            return chunk
+
+        tools, renderer = Mock(side_effect=AssertionError("media tool forbidden")), Mock(side_effect=AssertionError("renderer forbidden"))
+        with patch.object(a.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(a, "verify_rendered_media", side_effect=media_verification), \
+                patch.object(os, "read", side_effect=late_read), \
+                patch.object(timeline_stage, "file_artifact", side_effect=AssertionError("unbounded fallback forbidden")) as legacy:
+            with self.assertRaisesRegex(ValueError, "ocr_deadline_exceeded"):
+                a.prepare_attachments(self.root, image=IMAGE, source=SOURCE, runner=tools, renderer=renderer)
+        self.assertEqual(1, len(reads))
+        self.assertGreater(reads[0], 0)
+        for operation in (tools, renderer, legacy):
+            operation.assert_not_called()
+        self.assertEqual(retained, {path: path.read_bytes() for path in retained})
+        with job_lock(self.root, blocking=False):
+            pass
+
+    def test_media_verifier_omitted_and_none_reader_keep_default_behavior(self):
+        video = self.root / "output.mp4"
+        expected = a._read(video, a.POLICY["max_media_bytes"], time.monotonic() + 5)[0]
+        for kwargs in ({}, {"artifact_reader": None}):
+            with self.subTest(kwargs=kwargs), patch.object(timeline_stage, "file_artifact", wraps=timeline_stage.file_artifact) as legacy:
+                result = timeline_stage.verify_rendered_media(video, run_subprocess_fn=runner, **kwargs)
+                legacy.assert_called_once_with(video)
+                self.assertEqual("pass", result["status"])
+                self.assertTrue(result["full_decode"])
+                self.assertEqual(expected["sha256"], result["sha256"])
+                self.assertEqual(expected["size_bytes"], result["size_bytes"])
 
     def test_actual_typescript_component_and_root(self):
         result = subprocess.run(["node", str(ROOT / "tests/remotion_thumbnail_contract.cjs")], cwd=SOURCE,

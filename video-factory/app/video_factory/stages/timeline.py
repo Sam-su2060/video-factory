@@ -1502,12 +1502,15 @@ def verify_rendered_media(
     ffprobe_timeout: int = 120,
     ffmpeg_timeout: int = 3600,
     allow_synthetic_fixture: bool = False,
+    artifact_reader=None,
 ) -> dict[str, Any]:
     """Verify rendered MP4 streams/dimensions/duration via ffprobe AND run a full FFmpeg decode check.
 
     Metadata-only probing (ffprobe) only inspects container headers (moov) and does
     not detect corrupted media packets in mdat. Both ffprobe stream/dimension/duration
     verification and a full FFmpeg decode pass (-xerror) must succeed.
+    Callers with a shared IO budget may supply a bounded artifact reader;
+    reader failures propagate without falling back to an unbounded read.
     """
     video_path = Path(video_path)
     if allow_synthetic_fixture and not video_path.exists():
@@ -1528,7 +1531,7 @@ def verify_rendered_media(
         }
 
     try:
-        artifact = file_artifact(video_path)
+        artifact = file_artifact(video_path) if artifact_reader is None else artifact_reader(video_path)
     except SpeechContractError as exc:
         raise TimelineContractError(f"media_file_invalid: {exc}") from None
 
