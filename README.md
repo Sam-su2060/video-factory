@@ -3,7 +3,7 @@
 This workspace is the source of truth for the local `n8n` service, bridge,
 video factory runtime, workflow templates, and rendered video job data.
 
-## Offline synthetic topics: ledger, ranking, shadow and reservations (F1a–F1d)
+## Offline synthetic topics: ledger, ranking, shadow, reservations and admission (F1a–F1e)
 
 `scripts/scout_topics.py` provides `init --store`, `ingest --store --fixture`,
 `show --store` and `rank --store --as-of` for a private local SQLite store.
@@ -35,6 +35,15 @@ replay returns its original historical receipt read-only before reranking/source
 comparison; changed payloads or same-topic/new-attempt conflicts persist forever
 per store. Historical receipts are not current eligibility or authenticated intent.
 See [selection storage, packet, crash and privacy limits](docs/operations/video-factory-offline-topic-selection.md).
+Python-only `topic_admission.SyntheticTopicAdmission` adds separate private synthetic
+daily-count-one/estimated-microUSD accounting, disabled without four explicit
+fixture policy/clock/capacity/killswitch injections. New admissions validate an
+**existing** reservation read-only, then a fresh selection binding; no upstream
+reservation creation, job, release, CLI/env or live adapter. Its original key alone
+identifies exact historical replay, returned before current guards/policy/source
+comparison. Immutable policy cannot reset counters; pending/uncertain history is
+preserved without cleanup/refunds. This is local fixture accounting, not global
+admission or real billing. See [F1e API, guard and durability boundaries](docs/operations/video-factory-synthetic-topic-admission.md).
 No live collection, live reservations, generation, upload, transmission,
 scheduling or publishing is enabled. Ownership, authority and timestamps remain
 unverified. See [the contract and safe-storage instructions](docs/operations/video-factory-offline-topic-ledger.md).

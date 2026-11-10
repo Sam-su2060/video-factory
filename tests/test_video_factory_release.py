@@ -58,6 +58,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("app/video_factory/topic_shadow.py", manifest["files"])
         self.assertIn("helpers/scout_topics.py", manifest["files"])
         self.assertIn("app/video_factory/topic_selection.py", manifest["files"])
+        self.assertIn("app/video_factory/topic_admission.py", manifest["files"])
         self.assertIn("helpers/select_topic.py", manifest["files"])
         self.assertIn("remotion/render-thumbnail.cjs", manifest["files"])
         self.assertIn("remotion/src/compositions/ThumbnailStill.tsx", manifest["files"])
@@ -268,6 +269,47 @@ assert build_composition_timing([])['total_duration_frames'] == 437
         self.assertEqual(receipt, run("select_topic.py", "reserve", *common, *extra))
         self.assertEqual(receipt, run("select_topic.py", "show", *common, "--attempt-id", packet["attempt_id"]))
         self.assertEqual(before, {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in reservations.iterdir()})
+
+    def test_released_admission_module_defaults_disabled_and_runs_synthetic_readonly_upstream(self):
+        release = self.stage()
+        private = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="released-admission-", dir="/tmp")))
+        script = """
+import sys,json,hashlib
+from pathlib import Path
+sys.path.insert(0,str(Path(sys.argv[1])/'app'))
+from video_factory import topic_admission as a,topic_ledger as l,topic_selection as s
+root=Path(sys.argv[2]); fixture=Path(sys.argv[3])
+paths=(root/'ledger',root/'reservations',root/'admissions')
+for name in ('init','admit','show'):
+    try: getattr(a.SyntheticTopicAdmission(),name)(*paths,namespace='fixture-release')
+    except a.TopicAdmissionError: pass
+    else: raise AssertionError('must default disabled')
+assert not any(root.iterdir())
+l.init_store(paths[0]); l.ingest_fixture(paths[0],fixture/'topic_scoring_synthetic.json')
+s.init_store(*paths[:2],namespace='fixture-release')
+binding=s.selection_context(*paths[:2],namespace='fixture-release',as_of='2026-11-09T12:00:00Z')['binding']
+packet=json.loads((fixture/'topic_selection_synthetic.json').read_bytes())
+packet.update(binding=binding,**binding['orderedslate'][0])
+r=s.reserve_topic(*paths[:2],namespace='fixture-release',as_of='2026-11-09T12:00:00Z',packet=packet)
+before=[{p.name:(p.read_bytes(),p.stat().st_mtime_ns) for p in d.iterdir()} for d in paths[:2]]
+policy=a.FixturePolicy(**json.loads((fixture/'topic_admission_synthetic.json').read_bytes()))
+api=a.SyntheticTopicAdmission(fixture_policy=policy,clock=lambda:1794225600,
+    capacity=lambda:{'free_bytes':4096,'slots':1},killswitch=lambda:False)
+api.init(*paths,namespace='fixture-release')
+request={'selection_packet':packet,'as_of':'2026-11-09T12:00:00Z',
+    'reservation_receipt_sha256':r['receipt_sha256'],'estimated_cost_microusd':1000000}
+s.reserve_topic=lambda *args,**kwargs: (_ for _ in ()).throw(AssertionError('reserve forbidden'))
+result=api.admit(*paths,namespace='fixture-release',request=request)
+assert result['sources']['topic_admission.py']==hashlib.sha256((Path(sys.argv[1])/'app/video_factory/topic_admission.py').read_bytes()).hexdigest()
+api.clock=api.capacity=api.killswitch=lambda: (_ for _ in ()).throw(AssertionError('replay guard'))
+assert result==api.admit(*paths,namespace='fixture-release',request=request)
+assert result==api.show(*paths,namespace='fixture-release',reservation_key=r['reservation_key'])
+assert before==[{p.name:(p.read_bytes(),p.stat().st_mtime_ns) for p in d.iterdir()} for d in paths[:2]]
+assert not any(n in sys.modules for n in ('fastapi','pydantic','openai','httpx','video_factory.server','video_factory.state'))
+"""
+        result = subprocess.run([sys.executable, "-S", "-c", script, str(release), str(private), str(ROOT / "tests/fixtures/video_factory")],
+            env={"PYTHONDONTWRITEBYTECODE": "1"}, capture_output=True, text=True, timeout=15)
+        self.assertEqual(0, result.returncode, result.stderr)
 
     def test_selection_preserves_unrelated_pointer_files(self):
         release = self.stage()

@@ -1,0 +1,9 @@
+{
+  "mode": "synthetic_fixture",
+  "enabled": true,
+  "valid_from": 1794182400,
+  "valid_until": 1794441600,
+  "daily_ceiling_microusd": 1000000,
+  "disk_floor_bytes": 4096,
+  "daily_count": 1
+}

@@ -1,5 +1,17 @@
 # Video factory baseline fixtures
 
+- `topic_admission_synthetic.json` / `test_topic_admission.py`: F1e **synthetic
+  policy only**, not a ready admission request or live budget/rate qualification.
+  Python-only API requires explicit frozen policy and clock/capacity/killswitch
+  callbacks plus original already-reserved F1d packet/as-of/receipt digest/known
+  positive integer microUSD estimate. Tests cover default-disabled/spoofed inputs,
+  UTC/half-open/rollback/day boundaries, count-one/estimated ceiling, immutable
+  policy and guard-free historical replay, full bounded reconstruction, disjoint
+  stores, fsync/readback/substitution/late-close faults, real cooperating writer
+  races, pre/post-replace owned-child SIGKILL, audited upstream-readonly and released
+  module operation. No jobs, refunds/releases, CLI/env/live adapter or real billing.
+  See [F1e operations](../../../docs/operations/video-factory-synthetic-topic-admission.md).
+
 - `topic_selection_synthetic.json` / `test_topic_selection.py`: F1d **template**,
   not a ready-to-reserve packet. Insert a fresh context binding and exact topic/
   proposal hashes explicitly; the unchanged template refuses. Separate private
