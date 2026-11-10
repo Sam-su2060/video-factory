@@ -3,7 +3,7 @@
 This workspace is the source of truth for the local `n8n` service, bridge,
 video factory runtime, workflow templates, and rendered video job data.
 
-## Offline synthetic topics: ledger, ranking and shadow evaluation (F1a/F1b/F1c)
+## Offline synthetic topics: ledger, ranking, shadow and reservations (F1a–F1d)
 
 `scripts/scout_topics.py` provides `init --store`, `ingest --store --fixture`,
 `show --store` and `rank --store --as-of` for a private local SQLite store.
@@ -25,7 +25,17 @@ scores/explanation enums. Frozen `synthetic-coverage-v1` awards 10 each for comp
 owner, authority and time declarations (maximum 30), not truth or predicted demand.
 Unknown editorial/live checks remain `not_run`; autoeligibility is `not_evaluated`.
 See [ranking limits and advisory contract](docs/operations/video-factory-offline-topic-scoring.md).
-No live collection, reservations, generation, upload, transmission,
+`scripts/select_topic.py` separately provides `init|context|reserve|show`, all
+requiring `--ledger`, `--reservations` and a fixture `--namespace`. Context/reserve
+require `--as-of`, reserve requires `--fixture`, show requires `--attempt-id`.
+A new exclusive private store binds the ledger UUID and both absolute path hashes;
+no nested/overlapping stores, copies, moves, adoption or repair. A new reservation
+must exactly match one freshly acquired top-five slate. Same-attempt canonical
+replay returns its original historical receipt read-only before reranking/source
+comparison; changed payloads or same-topic/new-attempt conflicts persist forever
+per store. Historical receipts are not current eligibility or authenticated intent.
+See [selection storage, packet, crash and privacy limits](docs/operations/video-factory-offline-topic-selection.md).
+No live collection, live reservations, generation, upload, transmission,
 scheduling or publishing is enabled. Ownership, authority and timestamps remain
 unverified. See [the contract and safe-storage instructions](docs/operations/video-factory-offline-topic-ledger.md).
 

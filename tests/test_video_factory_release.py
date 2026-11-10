@@ -57,6 +57,8 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("app/video_factory/topic_scoring.py", manifest["files"])
         self.assertIn("app/video_factory/topic_shadow.py", manifest["files"])
         self.assertIn("helpers/scout_topics.py", manifest["files"])
+        self.assertIn("app/video_factory/topic_selection.py", manifest["files"])
+        self.assertIn("helpers/select_topic.py", manifest["files"])
         self.assertIn("remotion/render-thumbnail.cjs", manifest["files"])
         self.assertIn("remotion/src/compositions/ThumbnailStill.tsx", manifest["files"])
         self.assertIn("remotion/src/thumbnail-index.tsx", manifest["files"])
@@ -131,7 +133,7 @@ class ReleaseTest(unittest.TestCase):
 import runpy,sys
 from pathlib import Path
 root=Path(sys.argv[1])
-for name in ('youtube-upload','n8n_bridge.py','prune_video_factory_jobs.py','review_video_job.py','prepare_review_digest.py','preflight_video_delivery.py','scout_topics.py'):
+for name in ('youtube-upload','n8n_bridge.py','prune_video_factory_jobs.py','review_video_job.py','prepare_review_digest.py','preflight_video_delivery.py','scout_topics.py','select_topic.py'):
     runpy.run_path(str(root/'helpers'/name),run_name='helper_import_test')
 assert not any(n in sys.modules for n in ('fastapi','pydantic','openai','google.auth'))
 from video_factory.stages.review import _sources
@@ -234,6 +236,38 @@ assert build_composition_timing([])['total_duration_frames'] == 437
         self.assertEqual({"N": 5, "A": 2, "R": 1, "B": 1, "V": 4, "U": 1}, result["counts"])
         self.assertEqual(result, cli("shadow-evaluate", *extra))
         self.assertEqual(before, {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in store.iterdir()})
+
+    def test_released_selection_cli_binds_sources_and_replays_original_receipt(self):
+        release = self.stage()
+        private = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="released-selection-", dir="/tmp")))
+        ledger, reservations = private / "ledger", private / "reservations"
+        env = {"PYTHONDONTWRITEBYTECODE": "1"}
+        def run(helper, *args):
+            result = subprocess.run([sys.executable, "-S", str(release / "helpers" / helper), *args],
+                capture_output=True, text=True, timeout=10, env=env)
+            self.assertEqual(0, result.returncode, result.stderr)
+            return json.loads(result.stdout)
+        run("scout_topics.py", "init", "--store", str(ledger))
+        run("scout_topics.py", "ingest", "--store", str(ledger), "--fixture", str(ROOT / "tests/fixtures/video_factory/topic_scoring_synthetic.json"))
+        common = ("--ledger", str(ledger), "--reservations", str(reservations), "--namespace", "fixture-release")
+        run("select_topic.py", "init", *common)
+        context = run("select_topic.py", "context", *common, "--as-of", "2026-11-09T12:00:00Z")
+        files = verify_release(release)["files"]
+        for name, digest in context["binding"]["sources"].items():
+            relative = ("helpers/" if name in ("select_topic.py", "scout_topics.py") else "app/video_factory/") + name
+            self.assertEqual(files[relative], digest)
+        packet = json.loads((ROOT / "tests/fixtures/video_factory/topic_selection_synthetic.json").read_bytes())
+        packet.update(binding=context["binding"], **context["binding"]["orderedslate"][0])
+        path = private / "packet.json"
+        path.write_text(json.dumps(packet))
+        extra = ("--as-of", "2026-11-09T12:00:00Z", "--fixture", str(path))
+        receipt = run("select_topic.py", "reserve", *common, *extra)
+        self.assertEqual("reserved_synthetic", receipt["status"])
+        self.assertEqual(context["binding"]["sources"], receipt["sources"])
+        before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in reservations.iterdir()}
+        self.assertEqual(receipt, run("select_topic.py", "reserve", *common, *extra))
+        self.assertEqual(receipt, run("select_topic.py", "show", *common, "--attempt-id", packet["attempt_id"]))
+        self.assertEqual(before, {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in reservations.iterdir()})
 
     def test_selection_preserves_unrelated_pointer_files(self):
         release = self.stage()

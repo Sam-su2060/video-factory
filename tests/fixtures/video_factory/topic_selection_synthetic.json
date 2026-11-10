@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "mode": "synthetic_fixture",
+  "binding": {},
+  "attempt_id": "fixture-selection-attempt",
+  "topic_id": "fixture-topic-a",
+  "topic_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "proposal_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "intent": "select",
+  "declared_at": "2026-11-09T12:00:00Z"
+}

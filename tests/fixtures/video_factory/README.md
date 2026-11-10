@@ -1,5 +1,15 @@
 # Video factory baseline fixtures
 
+- `topic_selection_synthetic.json` / `test_topic_selection.py`: F1d **template**,
+  not a ready-to-reserve packet. Insert a fresh context binding and exact topic/
+  proposal hashes explicitly; the unchanged template refuses. Separate private
+  path/namespace/ledger-bound reservations test same-attempt canonical historical
+  replay, permanent topic/attempt conflicts, full-history reconstruction, forged
+  flags, SQL-first limits, unsafe/copy/move/foreign-store refusal, nonblocking
+  cooperating children, actual pre/post-COMMIT SIGKILL, audited `-S` CLI and release
+  operation. No real operator authentication, job creation, budget/day-cap or live
+  activation. See [F1d operations](../../../docs/operations/video-factory-offline-topic-selection.md).
+
 - `topic_shadow_synthetic.json` / `test_topic_shadow.py`: original F1c decision
   **template**, not a ready-to-evaluate packet. Tests explicitly insert a freshly
   recomputed `shadow-context` binding and each current proposal hash; empty binding
