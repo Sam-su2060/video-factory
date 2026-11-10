@@ -365,7 +365,7 @@ The remaining real-asset/credit/runtime/OCR/calibrated-reference gates are inten
 
 **Paths:** a separate `Video Factory - Trend Scout` workflow, small collector/scoring module, topic ledger, sanitized feed fixtures.
 
-- [x] **F1d offline synthetic proposal-selection/idempotent reservation software (`td-6a3d0d`, verified 2026-11-10; checkpoint pending).**
+- [x] **F1d offline synthetic proposal-selection/idempotent reservation software (`td-6a3d0d`, `3b3fca9`, verified 2026-11-10).**
   Disjoint private namespace/ledgerUUID/path/schema-owned SQLite store, current top-five/source/proposal checks for new inserts and stable topic-attempt keys. Exact canonical replay original/historical/readonly before rerank; changed payload or same-topic alternate attempts conflict permanently per store. Full bounded receipt/history reconstruction, explicit transactions/DELETE/EXTRA and no reset/release/adoption. **1,084 locked tests/no skips**,136 focused cases/typecheck/dependencies, independent initial/re-review PASS; parent late-close deadline regression fixed and24-child/two-SIGKILL/source-bound proof in handoffs. No global uniqueness/authentication/current eligibility/job/callback/daycap/budget/generation/publish authorization; all actions false, unchanged ledger/scorer/shadow/runtime. Unrelated config/HANDOFF hunk excluded. Formal acceptance and real authorized selection/job admission/limits/shadow/calibration/live qualification gates below remain open.
 
 - [x] **F1c offline synthetic shadow-mode evaluation software (`td-8a885d`, `eb41b62`, verified 2026-11-09).**
