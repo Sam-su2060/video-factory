@@ -365,7 +365,7 @@ The remaining real-asset/credit/runtime/OCR/calibrated-reference gates are inten
 
 **Paths:** a separate `Video Factory - Trend Scout` workflow, small collector/scoring module, topic ledger, sanitized feed fixtures.
 
-- [x] **F1e disabled offline daily-limit/budget-admission software (`td-fa5962`, verified 2026-11-10; checkpoint pending).**
+- [x] **F1e disabled offline daily-limit/budget-admission software (`td-fa5962`, `43bae85`, verified 2026-11-10).**
   Explicit frozen fixture policy/clock/capacity/killswitch only, defaults refuse beforeIO/callbacks. Disjoint private bounded JSON accounting, immutable upstream/policy/protocol/source identities, existing reservation key/idempotent historical replay and <=1UTCday/int64 estimated-microUSD ceiling derived from history in one atomic pending/fsync/replace/readback update. New entries require existing F1d receipt/fresh context, same-day/nonrollback/validity/disk/worker/literalFalse kill guards through acknowledgement; pending/partial/uncertain state preserved/refused, no refund/reset/release/job. **1,114 locked tests/no skips**,166 focused/typecheck/dependencies, scoped independent PASS; parent nine-child/two-SIGKILL proof in handoffs. Not real pricing/billing/auth/global admission/production budgets, all live action flags false and no CLI/env/runtime activation. Existing upstream modules/schema/runtime unchanged, unrelated config/HANDOFF excluded. Formal acceptance and real auto-generation/day-budget/kill-switch/shadow/calibration/adoption gates below remain open.
 
 - [x] **F1d offline synthetic proposal-selection/idempotent reservation software (`td-6a3d0d`, `3b3fca9`, verified 2026-11-10).**
