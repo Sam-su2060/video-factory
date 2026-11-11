@@ -269,3 +269,57 @@ artifact hashes. Outputs are local diagnostics, not bit-reproducibility claims.
 **not_run**, overall status **unknown**, `upload_eligible:false`, and
 `production_recommendation:null`. Human phone/OCR, production traffic/latency,
 reference-episode and production-adoption qualification remain separate gates.
+
+## Recorded offline experiment — 2026-11-11
+
+Completed from helper commit **`3beb11b`**, with four warmups and eight measured
+runs (two per cell), sequentially and without concurrent verification jobs.
+All twelve outputs passed full decode, 180-frame/PTS/geometry/native-color checks,
+and their source, encoder, color-probe, sample and comparison bindings were
+revalidated after publication. Earlier failed attempts were excluded entirely.
+
+- Immutable image: `sha256:981bc8b117c2e757b652bb36d77727fa1a9df938a3842e24f58c5755c28c2079`.
+- Raw report: `/tmp/opencode/render-benchmark-5dwhbksa/report.json` (ephemeral,
+  including approximately 291 MiB of retained local media/comparison artifacts).
+- Report SHA-256: `c9c2ae3253878b127ecb71f464a8a5e53f7c76927008e1bc1f87373a081a3754`.
+- Frozen sources SHA-256: `5b5a29ea05b59fba1891fe3c3ba7f8632d56e28df1971db1b6509b6dd4e680ab`.
+- Host supervisor: existing CPython3.11.15; Node24.22.2, four Remotion components
+  4.0.424, browser144.0.7559.20. Bundled encoder FFmpeg n7.1; distinct in-image
+  diagnostic decoder FFmpeg5.1.9; host validation tools FFmpeg/FFprobe8.0.1.
+- Same timed conversion/SPS recipe described above for every cell, cgroup3CPU/
+  4GiB/no-swap/512PIDs. OS caches not flushed; these are worker-local cold runs.
+
+Times below are seconds, rounded to three decimals. RSS is **KiB, largest
+accounted individual highwater, not simultaneous tree RAM**. Parentheses give
+the two-observation minimum–maximum, not a confidence interval.
+
+| Frame format | Concurrency | renderMedia median (range) | Node-child wall median | RSS median (range), KiB | Container/transport wall median |
+|---|---:|---:|---:|---:|---:|
+| PNG | 2 | 26.157 (25.021–27.293) | 29.267 | 1,105,466 (1,100,504–1,110,428) | 29.872 |
+| PNG | 3 | 24.420 (23.744–25.096) | 27.443 | 1,110,540 (1,100,564–1,120,516) | 28.103 |
+| JPEG92 | 2 | 15.798 (15.460–16.137) | 18.703 | 1,023,998 (1,023,972–1,024,024) | 19.336 |
+| JPEG92 | 3 | 14.403 (14.326–14.480) | 17.420 | 1,023,478 (1,023,428–1,023,528) | 18.062 |
+
+### Measured encoded-pixel differences
+
+Each measured output was compared across all180 frames with its same-repeat
+PNG/2 reference. PNG/3 and both PNG/2 repeats decoded identically on this fixture:
+SSIM minimum/mean **1.0**. Both JPEG concurrency variants/repeats had SSIM minimum
+**0.992287**, mean **0.9938203556** versus PNG; no quality threshold was inferred.
+
+For each variant, 12 header and 12 body ROIs were compared (six sample frames ×
+two repeats). PNG paths had zero sampled RGB differences. Both JPEG variants had
+the same measured ranges below; errors are 8-bit RGB component-code differences,
+not OCR or readability scores.
+
+| JPEG92 region | Mean absolute error range | Maximum RMS error | Maximum component error |
+|---|---:|---:|---:|
+| Header | 1.904283–1.909254 | 2.401409 | 62 |
+| Body | 1.668291–1.933461 | 2.377286 | 61 |
+
+Code and diagram side-by-sides/difference images remain in the raw attempt for
+inspection. This small visual-only experiment does not establish whole-episode
+throughput, audio parity, simultaneous aggregate memory, human phone readability,
+ICC/transfer calibration, production contention or live n8n latency. All four
+qualification checks remain **not_run**, overall status **unknown**, uploads
+false and production recommendation **null**. **No production setting changed.**
