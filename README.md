@@ -48,6 +48,29 @@ No live collection, live reservations, generation, upload, transmission,
 scheduling or publishing is enabled. Ownership, authority and timestamps remain
 unverified. See [the contract and safe-storage instructions](docs/operations/video-factory-offline-topic-ledger.md).
 
+## Opt-in offline render benchmark (G1a)
+
+`tests/run_render_benchmark.py --image sha256:<existing-local-image-id>` compares
+PNG/JPEG92 × concurrency2/3 on a frozen text/diagram fixture: four warmups and
+eight counterbalanced measured cold workers, no production/default changes.
+Existing immutable image only, networknone/read-only/non-root and bounded output;
+no build/install/pull or live n8n request. Reports retain scoped Node-child wait4
+RSS/walls, decode/SSIM/crop diagnostics, **not** aggregate tree RSS or production
+recommendations. OCR/phone/n8n-latency/production remain not_run and uploads false.
+Reports publish atomically only after final checks; failed provisional artifacts
+and bounded private diagnostics persist. Bundled encoder/library provenance is
+collected after Node wait4, separately from system diagnostic-tool metadata.
+Protocolv3 adds a common encoding-time full601/RGB→limited709 filter, strict
+actual-argument/color-tag checks and an independent tiny patch probe. The parent
+must run that standalone probe in the pinned image before another matrix; host
+pixel tests do not waive missing tags or qualify production color/readability.
+The probe gates native output before fixed `/usr/bin/ffmpeg` diagnostic decoding,
+reports that decoder separately, and never falls back or postprocesses matrix media.
+An exact encoding-only SPS/VUI BSF annotates the real converted stream; copy args
+stay unchanged. Direct/final-copy tags and final-copy pixels must pass independently;
+the annotation is not transfer-function or ICC conversion.
+See [recipe, isolation, measurements and unit-only checks](docs/operations/video-factory-offline-render-benchmark.md).
+
 ## Services
 
 - `n8n.service` exposes the n8n editor on `http://127.0.0.1:5678`

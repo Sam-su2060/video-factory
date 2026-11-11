@@ -1,5 +1,30 @@
 # Video factory baseline fixtures
 
+- `test_render_benchmark.py` / `run_render_benchmark.py` / `render_benchmark.cjs`
+  / `render_benchmark_worker.py`: G1a test-only PNG/JPEG92 × concurrency2/3 recipe
+  on unchanged baseline frames120–299 inclusive. Four warmups/eight balanced
+  measured fresh workers; frozen sources, immutable existing image and explicit
+  resource/isolation/output limits. Injected protocol/options/source/deadline/
+  highwater/SSIM/crop-corruption tests and Node stub contracts never start the
+  actual browser matrix. Real bounded dummy children test wait4's **individual,
+  not aggregate-tree** RSS scope. Tiny-file late guard/source/deadline/substitution
+  and process-free main tests verify provisional-to-atomic snapshot publication;
+  private bounded failure receipts and post-wait4 bundled encoder provenance use
+  strict protocolv3. The common encoding-time601/full→709/limited override retains
+  actual args and refuses unexpected hooks/filters; real tiny host PNG/JPEG
+  decodes test independent YUV math, incorrect-matrix refusal and strict tag gates.
+  A post-wait4 bounded standalone color probe must pass in the pinned image before
+  another matrix; host FFmpeg8 incomplete tags never become a passing image proof.
+  Native tags/geometry/count/rate gate the explicit fixed `/usr/bin/ffmpeg`
+  diagnostic decoder; separate decoder provenance and no-fallback failure tests
+  distinguish it from unchanged bundled encoding/probing.
+  Exact encoding-only `h264_metadata` SPS/VUI annotation follows the real color
+  conversion; no BSF is permitted on copy. Direct and final-copy native probes
+  both gate final-copy pixel checks; metadata annotation is not transfer/ICC conversion.
+  Actual matrix is a separate parent/operator
+  check; no production recommendation, n8n latency/OCR/phone qualification or
+  uploads. See [G1a operations](../../../docs/operations/video-factory-offline-render-benchmark.md).
+
 - `topic_admission_synthetic.json` / `test_topic_admission.py`: F1e **synthetic
   policy only**, not a ready admission request or live budget/rate qualification.
   Python-only API requires explicit frozen policy and clock/capacity/killswitch
