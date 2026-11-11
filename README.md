@@ -71,6 +71,23 @@ stay unchanged. Direct/final-copy tags and final-copy pixels must pass independe
 the annotation is not transfer-function or ICC conversion.
 See [recipe, isolation, measurements and unit-only checks](docs/operations/video-factory-offline-render-benchmark.md).
 
+## Opt-in offline capture profile (G1b)
+
+`tests/run_render_profile.py --image sha256:<existing-local-image-id>` uses public
+Remotion `renderFrames` on the unchanged PNG2 fixture (180 source frames120–299,
+scale4/3): one warmup/three measured fresh workers, no encoding. It retains all
+successful-attempt callback timings/hashes, saves/decodes six PNGs only, and ranks
+the true observed top10 with source-frame ties and repeat membership out of three.
+Protocolv2 uses native PNG writes to a private 768MiB spool (8MiB/file), not retained
+buffers; timings include those writes, not CPU/encoding/streaming/retry history.
+Browser close precedes one-file-at-a-time hashing. The physical tmpfs stays1GiB;
+a cooperative watchdog and cgroup memory-event diagnostics refuse unsafe runs.
+Existing immutable image only; unchanged G1a isolation/guards/atomic publication,
+separate strict capture protocol and installed API-byte comparisons, no downloads
+or node_modules overlay. Actual run follows parent checks/review. No runtime
+changes, n8n latency/OCR/phone/production approval or upload eligibility.
+See [recipe, scope, limits and offline tests](docs/operations/video-factory-offline-render-profile.md).
+
 ## Services
 
 - `n8n.service` exposes the n8n editor on `http://127.0.0.1:5678`

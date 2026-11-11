@@ -1,5 +1,23 @@
 # Video factory baseline fixtures
 
+- `test_render_profile.py` / `run_render_profile.py` / `render_profile.cjs` /
+  `render_profile_worker.py`: G1b capture-only `render-capture-profile-v2`, unchanged
+  PNG2/scale4/3/source120–299 fixture; one warmup/three measured fresh workers.
+  Native outputDir PNG writes and O(1) timing-only callbacks join exactly180 private
+  source files/hash/timing records; 8MiB/frame/768MiB spool within unchanged1GiB
+  tmpfs, cooperative50ms watchdog and cgroup event/peak known/unknown diagnostics.
+  Capture timing includes native writes; browser closes before one-file-at-a-time
+  hashes, six transported/saved/decoded PNGs only (not all-frame host archive).
+  Link/missing/extra/size/retry-duplicate/counter/SIGKILL/guard refusal tests preserve
+  prior failed attempts. Actual TS timing proves78code/102diagram sampled
+  frames. True duration-desc/source-ID-asc top10 and repeat membership exclude
+  warmup; not CPU/encoding/streaming/full retry history or a production-hotspot claim.
+  Injected contracts, VM-stub Node API/timer/limits, source-byte evidence, audited
+  child and late-publication tests never launch containers/browsers. Actual four
+  workers follow parent verification/review; no latency/OCR/human/production
+  qualification, defaults/cache adoption or uploads.
+  See [G1b operations](../../../docs/operations/video-factory-offline-render-profile.md).
+
 - `test_render_benchmark.py` / `run_render_benchmark.py` / `render_benchmark.cjs`
   / `render_benchmark_worker.py`: G1a test-only PNG/JPEG92 × concurrency2/3 recipe
   on unchanged baseline frames120–299 inclusive. Four warmups/eight balanced
