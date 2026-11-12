@@ -1,5 +1,15 @@
 # Video factory baseline fixtures
 
+- `test_channel_analytics_trial.py` / `run_channel_analytics_trial.py`: G1g
+  test-only `g1g-offline-channel-analytics-v1` offline channel analytics grant
+  and minimum-sample guardrail trial. Requires explicit opt-in read-only
+  `yt-analytics.readonly` fixture grants (refusing write/upload scopes and raw
+  tokens), enforces minimum sample-size and low-view floors (`>= 30` qualified
+  videos, `>= 500` views and `>= 2,000` impressions per video, `>= 25,000`
+  total views; refusing 5-video and low-view cohorts), and proves `F1b`
+  (`topic_scoring.py` `synthetic-coverage-v1`) weights remain 100% immutable.
+  See [G1g operations](../../../docs/operations/video-factory-offline-channel-analytics-trial.md).
+
 - `test_elk_layout_trial.py` / `run_elk_layout_trial.py`: G1f test-only
   `g1f-offline-elk-layout-v1` offline ELK (`org.eclipse.elk.layered`) graph layout
   trial with measured 36px node labels (`maxLines=2`) and 28px edge labels,

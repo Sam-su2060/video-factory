@@ -136,6 +136,18 @@ identities with 100% coordinate and edge-route invariance across progressive
 reveal beats. Production defaults and locked dependencies remain unchanged.
 See [layout schema, collision checks and progressive reveal verification](docs/operations/video-factory-offline-elk-layout-trial.md).
 
+## Opt-in offline channel analytics grant and minimum-sample guardrail trial (G1g)
+
+`tests/run_channel_analytics_trial.py --image sha256:<existing-local-image-id>`
+trials default-disabled read-only channel analytics grant validation
+(`https://www.googleapis.com/auth/yt-analytics.readonly`, refusing write/upload
+scopes and raw credentials), minimum sample-size and low-view floor guardrails
+(`>= 30` qualified videos, `>= 500` views and `>= 2,000` impressions per video,
+`>= 25,000` total views), and immutable `F1b` (`topic_scoring.py`) weight
+preservation (refusing automatic weight tuning from low-view or qualified
+cohorts). Production defaults and `synthetic-coverage-v1` weights remain
+unchanged. See [grant rules, sample floors and offline verification](docs/operations/video-factory-offline-channel-analytics-trial.md).
+
 
 ## Services
 
