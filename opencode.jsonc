@@ -1,0 +1,69 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // These exact directory boundaries were already approved and saved for n8n.
+  // Record them in project config so the policy is visible and reproducible.
+  // This is not a shell sandbox or a blanket uv-command approval.
+  "permissions": [
+    { "action": "external_directory", "resource": "/home/user3/.cache/uv/*", "effect": "allow" },
+    { "action": "external_directory", "resource": "/home/user3/.local/bin/*", "effect": "allow" },
+    { "action": "external_directory", "resource": "/home/user3/.local/share/uv/python/*", "effect": "allow" }
+  ],
+  "agents": {
+    "orchestrator": {
+      "permissions": [
+        { "action": "shell", "resource": "/home/user3/.local/bin/uv --version", "effect": "allow" },
+        { "action": "shell", "resource": "/home/user3/.local/bin/uv --offline pip check --python /tmp/opencode/video-factory-checkpoint-venv/bin/python", "effect": "allow" }
+      ]
+    },
+    "builder": {
+      "permissions": [
+        { "action": "shell", "resource": "/home/user3/.local/bin/uv --version", "effect": "allow" },
+        { "action": "shell", "resource": "/home/user3/.local/bin/uv --offline pip check --python /tmp/opencode/video-factory-checkpoint-venv/bin/python", "effect": "allow" }
+      ]
+    },
+    // Restricted roles append their own external_directory ask rules after
+    // shared rules. Repeat only the approved paths; retain shell/edit denies.
+    "explore": {
+      "permissions": [
+        { "action": "external_directory", "resource": "/home/user3/.cache/uv/*", "effect": "allow" },
+        { "action": "external_directory", "resource": "/home/user3/.local/bin/*", "effect": "allow" },
+        { "action": "external_directory", "resource": "/home/user3/.local/share/uv/python/*", "effect": "allow" }
+      ]
+    },
+    "quick": {
+      "permissions": [
+        { "action": "external_directory", "resource": "/home/user3/.cache/uv/*", "effect": "allow" },
+        { "action": "external_directory", "resource": "/home/user3/.local/bin/*", "effect": "allow" },
+        { "action": "external_directory", "resource": "/home/user3/.local/share/uv/python/*", "effect": "allow" }
+      ]
+    },
+    "planner": {
+      "permissions": [
+        { "action": "external_directory", "resource": "/home/user3/.cache/uv/*", "effect": "allow" },
+        { "action": "external_directory", "resource": "/home/user3/.local/bin/*", "effect": "allow" },
+        { "action": "external_directory", "resource": "/home/user3/.local/share/uv/python/*", "effect": "allow" }
+      ]
+    },
+    "consultant": {
+      "permissions": [
+        { "action": "external_directory", "resource": "/home/user3/.cache/uv/*", "effect": "allow" },
+        { "action": "external_directory", "resource": "/home/user3/.local/bin/*", "effect": "allow" },
+        { "action": "external_directory", "resource": "/home/user3/.local/share/uv/python/*", "effect": "allow" }
+      ]
+    },
+    "researcher": {
+      "permissions": [
+        { "action": "external_directory", "resource": "/home/user3/.cache/uv/*", "effect": "allow" },
+        { "action": "external_directory", "resource": "/home/user3/.local/bin/*", "effect": "allow" },
+        { "action": "external_directory", "resource": "/home/user3/.local/share/uv/python/*", "effect": "allow" }
+      ]
+    },
+    "reviewer": {
+      "permissions": [
+        { "action": "external_directory", "resource": "/home/user3/.cache/uv/*", "effect": "allow" },
+        { "action": "external_directory", "resource": "/home/user3/.local/bin/*", "effect": "allow" },
+        { "action": "external_directory", "resource": "/home/user3/.local/share/uv/python/*", "effect": "allow" }
+      ]
+    }
+  }
+}
