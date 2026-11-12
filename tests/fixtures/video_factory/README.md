@@ -1,5 +1,16 @@
 # Video factory baseline fixtures
 
+- `test_elk_layout_trial.py` / `run_elk_layout_trial.py`: G1f test-only
+  `g1f-offline-elk-layout-v1` offline ELK (`org.eclipse.elk.layered`) graph layout
+  trial with measured 36px node labels (`maxLines=2`) and 28px edge labels,
+  strict board-bounds/node-node/edge-label/non-incident-node collision checks
+  (`0` collisions; eliminates backward horizontal edges present in fixed-slot
+  `getDiagramSlots(3)` and `getDiagramSlots(5)` baselines), and preserved explicit
+  node identity with 100% coordinate and edge-route invariance across progressive
+  reveal beats. Verified in isolated container SSR probe without changing
+  production files or locked dependencies. See
+  [G1f operations](../../../docs/operations/video-factory-offline-elk-layout-trial.md).
+
 - `test_code_terminal_trial.py` / `run_code_terminal_trial.py`: G1e test-only
   `g1e-offline-code-terminal-v1` precomputed Shiki token (`shiki-precomputed-tokens-v1`),
   unified diff and progressive line-focus window, and maintained deterministic

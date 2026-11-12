@@ -125,6 +125,17 @@ fixtures run in a read-only, network-none, non-root container with a clean env
 allowlist. Production defaults and dependencies remain unchanged.
 See [token schema, command admission and sandbox verification](docs/operations/video-factory-offline-code-terminal-trial.md).
 
+## Opt-in offline ELK layered layout and progressive reveal trial (G1f)
+
+`tests/run_elk_layout_trial.py --image sha256:<existing-local-image-id>` trials
+precomputed `org.eclipse.elk.layered` (`RIGHT`, orthogonal routing) graph layouts
+with measured node labels (`36px`, `maxLines=2`) and edge labels (`28px`), strict
+board-bounds/node-node/edge-label/non-incident-node collision checks (`0` overlaps,
+eliminating fixed-slot backward horizontal edges), and preserved explicit node
+identities with 100% coordinate and edge-route invariance across progressive
+reveal beats. Production defaults and locked dependencies remain unchanged.
+See [layout schema, collision checks and progressive reveal verification](docs/operations/video-factory-offline-elk-layout-trial.md).
+
 
 ## Services
 
