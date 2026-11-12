@@ -1,5 +1,16 @@
 # Video factory baseline fixtures
 
+- `test_code_terminal_trial.py` / `run_code_terminal_trial.py`: G1e test-only
+  `g1e-offline-code-terminal-v1` precomputed Shiki token (`shiki-precomputed-tokens-v1`),
+  unified diff and progressive line-focus window, and maintained deterministic
+  terminal recording (`terminal-recording-v1`) trial. Verifies exact source
+  reconstruction, ellipsis refusal, 36px phone-reading density budgets, unified
+  diff focus shifts, strict command admission (refusing arbitrary commands, shell
+  metacharacters, network tools, secret reads, and Docker/Podman socket access),
+  and isolated container execution (`--read-only --network=none --user=1000:1000
+  --cap-drop=ALL`) without changing production files or locked dependencies. See
+  [G1e operations](../../../docs/operations/video-factory-offline-code-terminal-trial.md).
+
 - `test_export_parity_trial.py` / `run_export_parity_trial.py`: G1d test-only
   `g1d-offline-export-parity-v1` combined export/mix/metadata pass parity trial on
   synthetic pulsed-narration/music/cue fixtures. Proves original-over-derivative

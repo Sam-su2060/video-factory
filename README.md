@@ -113,6 +113,19 @@ and `SSIM=1.0` parity, loudness/ducking/cue/PCM parity (`2` MP4 write passes and
 Production export/mix/metadata defaults and upload eligibility remain unchanged.
 See [parity checks, counterfactuals and offline verification](docs/operations/video-factory-offline-export-parity.md).
 
+## Opt-in offline Shiki token, diff/line focus and terminal recording trial (G1e)
+
+`tests/run_code_terminal_trial.py --image sha256:<existing-local-image-id>` trials
+precomputed Shiki-compatible token artifacts (`shiki-precomputed-tokens-v1`),
+unified diff annotations (`context`/`add`/`remove`/`modify`) with progressive beat
+line-focus windows, and maintained deterministic terminal recordings
+(`terminal-recording-v1`). Arbitrary generated commands, shell metacharacters,
+network tools, secret reads and Docker/Podman socket access are refused; approved
+fixtures run in a read-only, network-none, non-root container with a clean env
+allowlist. Production defaults and dependencies remain unchanged.
+See [token schema, command admission and sandbox verification](docs/operations/video-factory-offline-code-terminal-trial.md).
+
+
 ## Services
 
 - `n8n.service` exposes the n8n editor on `http://127.0.0.1:5678`
