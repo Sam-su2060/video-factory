@@ -1,5 +1,18 @@
 # Video factory baseline fixtures
 
+- `test_export_parity_trial.py` / `run_export_parity_trial.py`: G1d test-only
+  `g1d-offline-export-parity-v1` combined export/mix/metadata pass parity trial on
+  synthetic pulsed-narration/music/cue fixtures. Proves original-over-derivative
+  source selection, separate unencoded filtergraph `loudnorm` analysis necessity
+  versus single-pass dynamic drift (`-15.72` LUFS target miss), 3-pass sequential
+  reference versus 1-pass combined output parity across `stream_copy` and
+  deterministic `video_encode` modes, ISO BMFF `moov < mdat` (`+faststart`) box
+  inspection (including 64-bit `largesize` headers and bare-copy rejection), exact
+  video packet SHA256 and `SSIM=1.0` parity, LUFS/dBTP/PCM RMS/ducking/SFX parity,
+  and escaped `FFMETADATA1` tags/contiguous chapters. Saves 2 intermediate MP4 write
+  passes and 1 lossy AAC generation without changing production defaults or upload
+  eligibility. See [G1d operations](../../../docs/operations/video-factory-offline-export-parity.md).
+
 - `test_render_bundle_cache.py` / `run_render_bundle_cache.py` /
   `render_bundle_cache.cjs` / `render_bundle_cache_worker.py`: G1c test-only keyed
   completed-output reuse; source/lockfile/browser/image/API/recipe/stable-public

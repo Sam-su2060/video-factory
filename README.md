@@ -100,6 +100,19 @@ enter cache entries. Three isolated workers compare sampled PNG stills only;
 this is not a production cache, whole-video parity or speedup qualification.
 See [recipe, trust boundary and offline checks](docs/operations/video-factory-offline-bundle-cache.md).
 
+## Opt-in offline combined export/mix/metadata pass parity trial (G1d)
+
+`tests/run_export_parity_trial.py --image sha256:<existing-local-image-id>` trials
+combining declared sound mixing, bound second-pass loudness normalization, video
+stream-copy or deterministic `libx264` export, `FFMETADATA1` format/chapter tags
+and `-movflags +faststart` into one output encode/mux pass after a separate
+unencoded filtergraph analysis pass (`-vn -f null -`). It proves original-over-derivative
+source selection, ISO BMFF `moov < mdat` faststart layout, video packet SHA256
+and `SSIM=1.0` parity, loudness/ducking/cue/PCM parity (`2` MP4 write passes and
+`1` lossy AAC generation saved), and single-pass dynamic counterfactual drift.
+Production export/mix/metadata defaults and upload eligibility remain unchanged.
+See [parity checks, counterfactuals and offline verification](docs/operations/video-factory-offline-export-parity.md).
+
 ## Services
 
 - `n8n.service` exposes the n8n editor on `http://127.0.0.1:5678`
