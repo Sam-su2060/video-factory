@@ -1,5 +1,17 @@
 # Video factory baseline fixtures
 
+- `test_render_bundle_cache.py` / `run_render_bundle_cache.py` /
+  `render_bundle_cache.cjs` / `render_bundle_cache_worker.py`: G1c test-only keyed
+  completed-output reuse; source/lockfile/browser/image/API/recipe/stable-public
+  inputs, explicit publicDir and Webpack caching disabled. Fresh private entries
+  and byte-copied A/B asset views, true bundle-call-count hits, cold/control/source/
+  public misses and lock/browser admission refusals. Stale/undeclared assets,
+  corrupt/partial/linked entries, source/receipt/deadline/publication failures refuse.
+  Three isolated workers (excluded warmup/two observations),20 sampled PNG stills
+  each; synthetic VM tests launch no containers or browsers. No production cache,
+  full-video/encoded parity, performance or live qualification is inferred.
+  See [G1c operations](../../../docs/operations/video-factory-offline-bundle-cache.md).
+
 - `test_render_profile.py` / `run_render_profile.py` / `render_profile.cjs` /
   `render_profile_worker.py`: G1b capture-only `render-capture-profile-v2`, unchanged
   PNG2/scale4/3/source120–299 fixture; one warmup/three measured fresh workers.

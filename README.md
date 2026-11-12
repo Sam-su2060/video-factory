@@ -88,6 +88,18 @@ or node_modules overlay. Actual run follows parent checks/review. No runtime
 changes, n8n latency/OCR/phone/production approval or upload eligibility.
 See [recipe, scope, limits and offline tests](docs/operations/video-factory-offline-render-profile.md).
 
+## Opt-in offline bundle reuse trial (G1c)
+
+`tests/run_render_bundle_cache.py --image sha256:<existing-local-image-id>` trials
+private completed-output reuse keyed by source/fonts/config/lockfile/browser/image,
+recipe, API evidence and admitted stable-public bytes. Webpack caching stays off;
+an explicit public directory avoids implicit project-public copying. Cold/hit/
+uncached controls and invalidation cases prove reuse by bundle-call counts, not
+timing alone. Fresh declared A/B job-asset views reject stale references and never
+enter cache entries. Three isolated workers compare sampled PNG stills only;
+this is not a production cache, whole-video parity or speedup qualification.
+See [recipe, trust boundary and offline checks](docs/operations/video-factory-offline-bundle-cache.md).
+
 ## Services
 
 - `n8n.service` exposes the n8n editor on `http://127.0.0.1:5678`
