@@ -1,11 +1,27 @@
 # Video Factory Modernization — Implementation Plan Progress Report
 
-- **Generated:** 2026-11-13 (revised after non-destructive A0/A5/D3e live checks and link/hash verification)
+- **Updated:** 2026-11-15 (reconciled November 14 rollout/API smoke records with November 15 read-only readiness checks)
 - **Source Plan:** [`docs/superpowers/plans/2026-11-04-video-factory-modernization.md`](docs/superpowers/plans/2026-11-04-video-factory-modernization.md)
 - **Branch / Baseline:** `professional-youtube-video-pipeline` (verified offline code through G1g `76cefe4`; progress report base `2674dfd`)
-- **Offline Verification Baseline:** `1,312` locked unit tests (`0` skips), Node 24 TypeScript typecheck (`tsc --noEmit`), isolated Podman container proofs against `sha256:981bc8b117c2e757b652bb36d77727fa1a9df938a3842e24f58c5755c28c2079`, and `scripts/check_memory_setup.py`.
+- **Recorded Offline Verification Baseline (2026-11-12):** `1,312` locked unit tests (`0` skips), Node 24 TypeScript typecheck (`tsc --noEmit`), isolated Podman container proofs against `sha256:981bc8b117c2e757b652bb36d77727fa1a9df938a3842e24f58c5755c28c2079`, and `scripts/check_memory_setup.py`. The November 13 host run was also `OK` (`1,311` tests run, `9` skipped on Python 3.14); neither full suite was rerun for this documentation audit.
 
-All offline software implementations, contracts, and isolated container trials across Phases **A0 through G1g** are **DONE** and committed locally. Every remaining open item in the plan requires **explicit user/operator intervention** (privileged systemd/host deployment, live OAuth/provider credentials, paid API test budgets, human phone/listening review, or 14-day live shadow observation).
+The listed offline software implementations, contracts, and isolated trials across Phases **A0 through G1g** are completed local checkpoints, **not production qualification**. Canonical runtime rollout and a live API render have since succeeded, but the smoke test exposed engineering/integration defects as well as remaining operator gates. Pending work is **not limited to approvals or credentials**.
+
+## 0. Current Readiness — Portal Preview vs Full Delivery
+
+- **Completed live, recorded November 14:** canonical B1/B2 release activation, main `Video Factory - Run And Preview` workflow update (14 nodes, inactive, upload off), and host Tesseract/English installation. Do not repeat these as pending rollout tasks. See [`HANDOFF.md`](HANDOFF.md) for the recorded privileged checks and backups.
+- **Live API smoke, recorded November 14:** `job_2979c7e8` completed a 60-second-target render (`55.552s`, `1,666` frames, OpenAI `tts-1-hd`/`onyx`); authenticated preview and MP4 download returned `200`. Upload dry-run returned `200`, while real-upload preflight correctly returned `409 qc_record_not_passed`; no successful upload or portal execution is established.
+- **Fresh November 15 checks:** `n8n`, `n8n-bridge`, `video-factory`, and Caddy are active; local n8n/bridge/factory health returns `200`, factory worker is alive and not draining, and unauthenticated bridge status returns `401`. Selected-release bridge, semantic, OCR, and upload-QC sources match the repository. The three documented preview/workflow suites pass **29 tests** (`11` bridge preview, `15` start/poll, `3` upload-workflow). Memory validation and whitespace checks pass.
+- **Evidence limits:** live job files and the n8n database are not readable by this session, so November 14 job/workflow details remain recorded evidence rather than a fresh privileged inspection. The portal hostname did not resolve from this shell; user-browser/tailnet reachability is **unverified**, not proven globally unavailable. No new paid calls or runtime changes were made by this audit.
+
+### Next safe portal trial (not yet portal-qualified)
+
+1. Confirm browser access to the [n8n portal](https://clawsrv.tail6629b1.ts.net:51443) and open the main workflow `4c6f5e9c-9a88-4694-8ba8-fe6d0b00bc1b`, not the older Start Poll copy. Confirm the optional-download branch is present and uploads remain off.
+2. In `Video Inputs`, choose a short topic, set `target_duration_seconds: 60`, `duration_minutes: 0`, `background_music: false`, `upload_to_youtube: false`, and `download_mp4: true`. Keep the workflow inactive and execute manually; a new render uses paid providers.
+3. Retain the template's **90-second Wait**. Rapid API polling previously triggered the factory's `10 requests / 60s` limiter through the bridge; the slower template cadence should avoid that single-run burst but is not yet live portal qualification.
+4. Verify start → wait/status → completion → `Preview Summary` and MP4 binary/download, retaining the job and execution IDs as evidence. Qualify `download_mp4: false` separately. A completed diagnostic render does not clear QC or authorize upload.
+
+OAuth reauthorization, production QC approval, licensed background audio, review/Telegram wiring, pruning, and automated scouting are **not prerequisites for this upload-off preview trial**. They remain gates for their respective delivery/automation features below. Disk is currently `87%` used with about `9.3G` available; keep pruning disabled until preservation choices and deletion approval are explicit.
 
 ---
 
@@ -66,16 +82,16 @@ All offline software implementations, contracts, and isolated container trials a
 
 ---
 
-## 2. Pending Items Requiring User / Operator Intervention
+## 2. Remaining Engineering Work & User / Operator Gates
 
 ### Phase A & B — Privileged Host Rollout, Service Promotion & Timer Gates
 1. **A0 Live SQLite Workflow Refresh & Artifact Pinning ([plan L76–77](docs/superpowers/plans/2026-11-04-video-factory-modernization.md#L76-L77)):**
-   - **Status:** `INSPECTED & BACKED UP (2026-11-13); BRIDGE ?view=preview LIVE (2026-11-14) — Needs Pin Selection & Approved Live Workflow PUT`
-   - **Checked Offline / Privileged Read-Only (Non-Destructive):**
-     - `video-factory/data/` (`4.2G`, `32` June 2026 `job_*` directories: `27` `completed`, `5` `failed`, `0` in-flight) and `/var/lib/n8n-bridge` are already owned by `openclawsvc:openclawsvc` (`0755`); zero `.keep` markers, zero `pinned: true` flags, all `delivery.youtube.status == "disabled"` with no `video_id`. `job_c5b4e645` matches [`video-factory/preview/job_c5b4e645.mp4`](video-factory/preview/job_c5b4e645.mp4) and [`job_c5b4e645_thumb.png`](video-factory/preview/job_c5b4e645_thumb.png).
-     - Live `/var/lib/n8n/database.sqlite` passed `PRAGMA integrity_check` (`('ok',)`), holds inactive workflows `4c6f5e9c-9a88-4694-8ba8-fe6d0b00bc1b` (`Video Factory - Run And Preview`, legacy schema missing `Should Download MP4?` / `?view=preview`), `5NdxBWVPaM8B63GP` (`Video Factory - Run And Preview - Start Poll`), and `6aSjKo8NCl7ueQMj` (legacy temp), plus `YouTube account` credential (`uM1kJq7q9N4HB3yG`, `youTubeOAuth2Api`) matching the repo template.
-     - Live parity & connectivity: `/usr/local/libexec/video-factory/fetch_video_factory_env.sh` matches [`scripts/fetch_video_factory_env.sh`](scripts/fetch_video_factory_env.sh), `n8n` container reaches `http://10.0.2.2:50092/health`, live authenticated bridge `?view=preview` on `job_c5b4e645` returns `completed` (`upload_eligible: false`), and configured env keys exist in `/run/video-factory/video-factory.env` and `/etc/n8n/n8n.env`. Live n8n workflows remain on the pre-rollout templates until workflow `PUT` approval.
-   - **Intervention Needed:** Operator selection of comparison job(s) to preserve (`.keep`), and explicit approval to `PUT` updated workflow JSONs into live n8n (`4c6f5e9c-9a88-4694-8ba8-fe6d0b00bc1b` and optionally `5NdxBWVPaM8B63GP`).
+   - **Status:** `MAIN PREVIEW WORKFLOW UPDATED (2026-11-14) — Portal Execution & Pin Selection Pending`
+   - **Recorded Checks & Rollout:**
+      - November 13 inspection found `32` June jobs (`27` completed, `5` failed, `0` in-flight), correct `openclawsvc` ownership, and no pins; these are historical counts, not a post-smoke inventory. `job_c5b4e645` matches [`video-factory/preview/job_c5b4e645.mp4`](video-factory/preview/job_c5b4e645.mp4) and [`job_c5b4e645_thumb.png`](video-factory/preview/job_c5b4e645_thumb.png).
+      - The n8n SQLite integrity check passed November 13. On November 14 all three workflows were backed up to `/var/lib/video-factory/backups/workflows-20261114/`; main workflow `4c6f5e9c-9a88-4694-8ba8-fe6d0b00bc1b` was updated to the canonical 14-node preview/optional-download template (`updatedAt: 2026-11-14T17:19:27.096Z`), preserving its `youTubeOAuth2Api` attachment, `active: false`, `upload_to_youtube: false`, private privacy, and disabled POST retries.
+      - Canonical bridge preview and n8n-container → host connectivity passed during rollout; authenticated preview/download also passed on the new smoke job. The older Start Poll workflow `5NdxBWVPaM8B63GP` and temp workflow `6aSjKo8NCl7ueQMj` are not recorded as updated.
+   - **Intervention Needed:** Execute the main workflow in the actual portal using section 0. Select reference jobs to preserve before any pruning. Updating the older Start Poll copy is optional if it will be used, not a prerequisite for testing the updated main workflow.
 2. **A5 Prune Timer Activation ([plan L142](docs/superpowers/plans/2026-11-04-video-factory-modernization.md#L142)):**
    - **Status:** `DRY-RUN & OWNERSHIP VERIFIED (2026-11-13) — Activation Needs Operator Approval & Pinning First`
    - **Checked Offline / Privileged Read-Only (Non-Destructive):** Ran `python3 scripts/prune_video_factory_jobs.py --data-dir /home/user3/n8n_srv/video-factory/data --max-age-days 14` (exit `0`): `jobs_pruned=32`, `bytes_to_delete=4505881899` (`339` files), `bytes_deleted=0`, `skipped_jobs=0`, `errors=0`. Verified `openclawsvc:openclawsvc` already owns `video-factory/data/` and all `32` `job_*` dirs; `/etc/systemd/system/video-factory-prune.{service,timer}` remain uninstalled/disabled.
@@ -83,35 +99,38 @@ All offline software implementations, contracts, and isolated container trials a
 3. **B1/B2 Legacy Restore Rehearsal & Production Service Promotion ([plan L159](docs/superpowers/plans/2026-11-04-video-factory-modernization.md#L159), [`docs/operations/video-factory-b1-b2-rollout.md`](docs/operations/video-factory-b1-b2-rollout.md)):**
    - **Status:** `ACTIVATED LIVE (2026-11-14) — Manual Legacy Restore Rehearsal Not Run`
    - **Completed Prep & Rollout:** Snapshotted legacy units, `/usr/local/bin` helpers, `/var/lib/video-factory/overrides`, `/var/lib/n8n`, `openclawsvc-images.txt`, and live n8n workflow JSONs (`0600`) to `/root/vf-pre-b1-backup-20261113-212438`; promoted qualified image `sha256:981bc8b117c2e757b652bb36d77727fa1a9df938a3842e24f58c5755c28c2079` into `openclawsvc`'s rootless Podman store (keeping `localhost/video-factory:latest` untouched); staged, verified, selected, and activated `/var/lib/video-factory/releases/d9ac67d7002deeeddc45aa1f` (`/var/lib/video-factory/current`) with canonical [`systemd/video-factory.service`](systemd/video-factory.service) & [`systemd/n8n-bridge.service`](systemd/n8n-bridge.service), `BOOTSTRAP_DRAIN=1`, `tsc --noEmit`, `/usr/local/bin/*` helper symlinks, and deploy backup `/var/lib/video-factory/backups/20261114-165529-65891`. Post-rollout checks pass: `/health` (`drain_supported: true`, `draining: false`), fail-closed `401` unauth checks, authenticated `200` on `/status/job_c5b4e645` and `/videojob/status/job_c5b4e645?view=preview`, live container package/Remotion mounts, and `n8n` -> `http://10.0.2.2:50092/health`.
-   - **Intervention Needed:** Optional operator decision on whether to rehearse a manual legacy rollback against `/root/vf-pre-b1-backup-20261113-212438` in a quiet window (note: no paid live render test has run on the new runtime yet).
+   - **Intervention Needed:** Optional operator decision on whether to rehearse a manual legacy rollback against `/root/vf-pre-b1-backup-20261113-212438` in a quiet window. The November 14 paid API render succeeded on the new runtime; actual portal execution remains unverified. Restore rehearsal is not a prerequisite for the upload-off preview trial.
 
 ### Phase C — Live Paid Provider Qualification & Production QC Profile Approval
 4. **C1 Live Static Acquisition & Semantic Critic Calibration ([plan L187, L195, L199](docs/superpowers/plans/2026-11-04-video-factory-modernization.md#L187-L199)):**
-   - **Status:** `PENDING (Needs Paid API Budget & Operator Calibration)`
-   - **Intervention Needed:** Operator approval of a small paid LLM/OpenRouter budget to calibrate the semantic critic (`C1h`) against live model responses and register an approved release-owned production QC profile in `C1j` (currently empty by design so uploads fail closed).
+   - **Status:** `LIVE API SMOKE PASSED — Research/Semantic/QC Qualification Blocked`
+   - **Recorded Smoke Findings:** OpenRouter model-catalog access, Tavily live search, and bounded static acquisition passed. However, `research.json` remained `unverified` (four secondary sites with no mapped owner and `invalid_support`), final-text checks failed with two numeric-membership failures and unresolved classification/reference checks, and semantic packet preparation refused `113` surfaces against the `96`-surface cap.
+   - **Engineering & Intervention Needed:** Resolve evidence/claim/classification failures and semantic packet budgeting without weakening bounded validation; rerun targeted regressions and approved live qualification. Configure `VIDEO_FACTORY_PRICING_CATALOG` and approved cost ceilings (`estimated_cost_usd` is currently `unknown`). Calibrate the semantic critic with a separately approved budget and register an independently approved release-owned production QC profile; `QUALIFIED_PROFILES` remains empty and uploads fail closed.
 5. **C2 Live TTS & OpenRouter Route Qualification ([plan L228, L230–232](docs/superpowers/plans/2026-11-04-video-factory-modernization.md#L228-L232)):**
-   - **Status:** `PENDING (Needs Paid Provider Credentials & Human Listening)`
-   - **Intervention Needed:** Operator-approved API credentials and test budget to run short A/B voice samples (ElevenLabs character-timestamped TTS vs OpenAI replacement before the Jan 6, 2027 deprecation deadline), human listening verification for omissions/substitutions, commercial voice rights confirmation, and live OpenRouter model-catalog selection.
+   - **Status:** `OPENAI TTS SMOKE PASSED — Voice/Alignment/Listening Qualification Pending`
+   - **Recorded Smoke:** OpenAI and OpenRouter credentials/model catalogs worked; `job_2979c7e8` used OpenAI `tts-1-hd`/`onyx`. Credential presence and one successful render are not speech-fidelity, alignment, or replacement-route qualification.
+   - **Intervention Needed:** Approved A/B voice/replacement-route tests, human listening for omissions/substitutions, and commercial voice-rights confirmation. ElevenLabs still needs its adapter and `ELEVENLABS_API_KEY` if that route is adopted; it is not needed for the existing OpenAI preview path.
 
 ### Phase D — Live Egress Capture, Licensed Audio Assets & Human Reference-Episode Approval
 6. **D1b / D3 Human Phone & Desktop Visual/Audio Review ([plan L268, L317–322](docs/superpowers/plans/2026-11-04-video-factory-modernization.md#L268-L322)):**
-   - **Status:** `PENDING (Needs Licensed Assets & Human Operator Review)`
-   - **Intervention Needed:**
-     - Operator supply of commercially licensed music/SFX WAV files with attribution metadata for `D3d`.
-     - Optional host installation of `tesseract-ocr` (`eng`) if local OCR (`D3e`) is desired in production (`tesseract` binary confirmed absent on host on 2026-11-13).
-     - Explicit human operator review of sampled `640×360` phone contact sheets and one full 4–6 minute reference episode for phone legibility, pacing, and `-14 LUFS / <= -1 dBTP` final mix quality.
+   - **Status:** `LIVE MIX/OCR GAPS — Licensed Assets & Human Review Pending`
+   - **Engineering & Intervention Needed:**
+      - The smoke's encoded mix measured about `-17 LUFS`, outside the `[-15, -13]` policy. Qualify a compliant final encoded mix; offline normalization tooling is not default runtime adoption or listener approval.
+      - Host `tesseract-ocr`/English were installed November 14, but Tesseract is absent from the running factory image. OCR rejects quality bindings containing `mix_diagnostics.json` with `invalid_ocr_source_bindings`; scratch removal allowed only `24/40` samples, leaving partial coverage. Fix the binding integration, qualify engine availability in the intended runtime, and resolve coverage before claiming OCR readiness; do not repeat host installation as the missing task.
+      - Supply commercially licensed music/SFX WAV files and attribution metadata for `D3d` before enabling that feature; `/app/music` assets are absent in the recorded live image. Background music stays off for the initial preview trial.
+      - Human review of sampled `640×360` phone contact sheets and one full 4–6 minute reference episode remains pending for legibility, pacing, speech fidelity, and `-14 LUFS / <= -1 dBTP` final mix quality.
 7. **D2 Live Public-Egress Capture Service Qualification ([plan L285–291](docs/superpowers/plans/2026-11-04-video-factory-modernization.md#L285-L291)):**
    - **Status:** `PENDING (Needs Live Network Boundary Rollout)`
-   - **Intervention Needed:** Operator approval to run a bounded live official-docs capture sample across an enforced public-HTTP(S)-only network boundary and human review of captured `EvidenceShot` highlights.
+   - **Intervention Needed:** Operator approval to run a bounded live official-docs capture sample across an enforced public-HTTP(S)-only network boundary and human review of captured `EvidenceShot` highlights. November 14 static text acquisition success does not qualify browser capture or its egress boundary.
 
 ### Phase E — Live YouTube OAuth Grants, n8n Workflow Import & Disposable Upload Test
 8. **E1 Live OAuth Preflight, n8n Template Import & Disposable Private Upload ([plan L351–360](docs/superpowers/plans/2026-11-04-video-factory-modernization.md#L351-L360)):**
-   - **Status:** `PENDING (Needs OAuth Re-Grant & Live n8n Import)`
+   - **Status:** `MAIN WORKFLOW UPDATED — Portal Execution, OAuth & Delivery Qualification Pending`
    - **Intervention Needed:**
-     - Operator re-authorization of YouTube OAuth credentials with caption/thumbnail scopes (`youtube.force-ssl` / custom thumbnail eligibility).
-     - Importing the updated workflow templates ([`workflows/video-factory-run-and-preview.json`](workflows/video-factory-run-and-preview.json) and [`workflows/video-factory-start-render.json`](workflows/video-factory-start-render.json)) into live n8n (`4c6f5e9c-9a88-4694-8ba8-fe6d0b00bc1b` and `5NdxBWVPaM8B63GP`), preserving OAuth credential attachments and inactive defaults.
-     - Configuring a real authenticated review secret/session adapter (`E1g`) and Telegram outbound digest destination (`E1c`).
-     - Operator-authorized test upload and schedule/publish check on a **disposable test video**.
+      - Reauthorize the existing YouTube OAuth credential in the browser for required upload/caption/thumbnail access (`youtube.force-ssl` / custom thumbnail eligibility); November 14 inspection recorded `isResolvable=0`. Standalone host-CLI use additionally needs its own OAuth environment configuration. These are upload gates, not requirements for upload-off rendering.
+      - Qualify actual manual execution of the already-updated main [`run-and-preview` workflow](workflows/video-factory-run-and-preview.json), including MP4 and summary-only branches. Updating the older Start Poll copy, if needed, requires its own approved change preserving credentials and inactive defaults.
+      - Configure a real authenticated review secret/session adapter (`E1g`) and Telegram outbound digest destination (`E1c`) for the full review/delivery flow; existing internal Telegram configuration alone does not wire outbound digests.
+      - After production QC and OAuth gates pass, perform a separately operator-authorized **disposable private upload**. Scheduling/publishing require separate approval; the documentation checkpoint authorizes neither. Current real-upload preflight returns `409 qc_record_not_passed` as intended.
 
 ### Phase F & G — Curated Watchlist, 14-Day Live Shadow Mode & Production Opt-Ins
 9. **F1 Curated Watchlist Approval & 14-Day Digest-Only Shadow Period ([plan L383–390](docs/superpowers/plans/2026-11-04-video-factory-modernization.md#L383-L390)):**
