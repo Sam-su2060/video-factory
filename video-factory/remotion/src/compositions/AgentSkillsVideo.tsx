@@ -1287,6 +1287,8 @@ export const SectionVisual: React.FC<{
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const beat = activeVisualBeat(section.beats, sectionStartFrame + frame);
+  const beatIndex = beat && section.beats ? section.beats.indexOf(beat) : -1;
+  const prevBeat = beatIndex > 0 && section.beats ? section.beats[beatIndex - 1] : undefined;
   const beatStart = beat ? beat.start_frame - sectionStartFrame : 0;
   const beatDuration = beat ? beat.end_frame - beat.start_frame : 1;
   requireTextDensity(section.section_title, 1280, FONT_SIZE_HEADING, 2);
@@ -1331,7 +1333,7 @@ export const SectionVisual: React.FC<{
       <div data-visual-hint style={{ fontSize: FONT_SIZE_SECONDARY, color: theme.accent }}>
         {section.content_kind === "illustrative" ? "Illustrative example" : section.visual_hint}
       </div>
-      <CameraFrame motion={beat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
+      <CameraFrame motion={beat?.camera_motion} prevMotion={prevBeat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
         {!item ? <div data-evidence-missing style={{ fontSize: FONT_SIZE_BODY }}>Evidence unavailable · preview only</div> :
           scene === "evidence-shot" && receipt && evidenceShotLayout(receipt) ? <EvidenceShot receipt={receipt} accent={theme.accent} beatStart={beatStart} /> :
           scene === "quote-card" || scene === "evidence-shot" ? <QuoteCard evidence={item} quote={target?.quote_text || item.excerpt} accent={theme.accent} /> :
@@ -1402,7 +1404,7 @@ export const SectionVisual: React.FC<{
         </div>
 
         <div style={{ flex: 1, minHeight: 0, display: "flex", justifyContent: "center", alignItems: "center", zIndex: 10 }}>
-          <CameraFrame motion={beat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
+          <CameraFrame motion={beat?.camera_motion} prevMotion={prevBeat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
             {hasDiagramAsset ? (
               <DrawioDiagramPanel assetPath={section.diagram_asset_path || ""} theme={theme} />
             ) : (
@@ -1459,7 +1461,7 @@ export const SectionVisual: React.FC<{
         </div>
       </div>
 
-      <CameraFrame motion={beat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
+      <CameraFrame motion={beat?.camera_motion} prevMotion={prevBeat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
         {tableMode ? <TablePanel headers={section.table_headers || []} rows={section.table_rows || []} theme={theme} keyPoints={keyPoints} beat={beat} /> : null}
         {!tableMode && comparisonMode ? <ComparisonPanel items={section.comparison_items || []} theme={theme} keyPoints={keyPoints} beat={beat} /> : null}
         {!tableMode && !comparisonMode && !diagramMode && terminalMode ? (

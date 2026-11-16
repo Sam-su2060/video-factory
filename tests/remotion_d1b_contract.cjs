@@ -51,7 +51,18 @@ if (data.check === 'tokens') {
     assert(Math.abs(c.x)+tokens.PRIMARY_VISUAL.width*c.scale/2 <= tokens.SAFE_FRAME.width/2+.001);
     assert(Math.abs(c.y)+tokens.PRIMARY_VISUAL.height*c.scale/2 <= tokens.SAFE_FRAME.height/2+.001);
   }
-  names.push('font floors','density refusal','exact source window','bounded camera');
+  const b0={mode:'pan-focus',start_scale:1,end_scale:1.18,focus_box:{x:.08,y:.15,width:.84,height:.32}};
+  const b1={mode:'push-in',start_scale:1,end_scale:1.18,focus_box:{x:.08,y:.55,width:.84,height:.32}};
+  const b2={mode:'steady',start_scale:1,end_scale:1,focus_box:{x:.1,y:.16,width:.8,height:.68}};
+  const b0End=camera.cameraAtFrame(b0,149,150);
+  const b1Start=camera.cameraAtFrame(b1,0,150,b0);
+  assert(Math.abs(b1Start.scale-b0End.scale)<=1e-9);
+  assert(Math.abs(b1Start.x-b0End.x)<=1e-9 && Math.abs(b1Start.y-b0End.y)<=1e-9);
+  const b1End=camera.cameraAtFrame(b1,149,150,b0);
+  const b2Start=camera.cameraAtFrame(b2,0,150,b1);
+  assert(Math.abs(b2Start.scale-b1End.scale)<=1e-9);
+  assert(Math.abs(b2Start.y-b1End.y)<=1e-9);
+  names.push('font floors','density refusal','exact source window','bounded camera','continuous beat camera');
 }
 
 if (data.check === 'timing') {
@@ -107,7 +118,8 @@ if(data.check === 'cards') {
 if(data.check === 'focus') {
   const claim=data.catalog[0].claim_id;
   const mk=(start,end,line)=>({anchor_id:`b${line}`,section_id:'s1',start_frame:start,end_frame:end,claim_ids:[claim],
-    scene:'code-line-focus',focal_target:{source_field:'code',start_line:line,end_line:line}});
+    scene:'code-line-focus',focal_target:{source_field:'code',start_line:line,end_line:line},
+    camera_motion:{mode:'push-in',start_scale:1,end_scale:1.18,focus_box:{x:.08,y:line===1?.15:.55,width:.84,height:.32}}});
   const anchors=[mk(90,240,1),mk(240,407,17)];
   const section={id:'s1',text:'Exact source.',claim_ids:[claim],content_kind:'illustrative',section_title:'Inspect the lease',visual_hint:'code',visual_icon:'terminal',
     duration_seconds:10,audio_path:'',code:Array.from({length:20},(_,i)=>`const v_${i+1} = "--keep_exact";`).join('\n'),key_points:['Exact source'],beats:anchors};
@@ -117,6 +129,11 @@ if(data.check === 'focus') {
   assert.equal(beats.activeVisualBeat(anchors,407),undefined);
   assert.throws(()=>beats.validateVisualBeats([{...anchors[0],claim_ids:['unknown']},anchors[1]],section,{start_frame:90,end_frame:407}));
   assert.throws(()=>beats.validateVisualBeats([{...anchors[0],focal_target:{start_line:NaN}},anchors[1]],section,{start_frame:90,end_frame:407}));
+  const parseCam=html=>{const m=html.match(/transform:translate\(([-0-9.e]+)px, ?([-0-9.e]+)px\) scale\(([-0-9.e]+)\)/); assert(m); return m.slice(1).map(Number);};
+  frame=149; const endCam=parseCam(render(composition.SectionVisual,{section,theme,topic:'Lease',sectionStartFrame:90,evidence:data.evidence}));
+  frame=150; const nextCam=parseCam(render(composition.SectionVisual,{section,theme,topic:'Lease',sectionStartFrame:90,evidence:data.evidence}));
+  assert(Math.abs(endCam[2]-1.04)<1e-6 && Math.abs(nextCam[2]-endCam[2])<1e-6);
+  assert(Math.abs(nextCam[1]-endCam[1])<1e-6);
   frame=160;
   const html=render(composition.SectionVisual,{section,theme,topic:'Lease',sectionStartFrame:90,evidence:data.evidence});
   assert(html.includes('v_17')); assert(html.includes('--keep_exact')); assert(html.includes('data-progressive-focus="active"'));

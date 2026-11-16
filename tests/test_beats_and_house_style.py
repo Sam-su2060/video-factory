@@ -405,6 +405,35 @@ class HouseStyleAndBeatsTest(unittest.TestCase):
             props_data["sections"][0]["beats"],
         )
 
+    def test_section_camera_motion_is_continuous_across_all_beat_types(self):
+        long_text = " ".join(f"word{i}" for i in range(60))
+        sections = [
+            {"id": "s1", "visual_hint": "concept", "duration_seconds": 24.0, "text": long_text, "key_points": ["First", "Second", "Third"], "claim_ids": []},
+            {"id": "s2", "visual_hint": "code", "duration_seconds": 24.0, "text": long_text, "code": "\n".join(f"line_{i}" for i in range(10)), "claim_ids": []},
+            {"id": "s3", "visual_hint": "terminal", "duration_seconds": 24.0, "text": long_text, "command_list": ["cmd a", "cmd b", "cmd c"], "claim_ids": []},
+            {"id": "s4", "visual_hint": "comparison", "duration_seconds": 24.0, "text": long_text, "comparison_items": [{"label": "A", "value": "1"}, {"label": "B", "value": "2"}], "claim_ids": []},
+            {
+                "id": "s5", "visual_hint": "diagram", "duration_seconds": 24.0, "text": long_text, "claim_ids": [],
+                "diagram_nodes": [{"id": "n1", "label": "Ingress Proxy"}, {"id": "n2", "label": "Worker Pool"}],
+                "diagram_edges": [{"from": "n1", "to": "n2", "label": "dispatch"}],
+            },
+        ]
+        prepared_tts = build_prepared_tts(sections)
+        sheet = plan_beat_sheet({"title": "Reliability", "sections": sections}, prepared_tts)
+        for sec in sheet["sections"]:
+            beats = sec["beats"]
+            self.assertGreaterEqual(len(beats), 4)
+            self.assertEqual(1.0, beats[0]["camera_motion"]["start_scale"])
+            self.assertEqual(1.04, beats[-1]["camera_motion"]["end_scale"])
+            for idx, beat in enumerate(beats):
+                cam = beat["camera_motion"]
+                self.assertNotEqual("steady", cam["mode"])
+                self.assertGreaterEqual(cam["start_scale"], 1.0)
+                self.assertLessEqual(cam["end_scale"], 1.04)
+                self.assertGreater(cam["end_scale"], cam["start_scale"])
+                if idx > 0:
+                    self.assertEqual(beats[idx - 1]["camera_motion"]["end_scale"], cam["start_scale"])
+
 
 if __name__ == "__main__":
     unittest.main()

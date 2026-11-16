@@ -33,6 +33,7 @@ MAX_MEDIAN_BEAT_SECONDS = 6.0
 MAX_CODE_HOLD_SECONDS = 10.0
 COLD_OPEN_MAX_SECONDS = 8.0
 MAX_STINGER_SECONDS = 1.0
+MAX_CAMERA_SCALE = 1.04
 
 VALID_BEAT_TYPES = {
     "cold-open-hook",
@@ -720,8 +721,24 @@ def _select_beat_type_and_focus(
     return (
         "concept-focus",
         {"key_point_index": kp_idx, "total_key_points": len(key_points)},
-        {"mode": "push-in" if beat_index % 2 == 0 else "steady", "start_scale": 1.0, "end_scale": 1.12 if beat_index % 2 == 0 else 1.0, "focus_box": {"x": 0.1, "y": 0.16, "width": 0.8, "height": 0.68}},
+        {"mode": "push-in", "start_scale": 1.0, "end_scale": MAX_CAMERA_SCALE, "focus_box": {"x": 0.1, "y": 0.16, "width": 0.8, "height": 0.68}},
     )
+
+
+def _continuous_beat_camera(
+    camera_motion: dict[str, Any],
+    *,
+    beat_index: int,
+    beat_count: int,
+) -> dict[str, Any]:
+    """Spread subtle section push-in monotonically across beats so boundaries stay continuous."""
+    count = max(1, int(beat_count))
+    span = MAX_CAMERA_SCALE - 1.0
+    result = dict(camera_motion)
+    result["mode"] = "pan-focus" if str(camera_motion.get("mode") or "") == "pan-focus" else "push-in"
+    result["start_scale"] = round(1.0 + span * (beat_index / count), 4)
+    result["end_scale"] = round(1.0 + span * ((beat_index + 1) / count), 4)
+    return result
 
 
 def plan_beat_sheet(
@@ -840,6 +857,11 @@ def plan_beat_sheet(
                 beat_words=beat_words,
                 verified_claims_by_id=claims_by_id,
                 evidence_by_claim_id=evidence_by_claim,
+            )
+            camera_motion = _continuous_beat_camera(
+                camera_motion,
+                beat_index=b_idx,
+                beat_count=beat_count,
             )
 
             hold_reason = None
