@@ -15,6 +15,9 @@ import tempfile
 import uuid
 
 
+MAX_BOUNDED_JSON_DEPTH = 64
+
+
 class StateError(RuntimeError):
     pass
 
@@ -40,6 +43,39 @@ def read_json(path, default=None):
     if not isinstance(value, dict):
         raise StateError("State must be a JSON object")
     return value
+
+
+def parse_bounded_json(raw, *, max_depth=MAX_BOUNDED_JSON_DEPTH, progress_fn=None, depth_error=None):
+    """Strictly decode UTF-8 JSON and enforce a nesting cap before recursive parsing."""
+    text = bytes(raw).decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
+    if not isinstance(text, str):
+        raise TypeError("json_input_must_be_utf8_bytes_or_str")
+    if text.startswith("\ufeff"):
+        raise ValueError("unexpected_utf8_bom")
+    depth, quoted, escaped = 0, False, False
+    for offset, char in enumerate(text):
+        if progress_fn is not None and offset % 4096 == 0:
+            progress_fn()
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > max_depth:
+                raise (depth_error() if depth_error else ValueError("json_depth_limit"))
+        elif char in "]}":
+            depth -= 1
+            if depth < 0:
+                raise ValueError("unbalanced_json_closing_delimiter")
+    if progress_fn is not None:
+        progress_fn()
+    return json.loads(text)
 
 
 def atomic_write_json(path, value):

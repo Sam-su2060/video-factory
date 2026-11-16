@@ -1,6 +1,5 @@
 """Optional local OCR execution and uncalibrated statistics, never readability QC."""
 import hashlib
-import json
 import math
 import os
 from pathlib import Path
@@ -15,7 +14,7 @@ import subprocess
 import time
 import zlib
 
-from ..state import atomic_write_json, digest
+from ..state import MAX_BOUNDED_JSON_DEPTH, atomic_write_json, digest, parse_bounded_json
 
 VERSION = "offline-ocr-v1"
 HEADER = "level page_num block_num par_num line_num word_num left top width height conf text".split()
@@ -26,6 +25,7 @@ DEADLINE_SECONDS = 60
 SAMPLE_SECONDS = 3
 PNG_BYTES = 640 * 360 * 5 + 65536
 JSON_BYTES = 2 * 1024 * 1024
+MAX_JSON_DEPTH = MAX_BOUNDED_JSON_DEPTH
 MASTER_BYTES = 4 * 1024 * 1024 * 1024
 ENGINE_BYTES = 128 * 1024 * 1024
 IO_CHUNK_BYTES = 64 * 1024
@@ -243,9 +243,20 @@ def _png(path, *, deadline=None):
     _check_deadline(deadline)
 
 
+def _parse_json_bounded(raw, *, max_depth=MAX_JSON_DEPTH, deadline=None):
+    """Reject deeply nested or non-UTF-8 JSON before C/Python parser or digest recursion."""
+    return parse_bounded_json(
+        raw,
+        max_depth=max_depth,
+        progress_fn=lambda: _check_deadline(deadline),
+        depth_error=lambda: OCRDiagnosticError("ocr_json_depth_limit"),
+    )
+
+
 def _inputs(root, quality, *, deadline):
     # Local import avoids a module cycle with the visual writer integration.
     from .qc import VERSION as VISUAL_VERSION, TECHNICAL_CHECKS, plan_visual_samples
+    from . import mix
     _check_deadline(deadline)
     if (quality.get("checker_version") != VISUAL_VERSION or quality.get("advisory_only") is not True or
             quality.get("upload_eligible") is not False):
@@ -256,19 +267,39 @@ def _inputs(root, quality, *, deadline):
             raise OCRDiagnosticError("visual_prerequisite_not_pass")
     bindings = quality["bindings"]
     videos = [name for name in bindings if re.fullmatch(r"[A-Za-z0-9_-]+\.mp4", name)]
-    if len(videos) != 1 or set(bindings) != {"timeline.json", "props.json", videos[0]} or quality.get("binding_digest") != digest(bindings):
+    if (len(videos) != 1 or set(bindings) not in ({"timeline.json", "props.json", videos[0]},
+            {"timeline.json", "props.json", videos[0], "mix_diagnostics.json"}) or quality.get("binding_digest") != digest(bindings)):
         raise OCRDiagnosticError("invalid_ocr_source_bindings")
     data = {}
     for name, binding in bindings.items():
         _check_deadline(deadline)
         path = _safe_path(root, name)
         is_json = name.endswith(".json")
-        actual, raw = _read_local(path, limit=JSON_BYTES if is_json else MASTER_BYTES, deadline=deadline, collect=is_json)
+        limit = min(JSON_BYTES, mix.MAX_LOG_BYTES) if name == "mix_diagnostics.json" else JSON_BYTES if is_json else MASTER_BYTES
+        actual, raw = _read_local(path, limit=limit, deadline=deadline, collect=is_json)
         if actual != binding:
             raise OCRDiagnosticError("stale_ocr_source")
         if is_json:
             _check_deadline(deadline)
-            data[name] = json.loads(raw)
+            data[name] = _parse_json_bounded(raw, deadline=deadline)
+        _check_deadline(deadline)
+    if "mix_diagnostics.json" in data:
+        report = data["mix_diagnostics.json"]
+        if (not isinstance(report, dict) or type(report.get("schema_version")) is not int or report.get("schema_version") != 1 or
+                report.get("checker_version") != mix.VERSION or
+                report.get("policy") != mix.POLICY or report.get("advisory_only") is not True or report.get("upload_eligible") is not False or
+                report.get("diagnostic_status") not in {"pass", "fail", "unknown", "not_run"} or
+                report.get("report_digest") != digest({key: value for key, value in report.items() if key != "report_digest"}) or
+                not isinstance(report.get("bindings"), dict) or not 1 <= len(report["bindings"]) <= 4 or
+                report.get("binding_digest") != digest(report["bindings"]) or report["bindings"].get(videos[0]) != bindings[videos[0]]):
+            raise OCRDiagnosticError("invalid_ocr_mix_report")
+        _check_deadline(deadline)
+        for name, binding in report["bindings"].items():
+            _check_deadline(deadline)
+            if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*\.mp4", name):
+                raise OCRDiagnosticError("invalid_ocr_mix_report")
+            if _artifact(_safe_path(root, name), limit=MASTER_BYTES, deadline=deadline) != binding:
+                raise OCRDiagnosticError("stale_ocr_source")
         _check_deadline(deadline)
     plan = quality["sampling_plan"]
     _check_deadline(deadline)
@@ -366,7 +397,7 @@ def write_ocr_diagnostics(job_dir, quality, *, enabled=False, run_fn=None):
                                           "candidate_count": quality["sampling_plan"]["candidate_count"], "complete_sample_plan": complete,
                                           "all_video_frames_verified": False}
         except (OCRDiagnosticError, OSError, subprocess.SubprocessError, ValueError, KeyError,
-                TypeError, AttributeError, IndexError, struct.error, zlib.error) as exc:
+                TypeError, AttributeError, IndexError, struct.error, zlib.error, RecursionError) as exc:
             # Only bounded checker reason codes persist, never raw tool output.
             reason = str(exc) if isinstance(exc, OCRDiagnosticError) and re.fullmatch(r"[a-z0-9_]{1,80}", str(exc)) else "ocr_failed_or_inputs_invalid"
             report.update(diagnostic_status="fail", status="fail", reason=reason)

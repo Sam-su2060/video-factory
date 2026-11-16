@@ -268,6 +268,11 @@ class EncodedMixTest(unittest.TestCase):
         forged = deepcopy(report)
         forged["upload_eligible"] = True
         self.assertEqual("fail", mix.attach_mix_summary(self.root, quality_fixture(), forged)["mix_diagnostic_status"])
+        (self.root / "mix_diagnostics.json").write_bytes(b"[" * 2000 + b"1" + b"]" * 2000)
+        deep = mix.attach_mix_summary(self.root, quality_fixture(), report)
+        self.assertEqual("fail", deep["mix_diagnostic_status"])
+        self.assertEqual("fail", deep["status"])
+        self.assertFalse(deep["upload_eligible"])
 
 
 class MixPipelineTest(unittest.TestCase):

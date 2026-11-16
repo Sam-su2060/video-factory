@@ -8,7 +8,7 @@ import re
 import subprocess
 
 from ..providers.tts import SpeechContractError, file_artifact
-from ..state import atomic_write_json, digest
+from ..state import MAX_BOUNDED_JSON_DEPTH, atomic_write_json, digest, parse_bounded_json
 
 VERSION = "mix-diagnostics-v1"
 FILTER = "loudnorm=I=-14:TP=-1:LRA=11:linear=false:dual_mono=false:print_format=json"
@@ -280,7 +280,8 @@ def attach_mix_summary(job_dir, quality, mix_report):
                 mix_report.get("diagnostic_status") not in {"pass", "fail", "unknown", "not_run"} or path.is_symlink() or path.stat().st_size > MAX_LOG_BYTES):
             raise MixDiagnosticError("invalid_mix_report")
         with path.open("rb") as stream:
-            saved = json.loads(stream.read(MAX_LOG_BYTES + 1))
+            saved = parse_bounded_json(stream.read(MAX_LOG_BYTES + 1), max_depth=MAX_BOUNDED_JSON_DEPTH,
+                                       depth_error=lambda: MixDiagnosticError("invalid_mix_report"))
         if saved != mix_report or mix_report.get("binding_digest") != digest(mix_report["bindings"]):
             raise MixDiagnosticError("stale_mix_report")
         for name, binding in mix_report["bindings"].items():
@@ -290,7 +291,7 @@ def attach_mix_summary(job_dir, quality, mix_report):
         evidence = {"report": "mix_diagnostics.json", "report_artifact": _artifact(path), "binding_digest": mix_report["binding_digest"],
                     "media_names": list(mix_report["bindings"]), "qualification": "not_run", "scope": POLICY["scope"]}
         quality["bindings"]["mix_diagnostics.json"] = evidence["report_artifact"]
-    except (MixDiagnosticError, SpeechContractError, OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (MixDiagnosticError, SpeechContractError, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         pass
     own_checks = {"final_audio_mix", "production_audio_qualification", "mix_speech_fidelity", "mix_rights_clearance", "mix_listener_review", "short_sfx_suitability"}
     quality["checks"] = [check for check in quality["checks"] if check["code"] not in own_checks]

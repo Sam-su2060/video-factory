@@ -2,7 +2,9 @@
 from copy import deepcopy
 import hashlib
 import json
+import math
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +41,22 @@ def runner(command, timeout):
 
 
 class SamplingPlanTest(unittest.TestCase):
+    def test_frame_selection_expression_is_balanced_and_preserves_every_index(self):
+        for count in (1, 2, 40, 200, qc.MAX_SAMPLES):
+            frames = list(range(0, count * 3, 3))
+            expression = qc._frame_selection_expression(frames)
+            self.assertEqual(frames, [int(x) for x in re.findall(r"eq\(n\\,(\d+)\)", expression)])
+            depth = maximum = 0
+            for char in expression:
+                depth += (char == "(") - (char == ")")
+                maximum = max(maximum, depth)
+                self.assertGreaterEqual(depth, 0)
+            self.assertEqual(0, depth)
+            self.assertLessEqual(maximum, math.ceil(math.log2(count)) + 1)
+        for frames in ([], [True], [-1], [qc.MAX_FRAMES], [0, 0], [2, 1], ["0"], list(range(qc.MAX_SAMPLES + 1))):
+            with self.subTest(frames=frames[:3]), self.assertRaises(qc.VisualQCError):
+                qc._frame_selection_expression(frames)
+
     def test_exclusive_boundaries_midpoints_deduplication_and_scene_edges(self):
         timeline, props = fixture(cold_open=True, stinger=.8, duration=12)
         plan = qc.plan_visual_samples(timeline, props)
@@ -158,6 +176,17 @@ class EncodedVisualDiagnosticsTest(unittest.TestCase):
         if vf:
             cmd += ["-vf", vf]
         return subprocess.check_output([*cmd, "-vsync", "0", "-threads", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], timeout=20)
+
+    def test_maximum_sample_selection_retains_exact_pts(self):
+        frames = list(range(0, qc.MAX_SAMPLES * 2, 2))
+        result = subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-nostdin", "-f", "lavfi",
+            "-i", f"testsrc2=size=16x16:rate=30:duration={qc.MAX_SAMPLES * 2 / 30}",
+            "-vf", "select=" + qc._frame_selection_expression(frames), "-vsync", "0",
+            "-threads", "1", "-f", "framemd5", "-"], capture_output=True, text=True, timeout=20)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("#tb 0: 1/30", result.stdout)
+        pts = [int(line.split(",")[2]) for line in result.stdout.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(frames, pts)
 
     def test_exact_encoded_frames_paginated_sheets_hashes_and_unqualified_statuses(self):
         report = self.run_qc()
@@ -280,6 +309,34 @@ class EncodedVisualDiagnosticsTest(unittest.TestCase):
         self.assertEqual("fail", report["status"])
         self.assertTrue(any(c["evidence"].get("reason") == "diagnostic_json_size_limit" for c in report["checks"]))
         media.assert_not_called()
+
+    def test_deeply_nested_or_non_utf8_json_writes_failed_quality_report(self):
+        deep_utf16 = ('{"a":"\\"","b":' + "[" * 200 + "1" + "]" * 200 + "}").encode("utf-16-le")
+        for label, payload, expected_reason in (
+            ("above_depth_cap", b"[" * (qc.MAX_JSON_DEPTH + 5) + b"1" + b"]" * (qc.MAX_JSON_DEPTH + 5), "diagnostic_json_depth_limit"),
+            ("above_recursion_limit", b"[" * 2000 + b"1" + b"]" * 2000, "diagnostic_json_depth_limit"),
+            ("utf16_le", deep_utf16, "diagnostic_failed_or_inputs_invalid"),
+        ):
+            with self.subTest(case=label):
+                (self.root / "props.json").write_bytes(payload)
+                with patch.object(qc, "_run") as media:
+                    report = self.run_qc()
+                media.assert_not_called()
+                self.assertEqual("fail", report["diagnostic_status"])
+                self.assertEqual("fail", report["status"])
+                self.assertFalse(report["upload_eligible"])
+                self.assertEqual({}, report["artifacts"])
+                self.assertTrue(any(c["evidence"].get("reason") == expected_reason for c in report["checks"]))
+                self.assertEqual(report, json.loads((self.root / "quality.json").read_text()))
+        atomic_write_json(self.root / "props.json", self.props)
+        with patch.object(qc, "plan_visual_samples", side_effect=RecursionError("simulated recursion")), patch.object(qc, "_run") as media:
+            escaped = self.run_qc()
+        media.assert_not_called()
+        self.assertEqual("fail", escaped["diagnostic_status"])
+        self.assertEqual("fail", escaped["status"])
+        self.assertFalse(escaped["upload_eligible"])
+        self.assertTrue(any(c["evidence"].get("reason") == "diagnostic_failed_or_inputs_invalid" for c in escaped["checks"]))
+        self.assertEqual(escaped, json.loads((self.root / "quality.json").read_text()))
 
 
 class PipelineVisualDiagnosticsTest(unittest.TestCase):

@@ -13,7 +13,7 @@ import tempfile
 import unicodedata
 
 from ..providers.tts import SpeechContractError, file_artifact
-from ..state import atomic_write_json, digest
+from ..state import MAX_BOUNDED_JSON_DEPTH, atomic_write_json, digest, parse_bounded_json
 from .timeline import TimelineContractError, validate_timeline
 
 VERSION = "visual-diagnostics-v1"
@@ -23,6 +23,7 @@ GAP = 12
 MAX_SAMPLES = 240
 MAX_FRAMES = 30 * 660
 MAX_JSON_BYTES = 2 * 1024 * 1024
+MAX_JSON_DEPTH = MAX_BOUNDED_JSON_DEPTH
 MAX_OUTPUT_BYTES = 192 * 1024 * 1024
 TEXT_FIELDS = ("section_title", "key_points", "command_list", "table_headers", "table_rows",
                "comparison_items", "diagram_nodes", "diagram_edges", "logo_row")
@@ -168,6 +169,21 @@ def _run(command, runner, timeout):
     return result.stdout or ""
 
 
+def _frame_selection_expression(frames):
+    """Keep the expression tree shallow enough for the pinned FFmpeg parser."""
+    if (not 1 <= len(frames) <= MAX_SAMPLES or
+            any(type(frame) is not int or not 0 <= frame < MAX_FRAMES for frame in frames) or
+            list(frames) != sorted(set(frames))):
+        raise VisualQCError("invalid_frame_selection")
+    terms = [f"eq(n\\,{frame})" for frame in frames]
+    # A flat 200-term sum fails in FFmpeg 5.1; pairing retains every exact index
+    # while bounding expression depth to ceil(log2(MAX_SAMPLES)) + 1.
+    while len(terms) > 1:
+        terms = [f"({terms[i]}+{terms[i + 1]})" if i + 1 < len(terms) else terms[i]
+                 for i in range(0, len(terms), 2)]
+    return terms[0]
+
+
 def _probe_frames(video, plan, runner, timeout):
     raw = _run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", f"%+#{plan['total_frames'] + 1}",
                 "-show_frames", "-show_entries", "stream=width,height,r_frame_rate,avg_frame_rate,nb_frames:frame=best_effort_timestamp_time",
@@ -232,7 +248,7 @@ def write_quality_report(job_dir, video_path, *, run_subprocess_fn, media_verifi
                 raw = stream.read(MAX_JSON_BYTES + 1)
             if len(raw) > MAX_JSON_BYTES:
                 raise VisualQCError("diagnostic_json_size_limit")
-            data[name] = json.loads(raw)
+            data[name] = parse_bounded_json(raw, max_depth=MAX_JSON_DEPTH, depth_error=lambda: VisualQCError("diagnostic_json_depth_limit"))
             if _artifact(path) != bindings[name]:
                 raise VisualQCError("diagnostic_inputs_changed")
         plan = plan_visual_samples(data["timeline.json"], data["props.json"], max_samples=max_samples)
@@ -261,7 +277,7 @@ def write_quality_report(job_dir, video_path, *, run_subprocess_fn, media_verifi
                 work = Path(temp)
                 # All filter values are validated integer frame indices/constants.
                 # No titles, source text, paths or user strings enter a filter.
-                expression = "+".join(f"eq(n\\,{sample['frame']})" for sample in plan["samples"])
+                expression = _frame_selection_expression([sample["frame"] for sample in plan["samples"]])
                 _run(["ffmpeg", "-v", "error", "-xerror", "-nostdin", "-i", str(video), "-map", "0:v:0", "-an", "-vf",
                       f"select={expression},scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1",
                       "-vsync", "0", "-map_metadata", "-1", "-threads", "1", "-frames:v", str(plan["sample_count"]), str(work / "sample-%04d.png")], run_subprocess_fn, media_timeout)
@@ -314,7 +330,7 @@ def write_quality_report(job_dir, video_path, *, run_subprocess_fn, media_verifi
                 for item in [*artifacts["samples"], *artifacts["sheets"], artifacts["index"]]:
                     item["path"] = str(retained.relative_to(root)) + item["path"][len(old_prefix):]
     except (VisualQCError, TimelineContractError, SpeechContractError, OSError, subprocess.SubprocessError,
-            ValueError, KeyError, TypeError, AttributeError, IndexError, ZeroDivisionError) as exc:
+            ValueError, KeyError, TypeError, AttributeError, IndexError, ZeroDivisionError, RecursionError) as exc:
         # Do not persist raw tool output, titles, paths or provider/source text.
         reason = str(exc) if isinstance(exc, VisualQCError) and re.fullmatch(r"[a-z0-9_]{1,80}", str(exc)) else "diagnostic_failed_or_inputs_invalid"
         check(active, "fail", reason=reason)

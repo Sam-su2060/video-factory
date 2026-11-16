@@ -17,7 +17,8 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "video-factory/app"))
-from video_factory.stages import ocr, qc
+from video_factory import state
+from video_factory.stages import mix, ocr, qc
 from video_factory.stages.timeline import STAGE_DOWNSTREAM_ARTIFACTS, invalidate_downstream_for_change
 from video_factory.state import atomic_write_json, digest
 from test_visual_diagnostics import fixture, runner
@@ -141,6 +142,20 @@ class OCRReportTest(unittest.TestCase):
     def run_ocr(self, **kwargs):
         return ocr.write_ocr_diagnostics(self.root, self.quality, enabled=True, run_fn=kwargs.get("run_fn", self.stub))
 
+    def attach_mix(self):
+        (self.root / "output_youtube.mp4").write_bytes(b"synthetic derivative binding only")
+        report = mix.write_mix_diagnostics(self.root, [self.root / name for name in ("output.mp4", "output_youtube.mp4")],
+            run_subprocess_fn=lambda *_: self.fail("Synthetic unverified media must not invoke tools"),
+            source_verification={"status": "stubbed_fixture"})
+        self.quality = mix.attach_mix_summary(self.root, self.quality, report)
+        self.assertIn("mix_diagnostics.json", self.quality["bindings"])
+        return report
+
+    def rebind_mix(self, report):
+        atomic_write_json(self.root / "mix_diagnostics.json", report)
+        self.quality["bindings"]["mix_diagnostics.json"] = ocr._artifact(self.root / "mix_diagnostics.json")
+        self.quality["binding_digest"] = digest(self.quality["bindings"])
+
     def assert_unqualified(self, report):
         self.assertIn(report["status"], {"unknown", "fail"})
         self.assertFalse(report["upload_eligible"])
@@ -186,6 +201,162 @@ class OCRReportTest(unittest.TestCase):
             self.assertFalse(any("sha256" in key or "text" in key for key in sample["statistics"]))
         self.assertEqual(report, json.loads((self.root / "ocr_diagnostics.json").read_text()))
         self.assertEqual(0o600, (self.root / "ocr_diagnostics.json").stat().st_mode & 0o777)
+        self.assert_unqualified(report)
+
+    def test_current_mix_augmented_visual_bindings_execute_without_qualification(self):
+        base = self.run_ocr()
+        self.attach_mix()
+        report = self.run_ocr()
+        self.assertEqual("pass", base["diagnostic_status"])
+        self.assertEqual("pass", report["diagnostic_status"], report["reason"])
+        self.assertNotEqual(base["input_sha256"], report["input_sha256"])
+        self.assertEqual(base["samples"], report["samples"])
+        self.assertNotIn("SYNTHETIC_ONLY", json.dumps(report))
+        self.assert_unqualified(report)
+
+    def test_stale_mix_report_or_derivative_refuses_before_engine(self):
+        self.attach_mix()
+        for name in ("mix_diagnostics.json", "output_youtube.mp4"):
+            with self.subTest(name=name):
+                path = self.root / name
+                original = path.read_bytes()
+                path.write_bytes(original + b" ")
+                report = self.run_ocr()
+                path.write_bytes(original)
+                self.assertEqual("fail", report["diagnostic_status"])
+                self.assertEqual("stale_ocr_source", report["reason"])
+                self.assertEqual([], report["samples"])
+                self.assert_unqualified(report)
+        self.assertEqual([], self.commands)
+
+    def test_rebound_invalid_mix_contract_or_manifest_refuses_before_engine(self):
+        baseline = self.attach_mix()
+        mutations = [lambda r: r.update(schema_version=2),
+                     lambda r: r.update(schema_version=True),
+                     lambda r: r.update(checker_version="unknown"),
+                     lambda r: r["policy"].update(scope="unknown"),
+                     lambda r: r.update(advisory_only=False),
+                     lambda r: r.update(upload_eligible=True),
+                     lambda r: r.update(diagnostic_status="approved"),
+                     lambda r: r.update(binding_digest="0" * 64),
+                     lambda r: r.update(bindings={}),
+                     lambda r: r["bindings"].pop("output.mp4"),
+                     lambda r: r["bindings"].update({"props.json": self.quality["bindings"]["props.json"]}),
+                     lambda r: r["bindings"].update({f"extra_{i}.mp4": r["bindings"]["output.mp4"] for i in range(4)})]
+        for index, mutate in enumerate(mutations):
+            with self.subTest(mutation=index):
+                report = deepcopy(baseline)
+                mutate(report)
+                report["report_digest"] = digest({key: value for key, value in report.items() if key != "report_digest"})
+                self.rebind_mix(report)
+                result = self.run_ocr()
+                self.assertEqual("fail", result["diagnostic_status"])
+                self.assertEqual("invalid_ocr_mix_report", result["reason"])
+                self.assert_unqualified(result)
+        report = deepcopy(baseline)
+        report["tools"]["ffmpeg"] = "tampered report without updated digest"
+        self.rebind_mix(report)
+        self.assertEqual("invalid_ocr_mix_report", self.run_ocr()["reason"])
+        self.assertEqual([], self.commands)
+
+    def test_unknown_binding_refuses_even_with_current_hash_and_digest(self):
+        for augmented in (False, True):
+            if augmented:
+                self.attach_mix()
+            self.quality["bindings"]["unknown.json"] = self.quality["bindings"]["props.json"]
+            self.quality["binding_digest"] = digest(self.quality["bindings"])
+            report = self.run_ocr()
+            self.assertEqual("invalid_ocr_source_bindings", report["reason"])
+            self.assertEqual("fail", report["diagnostic_status"])
+            self.assert_unqualified(report)
+        self.assertEqual([], self.commands)
+
+    def test_mix_report_size_cap_refuses_even_with_rebound_hash(self):
+        self.attach_mix()
+        path = self.root / "mix_diagnostics.json"
+        path.write_bytes(b" " * (mix.MAX_LOG_BYTES + 1))
+        self.quality["bindings"]["mix_diagnostics.json"] = ocr._artifact(path)
+        self.quality["binding_digest"] = digest(self.quality["bindings"])
+        report = self.run_ocr()
+        self.assertEqual("ocr_input_limit_or_not_regular", report["reason"])
+        self.assertEqual("fail", report["diagnostic_status"])
+        self.assertEqual([], self.commands)
+
+    def test_deeply_nested_or_non_utf8_rebound_inputs_fail_safely_before_engine(self):
+        self.attach_mix()
+        mix_path = self.root / "mix_diagnostics.json"
+        deep_payload = '{"a":"\\"","b":' + "[" * 200 + "1" + "]" * 200 + "}"
+        for label, target, payload, expected_reason in (
+            ("above_depth_cap", mix_path, b"[" * (ocr.MAX_JSON_DEPTH + 5) + b"1" + b"]" * (ocr.MAX_JSON_DEPTH + 5), "ocr_json_depth_limit"),
+            ("above_recursion_limit", mix_path, b'{"schema_version":1,"deep":' + b"[" * 2000 + b"1" + b"]" * 2000 + b"}", "ocr_json_depth_limit"),
+            ("utf8_bom_mix", mix_path, "\ufeff{}".encode("utf-8"), "ocr_failed_or_inputs_invalid"),
+            ("utf16_mix", mix_path, deep_payload.encode("utf-16"), "ocr_failed_or_inputs_invalid"),
+            ("utf16le_mix", mix_path, deep_payload.encode("utf-16-le"), "ocr_failed_or_inputs_invalid"),
+            ("utf32le_mix", mix_path, deep_payload.encode("utf-32-le"), "ocr_failed_or_inputs_invalid"),
+        ):
+            with self.subTest(case=label):
+                target.write_bytes(payload)
+                self.quality["bindings"][target.name] = ocr._artifact(target)
+                self.quality["binding_digest"] = digest(self.quality["bindings"])
+                report = self.run_ocr()
+                self.assertEqual("fail", report["diagnostic_status"])
+                self.assertEqual("fail", report["status"])
+                self.assertEqual(expected_reason, report["reason"])
+                self.assertEqual([], report["samples"])
+                self.assertEqual(report, json.loads((self.root / "ocr_diagnostics.json").read_text()))
+                self.assert_unqualified(report)
+        props_path = self.root / "props.json"
+        original_props = props_path.read_bytes()
+        props_path.write_bytes(deep_payload.encode("utf-16-le"))
+        self.quality["bindings"]["props.json"] = ocr._artifact(props_path)
+        self.quality["binding_digest"] = digest(self.quality["bindings"])
+        props_report = self.run_ocr()
+        props_path.write_bytes(original_props)
+        self.assertEqual("fail", props_report["diagnostic_status"])
+        self.assertEqual("fail", props_report["status"])
+        self.assertEqual("ocr_failed_or_inputs_invalid", props_report["reason"])
+        self.assertEqual([], self.commands)
+        self.quality["bindings"]["props.json"] = ocr._artifact(props_path)
+        baseline = self.attach_mix()
+        baseline["tools"]["quoted_brackets"] = "[" * 200 + '\\"' + "]" * 200
+        baseline["report_digest"] = digest({key: value for key, value in baseline.items() if key != "report_digest"})
+        self.rebind_mix(baseline)
+        self.assertEqual("pass", self.run_ocr()["diagnostic_status"])
+        self.commands.clear()
+        with patch.object(state.json, "loads", side_effect=RecursionError("simulated recursion")):
+            escaped = self.run_ocr()
+        self.assertEqual("fail", escaped["diagnostic_status"])
+        self.assertEqual("fail", escaped["status"])
+        self.assertEqual("ocr_failed_or_inputs_invalid", escaped["reason"])
+        self.assertEqual([], escaped["samples"])
+        self.assertEqual([], self.commands)
+        self.assertEqual(escaped, json.loads((self.root / "ocr_diagnostics.json").read_text()))
+        self.assert_unqualified(escaped)
+
+    def test_mix_mutation_during_recognition_clears_statistics(self):
+        self.attach_mix()
+        def mutate(cmd, timeout):
+            raw = self.stub(cmd, timeout)
+            if cmd[-1] == "tsv":
+                with (self.root / "mix_diagnostics.json").open("ab") as stream:
+                    stream.write(b" ")
+            return raw
+        report = self.run_ocr(run_fn=mutate)
+        self.assertEqual("fail", report["diagnostic_status"])
+        self.assertEqual("stale_ocr_source", report["reason"])
+        self.assertEqual([], report["samples"])
+        self.assert_unqualified(report)
+
+    def test_disabled_mix_augmented_report_never_validates_or_probes(self):
+        self.attach_mix()
+        (self.root / "mix_diagnostics.json").write_bytes(b"invalid synthetic report")
+        with patch.object(ocr, "_inputs") as inputs:
+            report = ocr.write_ocr_diagnostics(self.root, self.quality, run_fn=self.stub)
+        inputs.assert_not_called()
+        self.engine.assert_not_called()
+        self.assertEqual("not_run", report["diagnostic_status"])
+        self.assertEqual("local_ocr_disabled", report["reason"])
+        self.assertEqual([], self.commands)
         self.assert_unqualified(report)
 
     def test_reports_are_identical_for_different_recognized_words_and_raw_tsv(self):
@@ -284,8 +455,10 @@ class OCRReportTest(unittest.TestCase):
         self.assertEqual(2, self.commands[-1][1])
 
     def test_slow_local_reads_abort_pre_and_post_validation_and_clear_statistics(self):
+        self.attach_mix()
         original_read = os.read
-        targets = (self.root / "output.mp4", self.root / "props.json", self.directory / "sample-0001.png")
+        targets = (self.root / "output.mp4", self.root / "props.json", self.directory / "sample-0001.png",
+                   self.root / "mix_diagnostics.json", self.root / "output_youtube.mp4")
         for post_validation in (False, True):
             for target in targets:
                 with self.subTest(post_validation=post_validation, target=target.name):
