@@ -75,7 +75,8 @@ from .stages.timeline import (
     compute_alignment_fingerprint, compute_audio_fingerprint,
     plan_transitive_invalidation, apply_artifact_invalidation, invalidate_downstream_for_change,
     build_checkpoint_manifest, satisfies_checkpoint_contract,
-    parse_pricing_catalog, estimate_provider_call_cost, JobTelemetry,
+    parse_pricing_catalog, estimate_provider_call_cost, build_duration_calibration,
+    estimate_target_word_budget, check_job_cost_ceiling, JobTelemetry,
 )
 from .providers.tts import (
     SPEECH_SCHEMA_VERSION, IDENTITY_BASIS as SPEECH_IDENTITY_BASIS,
@@ -517,6 +518,7 @@ class VideoRequest(BaseModel):
     spine_template: Optional[str] = None
     target_duration_seconds: Optional[int] = None
     three_pilot_enabled: Optional[bool] = False
+    captions_enabled: Optional[bool] = False
 
 
 SPINE_TEMPLATES = {
@@ -713,6 +715,7 @@ def normalized_request_metadata(req: VideoRequest, topic: str, duration_minutes:
         "background_music": bool(req.background_music),
         "seed_sources": normalize_seed_sources(getattr(req, "seed_sources", None)),
         "three_pilot_enabled": bool(getattr(req, "three_pilot_enabled", False)),
+        "captions_enabled": bool(getattr(req, "captions_enabled", False)),
     }
     return payload
 
@@ -4669,6 +4672,15 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 if diagram_warnings:
                     composition_data["diagram_warnings"] = diagram_warnings
 
+            if bool(request_meta.get("captions_enabled")):
+                _, caption_payload = timeline_subtitles(
+                    timeline,
+                    max_chars_per_second=SUBTITLE_MAX_CHARS_PER_SECOND,
+                )
+                composition_data["captions_enabled"] = True
+                composition_data["caption_cues"] = caption_payload.get("cues", [])
+                composition_data["caption_timing_mode"] = caption_payload.get("timing", timeline.get("timing_mode", "estimated"))
+
             props_file = job_dir / "props.json"
             props_file.write_text(json.dumps(composition_data), encoding="utf-8")
 
@@ -4878,6 +4890,14 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "upload_qc_status": qc_record["status"],
                     "upload_eligible": qc_record["upload_eligible"],
                     "upload_qc_reason": qc_record["reason"],
+                    "duration_calibration": build_duration_calibration(
+                        request_meta.get("target_duration_seconds")
+                        or (float(duration_minutes) * 60.0 if duration_minutes else None),
+                        total_duration,
+                    ),
+                    "requested_duration_seconds": request_meta.get("target_duration_seconds")
+                    or (float(duration_minutes) * 60.0 if duration_minutes else None),
+                    "measured_duration_seconds": total_duration,
                     **telemetry.status_summary(),
                 },
             )
@@ -4916,7 +4936,7 @@ def _submit_video(req: VideoRequest):
     key = (key or (f"n8n:{os.environ.get('VIDEO_FACTORY_INSTANCE_ID', 'local')}:legacy:{execution_id}" if execution_id else f"api:{uuid.uuid4().hex}")).strip()
     brief = normalized_request_metadata(req, topic, duration)
     request_hash = digest({k: v for k, v in brief.items() if k not in {"requested_by", "request_channel", "target_duration_seconds"}
-                           and not (k in {"seed_sources", "spine_template", "three_pilot_enabled"} and not v)})
+                           and not (k in {"seed_sources", "spine_template", "three_pilot_enabled", "captions_enabled"} and not v)})
     try:
         with admission_lock(DATA_DIR):
             record = lookup_submission(DATA_DIR, key)

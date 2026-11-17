@@ -2313,3 +2313,115 @@ class JobTelemetry:
         payload = self.to_dict()
         atomic_write_json(self.path, payload)
         return payload
+
+
+VOICE_DEFAULT_WPM: dict[str, float] = {
+    "openai": 150.0,
+    "elevenlabs": 145.0,
+    "default": 150.0,
+}
+
+
+def build_duration_calibration(
+    requested_seconds: Optional[float],
+    measured_seconds: Optional[float],
+    *,
+    tolerance_pct: float = 5.0,
+) -> dict[str, Any]:
+    """Report requested vs measured duration deltas cleanly without mutating fitting rules."""
+    measured = (
+        round(float(measured_seconds), 6)
+        if isinstance(measured_seconds, (int, float))
+        and not isinstance(measured_seconds, bool)
+        and math.isfinite(float(measured_seconds))
+        and float(measured_seconds) >= 0
+        else None
+    )
+    requested = (
+        round(float(requested_seconds), 6)
+        if isinstance(requested_seconds, (int, float))
+        and not isinstance(requested_seconds, bool)
+        and math.isfinite(float(requested_seconds))
+        and float(requested_seconds) > 0
+        else None
+    )
+    if requested is None or measured is None:
+        return {
+            "status": "no_request_target" if requested is None else "unmeasured",
+            "requested_duration_seconds": requested,
+            "measured_duration_seconds": measured,
+            "duration_delta_seconds": None,
+            "duration_delta_pct": None,
+            "tolerance_pct": float(tolerance_pct),
+            "within_tolerance": None,
+        }
+    delta = round(measured - requested, 6)
+    delta_pct = round((delta / requested) * 100.0, 3)
+    within = abs(delta_pct) <= float(tolerance_pct)
+    return {
+        "status": "measured",
+        "requested_duration_seconds": requested,
+        "measured_duration_seconds": measured,
+        "duration_delta_seconds": delta,
+        "duration_delta_pct": delta_pct,
+        "tolerance_pct": float(tolerance_pct),
+        "within_tolerance": within,
+    }
+
+
+def estimate_target_word_budget(
+    target_duration_seconds: float,
+    *,
+    provider: str = "openai",
+    voice: str = "onyx",
+    words_per_minute: Optional[float] = None,
+) -> dict[str, Any]:
+    """Compute bounded voice-specific word target for pre-generation budgeting."""
+    dur = float(target_duration_seconds)
+    if not math.isfinite(dur) or dur <= 0:
+        raise ValueError("target_duration_seconds must be positive")
+    prov = (provider or "default").strip().lower()
+    base_wpm = VOICE_DEFAULT_WPM.get(prov, VOICE_DEFAULT_WPM["default"])
+    effective_wpm = float(words_per_minute) if words_per_minute and words_per_minute > 0 else base_wpm
+    target_words = max(12, int(round((dur / 60.0) * effective_wpm)))
+    return {
+        "provider": prov,
+        "voice": str(voice or "default"),
+        "words_per_minute": round(effective_wpm, 2),
+        "target_duration_seconds": round(dur, 3),
+        "target_words": target_words,
+        "min_words": max(10, int(math.floor(target_words * 0.9))),
+        "max_words": int(math.ceil(target_words * 1.05)),
+    }
+
+
+def check_job_cost_ceiling(
+    cost_summary: dict[str, Any],
+    max_cost_usd: Optional[float],
+) -> dict[str, Any]:
+    """Evaluate telemetry cost against an optional operator ceiling without hiding unknown states."""
+    if max_cost_usd is None or not math.isfinite(float(max_cost_usd)) or float(max_cost_usd) <= 0:
+        return {"allowed": True, "reason": "no_ceiling_configured", "max_cost_usd": None, "evaluated_cost_usd": None}
+    ceiling = Decimal(str(max_cost_usd))
+    candidate = cost_summary.get("estimated_cost_usd")
+    if candidate in {None, "unknown"}:
+        candidate = cost_summary.get("known_partial_cost_usd")
+    if candidate in {None, "unknown"}:
+        return {"allowed": True, "reason": "cost_unknown", "max_cost_usd": str(ceiling), "evaluated_cost_usd": None}
+    try:
+        spent = Decimal(str(candidate))
+    except InvalidOperation:
+        return {"allowed": True, "reason": "cost_unparseable", "max_cost_usd": str(ceiling), "evaluated_cost_usd": None}
+    if spent > ceiling:
+        return {
+            "allowed": False,
+            "reason": "cost_ceiling_exceeded",
+            "max_cost_usd": str(ceiling),
+            "evaluated_cost_usd": str(spent),
+        }
+    return {
+        "allowed": True,
+        "reason": "within_ceiling",
+        "max_cost_usd": str(ceiling),
+        "evaluated_cost_usd": str(spent),
+    }

@@ -7,6 +7,7 @@ import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, FONT_SIZE_HEADING, SAFE_FRAME, req
 import { MOTION_SCENES, activeVisualBeat, resolveRenderTiming, validateVisualBeats, validateVisualEvidence, findPreviewReceipt,
   type MotionSceneName, type VisualBeat, type RenderTiming, type VisualEvidence, type LogoBadge, type EvidenceShotReceipt } from "../visualBeats";
 import { CameraFrame } from "../components/CameraFrame";
+import { CaptionBar, type CaptionCue } from "../components/CaptionBar";
 import { ProgressiveFocus } from "../components/ProgressiveFocus";
 import { QuoteCard } from "../scenes/QuoteCard";
 import { EvidenceShot, evidenceShotLayout } from "../scenes/EvidenceShot";
@@ -80,6 +81,9 @@ export type AgentSkillsVideoProps = {
   render_timing?: RenderTiming;
   visual_evidence?: VisualEvidence[];
   evidence_shots?: EvidenceShotReceipt[];
+  captions_enabled?: boolean;
+  caption_cues?: CaptionCue[];
+  caption_timing_mode?: string;
 };
 
 const FPS = 30;
@@ -2157,6 +2161,9 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
   render_timing,
   visual_evidence = [],
   evidence_shots = [],
+  captions_enabled = false,
+  caption_cues = [],
+  caption_timing_mode = "estimated",
 }) => {
   const normalized = normalizeSections(sections, claim_catalog, claim_schema_version);
   validateVisualEvidence(visual_evidence, claim_catalog);
@@ -2221,6 +2228,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
         <Sequence from={timing.outro.start_frame} durationInFrames={timing.outro.end_frame - timing.outro.start_frame}>
           <EndScreenWithSubscribe callToAction={callToAction} theme={theme} />
         </Sequence>
+        <CaptionBar enabled={captions_enabled} cues={caption_cues} timingMode={caption_timing_mode} />
     </AbsoluteFill>
   );
 };
