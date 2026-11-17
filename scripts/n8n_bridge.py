@@ -118,6 +118,7 @@ def _command_http_status(path: str, exit_code: int, payload: dict[str, Any]) -> 
 
 PREVIEW_JOB_ID = re.compile(r"job_[0-9a-f]{8}")
 PREVIEW_STATUSES = {"queued", "processing", "running", "completed", "failed"}
+PREVIEW_DIAGNOSTIC_STATUSES = {"pass", "fail", "unknown", "not_run"}
 
 
 def _preview_summary(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -141,6 +142,18 @@ def _preview_summary(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     # Missing expiry is the legacy unexpired state; malformed flags fail closed.
     if TOKEN and payload["status"] == "completed" and payload.get("artifacts_expired", False) is False:
         location = {"path": f"/videojob/download/{job_id}", "header_auth_required": True}
+    # Only recognize the producer's exact job-bound locations; never resolve,
+    # probe or forward supplied paths. Presence is an unverified report, not QC.
+    thumbnail_status = "unknown"
+    thumbnail = payload.get("thumbnail_path")
+    if "thumbnail_path" in payload and thumbnail is None:
+        thumbnail_status = "reported_absent"
+    elif (payload["status"] == "completed" and payload.get("artifacts_expired", False) is False
+          and isinstance(thumbnail, str) and thumbnail in {
+              f"/app/data/{job_id}/thumbnail.png",
+              str(Path(VIDEO_FACTORY_DATA_ROOT) / job_id / "thumbnail.png"),
+          }):
+        thumbnail_status = "reported_present"
     return {
         "ok": True,
         "job_id": job_id,
@@ -149,6 +162,9 @@ def _preview_summary(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             "assessment": "reported_unverified",
             "upload_qc_status": reported("upload_qc_status", {"blocked", "pass", "unknown"}),
             "quality_status": reported("quality_status", {"pass", "fail", "unknown", "not_run"}),
+            "quality_diagnostic_status": reported("quality_diagnostic_status", PREVIEW_DIAGNOSTIC_STATUSES),
+            "mix_diagnostic_status": reported("mix_diagnostic_status", PREVIEW_DIAGNOSTIC_STATUSES),
+            "final_text_check_status": reported("final_text_check_status", PREVIEW_DIAGNOSTIC_STATUSES),
         },
         "seo": {
             "assessment": "unassessed",
@@ -157,6 +173,7 @@ def _preview_summary(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             "pinned_comment_present": present("pinned_comment"),
         },
         "download": location,
+        "thumbnail_status": thumbnail_status,
         "upload_eligible": False,
     }
 

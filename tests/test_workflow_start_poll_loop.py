@@ -114,7 +114,9 @@ const nodes = Object.fromEntries(w.nodes.map(n => [n.name, n]));
 const job = 'job_12abcdef';
 const secret = 'PRIVATE /private/path https://example.invalid/session?token=secret';
 const inputs = Object.fromEntries(nodes['Video Inputs'].parameters.assignments.assignments.map(a => [a.name,a.value]));
-const report = {job_id:job,status:'completed',qc:{upload_qc_status:'blocked',quality_status:'fail'},
+const report = {job_id:job,status:'completed',qc:{upload_qc_status:'blocked',quality_status:'fail',
+    quality_diagnostic_status:'fail',mix_diagnostic_status:'fail',final_text_check_status:'fail'},
+  thumbnail_status:'reported_absent',
   seo:{title_present:true,thumbnail_text_present:true,pinned_comment_present:true},
   download:{path:'/videojob/download/'+job,header_auth_required:true}, error:secret,stderr:secret,
   output_path:secret,session_url:secret,seo_private:secret,upload_eligible:true};
@@ -141,6 +143,7 @@ function gate(name,item,refs) {
   return evaluate(c.value1,item,refs) === c.value2;
 }
 const keys=['preview_ready','job_id','render_status','qc_assessment','upload_qc_status','quality_status',
+  'quality_diagnostic_status','mix_diagnostic_status','final_text_check_status','thumbnail_status',
   'seo_assessment','title_present','thumbnail_text_present','pinned_comment_present','download_path','upload_eligible'].sort();
 let cases=0;
 for (const flag of [true,false,'true','false',1,0,null,undefined,[],{}]) {
@@ -168,6 +171,14 @@ for (const flag of [true,false,'true','false',1,0,null,undefined,[],{}]) {
   assert.equal(summary.json.preview_ready,take);
   assert.equal(summary.json.upload_eligible,false);
   assert.equal(summary.json.qc_assessment,'reported_unverified');
+  assert.equal(summary.json.render_status,'completed');
+  assert.equal(summary.json.quality_diagnostic_status,'fail');
+  assert.equal(summary.json.mix_diagnostic_status,'fail');
+  assert.equal(summary.json.final_text_check_status,'fail');
+  assert.equal(summary.json.thumbnail_status,'reported_absent');
+  const {preview_ready,...sameSummary}=summary.json;
+  const {preview_ready:withoutPreview,...sameWithout}=withoutBinary.json;
+  assert.deepEqual(sameSummary,sameWithout);
   assert.equal(summary.json.seo_assessment,'unassessed');
   assert.equal(summary.binary?.data?.id,take ? 'fixture-producer-data' : undefined);
   assert.ok(!JSON.stringify(summary.json).includes(secret));
@@ -203,7 +214,9 @@ function project(name,report) {
     new Function('$node','$binary','return ('+a.value.slice(3,-2)+')')(refs,undefined) : a.value]));
 }
 for (const id of [job,secret,[job],{},null,12,'job_12ABCDEf','job_12abcdef\n']) {
-  const report={job_id:id,status:secret,qc:{upload_qc_status:secret,quality_status:secret},
+  const report={job_id:id,status:secret,qc:{upload_qc_status:secret,quality_status:secret,
+      quality_diagnostic_status:secret,mix_diagnostic_status:secret,final_text_check_status:secret},
+    thumbnail_status:secret,thumbnail_path:secret,diagnostics:{error:secret},
     seo:{title_present:'true',thumbnail_text_present:1,pinned_comment_present:secret},
     download:{path:secret,header_auth_required:true},error:secret,stderr:secret};
   const summary=project('Preview Summary',report);
@@ -211,6 +224,10 @@ for (const id of [job,secret,[job],{},null,12,'job_12ABCDEf','job_12abcdef\n']) 
   assert.equal(summary.render_status,'unknown');
   assert.equal(summary.upload_qc_status,'unknown');
   assert.equal(summary.quality_status,'unknown');
+  assert.equal(summary.quality_diagnostic_status,'unknown');
+  assert.equal(summary.mix_diagnostic_status,'unknown');
+  assert.equal(summary.final_text_check_status,'unknown');
+  assert.equal(summary.thumbnail_status,'unknown');
   assert.equal(summary.title_present,false);
   assert.equal(summary.thumbnail_text_present,false);
   assert.equal(summary.pinned_comment_present,false);
@@ -228,6 +245,19 @@ for (const path of [secret,'https://example.invalid/videojob/download/'+job,'/vi
   assert.equal(summary.download_path,'');
 }
 assert.equal(project('Preview Summary',{}).job_id,'');
+for (const value of ['pass','fail','unknown','not_run',secret,'approved',null,true,1,[],{}]) {
+  const summary=project('Preview Summary',{job_id:job,status:'completed',qc:{
+    quality_diagnostic_status:value,mix_diagnostic_status:value,final_text_check_status:value}});
+  for (const key of ['quality_diagnostic_status','mix_diagnostic_status','final_text_check_status']) {
+    assert.equal(summary[key],['pass','fail','unknown','not_run'].includes(value) ? value : 'unknown');
+  }
+  assert.equal(summary.upload_eligible,false);
+  assert.ok(!JSON.stringify(summary).includes(secret));
+}
+for (const value of ['reported_present','reported_absent','unknown',secret,null,true,1,[],{}]) {
+  const summary=project('Preview Summary',{job_id:job,status:'completed',thumbnail_status:value});
+  assert.equal(summary.thumbnail_status,['reported_present','reported_absent','unknown'].includes(value) ? value : 'unknown');
+}
 console.log(JSON.stringify({hostile_cases:8}));
 ''')
         self.assertEqual({"hostile_cases": 8}, result)

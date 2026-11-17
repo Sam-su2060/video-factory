@@ -43,6 +43,8 @@ class BridgePreviewSummaryTest(unittest.TestCase):
         self.payload = {
             "ok": True, "job_id": JOB, "status": "completed",
             "upload_qc_status": "blocked", "quality_status": "fail",
+            "quality_diagnostic_status": "fail", "mix_diagnostic_status": "fail",
+            "final_text_check_status": "fail", "thumbnail_path": None,
             "seo": {"youtube_title": PRIVATE, "thumbnail_text": PRIVATE,
                     "pinned_comment": PRIVATE, "youtube_description": PRIVATE},
             **{name: PRIVATE for name in (
@@ -78,14 +80,62 @@ class BridgePreviewSummaryTest(unittest.TestCase):
         self.assertEqual(200, handler.status)
         self.assertEqual({
             "ok": True, "job_id": JOB, "status": "completed",
-            "qc": {"assessment": "reported_unverified", "upload_qc_status": "blocked", "quality_status": "fail"},
+            "qc": {"assessment": "reported_unverified", "upload_qc_status": "blocked", "quality_status": "fail",
+                   "quality_diagnostic_status": "fail", "mix_diagnostic_status": "fail",
+                   "final_text_check_status": "fail"},
             "seo": {"assessment": "unassessed", "title_present": True,
                     "thumbnail_text_present": True, "pinned_comment_present": True},
             "download": {"path": f"/videojob/download/{JOB}", "header_auth_required": True},
+            "thumbnail_status": "reported_absent",
             "upload_eligible": False,
         }, self.decoded(handler))
         self.assertNotIn(PRIVATE, handler.wfile.getvalue().decode())
         self.assertEqual(before, self.payload)
+
+    def test_diagnostic_fields_are_fixed_enums_not_errors_or_approval(self):
+        fields = ("quality_diagnostic_status", "mix_diagnostic_status", "final_text_check_status")
+        for value in ("pass", "fail", "unknown", "not_run", PRIVATE, "approved", None, True, 1, [], {}):
+            with self.subTest(value=value):
+                payload = {**self.payload, **dict.fromkeys(fields, value),
+                           "diagnostics": {"error": PRIVATE}, "thumbnail_status": PRIVATE}
+                handler, _ = self.request(payload=payload)
+                summary = self.decoded(handler)
+                expected = value if isinstance(value, str) and value in {"pass", "fail", "unknown", "not_run"} else "unknown"
+                for field in fields:
+                    self.assertEqual(expected, summary["qc"][field])
+                self.assertEqual("completed", summary["status"])
+                self.assertIsNotNone(summary["download"])
+                self.assertIs(False, summary["upload_eligible"])
+                self.assertNotIn(PRIVATE, handler.wfile.getvalue().decode())
+        payload = {key: value for key, value in self.payload.items() if key not in fields}
+        handler, _ = self.request(payload=payload)
+        for field in fields:
+            self.assertEqual("unknown", self.decoded(handler)["qc"][field])
+
+    def test_thumbnail_report_validates_path_without_forwarding_or_claiming_bytes(self):
+        valid = f"/app/data/{JOB}/thumbnail.png"
+        host_path = str(Path(self.bridge.VIDEO_FACTORY_DATA_ROOT) / JOB / "thumbnail.png")
+        for value in (valid, host_path, None, "", PRIVATE, True, 1, [], {},
+                      valid + "\n", valid + "?token=secret", valid.replace(JOB, "job_ffffffff"),
+                      f"/app/data/{JOB}/../{JOB}/thumbnail.png", "https://example.invalid" + valid):
+            with self.subTest(value=value):
+                handler, _ = self.request(payload={**self.payload, "thumbnail_path": value})
+                summary = self.decoded(handler)
+                expected = "reported_absent" if value is None else (
+                    "reported_present" if isinstance(value, str) and value in (valid, host_path) else "unknown")
+                self.assertEqual(expected, summary["thumbnail_status"])
+                self.assertNotIn("thumbnail_path", summary)
+                self.assertNotIn(PRIVATE, handler.wfile.getvalue().decode())
+                self.assertIs(False, summary["upload_eligible"])
+        handler, _ = self.request(payload={key: value for key, value in self.payload.items() if key != "thumbnail_path"})
+        self.assertEqual("unknown", self.decoded(handler)["thumbnail_status"])
+        for status in ("queued", "running", "failed", "completed"):
+            for expiry in (True, None, "false", 0):
+                handler, _ = self.request(payload={**self.payload, "status": status,
+                                                  "thumbnail_path": valid, "artifacts_expired": expiry})
+                self.assertEqual("unknown", self.decoded(handler)["thumbnail_status"])
+        handler, _ = self.request(payload={**self.payload, "status": "running", "thumbnail_path": valid})
+        self.assertEqual("unknown", self.decoded(handler)["thumbnail_status"])
 
     def test_status_enums_and_expiry_gate_descriptor_not_qc(self):
         for status in ("queued", "processing", "running", "completed", "failed"):

@@ -363,6 +363,30 @@
               "value": "={{ ['pass','fail','unknown','not_run'].includes($node[\"Check Status\"].json.qc?.quality_status) ? $node[\"Check Status\"].json.qc.quality_status : 'unknown' }}"
             },
             {
+              "id": "44990125-24eb-4ff4-ac8c-c6f253143112",
+              "name": "quality_diagnostic_status",
+              "type": "string",
+              "value": "={{ ['pass','fail','unknown','not_run'].includes($node[\"Check Status\"].json.qc?.quality_diagnostic_status) ? $node[\"Check Status\"].json.qc.quality_diagnostic_status : 'unknown' }}"
+            },
+            {
+              "id": "44990125-24eb-4ff4-ac8c-c6f253143113",
+              "name": "mix_diagnostic_status",
+              "type": "string",
+              "value": "={{ ['pass','fail','unknown','not_run'].includes($node[\"Check Status\"].json.qc?.mix_diagnostic_status) ? $node[\"Check Status\"].json.qc.mix_diagnostic_status : 'unknown' }}"
+            },
+            {
+              "id": "44990125-24eb-4ff4-ac8c-c6f253143114",
+              "name": "final_text_check_status",
+              "type": "string",
+              "value": "={{ ['pass','fail','unknown','not_run'].includes($node[\"Check Status\"].json.qc?.final_text_check_status) ? $node[\"Check Status\"].json.qc.final_text_check_status : 'unknown' }}"
+            },
+            {
+              "id": "44990125-24eb-4ff4-ac8c-c6f253143115",
+              "name": "thumbnail_status",
+              "type": "string",
+              "value": "={{ ['reported_present','reported_absent','unknown'].includes($node[\"Check Status\"].json.thumbnail_status) ? $node[\"Check Status\"].json.thumbnail_status : 'unknown' }}"
+            },
+            {
               "id": "56737d75-9d12-44f6-a2d6-a11f3964f79f",
               "name": "seo_assessment",
               "type": "string",
