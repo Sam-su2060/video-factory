@@ -17,7 +17,7 @@ from .claims import compact_claim_catalog, validate_script_claims
 from .stages.research import validated_claims
 from .stages.critic import CHECKER_VERSION, build_final_text_report
 from .stages.narration import narration_policy
-from .stages.semantic import prepare_semantic_packet, validate_semantic_response, PROMPT_VERSION
+from .stages.semantic import prepare_semantic_plan, validate_semantic_plan_responses, PROMPT_VERSION
 
 POLICY_VERSION = "upload-qc-v1"
 QUALIFIED_PROFILES = {}  # Real model/audio/media qualification needs independent approval.
@@ -170,15 +170,18 @@ def _assess(root, record, metadata, video_path=None):
         raise UploadQCError("final_text_check_failed")
     if any(s.get("content_kind", "unknown") == "unknown" for s in data["script.json"]["sections"]):
         raise UploadQCError("unknown_content_classification")
-    packet = prepare_semantic_packet(data["script.json"], data["prepared_tts.json"], claims, fresh,
-                                     composition=data["props.json"], seo=data["seo.json"])
+    semantic_input, batches = prepare_semantic_plan(
+        data["script.json"], data["prepared_tts.json"], claims, fresh,
+        composition=data["props.json"], seo=data["seo.json"],
+    )
     review = data["semantic_review.json"]
-    if (data["semantic_input.json"] != packet or data["semantic_attempt"] != review or
+    batch_responses = review.get("batch_responses") if len(batches) > 1 else [review.get("response")]
+    if (data["semantic_input.json"] != semantic_input or data["semantic_attempt"] != review or
             review.get("model") != profile["critic_model"] or review.get("prompt_version") != PROMPT_VERSION or
-            packet["prompt_sha256"] != profile["semantic_prompt_sha256"] or
-            review.get("attempt_id") != digest({"packet_digest": packet["packet_digest"], "model": review["model"]}) or
+            semantic_input.get("prompt_sha256") != profile["semantic_prompt_sha256"] or
+            review.get("attempt_id") != digest({"packet_digest": semantic_input["packet_digest"], "model": review["model"]}) or
             review.get("attempted") is not True or review.get("status") != "reviewed" or saved.get("semantic_status") != "reviewed" or
-            validate_semantic_response(review.get("response"), packet) != "reviewed"):
+            validate_semantic_plan_responses(semantic_input, batches, batch_responses, expected_merged=review.get("response"))[0] != "reviewed"):
         raise UploadQCError("semantic_review_not_qualified_or_complete")
     audio = data["audio_qc.json"]
     if (type(audio.get("schema_version")) is not int or audio["schema_version"] != 1 or audio.get("status") != "pass" or audio.get("policy_id") != profile["audio_policy_id"] or

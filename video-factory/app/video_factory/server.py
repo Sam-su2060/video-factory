@@ -54,8 +54,8 @@ from .stages.beats import (
 from .stages.semantic import (
     PROMPT_VERSION as SEMANTIC_PROMPT_VERSION, SYSTEM_PROMPT as SEMANTIC_SYSTEM_PROMPT,
     MAX_OUTPUT_TOKENS as SEMANTIC_MAX_OUTPUT_TOKENS, TIMEOUT_SECONDS as SEMANTIC_TIMEOUT_SECONDS,
-    SemanticReviewError, prepare_semantic_packet, parse_semantic_response,
-    validate_semantic_response, attach_semantic_review,
+    SemanticReviewError, prepare_semantic_packet, prepare_semantic_plan, parse_semantic_response,
+    validate_semantic_response, validate_semantic_plan_responses, attach_semantic_review,
 )
 from .stages.narration import (
     FITTER_VERSION, RewriteBudget, fit_narration, sentence_prefix, narration_projection, narration_policy,
@@ -3807,30 +3807,41 @@ def _run_semantic_review(job_dir, script, prepared_tts, claims, report, composit
               "input_digest": report["input_digest"], "packet_digest": None, "attempted": False,
               "status": "unknown", "reason": "review_unavailable", "calibrated": False, "upload_eligible": False}
     try:
-        packet = prepare_semantic_packet(script, prepared_tts, claims, report, composition=composition, seo=seo)
-        review["packet_digest"] = packet["packet_digest"]
+        semantic_input, batches = prepare_semantic_plan(
+            script, prepared_tts, claims, report, composition=composition, seo=seo)
+        review["packet_digest"] = semantic_input["packet_digest"]
     except SemanticReviewError as exc:
         review["reason"] = str(exc)
         _atomic_write_json(review_file, review)
         return review
-    _atomic_write_json(job_dir / "semantic_input.json", packet)
-    attempt_id = digest({"packet_digest": packet["packet_digest"], "model": SEMANTIC_CRITIC_MODEL})
+    _atomic_write_json(job_dir / "semantic_input.json", semantic_input)
+    attempt_id = digest({"packet_digest": semantic_input["packet_digest"], "model": SEMANTIC_CRITIC_MODEL})
     review["attempt_id"] = attempt_id
     attempt_dir = job_dir / "semantic_reviews"
     attempt_dir.mkdir(mode=0o700, exist_ok=True)
     attempt_file = attempt_dir / f"{attempt_id}.json"
     cached = _read_json(attempt_file, default={})
     review["attempted"] = True
+    is_batched = len(batches) > 1
+    if is_batched:
+        review["batch_count"] = len(batches)
     if attempt_file.exists():
         # A pending/error/invalid response does not authorize another paid try on
         # requeue. Valid cached responses still undergo full current validation.
         try:
             if (not isinstance(cached, dict) or cached.get("attempted") is not True or
-                    cached.get("packet_digest") != packet["packet_digest"] or cached.get("model") != SEMANTIC_CRITIC_MODEL):
+                    cached.get("packet_digest") != semantic_input["packet_digest"] or cached.get("model") != SEMANTIC_CRITIC_MODEL):
                 raise SemanticReviewError("invalid_saved_attempt")
-            response = cached.get("response")
-            review["status"] = validate_semantic_response(response, packet)
-            review.update(response=response, reason="cached_uncalibrated_opinion")
+            if is_batched:
+                batch_responses = cached.get("batch_responses")
+                verdict, merged = validate_semantic_plan_responses(
+                    semantic_input, batches, batch_responses, expected_merged=cached.get("response"))
+                review.update(batch_responses=batch_responses, response=merged, reason="cached_uncalibrated_opinion")
+                review["status"] = verdict
+            else:
+                response = cached.get("response")
+                review["status"] = validate_semantic_response(response, batches[0])
+                review.update(response=response, reason="cached_uncalibrated_opinion")
         except SemanticReviewError:
             review["reason"] = "previous_attempt_unresolved"
     else:
@@ -3841,24 +3852,32 @@ def _run_semantic_review(job_dir, script, prepared_tts, claims, report, composit
         _atomic_write_json(review_file, review)
         try:
             client = make_openrouter_client(api_key).with_options(max_retries=0, timeout=SEMANTIC_TIMEOUT_SECONDS)
-            result = client.chat.completions.create(
-                model=SEMANTIC_CRITIC_MODEL, response_format={"type": "json_object"},
-                messages=[{"role": "system", "content": SEMANTIC_SYSTEM_PROMPT},
-                          {"role": "user", "content": json.dumps(packet, ensure_ascii=True)}],
-                max_tokens=SEMANTIC_MAX_OUTPUT_TOKENS, temperature=0, timeout=SEMANTIC_TIMEOUT_SECONDS,
-            )
-            _record_active_llm_call(
-                stage="text_checks",
-                provider="openrouter",
-                model=SEMANTIC_CRITIC_MODEL,
-                response=result,
-                prompt_text=json.dumps(packet, ensure_ascii=True),
-            )
-            if len(result.choices) != 1 or result.choices[0].finish_reason != "stop" or getattr(result.choices[0].message, "refusal", None):
-                raise SemanticReviewError("incomplete_or_refused_response")
-            response = parse_semantic_response(result.choices[0].message.content)
-            review["status"] = validate_semantic_response(response, packet)
-            review.update(response=response, reason="uncalibrated_model_opinion")
+            batch_responses = []
+            for batch_packet in batches:
+                prompt_text = json.dumps(batch_packet, ensure_ascii=True)
+                result = client.chat.completions.create(
+                    model=SEMANTIC_CRITIC_MODEL, response_format={"type": "json_object"},
+                    messages=[{"role": "system", "content": SEMANTIC_SYSTEM_PROMPT},
+                              {"role": "user", "content": prompt_text}],
+                    max_tokens=SEMANTIC_MAX_OUTPUT_TOKENS, temperature=0, timeout=SEMANTIC_TIMEOUT_SECONDS,
+                )
+                _record_active_llm_call(
+                    stage="text_checks",
+                    provider="openrouter",
+                    model=SEMANTIC_CRITIC_MODEL,
+                    response=result,
+                    prompt_text=prompt_text,
+                )
+                if len(result.choices) != 1 or result.choices[0].finish_reason != "stop" or getattr(result.choices[0].message, "refusal", None):
+                    raise SemanticReviewError("incomplete_or_refused_response")
+                parsed = parse_semantic_response(result.choices[0].message.content)
+                validate_semantic_response(parsed, batch_packet)
+                batch_responses.append(parsed)
+            verdict, merged = validate_semantic_plan_responses(semantic_input, batches, batch_responses)
+            review["status"] = verdict
+            if is_batched:
+                review["batch_responses"] = batch_responses
+            review.update(response=merged, reason="uncalibrated_model_opinion")
         except SemanticReviewError as exc:
             review["reason"] = str(exc)
         except Exception:

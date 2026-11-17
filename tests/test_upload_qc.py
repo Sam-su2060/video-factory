@@ -18,7 +18,9 @@ from video_factory.state import atomic_write_json, digest
 from video_factory.stages.research import validated_claims
 from video_factory.stages.narration import FITTER_VERSION, narration_projection, narration_policy
 from video_factory.stages.critic import build_final_text_report
-from video_factory.stages.semantic import prepare_semantic_packet, attach_semantic_review, SYSTEM_PROMPT, PROMPT_VERSION
+from video_factory.stages.semantic import (
+    prepare_semantic_packet, prepare_semantic_plan, attach_semantic_review, SYSTEM_PROMPT, PROMPT_VERSION,
+)
 import test_claim_references as claim_fixtures
 import test_semantic_critic as semantic_fixtures
 from test_youtube_delivery_state import load_uploader
@@ -173,6 +175,53 @@ class UploadQCGateTest(UploadQCFixture):
         atomic_write_json(self.job / "semantic_review.json", self.review)
         atomic_write_json(self.attempt, self.review)
         self.assertEqual("blocked", self.write()["status"])
+
+    def test_multi_batch_113_surface_semantic_review_verifies_complete_coverage(self):
+        labels = [f"{chr(65 + i // 26)}{chr(65 + i % 26)}" for i in range(42)]
+        self.script["sections"][0]["key_points"] = [f"Boundary point {label}" for label in labels]
+        self.props = deepcopy(self.script)
+        seo_labels = [f"{chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(20)]
+        self.seo["youtube_tags"] = [f"tag-{lbl}" for lbl in seo_labels]
+        self.seo["search_keywords"] = [f"keyword-{lbl}" for lbl in seo_labels]
+        self.metadata = qc.metadata_for_seo(self.seo)
+        for name, data in (("script.json", self.script), ("props.json", self.props), ("seo.json", self.seo)):
+            atomic_write_json(self.job / name, data)
+        ledger = json.loads((self.job / "research.json").read_text())
+        claims = validated_claims(ledger, **self.policy)[:8]
+        fit_policy = narration_policy(self.script["sections"], 50, self.profile["narration_words_per_second"], self.fit)
+        fresh = build_final_text_report(self.script, self.prepared, claims, composition=self.props, seo=self.seo, narration_policy=fit_policy)
+        self.assertGreaterEqual(len(fresh["surfaces"]), 113)
+        semantic_input, batches = prepare_semantic_plan(self.script, self.prepared, claims, fresh, composition=self.props, seo=self.seo)
+        self.assertEqual(2, len(batches))
+        batch_responses = [semantic_fixtures.complete_response(pkt) for pkt in batches]
+        from video_factory.stages.semantic import validate_semantic_plan_responses
+        verdict, merged = validate_semantic_plan_responses(semantic_input, batches, batch_responses)
+        self.assertEqual("reviewed", verdict)
+        attempt_id = digest({"packet_digest": semantic_input["packet_digest"], "model": "fixture-model"})
+        review = {"schema_version": 1, "prompt_version": PROMPT_VERSION, "input_digest": fresh["input_digest"],
+                  "packet_digest": semantic_input["packet_digest"], "model": "fixture-model", "status": "reviewed",
+                  "attempted": True, "reason": "fixture_only_batched", "calibrated": False,
+                  "batch_count": 2, "batch_responses": batch_responses, "response": merged, "attempt_id": attempt_id}
+        for name, data in (("semantic_input.json", semantic_input), ("semantic_review.json", review),
+                           ("final_text_checks.json", attach_semantic_review(fresh, review))):
+            atomic_write_json(self.job / name, data)
+        atomic_write_json(self.job / "semantic_reviews" / f"{attempt_id}.json", review)
+        self.edit("media_qc.json", lambda data: data.update(
+            props_sha256=qc._read(self.job, "props.json")[0]["sha256"],
+            final_text_input_digest=fresh["input_digest"],
+        ))
+        passed = self.write()
+        self.assertEqual("pass", passed["status"], passed)
+        res = qc.require_upload_qc(self.job, self.media, self.metadata)
+        self.assertEqual(passed["binding_digest"], res["binding_digest"])
+
+        # Dropping a surface review from batch 2 must fail closed even if merged response looks complete.
+        tampered = deepcopy(review)
+        tampered["batch_responses"][1]["surface_reviews"].pop()
+        atomic_write_json(self.job / "semantic_review.json", tampered)
+        atomic_write_json(self.job / "semantic_reviews" / f"{attempt_id}.json", tampered)
+        blocked = self.write()
+        self.assertEqual("blocked", blocked["status"])
 
     def test_unknown_audio_and_failed_media_evidence_cannot_be_rebound(self):
         self.edit("audio_qc.json", lambda data: data.update(speech_fidelity="not_run"))

@@ -13,6 +13,7 @@ from .critic import CHECKER_VERSION, input_digest
 PROMPT_VERSION = "semantic-review-v1"
 MAX_INPUT_BYTES = 128 * 1024
 MAX_SURFACES = 96
+MAX_BATCHES = 4
 MAX_RESPONSE_BYTES = 64 * 1024
 MAX_OUTPUT_TOKENS = 8192
 TIMEOUT_SECONDS = 90
@@ -58,7 +59,7 @@ class SemanticReviewError(ValueError):
     """Stable codes only; never expose raw provider text in exceptions/logs."""
 
 
-def prepare_semantic_packet(script, prepared_tts, verified_claims, report, *, composition, seo):
+def _extract_packet_inputs(script, prepared_tts, verified_claims, report, *, composition, seo):
     inputs = {"script": script, "prepared_tts": prepared_tts, "verified_claims": verified_claims,
               "composition": composition, "seo": seo, "narration_policy": report.get("narration_policy")}
     hashes = {key: input_digest(value) if value is not None else None for key, value in inputs.items()}
@@ -87,14 +88,102 @@ def prepare_semantic_packet(script, prepared_tts, verified_claims, report, *, co
                "supports": [{key: support[key] for key in ("source_id", "content_sha256", "excerpt", "start", "end", "offset_unit")
                              if key in support} for support in claim.get("supports", [])]}
               for claim in verified_claims]
+    prompt_sha256 = hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()
+    return hashes, prompt_sha256, claims, surfaces
+
+
+def _build_packet(report, hashes, prompt_sha256, claims, surfaces, *, batch_index=None, batch_count=None):
     packet = {"schema_version": 1, "prompt_version": PROMPT_VERSION,
               "input_digest": report["input_digest"], "input_hashes": hashes, "checker_version": CHECKER_VERSION,
-              "prompt_sha256": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
-              "claims": claims, "surfaces": surfaces}
+              "prompt_sha256": prompt_sha256, "claims": claims, "surfaces": surfaces}
+    if batch_index is not None:
+        packet["batch_index"] = batch_index
+        packet["batch_count"] = batch_count
     packet["packet_digest"] = input_digest(packet)
-    if not surfaces or len(surfaces) > MAX_SURFACES or len(json.dumps(packet, ensure_ascii=True).encode()) > MAX_INPUT_BYTES:
+    return packet
+
+
+def _packet_within_budget(packet):
+    return (bool(packet["surfaces"]) and len(packet["surfaces"]) <= MAX_SURFACES and
+            len(json.dumps(packet, ensure_ascii=True).encode()) <= MAX_INPUT_BYTES)
+
+
+def _claims_for_surfaces(claims, surfaces, *, extra_claim_ids=()):
+    needed = {cid for surface in surfaces for cid in surface.get("claim_ids", ())} | set(extra_claim_ids)
+    return [claim for claim in claims if claim["claim_id"] in needed]
+
+
+def prepare_semantic_packet(script, prepared_tts, verified_claims, report, *, composition, seo):
+    hashes, prompt_sha256, claims, surfaces = _extract_packet_inputs(
+        script, prepared_tts, verified_claims, report, composition=composition, seo=seo)
+    packet = _build_packet(report, hashes, prompt_sha256, claims, surfaces)
+    if not _packet_within_budget(packet):
         raise SemanticReviewError("semantic_input_budget_exceeded")
     return packet
+
+
+def prepare_semantic_plan(script, prepared_tts, verified_claims, report, *, composition, seo, max_batches=None):
+    """Build single-packet or bounded multi-batch packets without dropping any surface or claim."""
+    budget = MAX_BATCHES if max_batches is None else max_batches
+    if type(budget) is not int or budget < 1 or budget > MAX_BATCHES:
+        raise SemanticReviewError("semantic_input_budget_exceeded")
+    hashes, prompt_sha256, claims, surfaces = _extract_packet_inputs(
+        script, prepared_tts, verified_claims, report, composition=composition, seo=seo)
+    if not surfaces:
+        raise SemanticReviewError("semantic_input_budget_exceeded")
+    single = _build_packet(report, hashes, prompt_sha256, claims, surfaces)
+    if _packet_within_budget(single):
+        return single, [single]
+    if budget == 1 or MAX_SURFACES < 1:
+        raise SemanticReviewError("semantic_input_budget_exceeded")
+
+    referenced_anywhere = {cid for surface in surfaces for cid in surface.get("claim_ids", ())}
+    unreferenced = [claim["claim_id"] for claim in claims if claim["claim_id"] not in referenced_anywhere]
+    chunks, start = [], 0
+    while start < len(surfaces):
+        if len(chunks) >= budget:
+            raise SemanticReviewError("semantic_input_budget_exceeded")
+        extra_ids = unreferenced if not chunks else ()
+        chunk_end = min(len(surfaces), start + MAX_SURFACES)
+        while chunk_end > start:
+            slice_surfaces = surfaces[start:chunk_end]
+            chunk_claims = _claims_for_surfaces(claims, slice_surfaces, extra_claim_ids=extra_ids)
+            # Reserve worst-case batch index/count digits while packing deterministically.
+            probe = _build_packet(report, hashes, prompt_sha256, chunk_claims, slice_surfaces,
+                                  batch_index=budget - 1, batch_count=budget)
+            if _packet_within_budget(probe):
+                break
+            if len(slice_surfaces) == 1:
+                raise SemanticReviewError("semantic_input_budget_exceeded")
+            # Shrink aggressively when payload byte size exceeds limit, linearly near tight bounds.
+            approx_bytes = len(json.dumps(probe, ensure_ascii=True).encode())
+            shrink = max(1, (chunk_end - start) // 2) if approx_bytes > MAX_INPUT_BYTES * 2 else 1
+            chunk_end = max(start + 1, chunk_end - shrink)
+        chunks.append((surfaces[start:chunk_end], extra_ids))
+        start = chunk_end
+
+    batches = [_build_packet(report, hashes, prompt_sha256,
+                             _claims_for_surfaces(claims, slice_surfaces, extra_claim_ids=extra_ids),
+                             slice_surfaces, batch_index=idx, batch_count=len(chunks))
+               for idx, (slice_surfaces, extra_ids) in enumerate(chunks)]
+    if any(not _packet_within_budget(batch) for batch in batches):
+        raise SemanticReviewError("semantic_input_budget_exceeded")
+    manifest = {
+        "schema_version": 1,
+        "batched": True,
+        "prompt_version": PROMPT_VERSION,
+        "input_digest": report["input_digest"],
+        "input_hashes": hashes,
+        "checker_version": CHECKER_VERSION,
+        "prompt_sha256": prompt_sha256,
+        "batch_count": len(batches),
+        "max_batches": budget,
+        "surface_count": len(surfaces),
+        "claims": claims,
+        "batches": batches,
+    }
+    manifest["packet_digest"] = input_digest(manifest)
+    return manifest, batches
 
 
 def _reject_duplicate_keys(pairs):
@@ -166,6 +255,62 @@ def validate_semantic_response(data, packet):
             raise SemanticReviewError("factual_narration_exempted")
     verdicts = {item["verdict"] for item in [*claim_reviews.values(), *surface_reviews.values()]}
     return "fail" if "unsupported" in verdicts else "unknown" if "unknown" in verdicts else "reviewed"
+
+
+def validate_semantic_plan_responses(semantic_input, batches, batch_responses, *, expected_merged=None):
+    """Validate every batch strictly and merge into one full-coverage response without partial admission."""
+    if not isinstance(batches, list) or not 1 <= len(batches) <= MAX_BATCHES:
+        raise SemanticReviewError("incomplete_semantic_coverage")
+    if len(batches) == 1:
+        if not isinstance(batch_responses, list) or len(batch_responses) != 1 or batches[0] != semantic_input:
+            raise SemanticReviewError("incomplete_semantic_coverage")
+        resp = batch_responses[0]
+        verdict = validate_semantic_response(resp, batches[0])
+        if expected_merged is not None and expected_merged != resp:
+            raise SemanticReviewError("incomplete_semantic_coverage")
+        return verdict, resp
+    if (not isinstance(semantic_input, dict) or semantic_input.get("batched") is not True or
+            semantic_input.get("batches") != batches or not isinstance(batch_responses, list) or
+            len(batch_responses) != len(batches)):
+        raise SemanticReviewError("incomplete_semantic_coverage")
+
+    severity = {"supported": 0, "unknown": 1, "unsupported": 2}
+    merged_claims_by_id = {}
+    merged_surfaces_by_path = {}
+    expected_surface_order = []
+    for batch_packet, batch_response in zip(batches, batch_responses):
+        validate_semantic_response(batch_response, batch_packet)
+        for item in batch_response["claim_reviews"]:
+            cid = item["claim_id"]
+            existing = merged_claims_by_id.get(cid)
+            if existing is None or severity[item["verdict"]] > severity[existing["verdict"]]:
+                merged_claims_by_id[cid] = deepcopy(item)
+        for s in batch_packet["surfaces"]:
+            expected_surface_order.append(s["path"])
+        for item in batch_response["surface_reviews"]:
+            if item["path"] in merged_surfaces_by_path:
+                raise SemanticReviewError("incomplete_semantic_coverage")
+            merged_surfaces_by_path[item["path"]] = item
+
+    expected_claims = [c["claim_id"] for c in semantic_input.get("claims", ())]
+    if set(merged_claims_by_id) != set(expected_claims) or len(expected_surface_order) != semantic_input.get("surface_count"):
+        raise SemanticReviewError("incomplete_semantic_coverage")
+    if set(merged_surfaces_by_path) != set(expected_surface_order):
+        raise SemanticReviewError("incomplete_semantic_coverage")
+
+    merged = {
+        "schema_version": 1,
+        "prompt_version": PROMPT_VERSION,
+        "input_digest": semantic_input["input_digest"],
+        "packet_digest": semantic_input["packet_digest"],
+        "claim_reviews": [merged_claims_by_id[cid] for cid in expected_claims],
+        "surface_reviews": [merged_surfaces_by_path[path] for path in expected_surface_order],
+    }
+    if expected_merged is not None and expected_merged != merged:
+        raise SemanticReviewError("incomplete_semantic_coverage")
+    verdicts = {item["verdict"] for item in [*merged["claim_reviews"], *merged["surface_reviews"]]}
+    verdict = "fail" if "unsupported" in verdicts else "unknown" if "unknown" in verdicts else "reviewed"
+    return verdict, merged
 
 
 def attach_semantic_review(report, review):

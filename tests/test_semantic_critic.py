@@ -407,6 +407,64 @@ class SemanticAdapterTest(unittest.TestCase):
         configured.chat.completions.create.assert_called_once()
         tts.assert_not_called()
 
+    def test_113_surface_regression_batches_bounded_and_blocks_partial_verdicts(self):
+        base = self.script["sections"][0]
+        labels = [f"{chr(65 + i // 26)}{chr(65 + i % 26)}" for i in range(42)]
+        self.script["sections"][0] = {**base, "key_points": [f"Operational boundary {label}" for label in labels]}
+        self.composition = deepcopy(self.script)
+        seo_labels = [f"{chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(20)]
+        self.seo = {
+            "youtube_title": "Synthetic",
+            "youtube_tags": [f"tag-{lbl}" for lbl in seo_labels],
+            "search_keywords": [f"keyword-{lbl}" for lbl in seo_labels],
+        }
+        client, configured = self.model()
+        with patch.object(self.server, "make_openrouter_client", return_value=client):
+            report = self.write()
+            cached = self.write()
+        self.assertGreaterEqual(len(report["surfaces"]), 113)
+        self.assertEqual("reviewed", report["semantic_status"])
+        self.assertEqual("reviewed", cached["semantic_status"])
+        self.assertEqual("unknown", report["status"])
+        self.assertFalse(report["upload_eligible"])
+        self.assertTrue(all(s["semantic_status"] in {"supported", "non_factual"} for s in report["surfaces"]))
+        self.assertEqual(2, configured.chat.completions.create.call_count)
+        self.assertLessEqual(configured.chat.completions.create.call_count, semantic.MAX_BATCHES)
+        saved_input = json.loads((self.job_dir / "semantic_input.json").read_text())
+        self.assertTrue(saved_input["batched"])
+        self.assertEqual(2, saved_input["batch_count"])
+        self.assertEqual(len(report["surfaces"]), sum(len(b["surfaces"]) for b in saved_input["batches"]))
+        with self.assertRaises(semantic.SemanticReviewError):
+            semantic.prepare_semantic_packet(
+                self.script, self.prepared, self.server._verified_claims_for_job(self.job_dir),
+                report, composition=self.composition, seo=self.seo,
+            )
+
+        # Partial verdict on batch 2 must never be accepted or auto-retried.
+        self.seo["youtube_title"] = "Synthetic partial failure check"
+        batch_calls = 0
+        def fail_second(data):
+            nonlocal batch_calls
+            batch_calls += 1
+            if batch_calls == 2:
+                data["surface_reviews"].pop()
+            return data
+        partial_client, partial_cfg = self.model(fail_second)
+        with patch.object(self.server, "make_openrouter_client", return_value=partial_client):
+            partial_report = self.write()
+            retry_report = self.write()
+        self.assertEqual(2, partial_cfg.chat.completions.create.call_count)
+        self.assertEqual("unknown", partial_report["semantic_status"])
+        self.assertEqual("incomplete_semantic_coverage", partial_report["semantic_review"]["reason"])
+        self.assertEqual("previous_attempt_unresolved", retry_report["semantic_review"]["reason"])
+
+        # Hard batch budget ceiling refuses oversized surface sets without any LLM calls.
+        self.seo["youtube_title"] = "Synthetic over max batches"
+        with patch.object(semantic, "MAX_SURFACES", 20), patch.object(self.server, "make_openrouter_client") as factory:
+            over_report = self.write()
+            factory.assert_not_called()
+        self.assertEqual("semantic_input_budget_exceeded", over_report["semantic_review"]["reason"])
+
 
 @unittest.skipUnless(os.environ.get("VIDEO_FACTORY_REAL_ASGI_TESTS") == "1", "opt-in locked SDK runtime")
 class LockedSdkOptionsTest(unittest.TestCase):
