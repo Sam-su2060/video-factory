@@ -743,9 +743,11 @@ def normalized_request_metadata(req: VideoRequest, topic: str, duration_minutes:
         "tone": str(req.tone or "").strip()[:MAX_BRIEF_FIELD_CHARS],
         "background_music": bool(req.background_music),
         "seed_sources": normalize_seed_sources(getattr(req, "seed_sources", None)),
-        "three_pilot_enabled": bool(getattr(req, "three_pilot_enabled", False)),
-        "captions_enabled": bool(getattr(req, "captions_enabled", False)),
     }
+    if bool(getattr(req, "three_pilot_enabled", False)):
+        payload["three_pilot_enabled"] = True
+    if bool(getattr(req, "captions_enabled", False)):
+        payload["captions_enabled"] = True
     return payload
 
 
