@@ -35,6 +35,13 @@ COLD_OPEN_MAX_SECONDS = 8.0
 MAX_STINGER_SECONDS = 1.0
 MAX_CAMERA_SCALE = 1.04
 
+VALID_MOTION_SCENES = (
+    "motion-request-flow",
+    "motion-worker-scale",
+    "motion-failure-recovery",
+    "motion-three-architecture",
+)
+
 VALID_BEAT_TYPES = {
     "cold-open-hook",
     "evidence-shot",
@@ -45,6 +52,7 @@ VALID_BEAT_TYPES = {
     "quote-card",
     "compare-row",
     "concept-focus",
+    *VALID_MOTION_SCENES,
 }
 
 NARRATIVE_SPINE_SPECS: dict[str, dict[str, Any]] = {
@@ -603,6 +611,61 @@ def _is_substantive_code_line(line: str) -> bool:
     return bool(stripped) and not bool(_BOILERPLATE_CODE_LINE_RE.match(stripped))
 
 
+def _infer_2d_motion_variant(cue_text: str) -> str:
+    """Pick the closest reviewed 2D motion template from section terminology."""
+    lower = cue_text.lower()
+    if any(tok in lower for tok in ("recover", "failover", "retry", "circuit", "fallback", "fault", "outage")):
+        return "motion-failure-recovery"
+    if any(tok in lower for tok in ("scale", "scaling", "worker pool", "parallel lane", "queue", "throughput", "concurren", "fan-out", "fanout")):
+        return "motion-worker-scale"
+    return "motion-request-flow"
+
+
+def _resolve_motion_scene_for_section(
+    section: dict[str, Any],
+    *,
+    section_index: int,
+    beat_index: int,
+    beat_count: int,
+    three_enabled: bool,
+) -> Optional[str]:
+    """Return an explicit or warranted motion scene name, keeping 3D strictly opt-in."""
+    hint = str(section.get("visual_hint", "concept")).strip().lower()
+    explicit = str(section.get("motion_scene") or "").strip().lower()
+    if explicit in VALID_MOTION_SCENES:
+        if explicit == "motion-three-architecture" and not three_enabled:
+            return "motion-request-flow"
+        return explicit
+
+    cue_text = f"{section.get('section_title', '')} {hint} {section.get('text', '')}"
+    if hint in {"architecture", "motion"}:
+        if three_enabled and section_index % 2 == 1:
+            return "motion-three-architecture"
+        return _infer_2d_motion_variant(cue_text)
+
+    if section_index > 0 and beat_index >= 0 and beat_count >= 2:
+        key_points = section.get("key_points") if isinstance(section.get("key_points"), list) else []
+        lower = cue_text.lower()
+        system_cues = (
+            "architecture",
+            "flow",
+            "pipeline",
+            "request",
+            "worker",
+            "queue",
+            "scale",
+            "retry",
+            "recover",
+            "failover",
+            "routing",
+        )
+        if len(key_points) >= 2 and any(tok in lower for tok in system_cues):
+            if three_enabled and section_index % 2 == 1:
+                return "motion-three-architecture"
+            return _infer_2d_motion_variant(cue_text)
+    return None
+
+
 def _select_beat_type_and_focus(
     section: dict[str, Any],
     *,
@@ -612,6 +675,7 @@ def _select_beat_type_and_focus(
     beat_words: list[dict[str, Any]],
     verified_claims_by_id: dict[str, dict[str, Any]],
     evidence_by_claim_id: dict[str, dict[str, Any]],
+    three_enabled: bool = False,
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     hint = str(section.get("visual_hint", "concept")).strip().lower()
     claim_ids = [cid for cid in (section.get("claim_ids") or []) if cid in verified_claims_by_id]
@@ -734,9 +798,29 @@ def _select_beat_type_and_focus(
             {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.18, "focus_box": {"x": 0.1, "y": 0.18, "width": 0.8, "height": 0.64}},
         )
 
-    # 9. Default concept focus with progressive key_point_index
+    # 8b. Reviewed 2D/2.5D motion-graphics or opt-in 3D architecture scene
+    motion_scene = _resolve_motion_scene_for_section(
+        section,
+        section_index=section_index,
+        beat_index=beat_index,
+        beat_count=beat_count,
+        three_enabled=three_enabled,
+    )
     key_points = section.get("key_points") if isinstance(section.get("key_points"), list) else []
     kp_idx = min(max(0, len(key_points) - 1), beat_index) if key_points else 0
+    if motion_scene:
+        return (
+            motion_scene,
+            {
+                "motion_variant": motion_scene,
+                "three_pilot_enabled": bool(three_enabled and motion_scene == "motion-three-architecture"),
+                "key_point_index": kp_idx,
+                "total_key_points": len(key_points),
+            },
+            {"mode": "push-in", "start_scale": 1.0, "end_scale": MAX_CAMERA_SCALE, "focus_box": {"x": 0.08, "y": 0.14, "width": 0.84, "height": 0.72}},
+        )
+
+    # 9. Default concept focus with progressive key_point_index
     return (
         "concept-focus",
         {"key_point_index": kp_idx, "total_key_points": len(key_points)},
@@ -770,6 +854,7 @@ def plan_beat_sheet(
     spine_template: str = "",
     stinger_duration_seconds: Optional[float] = None,
     topic: str = "",
+    three_pilot_enabled: bool = False,
 ) -> dict[str, Any]:
     """Plan deterministic 3-8s visual beats bound to 0-based word/token index ranges."""
     if not isinstance(script, dict) or not isinstance(script.get("sections"), list) or not script["sections"]:
@@ -868,6 +953,11 @@ def plan_beat_sheet(
             b_end_sec = round(section_duration if b_idx == beat_count - 1 else section_duration * (b_idx + 1) / beat_count, 6)
             b_dur_sec = round(b_end_sec - b_start_sec, 6)
 
+            sec_three_enabled = bool(
+                section.get("three_pilot_enabled")
+                or script.get("three_pilot_enabled")
+                or three_pilot_enabled
+            )
             beat_type, focal_target, camera_motion = _select_beat_type_and_focus(
                 section,
                 section_index=sec_idx,
@@ -876,6 +966,7 @@ def plan_beat_sheet(
                 beat_words=beat_words,
                 verified_claims_by_id=claims_by_id,
                 evidence_by_claim_id=evidence_by_claim,
+                three_enabled=sec_three_enabled,
             )
             camera_motion = _continuous_beat_camera(
                 camera_motion,
@@ -936,6 +1027,15 @@ def plan_beat_sheet(
             preferred_layout = layout_variants[(layout_variants.index(preferred_layout) + 1) % len(layout_variants)]
         explicit_layout = str(section.get("layout_variant", "")).strip().lower()
         layout_variant = explicit_layout if explicit_layout in layout_variants else preferred_layout
+        planned_motion_scene = next(
+            (b["beat_type"] for b in beats if b.get("beat_type") in VALID_MOTION_SCENES),
+            None,
+        )
+        sec_three_flag = bool(
+            section.get("three_pilot_enabled")
+            or script.get("three_pilot_enabled")
+            or three_pilot_enabled
+        )
 
         section_plans.append({
             "section_id": section_id,
@@ -944,6 +1044,8 @@ def plan_beat_sheet(
             "visual_hint": section_hint,
             "layout_variant": layout_variant,
             **({"diagram_mode": diagram_mode} if diagram_mode else {}),
+            **({"motion_scene": planned_motion_scene} if planned_motion_scene else {}),
+            **({"three_pilot_enabled": True} if sec_three_flag else {}),
             "word_count": word_count,
             "target_duration_seconds": section_duration,
             "substantive_anchor": check_substantive_anchor(section, verified_claims=claims_list),

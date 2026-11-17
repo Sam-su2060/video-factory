@@ -3,14 +3,16 @@ import { validatePrecomputedCodeTokens, type PrecomputedCodeTokens } from "../co
 import { validatePrecomputedElkLayout, type PrecomputedElkLayout } from "../elkLayout";
 import { validateClaimReferences, type ClaimCatalogEntry, type ContentKind } from "../claimReferences";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, FONT_SIZE_HEADING, SAFE_FRAME, requireTextDensity, lineWindow } from "../theme/tokens";
-import { activeVisualBeat, resolveRenderTiming, validateVisualBeats, validateVisualEvidence, findPreviewReceipt,
-  type VisualBeat, type RenderTiming, type VisualEvidence, type LogoBadge, type EvidenceShotReceipt } from "../visualBeats";
+import { MOTION_SCENES, activeVisualBeat, resolveRenderTiming, validateVisualBeats, validateVisualEvidence, findPreviewReceipt,
+  type MotionSceneName, type VisualBeat, type RenderTiming, type VisualEvidence, type LogoBadge, type EvidenceShotReceipt } from "../visualBeats";
 import { CameraFrame } from "../components/CameraFrame";
 import { ProgressiveFocus } from "../components/ProgressiveFocus";
 import { QuoteCard } from "../scenes/QuoteCard";
 import { EvidenceShot, evidenceShotLayout } from "../scenes/EvidenceShot";
 import { KineticStat } from "../scenes/KineticStat";
 import { LogoRow } from "../scenes/LogoRow";
+import { MotionArchitectureScene, normalizeMotionStages, type Motion2DVariant } from "../scenes/MotionArchitectureScene";
+import { ThreeArchitecturePilot } from "../scenes/ThreeArchitecturePilot";
 import { noise2D } from "@remotion/noise";
 import { evolvePath, warpPath } from "@remotion/paths";
 import { icons, type LucideIcon } from "lucide-react";
@@ -52,6 +54,8 @@ export type AgentVideoSection = {
   diagram_mode?: "animated_graph" | "static_asset";
   diagram_layout?: PrecomputedElkLayout;
   layout_variant?: "split-signals" | "step-timeline" | "spotlight-grid";
+  motion_scene?: MotionSceneName;
+  three_pilot_enabled?: boolean;
   table_headers?: string[];
   table_rows?: string[][];
   comparison_items?: Array<{ label: string; value: string; detail?: string }>;
@@ -183,6 +187,8 @@ export const normalizeSections = (sections: AgentVideoSection[], claimCatalog: C
       diagram_mode: s.diagram_mode,
       diagram_layout: s.diagram_layout,
       layout_variant: s.layout_variant,
+      motion_scene: s.motion_scene,
+      three_pilot_enabled: Boolean(s.three_pilot_enabled),
       table_headers: Array.isArray(s.table_headers)
         ? s.table_headers.map((header) => String(header)).filter((header) => header.trim().length > 0).slice(0, 4)
         : undefined,
@@ -1691,6 +1697,12 @@ export const SectionVisual: React.FC<{
   const iconMap = icons as Record<string, LucideIcon>;
   const SectionIcon = iconMap[toPascalCase(section.visual_icon)] ?? icons.Zap;
   const scene = beat?.scene ?? beat?.beat_type;
+  const activeMotionScene: MotionSceneName | undefined =
+    (scene && (MOTION_SCENES as readonly string[]).includes(scene) ? (scene as MotionSceneName) : undefined) ??
+    (conceptMode && section.motion_scene && (MOTION_SCENES as readonly string[]).includes(section.motion_scene)
+      ? section.motion_scene
+      : undefined);
+
   if (scene === "quote-card" || scene === "kinetic-stat" || scene === "evidence-shot") {
     const target = beat?.focal_target;
     const item = evidence.find(e => e.claim_id === target?.claim_id && (!target.source_id || e.source_id === target.source_id));
@@ -1709,7 +1721,7 @@ export const SectionVisual: React.FC<{
     </AbsoluteFill>;
   }
 
-  if (diagramMode || hasDiagramAsset) {
+  if (!activeMotionScene && (diagramMode || hasDiagramAsset)) {
     return (
       <AbsoluteFill style={{ padding: "48px 96px 24px", display: "flex", flexDirection: "column", gap: 12 }}>
         <div
@@ -1829,9 +1841,38 @@ export const SectionVisual: React.FC<{
       </div>
 
       <CameraFrame motion={beat?.camera_motion} prevMotion={prevBeat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
-        {tableMode ? <TablePanel headers={section.table_headers || []} rows={section.table_rows || []} theme={theme} keyPoints={keyPoints} beat={beat} /> : null}
-        {!tableMode && comparisonMode ? <ComparisonPanel items={section.comparison_items || []} theme={theme} keyPoints={keyPoints} beat={beat} /> : null}
-        {!tableMode && !comparisonMode && !diagramMode && terminalMode ? (
+        {activeMotionScene ? (() => {
+          const stages = normalizeMotionStages(section.diagram_nodes, keyPoints, section.section_title, activeMotionScene);
+          const linkedEvidence = evidence.find((e) => section.claim_ids?.includes(e.claim_id) && e.stat_values.length > 0);
+          const claimStatBadge = linkedEvidence ? `${linkedEvidence.stat_values[0]} · Claim-linked` : undefined;
+          const disclosureLabel =
+            section.content_kind === "illustrative" ? "Illustrative architecture flow" : "Architecture flow preview";
+          const threeEnabled = Boolean(section.three_pilot_enabled || beat?.focal_target?.three_pilot_enabled);
+          return activeMotionScene === "motion-three-architecture" ? (
+            <ThreeArchitecturePilot
+              stages={stages}
+              accent={theme.accent}
+              disclosureLabel={disclosureLabel}
+              claimStatBadge={claimStatBadge}
+              threePilotEnabled={threeEnabled}
+              beatStart={beatStart}
+              beatDuration={beatDuration}
+            />
+          ) : (
+            <MotionArchitectureScene
+              variant={activeMotionScene as Motion2DVariant}
+              stages={stages}
+              accent={theme.accent}
+              disclosureLabel={disclosureLabel}
+              claimStatBadge={claimStatBadge}
+              beatStart={beatStart}
+              beatDuration={beatDuration}
+            />
+          );
+        })() : null}
+        {!activeMotionScene && tableMode ? <TablePanel headers={section.table_headers || []} rows={section.table_rows || []} theme={theme} keyPoints={keyPoints} beat={beat} /> : null}
+        {!activeMotionScene && !tableMode && comparisonMode ? <ComparisonPanel items={section.comparison_items || []} theme={theme} keyPoints={keyPoints} beat={beat} /> : null}
+        {!activeMotionScene && !tableMode && !comparisonMode && !diagramMode && terminalMode ? (
           <TerminalPanel
             commands={commandList}
             theme={theme}
@@ -1841,7 +1882,7 @@ export const SectionVisual: React.FC<{
             beat={beat}
           />
         ) : null}
-        {!tableMode && !comparisonMode && !diagramMode && !terminalMode && configMode ? (
+        {!activeMotionScene && !tableMode && !comparisonMode && !diagramMode && !terminalMode && configMode ? (
           <CodeBlock
             code={configCode}
             theme={theme}
@@ -1850,10 +1891,10 @@ export const SectionVisual: React.FC<{
             precomputedTokens={beat?.focal_target?.source_field === "code" ? section.code_tokens : (section.config_tokens || section.code_tokens)}
           />
         ) : null}
-        {!tableMode && !comparisonMode && !diagramMode && !terminalMode && !configMode && hasCode ? (
+        {!activeMotionScene && !tableMode && !comparisonMode && !diagramMode && !terminalMode && !configMode && hasCode ? (
           <CodeBlock code={section.code || ""} theme={theme} keyPoints={keyPoints} beat={beat} precomputedTokens={section.code_tokens} />
         ) : null}
-        {conceptMode ? <div style={{ width: "100%" }}>
+        {!activeMotionScene && conceptMode ? <div style={{ width: "100%" }}>
           {["diagram", "architecture", "workflow"].includes(visualHint) && !hasDiagramAsset ? <div style={{ fontSize: FONT_SIZE_SECONDARY, marginBottom: 16 }}>No vetted topology · concept preview</div> : null}
           <ConceptPanel points={keyPoints} theme={theme} iconName={section.visual_icon} variant={conceptVariant} beat={beat} />
           {section.logo_row?.length ? <LogoRow items={section.logo_row} accent={theme.accent} /> : null}</div> : null}

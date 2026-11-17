@@ -515,6 +515,7 @@ class VideoRequest(BaseModel):
     seed_sources: Optional[list[str]] = None
     spine_template: Optional[str] = None
     target_duration_seconds: Optional[int] = None
+    three_pilot_enabled: Optional[bool] = False
 
 
 SPINE_TEMPLATES = {
@@ -710,6 +711,7 @@ def normalized_request_metadata(req: VideoRequest, topic: str, duration_minutes:
         "tone": str(req.tone or "").strip()[:MAX_BRIEF_FIELD_CHARS],
         "background_music": bool(req.background_music),
         "seed_sources": normalize_seed_sources(getattr(req, "seed_sources", None)),
+        "three_pilot_enabled": bool(getattr(req, "three_pilot_enabled", False)),
     }
     return payload
 
@@ -4549,6 +4551,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 draft=draft,
                 spine_template=str(request_meta.get("spine_template", "")),
                 topic=topic,
+                three_pilot_enabled=bool(request_meta.get("three_pilot_enabled", False)),
             )
             _atomic_write_json(job_dir / "beats.json", beat_sheet)
 
@@ -4589,6 +4592,10 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         sec_payload["layout_variant"] = plan_sec["layout_variant"]
                     if plan_sec.get("diagram_mode") and not sec_payload.get("diagram_mode"):
                         sec_payload["diagram_mode"] = plan_sec["diagram_mode"]
+                    if plan_sec.get("motion_scene") and not sec_payload.get("motion_scene"):
+                        sec_payload["motion_scene"] = plan_sec["motion_scene"]
+                    if plan_sec.get("three_pilot_enabled") and sec_payload.get("three_pilot_enabled") is None:
+                        sec_payload["three_pilot_enabled"] = True
             shiki_warnings = precompute_shiki_tokens_for_sections(
                 composition_data["sections"], remotion_dir=REMOTION_DIR
             )
@@ -4894,7 +4901,7 @@ def _submit_video(req: VideoRequest):
     key = (key or (f"n8n:{os.environ.get('VIDEO_FACTORY_INSTANCE_ID', 'local')}:legacy:{execution_id}" if execution_id else f"api:{uuid.uuid4().hex}")).strip()
     brief = normalized_request_metadata(req, topic, duration)
     request_hash = digest({k: v for k, v in brief.items() if k not in {"requested_by", "request_channel", "target_duration_seconds"}
-                           and not (k in {"seed_sources", "spine_template"} and not v)})
+                           and not (k in {"seed_sources", "spine_template", "three_pilot_enabled"} and not v)})
     try:
         with admission_lock(DATA_DIR):
             record = lookup_submission(DATA_DIR, key)

@@ -1,0 +1,382 @@
+import React from "react";
+import { interpolate, useCurrentFrame } from "remotion";
+import type { MotionSceneName } from "../visualBeats";
+import {
+  FONT_SIZE_BODY,
+  FONT_SIZE_SECONDARY,
+  requireTextDensity,
+} from "../theme/tokens";
+
+export type MotionStage = {
+  id: string;
+  label: string;
+  role: string;
+  tone?: "control" | "infra" | "workload";
+};
+
+export type Motion2DVariant = Exclude<MotionSceneName, "motion-three-architecture">;
+
+type VariantSpec = {
+  badge: string;
+  accentSecondary: string;
+  perspective: string;
+  defaultRoles: readonly string[];
+  phaseLabels: readonly [string, string, string];
+};
+
+const VARIANT_SPECS: Record<Motion2DVariant, VariantSpec> = {
+  "motion-request-flow": {
+    badge: "Request Flow",
+    accentSecondary: "#38bdf8",
+    perspective: "perspective(1400px) rotateX(3deg)",
+    defaultRoles: ["Ingress", "Validate", "Execute", "Commit"],
+    phaseLabels: ["Dispatch", "Validate", "Deliver"],
+  },
+  "motion-worker-scale": {
+    badge: "Worker Pool Scale",
+    accentSecondary: "#a78bfa",
+    perspective: "perspective(1400px) rotateX(2deg)",
+    defaultRoles: ["Lane 1", "Lane 2", "Lane 3", "Lane 4"],
+    phaseLabels: ["Queue", "Fan-out", "Balance"],
+  },
+  "motion-failure-recovery": {
+    badge: "Failure & Recovery",
+    accentSecondary: "#10b981",
+    perspective: "perspective(1400px) rotateX(3deg)",
+    defaultRoles: ["Primary Route", "Fault Gate", "Retry Guard", "Standby Path"],
+    phaseLabels: ["Healthy Primary", "Isolate Fault", "Standby Active"],
+  },
+};
+
+const clamp = (value: number, min: number, max: number): number =>
+  Math.min(max, Math.max(min, value));
+
+/**
+ * Derive up to 4 reviewed stage cards purely from verified props (diagram nodes,
+ * key points, or section title). Never invents unverified benchmark metrics.
+ */
+export function normalizeMotionStages(
+  rawNodes: Array<{ id?: string; label?: string; tone?: "control" | "infra" | "workload" }> | undefined,
+  keyPoints: string[] | undefined,
+  fallbackTitle: string,
+  variant: MotionSceneName,
+): MotionStage[] {
+  const spec = VARIANT_SPECS[variant === "motion-three-architecture" ? "motion-request-flow" : variant];
+  const fromNodes = (rawNodes ?? [])
+    .filter((n) => typeof n?.label === "string" && n.label.trim().length > 0)
+    .slice(0, 4)
+    .map((n, index) => ({
+      id: n.id?.trim() || `stage_${index + 1}`,
+      label: n.label!.trim(),
+      role: spec.defaultRoles[index % spec.defaultRoles.length],
+      tone: n.tone,
+    }));
+
+  if (fromNodes.length >= 2) {
+    return fromNodes;
+  }
+
+  const fromPoints = (keyPoints ?? [])
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0)
+    .slice(0, 4)
+    .map((p, index) => ({
+      id: `point_${index + 1}`,
+      label: p.length > 52 ? `${p.slice(0, 49).trimEnd()}...` : p,
+      role: spec.defaultRoles[index % spec.defaultRoles.length],
+      tone: (index === 0 ? "control" : index === 1 ? "infra" : "workload") as MotionStage["tone"],
+    }));
+
+  if (fromPoints.length >= 2) {
+    return fromPoints;
+  }
+
+  const primary = fallbackTitle.trim() || "Primary Stage";
+  return [
+    { id: "stage_1", label: primary.length > 48 ? `${primary.slice(0, 45).trimEnd()}...` : primary, role: spec.defaultRoles[0], tone: "control" },
+    { id: "stage_2", label: spec.defaultRoles[1], role: spec.defaultRoles[1], tone: "infra" },
+    { id: "stage_3", label: spec.defaultRoles[2], role: spec.defaultRoles[2], tone: "workload" },
+  ];
+}
+
+export const MotionArchitectureScene: React.FC<{
+  variant: Motion2DVariant;
+  stages: MotionStage[];
+  accent: string;
+  disclosureLabel: string;
+  claimStatBadge?: string;
+  beatStart?: number;
+  beatDuration?: number;
+}> = ({
+  variant,
+  stages,
+  accent,
+  disclosureLabel,
+  claimStatBadge,
+  beatStart = 0,
+  beatDuration = 120,
+}) => {
+  const frame = useCurrentFrame();
+  const localFrame = Math.max(0, frame - beatStart);
+  const progress = clamp(localFrame / Math.max(1, beatDuration - 1), 0, 1);
+  const spec = VARIANT_SPECS[variant] ?? VARIANT_SPECS["motion-request-flow"];
+  const items = stages.slice(0, 4);
+  const stageCount = Math.max(1, items.length);
+  const activeIndex = Math.min(stageCount - 1, Math.floor(progress * stageCount));
+  const phaseIndex = progress < 0.38 ? 0 : progress < 0.72 ? 1 : 2;
+  const phaseLabel = spec.phaseLabels[phaseIndex];
+
+  requireTextDensity(disclosureLabel, 900, FONT_SIZE_SECONDARY, 2);
+  items.forEach((item) => {
+    requireTextDensity(item.label, 680, FONT_SIZE_BODY, 2);
+    requireTextDensity(item.role, 680, FONT_SIZE_SECONDARY, 1);
+  });
+
+  // 2x2 grid keeps every box >= 700px wide for crisp 36px phone readability.
+  const isFourStageGrid = variant !== "motion-worker-scale" && items.length >= 4;
+  const packetPercent = interpolate(progress, [0, 1], [6, 94]);
+
+  return (
+    <div
+      data-scene={variant}
+      data-motion-phase={phaseLabel}
+      data-active-stage={items[activeIndex]?.id ?? "none"}
+      data-disclosure={disclosureLabel}
+      data-frame-progress={progress.toFixed(4)}
+      style={{
+        width: "100%",
+        maxWidth: 1580,
+        minHeight: 590,
+        boxSizing: "border-box",
+        padding: "28px 34px 30px",
+        borderRadius: 28,
+        background: "linear-gradient(155deg, rgba(15, 23, 42, 0.94) 0%, rgba(10, 15, 30, 0.97) 100%)",
+        border: `1.5px solid ${accent}48`,
+        boxShadow: `inset 0 1px 0 rgba(255,255,255,0.12), 0 28px 56px rgba(0,0,0,0.58), 0 0 36px ${accent}1a`,
+        transform: spec.perspective,
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "space-between",
+        gap: 20,
+        position: "relative",
+        overflow: "hidden",
+      }}
+    >
+      {/* Top Bar: Variant badge, phase indicator, and optional claim-linked badge */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <div
+            style={{
+              padding: "8px 18px",
+              borderRadius: 999,
+              background: `${accent}24`,
+              border: `1px solid ${accent}77`,
+              fontSize: FONT_SIZE_SECONDARY,
+              fontWeight: 700,
+              color: "#f8fafc",
+            }}
+          >
+            {spec.badge}
+          </div>
+          <div
+            data-phase-pill
+            style={{
+              padding: "8px 18px",
+              borderRadius: 999,
+              background:
+                variant === "motion-failure-recovery" && phaseIndex === 1
+                  ? "rgba(245, 158, 11, 0.22)"
+                  : variant === "motion-failure-recovery" && phaseIndex === 2
+                    ? "rgba(16, 185, 129, 0.22)"
+                    : "rgba(56, 189, 248, 0.16)",
+              border:
+                variant === "motion-failure-recovery" && phaseIndex === 1
+                  ? "1px solid #f59e0b"
+                  : variant === "motion-failure-recovery" && phaseIndex === 2
+                    ? "1px solid #10b981"
+                    : `1px solid ${spec.accentSecondary}66`,
+              fontSize: FONT_SIZE_SECONDARY,
+              fontWeight: 700,
+              color:
+                variant === "motion-failure-recovery" && phaseIndex === 1
+                  ? "#fbbf24"
+                  : variant === "motion-failure-recovery" && phaseIndex === 2
+                    ? "#34d399"
+                    : spec.accentSecondary,
+            }}
+          >
+            {phaseLabel}
+          </div>
+        </div>
+        <div style={{ fontSize: FONT_SIZE_SECONDARY, color: "#cbd5e1", fontWeight: 600 }}>
+          {claimStatBadge ? claimStatBadge : disclosureLabel}
+        </div>
+      </div>
+
+      {/* Mode-specific kinetic track visualization */}
+      <div style={{ position: "relative", width: "100%", height: 58, display: "flex", alignItems: "center" }}>
+        <svg viewBox="0 0 1500 58" style={{ width: "100%", height: 58, overflow: "visible" }}>
+          <defs>
+            <linearGradient id={`track-grad-${variant}`} x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stopColor={accent} stopOpacity="0.35" />
+              <stop offset="50%" stopColor={spec.accentSecondary} stopOpacity="0.95" />
+              <stop offset="100%" stopColor={accent} stopOpacity="0.45" />
+            </linearGradient>
+          </defs>
+          {variant === "motion-failure-recovery" ? (
+            <>
+              <path
+                d="M 40 16 L 680 16 C 740 16, 760 44, 820 44 L 1460 44"
+                fill="none"
+                stroke={phaseIndex === 2 ? "#10b981" : "#f59e0b"}
+                strokeWidth="5"
+                strokeDasharray="16 10"
+                strokeDashoffset={-localFrame * 3.5}
+              />
+              <path
+                d="M 40 16 L 1460 16"
+                fill="none"
+                stroke={phaseIndex === 0 ? spec.accentSecondary : "rgba(148,163,184,0.3)"}
+                strokeWidth="4"
+              />
+            </>
+          ) : (
+            <path
+              d="M 40 29 L 1460 29"
+              fill="none"
+              stroke={`url(#track-grad-${variant})`}
+              strokeWidth="6"
+              strokeLinecap="round"
+              strokeDasharray="22 14"
+              strokeDashoffset={-localFrame * 4}
+            />
+          )}
+          <circle
+            cx={40 + (1420 * packetPercent) / 100}
+            cy={variant === "motion-failure-recovery" && phaseIndex >= 1 ? (phaseIndex === 1 ? 26 : 44) : variant === "motion-failure-recovery" ? 16 : 29}
+            r="12"
+            fill={variant === "motion-failure-recovery" && phaseIndex === 2 ? "#10b981" : accent}
+          />
+          <circle
+            cx={40 + (1420 * packetPercent) / 100}
+            cy={variant === "motion-failure-recovery" && phaseIndex >= 1 ? (phaseIndex === 1 ? 26 : 44) : variant === "motion-failure-recovery" ? 16 : 29}
+            r="22"
+            fill={variant === "motion-failure-recovery" && phaseIndex === 2 ? "rgba(16,185,129,0.28)" : `${accent}40`}
+          />
+        </svg>
+      </div>
+
+      {/* Stage cards / Parallel capacity lanes */}
+      {variant === "motion-worker-scale" ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          {items.map((stage, idx) => {
+            const active = idx === activeIndex;
+            const barRatio = 0.35 + 0.55 * (0.5 + 0.5 * Math.sin(progress * Math.PI * 2 + idx * 1.1));
+            return (
+              <div
+                key={stage.id}
+                data-motion-stage={stage.id}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 24,
+                  padding: "16px 24px",
+                  borderRadius: 18,
+                  background: active ? "rgba(30, 41, 59, 0.95)" : "rgba(15, 23, 42, 0.72)",
+                  border: active ? `2px solid ${accent}` : "1px solid rgba(148,163,184,0.25)",
+                  transform: active ? "translateX(8px)" : "translateX(0px)",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 18, minWidth: 0, flex: 1 }}>
+                  <div
+                    style={{
+                      padding: "6px 14px",
+                      borderRadius: 12,
+                      background: active ? `${accent}33` : "rgba(51, 65, 85, 0.65)",
+                      color: active ? "#ffffff" : "#cbd5e1",
+                      fontSize: FONT_SIZE_SECONDARY,
+                      fontWeight: 700,
+                      flexShrink: 0,
+                    }}
+                  >
+                    {stage.role}
+                  </div>
+                  <div style={{ fontSize: FONT_SIZE_BODY, fontWeight: 700, color: "#f8fafc" }}>{stage.label}</div>
+                </div>
+                <div style={{ width: 280, height: 22, borderRadius: 999, background: "rgba(30,41,59,0.95)", overflow: "hidden", flexShrink: 0 }}>
+                  <div
+                    style={{
+                      width: `${Math.round(barRatio * 100)}%`,
+                      height: "100%",
+                      borderRadius: 999,
+                      background: active ? `linear-gradient(90deg, ${accent}, ${spec.accentSecondary})` : "#64748b",
+                    }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: isFourStageGrid ? "repeat(2, minmax(0, 1fr))" : `repeat(${items.length}, minmax(0, 1fr))`,
+            gap: 22,
+          }}
+        >
+          {items.map((stage, idx) => {
+            const active = idx === activeIndex;
+            const faulted = variant === "motion-failure-recovery" && idx === 0 && phaseIndex >= 1;
+            const recovered = variant === "motion-failure-recovery" && idx === items.length - 1 && phaseIndex === 2;
+            const borderColor = faulted
+              ? "#f59e0b"
+              : recovered
+                ? "#10b981"
+                : active
+                  ? accent
+                  : "rgba(148,163,184,0.28)";
+            return (
+              <div
+                key={stage.id}
+                data-motion-stage={stage.id}
+                style={{
+                  padding: "22px 26px",
+                  borderRadius: 20,
+                  background: active ? "rgba(30, 41, 59, 0.96)" : "rgba(15, 23, 42, 0.78)",
+                  border: active || faulted || recovered ? `2px solid ${borderColor}` : `1px solid ${borderColor}`,
+                  boxShadow: active ? `0 16px 32px rgba(0,0,0,0.42), 0 0 24px ${borderColor}30` : "none",
+                  transform: active ? "translateY(-6px)" : "translateY(0px)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                  <span
+                    style={{
+                      fontSize: FONT_SIZE_SECONDARY,
+                      fontWeight: 700,
+                      color: faulted ? "#fbbf24" : recovered ? "#34d399" : active ? accent : "#94a3b8",
+                      letterSpacing: 1,
+                      textTransform: "uppercase",
+                    }}
+                  >
+                    {stage.role}
+                  </span>
+                  <span style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: "#cbd5e1" }}>
+                    {faulted ? "Isolated" : recovered ? "Active" : `0${idx + 1}`}
+                  </span>
+                </div>
+                <div style={{ fontSize: FONT_SIZE_BODY, fontWeight: 700, lineHeight: 1.22, color: "#f8fafc" }}>
+                  {stage.label}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

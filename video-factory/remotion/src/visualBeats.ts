@@ -1,3 +1,11 @@
+export const MOTION_SCENES = [
+  "motion-request-flow",
+  "motion-worker-scale",
+  "motion-failure-recovery",
+  "motion-three-architecture",
+] as const;
+export type MotionSceneName = (typeof MOTION_SCENES)[number];
+
 export type CameraMotion = {
   mode?: string; start_scale?: number; end_scale?: number;
   focus_box?: { x: number; y: number; width: number; height: number };
@@ -8,6 +16,7 @@ export type VisualBeat = {
   word_start_index?: number; word_end_index?: number;
   focal_target?: { source_field?: "code" | "config_snippet"; start_line?: number; end_line?: number; command_index?: number; focus_index?: number;
     active_node_id?: string; revealed_node_ids?: string[]; key_point_index?: number;
+    motion_variant?: MotionSceneName; three_pilot_enabled?: boolean; headline?: string;
     claim_id?: string; source_id?: string; evidence_id?: string; quote_text?: string; stat_value?: string };
   camera_motion?: CameraMotion;
 };
@@ -119,6 +128,9 @@ export const validateVisualBeats = (beats: VisualBeat[] | undefined, section: { 
       throw new Error("Invalid source-line focus range");
     }
     if (target?.source_field !== undefined && !["code", "config_snippet"].includes(target.source_field)) throw new Error("Invalid source-line field");
+    if (target?.motion_variant !== undefined && !(MOTION_SCENES as readonly string[]).includes(target.motion_variant)) {
+      throw new Error("Invalid motion scene variant");
+    }
     if ((beat.word_start_index !== undefined || beat.word_end_index !== undefined) && (!integer(beat.word_start_index) || !integer(beat.word_end_index) ||
         beat.word_end_index < beat.word_start_index)) throw new Error("Invalid beat word range");
   }
