@@ -1,4 +1,4 @@
-import React, { useLayoutEffect } from "react";
+import React, { useLayoutEffect, useState } from "react";
 import { interpolate, useCurrentFrame } from "remotion";
 import { ThreeCanvas } from "@remotion/three";
 import { useThree } from "@react-three/fiber";
@@ -32,6 +32,39 @@ export type ThreePilotPose = {
 const clamp = (value: number, min: number, max: number): number =>
   Math.min(max, Math.max(min, value));
 
+function detectBrowserWebGL(): boolean {
+  if (typeof document === "undefined") return false;
+  try {
+    const canvas = document.createElement("canvas");
+    return Boolean(
+      canvas.getContext("webgl2", { failIfMajorPerformanceCaveat: false }) ||
+        canvas.getContext("webgl", { failIfMajorPerformanceCaveat: false }) ||
+        canvas.getContext("experimental-webgl", { failIfMajorPerformanceCaveat: false }),
+    );
+  } catch {
+    return false;
+  }
+}
+
+class ThreeErrorBoundary extends React.Component<
+  { fallback: React.ReactNode; onError?: () => void; children: React.ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { fallback: React.ReactNode; onError?: () => void; children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+  componentDidCatch(): void {
+    this.props.onError?.();
+  }
+  render(): React.ReactNode {
+    return this.state.hasError ? this.props.fallback : this.props.children;
+  }
+}
+
 export function computeThreePilotPose(
   frame: number,
   beatStart: number,
@@ -56,7 +89,7 @@ export function computeThreePilotPose(
     activeIndex: Math.min(count - 1, Math.floor(progress * count)),
     cameraPos: [cameraX, cameraY, cameraZ],
     lookAtX: cameraX * 0.25,
-    packetPos: [packetX, packetY, 0.4],
+    packetPos: [packetX, packetY + 0.16, 0.72],
   };
 }
 
@@ -86,18 +119,19 @@ const ThreeStageMeshScene: React.FC<{
   return (
     <>
       <ThreeCameraRig cameraPos={pose.cameraPos} lookAtX={pose.lookAtX} />
-      <ambientLight intensity={0.8} />
-      <directionalLight position={[4, 8, 5]} intensity={1.35} color="#f8fafc" />
-      <pointLight position={[activeX, 2.2, 2.0]} intensity={2.2} color={accent} />
+      <ambientLight intensity={1.05} />
+      <directionalLight position={[4, 8, 5]} intensity={1.45} color="#f8fafc" />
+      <directionalLight position={[-3, 3, 6]} intensity={0.95} color="#cbd5e1" />
+      <pointLight position={[activeX, 2.2, 2.2]} intensity={2.6} color={accent} />
 
       {/* Ground plinth & backbone rail connecting reviewed topology stages */}
       <mesh position={[0, -0.58, 0]}>
         <boxGeometry args={[railLength + 1.8, 0.14, 2.8]} />
-        <meshStandardMaterial color="#0f172a" roughness={0.55} metalness={0.25} />
+        <meshStandardMaterial color="#1e293b" roughness={0.48} metalness={0.28} />
       </mesh>
       <mesh position={[0, 0.02, -0.25]}>
         <boxGeometry args={[railLength, 0.12, 0.18]} />
-        <meshStandardMaterial color="#334155" roughness={0.35} metalness={0.6} />
+        <meshStandardMaterial color="#475569" roughness={0.32} metalness={0.55} />
       </mesh>
 
       {items.map((stage, idx) => {
@@ -111,9 +145,9 @@ const ThreeStageMeshScene: React.FC<{
             <mesh position={[0, 0, 0]}>
               <boxGeometry args={[1.45, 0.88, 1.1]} />
               <meshStandardMaterial
-                color={active ? "#1e293b" : "#0f172a"}
-                roughness={0.32}
-                metalness={0.45}
+                color={active ? "#334155" : "#1e293b"}
+                roughness={0.3}
+                metalness={0.42}
               />
             </mesh>
             <mesh position={[0, 0.48, 0]}>
@@ -159,14 +193,22 @@ export const ThreeArchitecturePilot: React.FC<{
   beatStart = 0,
   beatDuration = 120,
 }) => {
-  // Keep 3D strictly opt-in until measured container WebGL benchmarks qualify it.
-  if (!threePilotEnabled) {
+  const frame = useCurrentFrame();
+  const [webglFailed, setWebglFailed] = useState(false);
+  const items = stages.slice(0, 4);
+  const isBrowser = typeof document !== "undefined";
+  const hasWebGL = isBrowser ? detectBrowserWebGL() && !webglFailed : true;
+
+  // Keep 3D strictly opt-in and degrade safely to 2D if WebGL is unavailable.
+  if (!threePilotEnabled || (isBrowser && !hasWebGL)) {
     return (
       <MotionArchitectureScene
         variant="motion-request-flow"
         stages={stages}
         accent={accent}
-        disclosureLabel={disclosureLabel}
+        disclosureLabel={
+          !threePilotEnabled ? disclosureLabel : `${disclosureLabel} · 2D fallback (WebGL unavailable)`
+        }
         claimStatBadge={claimStatBadge}
         beatStart={beatStart}
         beatDuration={beatDuration}
@@ -174,8 +216,6 @@ export const ThreeArchitecturePilot: React.FC<{
     );
   }
 
-  const frame = useCurrentFrame();
-  const items = stages.slice(0, 4);
   const pose = computeThreePilotPose(frame, beatStart, beatDuration, items.length);
   const activeStage = items[pose.activeIndex] ?? items[0];
 
@@ -185,7 +225,18 @@ export const ThreeArchitecturePilot: React.FC<{
     requireTextDensity(item.role, 680, FONT_SIZE_SECONDARY, 1);
   });
 
-  const canMountCanvas = typeof document !== "undefined";
+  const canMountCanvas = isBrowser && hasWebGL;
+  const fallback2D = (
+    <MotionArchitectureScene
+      variant="motion-request-flow"
+      stages={stages}
+      accent={accent}
+      disclosureLabel={`${disclosureLabel} · 2D fallback`}
+      claimStatBadge={claimStatBadge}
+      beatStart={beatStart}
+      beatDuration={beatDuration}
+    />
+  );
 
   return (
     <div
@@ -245,14 +296,16 @@ export const ThreeArchitecturePilot: React.FC<{
         }}
       >
         {canMountCanvas ? (
-          <ThreeCanvas
-            width={1512}
-            height={310}
-            camera={{ position: pose.cameraPos, fov: 36 }}
-            gl={{ antialias: true, powerPreference: "high-performance" }}
-          >
-            <ThreeStageMeshScene items={items} accent={accent} pose={pose} />
-          </ThreeCanvas>
+          <ThreeErrorBoundary fallback={fallback2D} onError={() => setWebglFailed(true)}>
+            <ThreeCanvas
+              width={1512}
+              height={310}
+              camera={{ position: pose.cameraPos, fov: 36 }}
+              gl={{ antialias: true, powerPreference: "high-performance" }}
+            >
+              <ThreeStageMeshScene items={items} accent={accent} pose={pose} />
+            </ThreeCanvas>
+          </ThreeErrorBoundary>
         ) : (
           <div
             data-three-ssr-viewport

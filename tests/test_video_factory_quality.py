@@ -308,9 +308,9 @@ class CompositionDurationTest(unittest.TestCase):
 
         prompt = server.build_prompt("Kubernetes operators", 5)
 
-        self.assertIn("SNIPPET DEPTH (MANDATORY)", prompt)
+        self.assertIn("SNIPPET DEPTH:", prompt)
         self.assertIn("DIAGRAM TOPOLOGY", prompt)
-        self.assertIn("3-6 realistic copy-paste executable commands", prompt)
+        self.assertIn("do not pad to a command count or promise copy-paste safety", prompt)
 
 
 class SnippetNormalizationTest(unittest.TestCase):

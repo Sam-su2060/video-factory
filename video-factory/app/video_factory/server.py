@@ -1553,7 +1553,13 @@ def resolve_draft_mode(req: VideoRequest) -> bool:
     return bool(req.draft)
 
 
-def build_render_command(output_mp4: Path, props_file: Path, frame_range: str, draft: bool = False) -> list[str]:
+def build_render_command(
+    output_mp4: Path,
+    props_file: Path,
+    frame_range: str,
+    draft: bool = False,
+    gl_mode: Optional[str] = None,
+) -> list[str]:
     """Assemble the Remotion render command.
 
     Draft renders trade fidelity for speed: lower scale and JPEG frames so a full
@@ -1562,6 +1568,7 @@ def build_render_command(output_mp4: Path, props_file: Path, frame_range: str, d
     scale = DRAFT_RENDER_SCALE if draft else RENDER_SCALE
     image_format = "jpeg" if draft else "png"
     render_concurrency = str(min(int(RENDER_CONCURRENCY), os.cpu_count() or int(RENDER_CONCURRENCY)))
+    effective_gl = gl_mode or RENDER_GL_MODE
     cmd = [
         "npx",
         "remotion",
@@ -1577,7 +1584,7 @@ def build_render_command(output_mp4: Path, props_file: Path, frame_range: str, d
         "--concurrency",
         render_concurrency,
         "--gl",
-        RENDER_GL_MODE,
+        effective_gl,
         "--timeout",
         "120000",
         "--enable-multiprocess-on-linux",
@@ -4693,8 +4700,12 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
 
             output_mp4 = job_dir / "output.mp4"
             frame_range = timeline["render_frame_range"]
+            uses_three_pilot = bool(request_meta.get("three_pilot_enabled")) or any(
+                bool(sec.get("three_pilot_enabled")) for sec in composition_data.get("sections", [])
+            )
+            effective_gl_mode = "swangle" if uses_three_pilot and RENDER_GL_MODE == "swiftshader" else RENDER_GL_MODE
 
-            render_cmd = build_render_command(output_mp4, props_file, frame_range, draft=draft)
+            render_cmd = build_render_command(output_mp4, props_file, frame_range, draft=draft, gl_mode=effective_gl_mode)
             run_command(render_cmd, stage=stage, cwd=REMOTION_DIR)
 
             compressed_mp4 = job_dir / "output_compressed.mp4"

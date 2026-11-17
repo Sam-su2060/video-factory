@@ -239,5 +239,27 @@ console.log('MOTION_SSR_OK');
         self.assertIn("MOTION_SSR_OK", res.stdout)
 
 
+    def test_gl_mode_selection_and_webgl_fallback_guard(self) -> None:
+        sys.path.insert(0, str(ROOT / "tests"))
+        from test_video_style_server import load_server_module
+
+        server = load_server_module()
+
+        cmd_default = server.build_render_command(Path("/tmp/out.mp4"), Path("/tmp/props.json"), "0-100")
+        gl_default_idx = cmd_default.index("--gl") + 1
+        self.assertEqual(server.RENDER_GL_MODE, cmd_default[gl_default_idx])
+
+        cmd_swangle = server.build_render_command(
+            Path("/tmp/out.mp4"), Path("/tmp/props.json"), "0-100", gl_mode="swangle"
+        )
+        gl_swangle_idx = cmd_swangle.index("--gl") + 1
+        self.assertEqual("swangle", cmd_swangle[gl_swangle_idx])
+
+        three_src = (REMOTION / "src/scenes/ThreeArchitecturePilot.tsx").read_text(encoding="utf-8")
+        self.assertIn("detectBrowserWebGL", three_src)
+        self.assertIn("ThreeErrorBoundary", three_src)
+        self.assertIn("2D fallback (WebGL unavailable)", three_src)
+
+
 if __name__ == "__main__":
     unittest.main()

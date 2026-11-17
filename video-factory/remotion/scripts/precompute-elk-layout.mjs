@@ -119,6 +119,7 @@ async function computeOneLayout(elk, spec) {
 
   const isMultiRow = children.length >= 4;
   const hasEdgeLabels = elkEdges.some((e) => Array.isArray(e.labels) && e.labels.length > 0);
+  const betweenLayers = hasEdgeLabels ? (children.length <= 3 ? "84" : "14") : "56";
   const graph = {
     id: "root",
     layoutOptions: {
@@ -126,11 +127,11 @@ async function computeOneLayout(elk, spec) {
       "elk.direction": "RIGHT",
       "elk.edgeRouting": "ORTHOGONAL",
       "elk.spacing.nodeNode": isMultiRow ? "44" : "56",
-      "elk.layered.spacing.nodeNodeBetweenLayers": hasEdgeLabels ? "10" : "56",
+      "elk.layered.spacing.nodeNodeBetweenLayers": betweenLayers,
       "elk.spacing.edgeEdge": "16",
       "elk.spacing.edgeNode": "10",
       "elk.layered.spacing.edgeEdgeBetweenLayers": "14",
-      "elk.layered.spacing.edgeNodeBetweenLayers": "10",
+      "elk.layered.spacing.edgeNodeBetweenLayers": isMultiRow ? "10" : "24",
       "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
       "elk.padding": "[top=8,left=8,bottom=8,right=8]",
     },

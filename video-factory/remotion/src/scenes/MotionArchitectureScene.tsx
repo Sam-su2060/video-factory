@@ -43,7 +43,7 @@ const VARIANT_SPECS: Record<Motion2DVariant, VariantSpec> = {
     badge: "Failure & Recovery",
     accentSecondary: "#10b981",
     perspective: "perspective(1400px) rotateX(3deg)",
-    defaultRoles: ["Primary Route", "Fault Gate", "Retry Guard", "Standby Path"],
+    defaultRoles: ["Primary", "Gate", "Standby", "Recover"],
     phaseLabels: ["Healthy Primary", "Isolate Fault", "Standby Active"],
   },
 };
@@ -217,7 +217,14 @@ export const MotionArchitectureScene: React.FC<{
       <div style={{ position: "relative", width: "100%", height: 58, display: "flex", alignItems: "center" }}>
         <svg viewBox="0 0 1500 58" style={{ width: "100%", height: 58, overflow: "visible" }}>
           <defs>
-            <linearGradient id={`track-grad-${variant}`} x1="0%" y1="0%" x2="100%" y2="0%">
+            <linearGradient
+              id={`track-grad-${variant}`}
+              gradientUnits="userSpaceOnUse"
+              x1="40"
+              y1="29"
+              x2="1460"
+              y2="29"
+            >
               <stop offset="0%" stopColor={accent} stopOpacity="0.35" />
               <stop offset="50%" stopColor={spec.accentSecondary} stopOpacity="0.95" />
               <stop offset="100%" stopColor={accent} stopOpacity="0.45" />
