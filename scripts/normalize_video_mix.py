@@ -14,7 +14,13 @@ for _app in (_source_root / "video-factory/app", _source_root / "app"):
         sys.path.insert(0, str(_app))
         break
 from video_factory.state import StateError, job_lock, read_json
-from video_factory.stages.normalize import NormalizationError, normalize_final_mix, validated_candidate
+from video_factory.stages.normalize import (
+    NormalizationError,
+    normalize_final_mix,
+    normalize_intended_deliverables,
+    validated_candidate,
+    validated_deliverable_candidates,
+)
 
 
 def run_tool(command, timeout):
@@ -36,7 +42,9 @@ def run_tool(command, timeout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--job-dir", type=Path, required=True, help="Offline/copied job directory; candidate/report only")
-    parser.add_argument("--source", required=True, help="Existing job-local MP4 basename, never overwritten")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--source", help="Existing job-local MP4 basename, never overwritten")
+    group.add_argument("--all-deliverables", action="store_true", help="Normalize every intended deliverable separately")
     args = parser.parse_args()
     root = args.job_dir
     try:
@@ -46,6 +54,14 @@ def main():
             status = read_json(root / "status.json")
             if status and status.get("status") not in {"completed", "failed"}:
                 raise NormalizationError("offline_normalization_requires_inactive_job")
+            if args.all_deliverables:
+                report = normalize_intended_deliverables(root, run_subprocess_fn=run_tool)
+                candidates = validated_deliverable_candidates(root, report) if report["all_deliverables_usable"] else {}
+                print(json.dumps({"normalization_status": report["normalization_status"], "status": report["status"],
+                    "all_deliverables_usable": bool(candidates),
+                    "candidates": {name: str(path) for name, path in candidates.items()},
+                    "report": str(root / "normalization_deliverables.json"), "advisory_only": True, "upload_eligible": False}))
+                return 0 if candidates else 1
             report = normalize_final_mix(root, root / args.source, run_subprocess_fn=run_tool)
             candidate = validated_candidate(root, report) if report["candidate_usable"] else None
         print(json.dumps({"normalization_status": report["normalization_status"], "status": report["status"],

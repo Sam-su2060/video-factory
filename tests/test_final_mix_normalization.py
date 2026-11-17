@@ -1,5 +1,6 @@
 """Offline two-pass candidates with original synthetic AAC/ALAC fixtures only."""
 from copy import deepcopy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -96,6 +97,90 @@ class FinalMixNormalizationTest(unittest.TestCase):
         self.assertEqual({"title": "Synthetic attribution", "copyright": "Fixture owner"}, data["format"]["tags"])
         self.assertEqual("Fixture chapter", data["chapters"][0]["tags"]["title"])
         self.assertEqual(("0.000000", "3.000000"), (data["chapters"][0]["start_time"], data["chapters"][0]["end_time"]))
+        self.assertTrue(report["container_metadata"]["faststart"]["faststart"])
+        self.assertEqual({"copyright": "Fixture owner", "title": "Synthetic attribution"}, report["container_metadata"]["tags"])
+
+    def test_missing_faststart_or_dropped_metadata_is_rejected(self):
+        metadata = self.root / "fixture-meta.txt"
+        metadata.write_text(";FFMETADATA1\ntitle=Required Title\ncopyright=Owner\n")
+        tagged = self.root / "tagged.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.files["quiet"]), "-i", str(metadata), "-map", "0:v:0", "-map", "0:a:0",
+            "-c", "copy", "-map_metadata", "1", str(tagged)], check=True, capture_output=True, timeout=20)
+        def strip_meta(command, timeout):
+            if "-c:v" in command:
+                filtered = []
+                i = 0
+                while i < len(command):
+                    if command[i] == "-map_metadata" and i + 1 < len(command):
+                        filtered.extend(["-map_metadata", "-1"])
+                        i += 2
+                    else:
+                        filtered.append(command[i])
+                        i += 1
+                return runner(filtered, timeout)
+            return runner(command, timeout)
+        bad_meta = normalize.normalize_final_mix(self.root, tagged, run_subprocess_fn=strip_meta)
+        self.assertEqual("fail", bad_meta["normalization_status"])
+        self.assertFalse(bad_meta["candidate_usable"])
+        self.assertTrue(any(c["evidence"].get("reason") == "metadata_or_chapters_changed" for c in bad_meta["checks"]))
+
+        def no_faststart(command, timeout):
+            if "-c:v" in command:
+                filtered = [token for token in command if token not in {"-movflags", "+faststart"}]
+                return runner(filtered, timeout)
+            return runner(command, timeout)
+        bad_moov = normalize.normalize_final_mix(self.root, self.files["quiet"], run_subprocess_fn=no_faststart)
+        self.assertEqual("fail", bad_moov["normalization_status"])
+        self.assertFalse(bad_moov["candidate_usable"])
+        self.assertTrue(any(c["evidence"].get("reason") == "candidate_missing_faststart_moov" for c in bad_moov["checks"]))
+
+    def test_multi_deliverable_offline_qualification_preserves_originals_and_verifies_every_variant(self):
+        deliverables = self.root / "deliverables"
+        deliverables.mkdir()
+        meta = self.root / "deliverables-meta.txt"
+        meta.write_text(";FFMETADATA1\ntitle=Deliverable Mix\ndescription=Offline check\ncomment=Generated\ncopyright=Video Factory\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=3000\ntitle=Intro\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=3000\nEND=6000\ntitle=Body\n")
+        for dest_name, fixture_name in (("output.mp4", "quiet"), ("output_compressed.mp4", "quiet"), ("output_youtube.mp4", "hot_peak")):
+            subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.files[fixture_name]), "-i", str(meta), "-map", "0:v:0", "-map", "0:a:0",
+                "-c", "copy", "-map_metadata", "1", "-map_chapters", "1", "-movflags", "+faststart", str(deliverables / dest_name)],
+                check=True, capture_output=True, timeout=20)
+        atomic_write_json(deliverables / "status.json", {"status": "completed", "youtube_exported": True,
+            "output_path": str(deliverables / "output.mp4"), "compressed_output_path": str(deliverables / "output_compressed.mp4"),
+            "youtube_output_path": str(deliverables / "output_youtube.mp4")})
+        before = {name: hashlib.sha256((deliverables / name).read_bytes()).hexdigest()
+                  for name in ("output.mp4", "output_compressed.mp4", "output_youtube.mp4")}
+        summary = normalize.normalize_intended_deliverables(deliverables, run_subprocess_fn=runner)
+        self.assertEqual("pass", summary["normalization_status"], summary)
+        self.assertTrue(summary["all_deliverables_usable"])
+        self.assertEqual("unknown", summary["status"])
+        self.assertFalse(summary["upload_eligible"])
+        self.assertEqual("not_run", summary["listener_review"])
+        verified = normalize.validated_deliverable_candidates(deliverables, summary)
+        self.assertEqual(["output.mp4", "output_compressed.mp4", "output_youtube.mp4"], list(verified))
+        for name, candidate in verified.items():
+            self.assertEqual(before[name], hashlib.sha256((deliverables / name).read_bytes()).hexdigest())
+            self.assertEqual(normalize.video_manifest(deliverables / name, runner, 20), normalize.video_manifest(candidate, runner, 20))
+            metrics = summary["deliverables"][name]["remeasurement"]["measurements"]["metrics"]
+            self.assertGreater(metrics["integrated_lufs"]["value"], -15)
+            self.assertLess(metrics["integrated_lufs"]["value"], -13)
+            self.assertLess(metrics["true_peak_dbtp"]["value"], -1)
+            self.assertTrue(summary["deliverables"][name]["container_metadata"]["faststart"]["faststart"])
+            self.assertEqual(2, len(summary["deliverables"][name]["container_metadata"]["chapters"]))
+
+        cli_result = subprocess.run([sys.executable, "-S", str(CLI), "--job-dir", str(deliverables), "--all-deliverables"],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, cli_result.returncode, cli_result.stdout + cli_result.stderr)
+        payload = json.loads(cli_result.stdout)
+        self.assertTrue(payload["all_deliverables_usable"])
+        self.assertFalse(payload["upload_eligible"])
+        self.assertEqual(set(before), set(payload["candidates"]))
+
+        # Missing declared deliverable must fail closed instead of silently omitting YouTube/compressed outputs.
+        (deliverables / "output_youtube.mp4").unlink()
+        missing = normalize.normalize_intended_deliverables(deliverables, run_subprocess_fn=runner)
+        self.assertEqual("fail", missing["normalization_status"])
+        self.assertFalse(missing["all_deliverables_usable"])
+        with self.assertRaises(normalize.NormalizationError):
+            normalize.validated_deliverable_candidates(deliverables, missing)
 
     def test_silence_short_missing_ambiguous_or_out_of_range_inputs_never_encode(self):
         for name in ("silence", "short", "no_audio", "ambiguous", "intersample"):
@@ -250,14 +335,17 @@ class NormalizationContractTest(unittest.TestCase):
         self.assertEqual({}, QUALIFIED_PROFILES)
         for trigger, names in STAGE_DOWNSTREAM_ARTIFACTS.items():
             self.assertIn("normalization.json", names, trigger)
+            self.assertIn("normalization_deliverables.json", names, trigger)
         with tempfile.TemporaryDirectory(dir="/tmp/opencode") as temp:
             root = Path(temp)
             (root / "normalization.json").write_text("old pointer")
+            (root / "normalization_deliverables.json").write_text("old deliverables pointer")
             (root / "normalizations").mkdir()
             review = root / "normalizations/prior-review.mp4"
             review.write_bytes(b"prior fixture")
             invalidate_downstream_for_change(root, "renderer")
             self.assertFalse((root / "normalization.json").exists())
+            self.assertFalse((root / "normalization_deliverables.json").exists())
             self.assertEqual(b"prior fixture", review.read_bytes())
 
     def test_cli_deadline_kills_its_owned_subprocess_group(self):

@@ -6,23 +6,26 @@ import math
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 
 from ..providers.tts import SpeechContractError, file_artifact
-from ..state import StateError, atomic_write_json, digest
+from ..state import StateError, atomic_write_json, digest, read_json
 from . import mix
 from .timeline import TimelineContractError, verify_rendered_media
 
 VERSION = "offline-normalization-v1"
 MAX_MEDIA_BYTES = 2 * 1024**3
+DELIVERABLE_FILENAMES = ("output.mp4", "output_with_music.mp4", "output_compressed.mp4", "output_youtube.mp4")
+VOLATILE_MUXER_TAGS = frozenset({"major_brand", "minor_version", "compatible_brands", "encoder"})
 POLICY = {"scope": "offline_candidate_only", "target_lufs": -14, "normalizer_true_peak_dbtp": -3,
           "encoded_true_peak_dbtp_max": -1, "target_lra_lu": 11, "offset_db": 0,
           "sample_rate_hz": 48000, "audio_codec": "aac", "audio_bitrate": "192k",
           "requested_linear": True, "allow_recorded_dynamic_fallback": True, "encode_attempts": 1,
           "minimum_free_bytes": 5 * 1024**3}
 TECHNICAL_CHECKS = ("source_binding", "tools", "video_manifest", "first_pass", "second_pass",
-                    "video_continuity", "encoded_decode", "encoded_audio_targets", "current_bindings")
+                    "video_continuity", "encoded_decode", "encoded_audio_targets", "container_metadata", "current_bindings")
 
 
 class NormalizationError(ValueError):
@@ -95,6 +98,70 @@ def video_manifest(path, runner, timeout):
         normalized.append({**{key: str(value) for key, value in times.items()}, "sha256": packet["data_hash"].lower()})
     return {"codec": "h264", "width": width, "height": height, "fps": 30, "frames": frames,
             "duration_seconds": duration, "packet_payload_and_timing_sha256": digest(normalized)}
+
+
+def inspect_mp4_faststart(path):
+    """Walk top-level ISO BMFF boxes and require moov to precede mdat."""
+    target = Path(path)
+    if target.is_symlink() or not target.is_file():
+        raise NormalizationError("unsafe_mp4_faststart_target")
+    total_size = target.stat().st_size
+    if total_size < 16 or total_size > MAX_MEDIA_BYTES:
+        raise NormalizationError("invalid_mp4_container_size")
+    atoms, offset = [], 0
+    with target.open("rb") as stream:
+        while offset < total_size:
+            if total_size - offset < 8:
+                raise NormalizationError("truncated_mp4_box_header")
+            header = stream.read(8)
+            size32, raw_type = struct.unpack(">I4s", header)
+            try:
+                box_type = raw_type.decode("ascii")
+            except UnicodeDecodeError as exc:
+                raise NormalizationError("invalid_mp4_box_type") from exc
+            if not re.fullmatch(r"[A-Za-z0-9 ]{4}", box_type):
+                raise NormalizationError("invalid_mp4_box_type")
+            header_size = 8
+            if size32 == 1:
+                if total_size - offset < 16:
+                    raise NormalizationError("truncated_mp4_largesize_header")
+                box_size = struct.unpack(">Q", stream.read(8))[0]
+                header_size = 16
+            elif size32 == 0:
+                box_size = total_size - offset
+            else:
+                box_size = size32
+            if box_size < header_size or offset + box_size > total_size:
+                raise NormalizationError("corrupt_mp4_box_bounds")
+            atoms.append({"type": box_type, "offset": offset, "size": box_size})
+            offset += box_size
+            stream.seek(offset)
+            if len(atoms) > 64:
+                raise NormalizationError("excessive_top_level_mp4_boxes")
+    if offset != total_size or not atoms or atoms[0]["type"] != "ftyp":
+        raise NormalizationError("missing_ftyp_header")
+    moov = [atom["offset"] for atom in atoms if atom["type"] == "moov"]
+    mdat = [atom["offset"] for atom in atoms if atom["type"] == "mdat"]
+    if len(moov) != 1 or len(mdat) != 1:
+        raise NormalizationError("ambiguous_or_missing_moov_mdat")
+    if moov[0] >= mdat[0]:
+        raise NormalizationError("candidate_missing_faststart_moov")
+    return {"order": [atom["type"] for atom in atoms], "moov_offset": moov[0], "mdat_offset": mdat[0], "faststart": True}
+
+
+def probe_metadata_and_chapters(path, runner, timeout):
+    """Extract normalized format tags (excluding volatile muxer tags) and chapters."""
+    result = _run(["ffprobe", "-protocol_whitelist", "file,pipe", "-f", "mov", "-v", "error",
+        "-show_entries", "format_tags:chapter=start_time,end_time:chapter_tags", "-of", "json", str(path)], runner, timeout)
+    payload = json.loads(result.stdout or "{}")
+    raw_tags = (payload.get("format") or {}).get("tags") or {}
+    tags = {str(key): str(value) for key, value in sorted(raw_tags.items()) if str(key) not in VOLATILE_MUXER_TAGS}
+    chapters = []
+    for item in payload.get("chapters") or []:
+        chapter_tags = {str(key): str(value) for key, value in sorted(((item.get("tags") or {}).items()))}
+        chapters.append({"start_ms": int(round(float(item["start_time"]) * 1000)),
+                         "end_ms": int(round(float(item["end_time"]) * 1000)), "tags": chapter_tags})
+    return {"tags": tags, "chapters": chapters}
 
 
 def normalize_final_mix(job_dir, source_path, *, run_subprocess_fn, probe_timeout=120, media_timeout=180):
@@ -185,6 +252,14 @@ def normalize_final_mix(job_dir, source_path, *, run_subprocess_fn, probe_timeou
         if after["status"] != "pass":
             raise NormalizationError("encoded_normalization_target_not_pass", after["status"])
         check(active, "pass", measurement_digest=digest(after), targets=deepcopy(mix.POLICY))
+        active = "container_metadata"
+        faststart_info = inspect_mp4_faststart(partial)
+        source_metadata = probe_metadata_and_chapters(source, run_subprocess_fn, probe_timeout)
+        output_metadata = probe_metadata_and_chapters(partial, run_subprocess_fn, probe_timeout)
+        if output_metadata != source_metadata:
+            raise NormalizationError("metadata_or_chapters_changed")
+        report["container_metadata"] = {**output_metadata, "faststart": faststart_info}
+        check(active, "pass", faststart=True, tag_count=len(output_metadata["tags"]), chapter_count=len(output_metadata["chapters"]))
         active = "current_bindings"
         output_binding = _artifact(partial)
         if _artifact(source) != binding or output_binding != after["binding"] or output_binding["sha256"] != decoded["sha256"]:
@@ -234,3 +309,126 @@ def validated_candidate(job_dir, report):
         if not path.resolve().is_relative_to(root) or _artifact(path) != {key: binding[key] for key in ("sha256", "size_bytes")}:
             raise NormalizationError("stale_normalization_candidate")
     return root / output["path"]
+
+
+def discover_intended_deliverables(job_dir, expected_names=None):
+    """Resolve every intended job-local MP4 deliverable without following symlinks."""
+    raw_root = Path(job_dir)
+    if raw_root.is_symlink() or not raw_root.is_dir():
+        raise NormalizationError("unsafe_normalization_job")
+    root = raw_root.resolve()
+    ordered = []
+    if expected_names is not None:
+        ordered = [str(name) for name in expected_names]
+    else:
+        for name in DELIVERABLE_FILENAMES:
+            candidate = root / name
+            if candidate.is_symlink():
+                raise NormalizationError("unsafe_deliverable_symlink")
+            if candidate.exists():
+                ordered.append(name)
+        status = read_json(root / "status.json")
+        if status:
+            declared = []
+            for key in ("output_path", "compressed_output_path", "youtube_output_path"):
+                raw_val = status.get(key)
+                if isinstance(raw_val, str) and raw_val.strip():
+                    declared.append(Path(raw_val.strip()).name)
+            if status.get("youtube_exported") is True:
+                declared.append("output_youtube.mp4")
+            for name in declared:
+                if name not in ordered:
+                    ordered.append(name)
+    if not ordered or len(ordered) > len(DELIVERABLE_FILENAMES) or len(set(ordered)) != len(ordered):
+        raise NormalizationError("invalid_or_empty_deliverable_set")
+    paths = []
+    for name in ordered:
+        if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*\.mp4", name):
+            raise NormalizationError("unsafe_or_oversized_normalization_source")
+        target = root / name
+        if target.is_symlink() or not target.is_file() or target.resolve().parent != root:
+            raise NormalizationError("missing_or_unsafe_deliverable")
+        paths.append(target)
+    return paths
+
+
+def normalize_intended_deliverables(job_dir, *, sources=None, run_subprocess_fn, probe_timeout=120, media_timeout=180):
+    """Produce independent offline normalized candidates for every intended deliverable."""
+    raw_root = Path(job_dir)
+    if raw_root.is_symlink() or not raw_root.is_dir():
+        raise NormalizationError("unsafe_normalization_job")
+    root = raw_root.resolve()
+    deliverable_reports = {}
+    candidate_bindings = {}
+    errors = []
+    try:
+        targets = [Path(p) for p in sources] if sources is not None else discover_intended_deliverables(root)
+        if not targets or len(targets) > len(DELIVERABLE_FILENAMES):
+            raise NormalizationError("invalid_or_empty_deliverable_set")
+        for target in targets:
+            report = normalize_final_mix(root, target, run_subprocess_fn=run_subprocess_fn,
+                probe_timeout=probe_timeout, media_timeout=media_timeout)
+            deliverable_reports[target.name] = {
+                "attempt": report["attempt"],
+                "normalization_status": report["normalization_status"],
+                "candidate_usable": report["candidate_usable"],
+                "source": report["source"],
+                "candidate": report["candidate"],
+                "second_pass": report["second_pass"],
+                "remeasurement": report["remeasurement"],
+                "container_metadata": report.get("container_metadata"),
+                "report_digest": report["report_digest"],
+            }
+            if report["candidate_usable"]:
+                candidate_path = validated_candidate(root, report)
+                candidate_bindings[target.name] = _artifact(candidate_path)
+    except (NormalizationError, mix.MixDiagnosticError, OSError, StateError, ValueError, KeyError, TypeError) as exc:
+        errors.append(str(exc) if isinstance(exc, (NormalizationError, mix.MixDiagnosticError)) else "deliverable_discovery_failed")
+    statuses = [item["normalization_status"] for item in deliverable_reports.values()]
+    if errors or not deliverable_reports:
+        overall_norm = "fail"
+    else:
+        overall_norm = mix._status(statuses)
+    all_usable = bool(deliverable_reports) and not errors and overall_norm == "pass" and all(
+        item["candidate_usable"] for item in deliverable_reports.values())
+    summary = {
+        "schema_version": 1,
+        "normalizer_version": VERSION,
+        "policy": deepcopy(POLICY),
+        "advisory_only": True,
+        "status": "fail" if overall_norm == "fail" else "unknown",
+        "normalization_status": overall_norm,
+        "upload_eligible": False,
+        "listener_review": "not_run",
+        "all_deliverables_usable": all_usable,
+        "errors": errors,
+        "deliverables": deliverable_reports,
+        "candidate_bindings": candidate_bindings,
+    }
+    summary["report_digest"] = digest(summary)
+    atomic_write_json(root / "normalization_deliverables.json", summary)
+    return summary
+
+
+def validated_deliverable_candidates(job_dir, summary):
+    """Verify every intended deliverable has a fresh usable offline candidate."""
+    root = Path(job_dir).resolve()
+    if (summary.get("normalizer_version") != VERSION or summary.get("policy") != POLICY or
+            summary.get("all_deliverables_usable") is not True or summary.get("normalization_status") != "pass" or
+            summary.get("advisory_only") is not True or summary.get("upload_eligible") is not False or
+            summary.get("status") != "unknown" or summary.get("listener_review") != "not_run" or
+            summary.get("report_digest") != digest({k: v for k, v in summary.items() if k != "report_digest"})):
+        raise NormalizationError("deliverable_normalization_not_usable")
+    deliverables = summary.get("deliverables") or {}
+    if not deliverables:
+        raise NormalizationError("deliverable_normalization_not_usable")
+    verified = {}
+    for name, item in deliverables.items():
+        attempt_report = read_json(root / item["attempt"] / "report.json")
+        if attempt_report.get("report_digest") != item.get("report_digest"):
+            raise NormalizationError("stale_deliverable_normalization_report")
+        candidate = validated_candidate(root, attempt_report)
+        if _artifact(candidate) != (summary.get("candidate_bindings") or {}).get(name):
+            raise NormalizationError("stale_deliverable_candidate_binding")
+        verified[name] = candidate
+    return verified

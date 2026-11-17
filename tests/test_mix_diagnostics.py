@@ -274,6 +274,25 @@ class EncodedMixTest(unittest.TestCase):
         self.assertEqual("fail", deep["status"])
         self.assertFalse(deep["upload_eligible"])
 
+    def test_independent_multi_deliverable_mix_diagnostics_stay_advisory(self):
+        deliverables = []
+        for name in ("output.mp4", "output_compressed.mp4", "output_youtube.mp4"):
+            dest = self.root / name
+            shutil.copyfile(self.files["target"], dest)
+            deliverables.append(dest)
+        report = mix.write_mix_diagnostics(self.root, deliverables, run_subprocess_fn=runner)
+        self.assertEqual("pass", report["diagnostic_status"], report)
+        self.assertEqual("unknown", report["status"])
+        self.assertFalse(report["upload_eligible"])
+        self.assertEqual(3, len(report["files"]))
+        for item in report["files"]:
+            self.assertEqual("pass", item["status"])
+            metrics = item["measurements"]["metrics"]
+            self.assertGreater(metrics["integrated_lufs"]["value"], -15)
+            self.assertLess(metrics["integrated_lufs"]["value"], -13)
+            self.assertLess(metrics["true_peak_dbtp"]["value"], -1)
+        self.assertEqual("not_run", next(c["status"] for c in report["checks"] if c["code"] == "listener_review"))
+
 
 class MixPipelineTest(unittest.TestCase):
     def test_pipeline_records_unresolved_final_mix_after_exports_without_providers(self):
