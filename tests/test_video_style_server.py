@@ -181,6 +181,32 @@ class VideoStyleServerTest(unittest.TestCase):
         self.assertIn("AI Incident Response", seo["thumbnail_text"])
         self.assertIn("ai incident response", seo["search_keywords"])
 
+    def test_template_seo_does_not_turn_requested_runtime_into_a_media_promise(self):
+        server = load_server_module()
+        script = {"title": "Infrastructure Failure Recovery", "sections": []}
+        for minutes in (0, 6):
+            seo = server.build_seo_metadata(
+                script, "Create a 4-8 minute video about infrastructure recovery", minutes, use_llm=False)
+            self.assertEqual("A generated explainer about Infrastructure Failure Recovery.", seo["youtube_description"].splitlines()[0])
+            self.assertNotIn("4-8", json.dumps(seo))
+            self.assertNotIn("6 minute", json.dumps(seo))
+
+    def test_prompt_schema_declares_classification_and_prioritizes_evidence_over_density(self):
+        server = load_server_module()
+        prompt = server.build_prompt("Infrastructure recovery", 2, claim_catalog=[])
+        schema, _ = json.JSONDecoder().raw_decode(prompt.split("Return ONLY valid JSON with schema: ", 1)[1])
+        self.assertEqual("unknown", schema["sections"][0]["content_kind"])
+        self.assertEqual([], schema["sections"][0]["claim_ids"])
+        for text in ("EVIDENCE FIRST", "COLD OPEN", "explicitly state the evidence gap",
+                     "non-executable pseudocode", "Never claim generated commands were executed",
+                     "illustrative literals remain subject to numeric/evidence checks"):
+            self.assertIn(text, prompt)
+        self.assertNotIn("production-grade content", prompt)
+        self.assertNotIn("copy-paste executable commands", prompt)
+        architect = server.build_architect_prompt("Infrastructure recovery", 2)
+        for text in ("EVIDENCE FIRST", "COLD OPEN", "explicitly hypothetical", "non-executable pseudocode"):
+            self.assertIn(text, architect)
+
     def test_validate_request_accepts_long_descriptive_prompts(self):
         server = load_server_module()
         prompt = (

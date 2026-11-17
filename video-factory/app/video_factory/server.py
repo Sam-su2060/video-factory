@@ -939,9 +939,10 @@ def _build_seo_metadata(script_data: dict[str, Any], topic: str, duration_minute
     hashtags = [tag for tag in hashtags if len(tag) > 1]
     chapters = _youtube_chapters(build_composition_timing(sections))
     search_keywords = _unique_preserve_order(
-        [" ".join(title_words[:3]).lower(), title.lower(), str(topic or "").strip().lower()] + [tag.lower() for tag in tags]
+        [" ".join(title_words[:3]).lower(), title.lower()] + [tag.lower() for tag in tags]
     )
-    description_parts = [subtitle or f"A {_duration_label(duration_minutes)} generated explainer about {topic}."]
+    # A requested runtime (including ranges in the brief) is not measured media.
+    description_parts = [subtitle or f"A generated explainer about {title}."]
     if chapters:
         description_parts.extend(["", "Chapters", *chapters])
     if hashtags:
@@ -978,6 +979,8 @@ def _llm_seo_overrides(script_data: dict[str, Any], topic: str, duration_minutes
         f"Topic: {topic}\n"
         f"Section outline: {outline}\n\n"
         "Produce click-optimized, accurate, non-clickbait metadata. Return ONLY valid JSON:\n"
+        "Do not add factual claims, statistics, observed results or runtime promises from the brief. "
+        "Requested duration is not measured runtime; preserve hypothetical/example qualifications.\n"
         '{"youtube_title": "compelling, keyword-front-loaded, max 70 chars", '
         '"youtube_description": "2-3 sentence value hook, no chapter list", '
         '"youtube_tags": ["8-15 lowercase search tags"], '
@@ -2325,6 +2328,12 @@ def build_architect_prompt(topic: str, duration_minutes: Optional[float], audien
         f"{duration_field}"
         "Think like a professional studio: every section needs a deliberate visual treatment that best teaches "
         "that section's idea, and the video as a whole must feel visually varied and cinematic. "
+        "EVIDENCE FIRST: This storyboard is a plan, not factual evidence. Do not invent incidents, measurements "
+        "or observed command output. Plan one concrete problem, implementation, failure mode and remedy; "
+        "use an explicitly hypothetical scenario when no documented incident is supplied. "
+        "COLD OPEN: Start with that specific failure or decision and the concrete lesson, not broad adoption claims. "
+        "Plan tool-specific examples only where supported; otherwise use disclosed non-executable pseudocode "
+        "or a conceptual visual, never invented monitoring-tool/dashboard commands. "
         f"Return ONLY valid JSON: {{\"title\":\"...\",\"subtitle\":\"...\",\"narrative_arc\":\"one-sentence story spine\","
         "\"sections\":[{\"section_title\":\"2-5 words\",\"objective\":\"one sentence: what the viewer learns\","
         "\"visual_hint\":\"diagram|architecture|workflow|terminal|config|code|table|comparison|concept\","
@@ -2338,7 +2347,8 @@ def build_architect_prompt(topic: str, duration_minutes: Optional[float], audien
         "Use 'table' for criteria/feature/option matrices, 'comparison' for before/after or trade-off contrasts, "
         "'terminal' for hands-on command walkthroughs, 'config' or 'code' for files a practitioner would write, "
         "'concept' for big-idea framing with key bullets. "
-        "For technical software/AI topics include at least two of: terminal, config, code. "
+        "For technical software/AI topics prefer at least two of: terminal, config, code when supported; "
+        "evidence and disclosure take priority over visual quotas. "
         "Include 'diagram_archetype' only for diagram-family sections, and vary archetypes across the video. "
         "Order sections as a coherent narrative: hook/problem first, then mechanics, then practice, then payoff."
     )
@@ -2525,6 +2535,10 @@ def build_prompt(
         "illustrative only for explicitly hypothetical/fictional examples, and unknown when uncertain. "
         "Disclose illustrative examples as hypothetical in spoken text; do not label real-world allegations "
         "illustrative to avoid evidence. Labels never waive evidence or semantic review. "
+        "EVIDENCE FIRST: Link substantive factual assertions to applicable catalog claims. If none apply, "
+        "keep claim_ids empty and explicitly state the evidence gap; do not imply verification or observed results. "
+        "An empty catalog does not authorize invented facts, sources, commands or benchmarks. "
+        "Grounding and honest disclosure take priority over storyboard, word-count and visual-density demands. "
     )
     return (
         f"Write a polished, authoritative technical YouTube script for a {_duration_label(duration_minutes)} video about '{topic}'. "
@@ -2536,16 +2550,23 @@ def build_prompt(
         "Every section MUST begin with a direct, declarative statement about the topic. Imagine you are a narrator describing what is happening on screen — go straight into the substance. "
         "SECTION OPENER VARIETY (MANDATORY): No two sections may start with the same word or phrase. Vary your openers across the entire script. Do NOT start multiple sections with the topic keyword (e.g. if the topic is 'AI', do NOT start sections with 'AI' repeatedly). Use diverse entry points: action, observation, contrast, question, statistic, scenario, mechanism, consequence. "
         "TRANSITIONS: Each section should flow naturally into the next. Use subtle connective tissue (adversatives like 'but', 'however', 'yet'; additions like 'beyond that', 'additionally'; progressions like 'once X is in place', 'with that handled') — but NEVER start with banned filler words. "
-        "WHOLE-SCRIPT COHERENCE: Write as one continuous narrative, not isolated paragraphs. The reader should feel a single voice guiding them through a coherent story. "
+        "WHOLE-SCRIPT COHERENCE: Follow one concrete problem through implementation, failure mode and remedy, not a list of broad benefits. "
+        "COLD OPEN: Begin with a specific failure or decision and the lesson the viewer will learn. "
+        "Use a documented incident only with applicable evidence; otherwise explicitly disclose a hypothetical scenario. "
         "TEXT FIELD RULES: The 'text' field is narration read aloud by TTS. Write it in natural, readable English prose. "
         "Do NOT phoneticize or space-separate acronyms. Write 'HTTP', 'HTTPS', 'IP', 'TCP', 'UDP', 'DNS', 'TLS', 'SSL', 'SSH', 'API', 'CPU', 'GPU', 'SQL', 'CLI', 'VPN', 'URL', 'VIP' as normal uppercase acronyms — the TTS engine handles them correctly. "
         "Do NOT write 'soo doo' for sudo, 'w get' for wget, 'ch mod' for chmod, or 'slash etsy' for /etc. Write command names normally (sudo, wget, chmod, /etc) — the TTS voice pronounces them fine. "
         "Do NOT use raw code symbols (!, -, --, /, :, =) in the text field. Instead, describe them in words if needed: 'the dash r f flag', 'the /etc directory'. "
-        "FIELD SEPARATION: For 'command_list', 'code', and 'config_snippet', always use real executable syntax with literal symbols. These are displayed on screen, not spoken. "
-        f"CRITICAL: Even if the topic is just a short headline, you must deeply enrich it. Add fascinating context, advanced tips, underlying architecture, or practical deep-dives to make the content truly rich and captivating. Do not just summarize the headline. "
+        "FIELD SEPARATION: Keep code, config_snippet and command_list literal, never phoneticized. These are displayed, not spoken. "
+        "Use identified real tools and supported syntax, not generic monitoring-tool or dashboard commands. "
+        "Never claim generated commands were executed or outputs observed. If executable syntax is unsupported, "
+        "omit command_list and use clearly labeled non-executable pseudocode in code or a conceptual visual. "
+        "Disclose illustrative payloads in spoken text and visible section_title/key_points; explain placeholder "
+        "identifiers, example domains, versions and numeric values rather than presenting them as deployable defaults. "
+        "Deepen supported mechanisms and trade-offs, not invented facts or unsupported advanced tips. "
         f"{brief}"
         f"Return ONLY valid JSON with schema: "
-        "{\"title\":\"...\",\"subtitle\":\"...\",\"sections\":[{\"id\":\"s1\",\"text\":\"...\",\"claim_ids\":[],\"code\":\"...\",\"config_snippet\":\"...\",\"command_list\":[\"...\"],\"key_points\":[\"...\"],\"table_headers\":[\"Area\",\"Before\",\"After\"],\"table_rows\":[[\"Triage\",\"Manual\",\"AI-assisted\"]],\"comparison_items\":[{\"label\":\"Before\",\"value\":\"Manual\",\"detail\":\"Raw alert review\"}],\"diagram_nodes\":[{\"id\":\"n1\",\"label\":\"...\",\"kind\":\"service\",\"tone\":\"control\"}],\"diagram_edges\":[{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"...\"}],\"visual_hint\":\"code\",\"visual_icon\":\"terminal\",\"section_title\":\"Short Title\",\"duration_seconds\":15}]}. "
+        "{\"title\":\"...\",\"subtitle\":\"...\",\"sections\":[{\"id\":\"s1\",\"text\":\"...\",\"content_kind\":\"unknown\",\"claim_ids\":[],\"code\":\"...\",\"config_snippet\":\"...\",\"command_list\":[\"...\"],\"key_points\":[\"...\"],\"table_headers\":[\"Area\",\"Before\",\"After\"],\"table_rows\":[[\"Triage\",\"Manual\",\"AI-assisted\"]],\"comparison_items\":[{\"label\":\"Before\",\"value\":\"Manual\",\"detail\":\"Raw alert review\"}],\"diagram_nodes\":[{\"id\":\"n1\",\"label\":\"...\",\"kind\":\"service\",\"tone\":\"control\"}],\"diagram_edges\":[{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"...\"}],\"visual_hint\":\"code\",\"visual_icon\":\"terminal\",\"section_title\":\"Short Title\",\"duration_seconds\":15}]}. "
         f"Use {section_range}. Hard duration budget: total narration must fit within {target_seconds} seconds, leaving room for transitions and outro. "
         f"Target narration words: about {target_words} words total. "
         f"NARRATION LENGTH (MANDATORY): each section's 'text' must contain {min_section_words}-{max_section_words} words of narration. "
@@ -2563,7 +2584,7 @@ def build_prompt(
         f"No more than 40% of sections may be diagram-family in total, and no two consecutive sections may both be diagram-family. "
         f"Reserve diagrams for sections where spatial structure (components, data flow, feedback) is itself the lesson; "
         f"elsewhere prefer tables, comparisons, terminal walkthroughs, config/code files, or concept bullets. "
-        f"For technical topics, at least 2 sections must use 'terminal', 'config', or 'code' with realistic examples. "
+        f"For technical topics, prefer at least 2 'terminal', 'config', or 'code' sections when supported; otherwise disclose pseudocode or use conceptual visuals. "
         f"Never make every section a diagram. "
         f"If visual_hint is 'table', provide table_headers with 2-4 headers and table_rows with 2-5 rows. "
         f"If visual_hint is 'comparison', provide comparison_items with 2-4 objects containing label, value, and detail. "
@@ -2572,10 +2593,10 @@ def build_prompt(
         f"- 'key_points': 2-4 short on-screen bullets (2-6 words each) that make the scene clearer and more concrete. "
         f"TOPIC ALIGNMENT (MANDATORY): every section's visuals must match that exact section's topic and narrative. "
         f"Do NOT use Kubernetes, Docker, SQL, or any other domain defaults unless the section explicitly discusses them. "
-        f"If visual_hint is 'terminal', provide 'command_list' with 3-6 realistic copy-paste executable commands with real flags and arguments specifically for that section topic. "
+        f"If visual_hint is 'terminal', provide 'command_list' with supported tool-specific commands and explain their prerequisites; do not pad to a command count or promise copy-paste safety. "
         f"If visual_hint is 'config' or 'code', provide 'config_snippet' (or 'code') tailored to the section topic. "
-        f"SNIPPET DEPTH (MANDATORY): 'config_snippet' and 'code' must be 6-14 lines of realistic, production-grade content with real keys, values, and structure, using real JSON newline escapes (never a literal backslash-n sequence). "
-        f"Never emit a 2-3 line stub — tiny snippets look empty on screen. Show what a practitioner would actually write. "
+        f"SNIPPET DEPTH: Prefer 6-14 meaningful lines when supported, using real JSON newline escapes (never a literal backslash-n sequence). "
+        f"Never invent keys, versions, AMIs or numeric defaults to fill a panel; illustrative literals remain subject to numeric/evidence checks. "
         f"If visual_hint is 'diagram'/'architecture'/'workflow', provide 'diagram_nodes' (4-5 items preferred, minimum 3) and 'diagram_edges' (2-8 items). Keep diagrams readable and concrete. "
         f"DIAGRAM TOPOLOGY: vary diagram shapes across the video — include at least one branching, fan-in, or feedback edge where the system allows. Do NOT default every diagram to a linear three-box chain. "
         f"Each diagram node must include id, label, a 'kind', and optional tone ('control'|'infra'|'workload'). "
@@ -3549,6 +3570,21 @@ def _bounded_narration_rewrite(client, model, prompt, operation, budget):
         return None
 
 
+def _apply_bounded_prose_cleanup(sections: list[dict], claim_catalog=None) -> list[dict]:
+    """Deterministically replace unprotected banned marketing prose while keeping quotes/identifiers intact."""
+    cleaned: list[dict] = []
+    for section in sections:
+        updated = dict(section)
+        rewritten_text, _ = rewrite_banned_prose_bounded(
+            updated["text"],
+            section=updated,
+            verified_claims=claim_catalog,
+        )
+        updated["text"] = _sanitize_tts_text(rewritten_text)
+        cleaned.append(updated)
+    return cleaned
+
+
 def _polish_narration(sections: list[dict], topic: str, api_key: str, *, claim_catalog=None, rewrite_budget=None) -> list[dict]:
     if not sections:
         return sections
@@ -3580,6 +3616,7 @@ def _polish_narration(sections: list[dict], topic: str, api_key: str, *, claim_c
         f"5. LENGTH: Keep each section's text approximately the same length (within 20%) so TTS timing stays valid.\n\n"
         f"6. REFERENCES: claim_ids are immutable server-owned metadata. Do not add/remove/reassign them or narrate IDs. "
         f"Keep content_kind unchanged and preserve hypothetical disclosures; labels cannot excuse factual allegations. "
+        f"Preserve evidence-gap statements and the concrete problem/failure/remedy; never upgrade illustrative commands or results to observed demonstrations. "
         f"Do not introduce unsupported facts. Catalog: {json.dumps(compact_claim_catalog(claim_catalog), ensure_ascii=True)}\n\n"
         f"Return ONLY valid JSON with this exact schema:\n"
         f'{{"sections": [{{"id": "...", "text": "polished narration text"}}]}}\n\n'
@@ -3600,14 +3637,10 @@ def _polish_narration(sections: list[dict], topic: str, api_key: str, *, claim_c
             print(f"Warning: polish response section count mismatch ({len(polished_sections) if isinstance(polished_sections, list) else 'none'} vs {count}), skipping polish")
             return sections
 
-        updated = apply_text_rewrites(sections, polished_sections, claim_catalog)
-        for section in updated:
-            rewritten_text, _ = rewrite_banned_prose_bounded(
-                section["text"],
-                section=section,
-                verified_claims=claim_catalog,
-            )
-            section["text"] = _sanitize_tts_text(rewritten_text)
+        updated = _apply_bounded_prose_cleanup(
+            apply_text_rewrites(sections, polished_sections, claim_catalog),
+            claim_catalog,
+        )
         validate_sections(updated, claim_catalog, require_fields=claim_catalog is not None)
         return updated
     except ClaimReferenceError:
@@ -3728,6 +3761,7 @@ def _expand_underfilled_narration(
         f"Do not change ids or titles. Keep the narration TTS-friendly prose (no code symbols).\n\n"
         f"claim_ids are immutable server-owned metadata: never add/remove/reassign them or narrate IDs. "
         f"Keep content_kind unchanged and preserve hypothetical disclosures; do not turn examples into real events. "
+        f"Preserve evidence gaps and the problem/failure/remedy; deepen only supported mechanisms, not invented tool syntax, measurements or observed results. "
         f"Do not invent new factual claims. Catalog: {json.dumps(compact_claim_catalog(claim_catalog), ensure_ascii=True)}\n\n"
         f"Sections:\n{json.dumps({'sections': payload}, indent=2)}\n\n"
         f"Return ONLY valid JSON: {{\"sections\":[{{\"id\":\"...\",\"text\":\"...\"}}]}}"
@@ -4095,6 +4129,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     extra={"section_total": len(script_sections), "narration_expanded": narration_expanded},
                 )
                 script_sections = _polish_narration(script_sections, topic, openai_api_key, claim_catalog=claim_catalog, rewrite_budget=rewrite_budget)
+                script_sections = _apply_bounded_prose_cleanup(script_sections, claim_catalog)
                 script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes, fit_history=fit_history, phase="polish")
                 script_data["sections"] = script_sections
                 script_data.update(claim_schema_version=CLAIM_SCHEMA_VERSION, claim_catalog=claim_catalog)

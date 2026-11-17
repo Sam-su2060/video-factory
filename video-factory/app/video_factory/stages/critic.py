@@ -17,7 +17,7 @@ from ..providers.tts import SpeechContractError, validate_prepared_spoken_sectio
 from .narration import duration_checks
 
 SCHEMA_VERSION = 1
-CHECKER_VERSION = "final-text-v2"
+CHECKER_VERSION = "final-text-v3"
 VISIBLE_FIELDS = ("section_title", "key_points", "code", "config_snippet", "command_list",
                   "table_headers", "table_rows", "comparison_items", "diagram_nodes", "diagram_edges", "beats", "logo_row")
 GLOBAL_FIELDS = ("title", "subtitle", "presenter", "callToAction", "visual_evidence", "evidence_shots")
@@ -36,7 +36,11 @@ NUMBER_RE = re.compile(
     r"(?<![\w.])(?:v\d+(?:\.\d+)*|\d+(?:\.\d+){2,}|[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|(?:"
     + "|".join(SMALL_NUMBERS) + r")\b)(?!\d)", re.IGNORECASE,
 )
-EXAMPLE_CUE = re.compile(r"\b(?:hypothetical|fictional|synthetic|suppose|imagine)\b", re.IGNORECASE)
+EXAMPLE_CUE = re.compile(r"\b(?:hypothetical|fictional|synthetic|suppose|imagine|illustrative|pseudocode|non-executable)\b", re.IGNORECASE)
+# Narrow regression diagnostic, NOT an executable/flag allowlist or tool audit.
+PLACEHOLDER_COMMAND_RE = re.compile(
+    r"(?m)^\s*(?:[$#>]\s*)?(?:sudo\s+)?(monitoring-tool|dashboard)(?=\s|$)", re.IGNORECASE,
+)
 
 
 def input_digest(value):
@@ -116,17 +120,23 @@ def build_final_text_report(
                                  if cid in by_id)) if linkage == "tracked" else []
 
     def surface(path, text, ids, kind):
+        literal_payload = bool(re.search(r"\.(?:code|config_snippet|command_list)(?:\[|$)", path))
         allowed = set(token for cid in ids if cid in by_id for token in numeric_tokens(by_id[cid]["text"]))
         numbers = numeric_tokens(text)
         unmatched = sorted(set(numbers) - allowed)
         numeric_status = "fail" if unmatched else "pass" if numbers else "not_run"
         references = "pass" if ids and all(cid in by_id for cid in ids) else "fail" if kind == "factual" else "unknown"
         surfaces.append({"path": path, "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
-                         "content_kind": kind, "claim_ids": list(ids), "numeric_tokens": numbers,
+                          "content_kind": kind, "claim_ids": list(ids), "numeric_tokens": numbers,
+                          "numeric_context": "literal_payload" if literal_payload else "text",
                          "unmatched_numeric_tokens": unmatched, "numeric_status": numeric_status,
                          "reference_status": references, "semantic_status": "unknown"})
         check("numeric_membership", path, numeric_status, unmatched=unmatched)
         check("reference_presence", path, references)
+        if re.search(r"\.(?:code|command_list)(?:\[|$)", path):
+            hits = sorted({match.group(1).lower() for match in PLACEHOLDER_COMMAND_RE.finditer(text)})
+            check("command_example_support", path, "fail" if hits else "unknown",
+                  placeholder_names=hits, scope="known_placeholder_names_only")
         if INTERNAL_REFERENCE_RE.search(text):
             check("internal_reference_visible", path, "fail")
 
@@ -169,6 +179,18 @@ def build_final_text_report(
         check("declared_content_kind", path, "unknown" if kind == "unknown" else "pass", content_kind=kind)
         if kind == "illustrative":
             check("spoken_example_disclosure", path, "pass" if EXAMPLE_CUE.search(section["text"]) else "fail")
+        placeholder_commands = any(
+            PLACEHOLDER_COMMAND_RE.search(text)
+            for key in ("code", "command_list")
+            for _, text in _strings(section.get(key), path + "." + key)
+        )
+        if placeholder_commands:
+            # Missing legacy classification must not hide an undisclosed example.
+            if kind != "illustrative":
+                check("spoken_example_disclosure", path, "pass" if EXAMPLE_CUE.search(section["text"]) else "fail")
+            visible_cue = any(EXAMPLE_CUE.search(text) for key in ("section_title", "key_points")
+                              for _, text in _strings(section.get(key), path + "." + key))
+            check("visible_example_disclosure", path, "pass" if kind == "illustrative" or visible_cue else "fail")
         prose_lint = lint_banned_prose(section["text"], section=section, verified_claims=verified_claims)
         check(
             "banned_prose_lint",
@@ -220,7 +242,7 @@ def build_final_text_report(
             check("prepared_numeric_delta", path, "fail" if after - before else "unknown" if before - after else "pass",
                   added=sorted(after - before), removed=sorted(before - after))
             check("prepared_text_identity", path, "pass" if section["text"] == prepared else "unknown")
-            if kind == "illustrative":
+            if kind == "illustrative" or placeholder_commands:
                 check("prepared_example_disclosure", path, "pass" if EXAMPLE_CUE.search(prepared) else "fail")
 
     for key in GLOBAL_FIELDS:
@@ -269,6 +291,8 @@ def build_final_text_report(
             "narration_policy": narration_policy,
             "checks": checks, "surfaces": surfaces,
             "limitations": ["Numeric membership is not entailment, polarity, entity or unit-conversion verification",
-                            "Only digit quantities and English zero through nineteen are extracted; no complete numeric-language coverage",
-                            "Classification is a declaration, never proof that allegations are hypothetical",
+                             "Only digit quantities and English zero through nineteen are extracted; no complete numeric-language coverage",
+                             "Literal payload numbers are checked lexically, not validated AMIs, versions or deployable defaults",
+                             "Classification is a declaration, never proof that allegations are hypothetical",
+                             "Command diagnostics detect only known placeholder names; no execution, tool or flag verification",
                             "No OCR, rendered-pixel, audio or production upload gate qualification"]}

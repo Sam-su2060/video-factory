@@ -92,6 +92,60 @@ class FinalTextReportTest(unittest.TestCase):
         report = build_final_text_report(script, prepared, claims)
         self.assertEqual("fail", codes(report, "spoken_example_disclosure")[0]["status"])
 
+    def test_known_placeholder_commands_expose_gaps_even_without_legacy_classification(self):
+        script, prepared, claims = fixture("Inspect the service dashboard.")
+        section = script["sections"][0]
+        section.pop("content_kind")
+        section["command_list"] = ["monitoring-tool query --metric cpu", "$ dashboard show health"]
+        saved = deepcopy(script)
+        report = build_final_text_report(script, prepared, claims, composition=script)
+        self.assertEqual(saved, script)
+        self.assertEqual("unknown", codes(report, "declared_content_kind")[0]["content_kind"])
+        self.assertEqual("fail", codes(report, "spoken_example_disclosure")[0]["status"])
+        self.assertEqual("fail", codes(report, "visible_example_disclosure")[0]["status"])
+        self.assertTrue(all(c["status"] == "fail" for c in codes(report, "command_example_support")))
+        # A label makes the example more honest, not a vetted executable.
+        section.update(content_kind="illustrative", text="Hypothetical non-executable pseudocode.")
+        prepared["sections"][0]["text"] = section["text"]
+        report = build_final_text_report(script, prepared, claims, composition=script)
+        self.assertEqual("pass", codes(report, "visible_example_disclosure")[0]["status"])
+        self.assertEqual("pass", codes(report, "spoken_example_disclosure")[0]["status"])
+        self.assertEqual("fail", report["status"])
+        self.assertFalse(report["upload_eligible"])
+        self.assertEqual("not_run", report["semantic_status"])
+        prepared["sections"][0]["text"] = "Inspect the service."
+        report = build_final_text_report(script, prepared, claims)
+        self.assertEqual("fail", codes(report, "prepared_example_disclosure")[0]["status"])
+
+    def test_other_tool_names_are_unverified_not_certified_by_placeholder_diagnostic(self):
+        script, prepared, claims = fixture("Inspect the service.")
+        script["sections"][0]["command_list"] = ["kubectl get pods", "custom-cli inspect"]
+        report = build_final_text_report(script, prepared, claims)
+        checks = codes(report, "command_example_support")
+        self.assertEqual(2, len(checks))
+        self.assertTrue(all(c["status"] == "unknown" and not c["placeholder_names"] for c in checks))
+        self.assertFalse(report["upload_eligible"])
+
+    def test_ami_config_version_literals_are_preserved_and_never_numeric_exemptions(self):
+        script, prepared, claims = fixture("Hypothetical infrastructure example.")
+        section = script["sections"][0]
+        section.update(content_kind="illustrative", claim_ids=[],
+                       code='ami = "ami-12345678"\ninstance_type = "t3.micro"',
+                       config_snippet='version: 1.2.3\nreplicas: 3\nwebhook: https://deploy.example/hook',
+                       command_list=["custom-cli deploy --version v1.2.4"])
+        saved = deepcopy(script)
+        report = build_final_text_report(script, prepared, claims, composition=script)
+        self.assertEqual(saved, script)
+        for prefix in ("script", "composition"):
+            for key in ("code", "config_snippet", "command_list"):
+                item = next(s for s in report["surfaces"] if s["path"].startswith(f"{prefix}.sections[0].{key}"))
+                self.assertEqual("literal_payload", item["numeric_context"])
+                self.assertEqual("fail", item["numeric_status"])
+                self.assertTrue(item["unmatched_numeric_tokens"])
+        # Lexer findings are gaps, not AMI/version validity or grounding proof.
+        self.assertEqual("not_run", report["semantic_status"])
+        self.assertFalse(report["upload_eligible"])
+
     def test_prepared_text_is_checked_independently_and_removed_numbers_remain_unresolved(self):
         script, prepared, claims = fixture()
         prepared["sections"][0]["text"] = "The timeout is 99 seconds."
@@ -240,6 +294,30 @@ class FinalTextPipelineTest(unittest.TestCase):
             self.assertEqual(kind, payload["content_kind"])
         with self.assertRaises(ClaimReferenceError):
             server.normalize_sections([{**old_sections()[0], "content_kind": "verified"}], 1, claim_catalog=CATALOG)
+        legacy = server.normalize_sections(old_sections(), 1, claim_catalog=CATALOG)
+        self.assertEqual("unknown", legacy[0]["content_kind"])
+
+    def test_expansion_and_polish_preserve_classification_claims_and_literal_payloads(self):
+        original = [{**old_sections()[0], "content_kind": "illustrative",
+                     "text": "Hypothetical controller example.",
+                     "code": 'ami = "ami-12345678"',
+                     "config_snippet": "version: 1.2.3\nreplicas: 3",
+                     "command_list": ["custom-cli inspect --version v1.2.4"]}]
+        saved = deepcopy(original)
+        case = claim_fixtures.ServerClaimFlowTest()
+        client = case.client({"sections": [{"id": "s1", "text": "Hypothetical controller example with an unresolved evidence gap."}]})
+        budget = approved_rewrite_budget(self)
+        with patch.object(self.server, "get_script_candidates", return_value=[(client, "fixture", "fixture")]):
+            expanded, changed = self.server._expand_underfilled_narration(
+                original, "Synthetic", 1, "", claim_catalog=CATALOG, rewrite_budget=budget)
+        self.assertTrue(changed)
+        with patch.object(self.server, "make_openrouter_client", return_value=client):
+            polished = self.server._polish_narration(
+                expanded, "Synthetic", "", claim_catalog=CATALOG, rewrite_budget=budget)
+        self.assertEqual(saved, original)
+        for key in ("content_kind", "claim_ids", "code", "config_snippet", "command_list"):
+            self.assertEqual(original[0][key], expanded[0][key], key)
+            self.assertEqual(original[0][key], polished[0][key], key)
 
     def test_numeric_polish_invention_is_flagged_even_when_reference_ids_survive(self):
         original = [{**old_sections()[0], "content_kind": "factual"}]
@@ -272,6 +350,33 @@ class FinalTextPipelineTest(unittest.TestCase):
             self.assertEqual("fail", updated["status"])
             self.assertNotEqual(report["input_digest"], updated["input_digest"])
             self.assertEqual(updated, json.loads((job / "final_text_checks.json").read_text()))
+
+    def test_empty_evidence_and_placeholder_diagnostics_do_not_block_cached_preview(self):
+        server = self.server
+        script = {"title": "Synthetic", "claim_schema_version": 1, "claim_catalog": [], "sections": [{
+            "id": "s1", "text": "Inspect the service.", "claim_ids": [], "duration_seconds": 3,
+            "command_list": ["monitoring-tool inspect", "dashboard show health"]}]}
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp, \
+             patch.object(server, "_verified_claims_for_job", return_value=[]), \
+             patch.object(server, "audio_duration_seconds", return_value=3), \
+             patch.object(server, "synthesize_speech") as tts:
+            job = self.job(Path(tmp), script)
+            (job / "audio").mkdir()
+            (job / "audio/section_0.mp3").write_bytes(b"fixture-only-not-real-audio")
+
+            def render(cmd, stage, **kwargs):
+                (job / "output.mp4").write_bytes(b"fixture-only-not-real-video")
+
+            with patch.object(server, "run_command", side_effect=render):
+                server.run_pipeline(job.name, job, "Synthetic", 1, "")
+            status = json.loads((job / "status.json").read_text())
+            report = json.loads((job / "final_text_checks.json").read_text())
+            self.assertEqual("completed", status["status"], status)
+            self.assertEqual("fail", status["final_text_check_status"])
+            self.assertEqual("unknown", codes(report, "declared_content_kind")[0]["content_kind"])
+            self.assertTrue(all(c["status"] == "fail" for c in codes(report, "command_example_support")))
+            self.assertFalse(report["upload_eligible"])
+            tts.assert_not_called()
 
     def test_all_persistent_visual_headers_label_illustrative_examples(self):
         source = (ROOT / "video-factory/remotion/src/compositions/AgentSkillsVideo.tsx").read_text()
@@ -326,6 +431,56 @@ class FinalTextPipelineTest(unittest.TestCase):
                 self.assertEqual(0o600, (job / filename).stat().st_mode & 0o777)
             self.assertEqual(input_digest(json.loads((job / "props.json").read_text())), report["input_hashes"]["composition"])
             self.assertEqual(input_digest(json.loads((job / "seo.json").read_text())), report["input_hashes"]["seo"])
+
+    def test_run_pipeline_cleans_unprotected_banned_prose_without_paid_rewrite_budget(self):
+        server = self.server
+        client = claim_fixtures.ServerClaimFlowTest().client({
+            "title": "Synthetic",
+            "sections": [{
+                **old_sections()[0],
+                "content_kind": "factual",
+                "text": "The service will leverage `--robust-mode` for robust lease failover.",
+                "code": "run --robust-mode",
+            }],
+        })
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp, \
+             patch.object(server, "_verified_claims_for_job", return_value=CATALOG), \
+             patch.object(server, "get_script_candidates", return_value=[(client, "fixture", "fixture")]), \
+             patch.object(server, "audio_artifacts_are_complete", return_value=False), \
+             patch.object(server, "audio_duration_seconds", return_value=6.0), \
+             patch.object(server, "normalize_audio_loudness"):
+            job = Path(tmp) / "job_prose01"
+            job.mkdir()
+            (job / "request.json").write_text(json.dumps({
+                "job_id": job.name, "topic": "Synthetic", "duration_minutes": 1,
+                "target_duration_seconds": 60, "research_claims": CATALOG,
+            }))
+
+            def tts(text, audio_path, *args, **kwargs):
+                audio_path.write_bytes(b"fixture-only-not-real-audio")
+                speed = kwargs.get("speed", 1.0)
+                return server.speech_result(
+                    text,
+                    audio_path,
+                    provider="edge-tts",
+                    model=None,
+                    voice="en-US-GuyNeural",
+                    settings={"response_format": "mp3", "speed": speed, "rate": server._edge_rate_from_speed(speed)},
+                )
+
+            def render(cmd, stage, **kwargs):
+                (job / "output.mp4").write_bytes(b"fixture-only-not-real-video")
+
+            with patch.object(server, "synthesize_speech", side_effect=tts), patch.object(server, "run_command", side_effect=render):
+                server.run_pipeline(job.name, job, "Synthetic", 1, "")
+
+            saved_script = json.loads((job / "script.json").read_text())
+            cleaned = saved_script["sections"][0]["text"]
+            self.assertIn("--robust-mode", cleaned)
+            self.assertNotIn("leverage", cleaned.lower())
+            self.assertIn("use `--robust-mode` for reliable lease failover", cleaned)
+            report = json.loads((job / "final_text_checks.json").read_text())
+            self.assertEqual("pass", codes(report, "banned_prose_lint")[0]["status"])
 
 
 if __name__ == "__main__":
