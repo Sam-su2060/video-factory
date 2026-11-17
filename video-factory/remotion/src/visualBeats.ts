@@ -16,6 +16,7 @@ export type VisualBeat = {
   word_start_index?: number; word_end_index?: number;
   focal_target?: { source_field?: "code" | "config_snippet"; start_line?: number; end_line?: number; command_index?: number; focus_index?: number;
     active_node_id?: string; revealed_node_ids?: string[]; key_point_index?: number;
+    recording_step_index?: number; step_start_seconds?: number; step_end_seconds?: number;
     motion_variant?: MotionSceneName; three_pilot_enabled?: boolean; headline?: string;
     claim_id?: string; source_id?: string; evidence_id?: string; quote_text?: string; stat_value?: string };
   camera_motion?: CameraMotion;

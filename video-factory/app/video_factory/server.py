@@ -58,6 +58,7 @@ from .stages.semantic import (
     validate_semantic_response, validate_semantic_plan_responses, attach_semantic_review,
 )
 from .stages.precompute import precompute_shiki_tokens_for_sections, precompute_elk_layouts_for_sections
+from .stages.terminal_capture import attach_terminal_recordings_for_sections
 from .stages.narration import (
     FITTER_VERSION, RewriteBudget, fit_narration, sentence_prefix, narration_projection, narration_policy,
     MAX_REWRITE_OUTPUT_TOKENS, MAX_REWRITE_RESPONSE_BYTES, REWRITE_TIMEOUT_SECONDS,
@@ -4550,6 +4551,9 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             composition_data["evidence_shots"] = receipts
             if receipt_warnings:
                 composition_data["evidence_warnings"] = receipt_warnings
+            term_warnings = attach_terminal_recordings_for_sections(composition_data["sections"])
+            if term_warnings:
+                composition_data["terminal_recording_warnings"] = term_warnings
             beat_sheet = plan_beat_sheet(
                 {"title": composition_data.get("title", topic), "sections": composition_data["sections"]},
                 prepared_tts,

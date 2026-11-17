@@ -1,6 +1,7 @@
 import { dmSansFontFamily, jetBrainsFontFamily } from "../fonts";
 import { validatePrecomputedCodeTokens, type PrecomputedCodeTokens } from "../codeTokens";
 import { validatePrecomputedElkLayout, type PrecomputedElkLayout } from "../elkLayout";
+import { validatePrecomputedTerminalRecording, type PrecomputedTerminalRecording } from "../terminalRecording";
 import { validateClaimReferences, type ClaimCatalogEntry, type ContentKind } from "../claimReferences";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, FONT_SIZE_HEADING, SAFE_FRAME, requireTextDensity, lineWindow } from "../theme/tokens";
 import { MOTION_SCENES, activeVisualBeat, resolveRenderTiming, validateVisualBeats, validateVisualEvidence, findPreviewReceipt,
@@ -47,6 +48,7 @@ export type AgentVideoSection = {
   code_tokens?: PrecomputedCodeTokens;
   config_tokens?: PrecomputedCodeTokens;
   command_list?: string[];
+  terminal_recording?: PrecomputedTerminalRecording;
   key_points?: string[];
   diagram_nodes?: Array<{ id: string; label: string; tone?: "control" | "infra" | "workload" }>;
   diagram_edges?: Array<{ from: string; to: string; label?: string }>;
@@ -162,6 +164,7 @@ export const normalizeSections = (sections: AgentVideoSection[], claimCatalog: C
       command_list: Array.isArray(s.command_list)
         ? s.command_list.map((line) => String(line))
         : undefined,
+      terminal_recording: s.terminal_recording,
       key_points: Array.isArray(s.key_points)
         ? s.key_points.map((point) => String(point)).filter((point) => point.trim().length > 0).slice(0, 4)
         : undefined,
@@ -1413,19 +1416,40 @@ const TablePanel: React.FC<{ headers: string[]; rows: string[][]; theme: VideoTh
   );
 };
 
-const TerminalPanel: React.FC<{ commands: string[]; theme: VideoTheme; title: string; toolLabel: string; keyPoints: string[]; beat?: VisualBeat }> = ({
+const TerminalPanel: React.FC<{
+  commands: string[];
+  theme: VideoTheme;
+  title: string;
+  toolLabel: string;
+  keyPoints: string[];
+  beat?: VisualBeat;
+  recording?: PrecomputedTerminalRecording;
+}> = ({
   commands,
   theme,
   title,
   toolLabel,
   keyPoints,
   beat,
+  recording,
 }) => {
-  if (beat?.focal_target?.command_index !== undefined && beat.focal_target.command_index >= commands.length) throw new Error("Invalid command focus");
-  commands.forEach(command => requireTextDensity(command, 1480, FONT_SIZE_BODY, 2));
+  const validatedRecording = recording ? validatePrecomputedTerminalRecording(recording) : undefined;
+  const displayCommands = validatedRecording ? validatedRecording.steps.map((s) => s.command) : commands;
+  const activeIndex = beat?.focal_target?.recording_step_index ?? beat?.focal_target?.command_index ?? 0;
+  if (beat?.focal_target?.command_index !== undefined && beat.focal_target.command_index >= displayCommands.length) {
+    throw new Error("Invalid command focus");
+  }
+  displayCommands.forEach((command) => requireTextDensity(command, 1480, FONT_SIZE_BODY, 2));
+  if (validatedRecording) {
+    validatedRecording.steps.forEach((step) =>
+      step.output_lines.forEach((line) => requireTextDensity(line, 1480, FONT_SIZE_SECONDARY, 2)),
+    );
+  }
+  const activeStep = validatedRecording ? validatedRecording.steps[Math.min(activeIndex, validatedRecording.steps.length - 1)] : undefined;
 
   return (
     <div
+      data-terminal-mode={validatedRecording ? "approved-recording" : "static-unexecuted"}
       style={{
         width: "100%",
         maxWidth: 1600,
@@ -1452,31 +1476,72 @@ const TerminalPanel: React.FC<{ commands: string[]; theme: VideoTheme; title: st
         }}
       >
         <span>{title}</span>
-        <span style={{ color: "#22d3ee" }}>{toolLabel}</span>
+        <span style={{ color: validatedRecording ? "#34d399" : "#22d3ee" }}>
+          {validatedRecording ? "Approved sandboxed fixture" : toolLabel}
+        </span>
       </div>
 
       <div style={{ padding: "22px 26px 10px" }}>
-        {commands.map((command, i) => {
+        {displayCommands.map((command, i) => {
+          const stepInfo = validatedRecording?.steps[i];
+          const isActive = i === activeIndex;
           return (
-            <ProgressiveFocus key={`${command}-${i}`} active={i === (beat?.focal_target?.command_index ?? 0)} accent={theme.accent}>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-                minHeight: 34,
-                marginBottom: 8,
-                fontFamily: jetBrainsFontFamily,
-                fontSize: FONT_SIZE_BODY,
-                lineHeight: 1.35,
-              }}
-            >
-              {!command.startsWith("$") ? <span style={{ color: "#22c55e" }}>$</span> : null}
-              <span style={{ color: "#e2e8f0", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{command}</span>
-            </div>
+            <ProgressiveFocus key={`${command}-${i}`} active={isActive} accent={theme.accent}>
+              <div
+                data-terminal-command-index={i}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 14,
+                  minHeight: 34,
+                  marginBottom: 8,
+                  fontFamily: jetBrainsFontFamily,
+                  fontSize: FONT_SIZE_BODY,
+                  lineHeight: 1.35,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                  {!command.startsWith("$") ? <span style={{ color: "#22c55e" }}>$</span> : null}
+                  <span style={{ color: "#e2e8f0", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{command}</span>
+                </div>
+                {stepInfo ? (
+                  <span style={{ fontSize: FONT_SIZE_SECONDARY, color: "#94a3b8", flexShrink: 0 }}>
+                    {stepInfo.start_seconds.toFixed(1)}s–{stepInfo.end_seconds.toFixed(1)}s
+                  </span>
+                ) : null}
+              </div>
+              {isActive && stepInfo ? (
+                <div
+                  data-terminal-output-step={stepInfo.step_index}
+                  style={{
+                    margin: "6px 0 12px 28px",
+                    padding: "10px 16px",
+                    borderRadius: 12,
+                    background: "rgba(15, 23, 42, 0.9)",
+                    borderLeft: `3px solid ${theme.accent}`,
+                    fontFamily: jetBrainsFontFamily,
+                    fontSize: FONT_SIZE_SECONDARY,
+                    color: "#cbd5e1",
+                    lineHeight: 1.4,
+                  }}
+                >
+                  {stepInfo.output_lines.map((outLine, outIdx) => (
+                    <div key={`${stepInfo.step_index}-${outIdx}`}>{outLine}</div>
+                  ))}
+                </div>
+              ) : null}
             </ProgressiveFocus>
           );
         })}
+      </div>
+      <div
+        data-terminal-disclosure
+        style={{ padding: "4px 26px 8px", fontSize: FONT_SIZE_SECONDARY, color: "#cbd5e1" }}
+      >
+        {validatedRecording
+          ? `${validatedRecording.disclosure}${activeStep ? ` · exit=${activeStep.exit_code}` : ""}`
+          : "Static command snippet · not executed"}
       </div>
       <div style={{ padding: "8px 26px 24px" }}>
         <InsightList points={keyPoints} theme={theme} compact />
@@ -1880,6 +1945,7 @@ export const SectionVisual: React.FC<{
             toolLabel={toolLabel}
             keyPoints={keyPoints}
             beat={beat}
+            recording={section.terminal_recording}
           />
         ) : null}
         {!activeMotionScene && !tableMode && !comparisonMode && !diagramMode && !terminalMode && configMode ? (

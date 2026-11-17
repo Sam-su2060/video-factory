@@ -730,8 +730,26 @@ def _select_beat_type_and_focus(
             },
         )
 
-    # 3. Terminal step
+    # 3. Terminal step (maps step timestamps cleanly when a validated sandbox recording exists)
+    recording = section.get("terminal_recording")
+    recording_steps = recording.get("steps") if isinstance(recording, dict) and isinstance(recording.get("steps"), list) else None
     commands = [str(c).strip() for c in (section.get("command_list") or []) if str(c).strip()]
+    if recording_steps:
+        step_idx = min(len(recording_steps) - 1, beat_index)
+        step = recording_steps[step_idx]
+        target = {
+            "command_index": step_idx,
+            "recording_step_index": step_idx,
+            "command": str(step.get("command", "")),
+            "total_commands": len(recording_steps),
+            "step_start_seconds": step.get("start_seconds"),
+            "step_end_seconds": step.get("end_seconds"),
+        }
+        return (
+            "terminal-step",
+            target,
+            {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.16, "focus_box": {"x": 0.08, "y": 0.2, "width": 0.84, "height": 0.45}},
+        )
     if commands and (hint == "terminal" or bool(commands)):
         cmd_idx = min(len(commands) - 1, beat_index)
         return (
