@@ -2,7 +2,9 @@
   "name": "youtube-studio-remotion",
   "version": "1.0.0",
   "description": "Remotion project for YouTube video production",
-  "engines": { "node": "24.x" },
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "studio": "remotion studio",
     "typecheck": "tsc --noEmit",
@@ -12,20 +14,26 @@
     "preview": "remotion preview"
   },
   "dependencies": {
+    "@react-three/fiber": "9.1.2",
     "@remotion/cli": "4.0.424",
     "@remotion/google-fonts": "4.0.424",
     "@remotion/noise": "4.0.424",
     "@remotion/paths": "4.0.424",
     "@remotion/shapes": "4.0.424",
+    "@remotion/three": "4.0.424",
     "@remotion/transitions": "4.0.424",
+    "elkjs": "0.12.1",
     "lucide-react": "1.14.0",
     "react": "19.2.4",
     "react-dom": "19.2.4",
-    "remotion": "4.0.424"
+    "remotion": "4.0.424",
+    "shiki": "3.23.0",
+    "three": "0.175.0"
   },
   "devDependencies": {
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
+    "@types/three": "0.175.0",
     "typescript": "5.9.3"
   }
 }

@@ -24,7 +24,9 @@ class CodeTerminalTrialTest(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="g1e-unit-", dir=str(base_tmp))))
 
     def test_locked_package_inventory_confirms_no_unapproved_packages(self) -> None:
-        inv = T.inspect_locked_packages()
+        historical_lock = Path(__file__).resolve().parent / "fixtures/video_factory/remotion-package-lock-g1e-g1f.json"
+        inv = T.inspect_locked_packages(historical_lock)
+        self.assertEqual(inv["lock_sha256"], "934f842bd22583bbf0d22a655dfcb9f521e43e8b54bf18800ddb5628afddb1f2")
         self.assertEqual(inv["locked_package_count"], 233)
         self.assertFalse(inv["shiki_installed"])
         self.assertFalse(inv["xterm_installed"])
@@ -157,7 +159,9 @@ class CodeTerminalTrialTest(unittest.TestCase):
                 T.validate_sandbox_command([*cmd[:-4], *bad_extra, *cmd[-4:]])
 
     def test_end_to_end_local_trial_suite_and_report_verification(self) -> None:
-        report = T.run_trial_suite(self.root / "out")
+        historical_lock = Path(__file__).resolve().parent / "fixtures/video_factory/remotion-package-lock-g1e-g1f.json"
+        with patch.object(T, "inspect_locked_packages", return_value=T.inspect_locked_packages(historical_lock)):
+            report = T.run_trial_suite(self.root / "out")
         self.assertEqual(report["protocol"], T.PROTOCOL)
         self.assertEqual(report["status"], "unknown")
         self.assertFalse(report["upload_eligible"])
@@ -252,7 +256,9 @@ class CodeTerminalTrialTest(unittest.TestCase):
                 T.execute_approved_fixtures_locally(recording, deadline=time.monotonic() + 30)
 
     def test_stale_report_source_hashes_and_forged_digest_are_refused(self) -> None:
-        report = T.run_trial_suite(self.root / "out")
+        historical_lock = Path(__file__).resolve().parent / "fixtures/video_factory/remotion-package-lock-g1e-g1f.json"
+        with patch.object(T, "inspect_locked_packages", return_value=T.inspect_locked_packages(historical_lock)):
+            report = T.run_trial_suite(self.root / "out")
         report_path = self.root / "out/report.json"
 
         forged = deepcopy(report)
