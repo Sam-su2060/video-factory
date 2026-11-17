@@ -1,6 +1,6 @@
 # Video Factory Modernization — Implementation Plan Progress Report
 
-- **Updated:** 2026-11-16 (Execution 91 inspected and central-box beat-camera snap-back bug fixed across `CameraFrame.tsx`, `AgentSkillsVideo.tsx`, and `beats.py`; `B1`/`B2a`/`B3`/`B4` and production release deployment remain open)
+- **Updated:** 2026-11-17 (Committed `ec38f4f` fixing beat-camera snap-back; kept `job_b8df8e24` via `.keep` and pruned `5.00 GB` across `34` older jobs plus stale temp/container artifacts, leaving `15G` free / `79%` used; `A2`–`A5`, `B1`–`B4`, `B2a`, and production release deployment remain open)
 - **Source Plan:** [`docs/superpowers/plans/2026-11-04-video-factory-modernization.md`](docs/superpowers/plans/2026-11-04-video-factory-modernization.md)
 - **Branch / Baseline:** `professional-youtube-video-pipeline` (verified offline code through G1g `76cefe4`; progress report base `2674dfd`)
 - **Recorded Offline Verification Baseline (2026-11-12):** `1,312` locked unit tests (`0` skips), Node 24 TypeScript typecheck (`tsc --noEmit`), isolated Podman container proofs against `sha256:981bc8b117c2e757b652bb36d77727fa1a9df938a3842e24f58c5755c28c2079`, and `scripts/check_memory_setup.py`. The November 13 host run was also `OK` (`1,311` tests run, `9` skipped on Python 3.14); neither full suite was rerun for this documentation audit.
@@ -23,7 +23,7 @@ The listed offline software implementations, contracts, and isolated trials acro
 3. Retain the template's **90-second Wait**. Execution 90's polls/download returned `200`; rapid API polling previously triggered the factory's `10 requests / 60s` limiter. One successful run does not qualify concurrent/burst behavior.
 4. Verify start → wait/status → completion → `Preview Summary` and MP4 binary/download, retaining the job and execution IDs as evidence. Qualify `download_mp4: false` separately. A completed diagnostic render does not clear QC or authorize upload.
 
-OAuth reauthorization, production QC approval, licensed background audio, review/Telegram wiring, pruning, and automated scouting are **not prerequisites for this upload-off preview trial**. They remain gates for their respective delivery/automation features below. During execution 90, disk was `88%` used with about `8.6G` available; recheck before further renders and keep pruning disabled until preservation choices/deletion approval are explicit.
+OAuth reauthorization, production QC approval, licensed background audio, review/Telegram wiring, pruning, and automated scouting are **not prerequisites for this upload-off preview trial**. They remain gates for their respective delivery/automation features below. Following Nov 16 execution `91` (`job_b8df8e24`, pinned via `.keep`), `34` older unpinned jobs (`5,001,003,083` bytes) plus temporary repro artifacts and stale unused Podman images were cleaned up, leaving **`15G` free (`79%` used)** with `video-factory-prune.timer` still disabled.
 
 ---
 
