@@ -1,5 +1,6 @@
 import { dmSansFontFamily, jetBrainsFontFamily } from "../fonts";
 import { validatePrecomputedCodeTokens, type PrecomputedCodeTokens } from "../codeTokens";
+import { validatePrecomputedElkLayout, type PrecomputedElkLayout } from "../elkLayout";
 import { validateClaimReferences, type ClaimCatalogEntry, type ContentKind } from "../claimReferences";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, FONT_SIZE_HEADING, SAFE_FRAME, requireTextDensity, lineWindow } from "../theme/tokens";
 import { activeVisualBeat, resolveRenderTiming, validateVisualBeats, validateVisualEvidence, findPreviewReceipt,
@@ -49,6 +50,7 @@ export type AgentVideoSection = {
   diagram_edges?: Array<{ from: string; to: string; label?: string }>;
   diagram_asset_path?: string;
   diagram_mode?: "animated_graph" | "static_asset";
+  diagram_layout?: PrecomputedElkLayout;
   layout_variant?: "split-signals" | "step-timeline" | "spotlight-grid";
   table_headers?: string[];
   table_rows?: string[][];
@@ -110,6 +112,8 @@ type DiagramEdge = {
   to: string;
   label: string;
   bend?: number;
+  points?: Array<{ x: number; y: number }>;
+  label_pos?: { x: number; y: number; width: number; height: number };
 };
 
 const pageStyle: React.CSSProperties = {
@@ -177,6 +181,7 @@ export const normalizeSections = (sections: AgentVideoSection[], claimCatalog: C
         : undefined,
       diagram_asset_path: s.diagram_asset_path,
       diagram_mode: s.diagram_mode,
+      diagram_layout: s.diagram_layout,
       layout_variant: s.layout_variant,
       table_headers: Array.isArray(s.table_headers)
         ? s.table_headers.map((header) => String(header)).filter((header) => header.trim().length > 0).slice(0, 4)
@@ -465,6 +470,28 @@ export const buildDiagramPlan = (section: AgentVideoSection): { nodes: DiagramNo
     }));
 
   if (!explicitEdges.length || explicitEdges.length !== (section.diagram_edges || []).length) return { nodes: [], edges: [] };
+  const elkValid = validatePrecomputedElkLayout(section.diagram_layout, explicitNodes, explicitEdges);
+  if (elkValid) {
+    return {
+      nodes: elkValid.nodes.map((n) => ({
+        id: n.id,
+        label: n.label,
+        x: n.x,
+        y: n.y,
+        width: n.width,
+        height: n.height,
+        tone: toTone(n.tone),
+      })),
+      edges: elkValid.edges.map((e, i) => ({
+        id: e.id || `edge_${i + 1}`,
+        from: e.from,
+        to: e.to,
+        label: e.label || "",
+        points: e.points,
+        label_pos: e.label_pos,
+      })),
+    };
+  }
   const slots = computeLayeredSlots(explicitNodes, explicitEdges);
   const nodes: DiagramNode[] = explicitNodes.map((node, i) => ({
     id: node.id.trim(),
@@ -984,9 +1011,35 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
     y: y + noise2D("board-y", y / 150, x / 150) * 2,
   }));
   const boardDash = evolvePath(Math.min(1, drawProgress + 0.15), boardPath);
+  const hasElkRoutes = edges.length > 0 && edges.every((e) => Array.isArray(e.points) && e.points.length >= 2);
+  const polylineToPath = (pts: Array<{ x: number; y: number }>): string => {
+    if (pts.length <= 2) return `M ${pts[0].x} ${pts[0].y} L ${pts[pts.length - 1].x} ${pts[pts.length - 1].y}`;
+    const segments = [`M ${pts[0].x} ${pts[0].y}`];
+    for (let k = 1; k < pts.length - 1; k++) {
+      const p0 = pts[k - 1];
+      const p1 = pts[k];
+      const p2 = pts[k + 1];
+      const d1 = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+      const d2 = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      const r = Math.min(12, d1 * 0.35, d2 * 0.35);
+      if (r < 2) {
+        segments.push(`L ${p1.x} ${p1.y}`);
+      } else {
+        const ax = p1.x - ((p1.x - p0.x) / d1) * r;
+        const ay = p1.y - ((p1.y - p0.y) / d1) * r;
+        const bx = p1.x + ((p2.x - p1.x) / d2) * r;
+        const by = p1.y + ((p2.y - p1.y) / d2) * r;
+        segments.push(`L ${ax} ${ay} Q ${p1.x} ${p1.y} ${bx} ${by}`);
+      }
+    }
+    const last = pts[pts.length - 1];
+    segments.push(`L ${last.x} ${last.y}`);
+    return segments.join(" ");
+  };
 
   return (
     <div
+      data-diagram-engine={hasElkRoutes ? "elkjs" : "layered-fallback"}
       style={{
         width: 1600,
         height: 700,
@@ -1034,6 +1087,22 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
             return null;
           }
 
+          let basePath: string;
+          let midX: number;
+          let midY: number;
+          if (edge.points && edge.points.length >= 2) {
+            basePath = polylineToPath(edge.points);
+            if (edge.label_pos) {
+              midX = edge.label_pos.x + edge.label_pos.width / 2;
+              midY = edge.label_pos.y + edge.label_pos.height / 2 + 4;
+            } else {
+              const midIdx = Math.floor(edge.points.length / 2);
+              const pa = edge.points[midIdx - 1] ?? edge.points[0];
+              const pb = edge.points[midIdx] ?? edge.points[edge.points.length - 1];
+              midX = (pa.x + pb.x) / 2;
+              midY = (pa.y + pb.y) / 2;
+            }
+          } else {
           const sameCol = to.x + to.width > from.x && to.x < from.x + from.width;
           const backward = !sameCol && to.x + to.width <= from.x;
           let startX: number;
@@ -1044,8 +1113,6 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
           let c1Y: number;
           let c2X: number;
           let c2Y: number;
-          let midX: number;
-          let midY: number;
           if (sameCol) {
             const down = to.y >= from.y;
             startX = from.x + from.width / 2;
@@ -1085,7 +1152,8 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
             midX = (startX + endX) / 2;
             midY = (startY + endY) / 2 - bend * 0.35;
           }
-          const basePath = `M ${startX} ${startY} C ${c1X} ${c1Y}, ${c2X} ${c2Y}, ${endX} ${endY}`;
+          basePath = `M ${startX} ${startY} C ${c1X} ${c1Y}, ${c2X} ${c2Y}, ${endX} ${endY}`;
+          }
           const sketchPath = warpPath(basePath, ({ x, y }) => ({
             x: x + noise2D(`${edge.id}-x`, x / 130, y / 120) * 1.4,
             y: y + noise2D(`${edge.id}-y`, y / 120, x / 130) * 1.4,

@@ -39,6 +39,7 @@ def release_sources(repo):
         sources[f"remotion/{name}"] = repo / "video-factory/remotion" / name
     sources["remotion/render-thumbnail.cjs"] = repo / "video-factory/remotion/render-thumbnail.cjs"
     sources["remotion/scripts/precompute-shiki-tokens.mjs"] = repo / "video-factory/remotion/scripts/precompute-shiki-tokens.mjs"
+    sources["remotion/scripts/precompute-elk-layout.mjs"] = repo / "video-factory/remotion/scripts/precompute-elk-layout.mjs"
     for name in ("requirements.in", "requirements.lock", "build/Dockerfile", "build/ensure-browser.cjs"):
         sources[name] = repo / "video-factory" / name
     for name in ("worker.cjs", "dom.cjs"):
