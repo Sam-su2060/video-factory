@@ -2228,7 +2228,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
         <Sequence from={timing.outro.start_frame} durationInFrames={timing.outro.end_frame - timing.outro.start_frame}>
           <EndScreenWithSubscribe callToAction={callToAction} theme={theme} />
         </Sequence>
-        <CaptionBar enabled={captions_enabled} cues={caption_cues} timingMode={caption_timing_mode} />
+        <CaptionBar enabled={captions_enabled} cues={caption_cues} timingMode={caption_timing_mode} fontFamily={dmSansFontFamily} />
     </AbsoluteFill>
   );
 };

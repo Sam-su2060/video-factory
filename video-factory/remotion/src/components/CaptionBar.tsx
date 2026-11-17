@@ -1,6 +1,5 @@
 import React from "react";
 import { useCurrentFrame, useVideoConfig } from "remotion";
-import { dmSansFontFamily } from "../fonts";
 import { FONT_SIZE_SECONDARY } from "../theme/tokens";
 
 export type CaptionCue = {
@@ -38,7 +37,8 @@ export const CaptionBar: React.FC<{
   enabled?: boolean;
   cues?: CaptionCue[];
   timingMode?: string;
-}> = ({ enabled = false, cues, timingMode = "estimated" }) => {
+  fontFamily?: string;
+}> = ({ enabled = false, cues, timingMode = "estimated", fontFamily = "sans-serif" }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   if (!enabled) {
@@ -78,7 +78,7 @@ export const CaptionBar: React.FC<{
           background: "rgba(2, 6, 23, 0.88)",
           border: "1px solid rgba(148, 163, 184, 0.35)",
           boxShadow: "0 12px 28px rgba(0, 0, 0, 0.55)",
-          fontFamily: dmSansFontFamily,
+          fontFamily,
           fontSize: 32,
           fontWeight: 600,
           lineHeight: 1.28,
@@ -95,7 +95,7 @@ export const CaptionBar: React.FC<{
           padding: "2px 12px",
           borderRadius: 999,
           background: "rgba(15, 23, 42, 0.84)",
-          fontFamily: dmSansFontFamily,
+          fontFamily,
           fontSize: FONT_SIZE_SECONDARY,
           color: "#94a3b8",
         }}
