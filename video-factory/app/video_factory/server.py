@@ -320,6 +320,34 @@ def _record_active_llm_call(
         )
 
 
+SANITIZED_ENV_EXACT_KEYS = frozenset({
+    "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "LC_CTYPE",
+    "TZ", "TERM", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_OPTIONS", "NODE_PATH",
+    "OMP_NUM_THREADS", "PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "PYTHONUTF8",
+    "LD_LIBRARY_PATH", "DISPLAY", "WAYLAND_DISPLAY",
+})
+SANITIZED_ENV_PREFIXES = ("REMOTION_", "PUPPETEER_", "PLAYWRIGHT_", "XDG_")
+FORBIDDEN_SUBPROCESS_ENV_RE = re.compile(
+    r"(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|COOKIE|AUTH|OPENAI|OPENROUTER|ELEVENLABS|YOUTUBE|GOOGLE|BWS|N8N|PROXY)",
+    re.IGNORECASE,
+)
+
+
+def sanitized_subprocess_env(base_env: Optional[dict[str, str]] = None) -> dict[str, str]:
+    """Return a credential-free subprocess environment safe for Remotion and FFmpeg."""
+    source = os.environ if base_env is None else base_env
+    cleaned: dict[str, str] = {}
+    for key, val in source.items():
+        if not isinstance(key, str) or not isinstance(val, str):
+            continue
+        if FORBIDDEN_SUBPROCESS_ENV_RE.search(key):
+            continue
+        if key in SANITIZED_ENV_EXACT_KEYS or any(key.startswith(pref) for pref in SANITIZED_ENV_PREFIXES):
+            cleaned[key] = val
+    cleaned.setdefault("PATH", os.defpath)
+    return cleaned
+
+
 def run_subprocess(
     cmd: list[str],
     timeout_secs: int,
@@ -337,6 +365,7 @@ def run_subprocess(
     running. A timeout surfaces as returncode 124 so every existing
     "returncode != 0" failure path applies unchanged.
     """
+    effective_env = sanitized_subprocess_env() if env is None else dict(env)
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd) if cwd else None,
@@ -345,7 +374,7 @@ def run_subprocess(
         text=True,
         start_new_session=True,
         stdin=subprocess.PIPE if input_text is not None else None,
-        env=env,
+        env=effective_env,
     )
     hb_fn = heartbeat_callback or getattr(_ACTIVE_SUBPROCESS_CONTEXT, "heartbeat_fn", None)
     hb_interval = float(
@@ -1109,30 +1138,109 @@ def generate_subtitles(
     _atomic_write_json(job_dir / "subtitles.json", payload)
     return srt_path
 
+def _fit_ascii_lines(text: str, *, columns: int, rows: int, fallback: str = "") -> str:
+    """Fit text into ThumbnailStill's printable-ASCII column/row budget without failing."""
+    raw = str(text or "").encode("ascii", errors="ignore").decode("ascii")
+    words = [w for w in re.split(r"\s+", raw.strip()) if w]
+    if not words and fallback:
+        words = [fallback]
+    fitted_words: list[str] = []
+    for word in words:
+        if len(word) <= columns:
+            fitted_words.append(word)
+        else:
+            fitted_words.append(word[:columns])
+    lines: list[str] = []
+    for word in fitted_words:
+        if lines and len(lines[-1]) + 1 + len(word) <= columns:
+            lines[-1] += f" {word}"
+        elif len(lines) < rows:
+            lines.append(word)
+        else:
+            break
+    return " ".join(lines).strip()
+
+
+def coerce_thumbnail_props(title: str, subtitle: str) -> dict[str, str]:
+    """Return literal printable-ASCII props compatible with ThumbnailStill.tsx."""
+    return {
+        "title": _fit_ascii_lines(title, columns=16, rows=3, fallback="Video Summary"),
+        "subtitle": _fit_ascii_lines(subtitle, columns=32, rows=2, fallback=""),
+    }
+
+
 def generate_thumbnail(job_dir: Path, output_mp4: Path, title: str, subtitle: str) -> Optional[Path]:
     if not THUMBNAIL_GENERATION or not output_mp4.exists():
         return None
     thumb_path = job_dir / "thumbnail.png"
+    thumb_props = coerce_thumbnail_props(title, subtitle)
+    props_path = job_dir / "thumbnail_props.json"
+    try:
+        _atomic_write_json(props_path, thumb_props)
+    except Exception:
+        pass
+
+    # Prefer purpose-built Remotion ThumbnailStill when browser & runtime exist (not mocked).
+    try:
+        browser_manifest = REMOTION_DIR / "browser.json"
+        if (
+            not _is_mock_callable(run_subprocess)
+            and (REMOTION_DIR / "src" / "compositions" / "ThumbnailStill.tsx").exists()
+            and browser_manifest.exists()
+        ):
+            still_cmd = [
+                "npx",
+                "remotion",
+                "still",
+                "ThumbnailStill",
+                str(thumb_path),
+                "--props",
+                str(props_path),
+                "--gl",
+                RENDER_GL_MODE,
+            ]
+            still_res = run_subprocess(still_cmd, min(FFMPEG_TIMEOUT_SECONDS, 120), cwd=REMOTION_DIR)
+            if still_res.returncode == 0 and thumb_path.exists() and thumb_path.stat().st_size > 0:
+                return thumb_path
+    except Exception:
+        pass
+
+    frame_path = job_dir / "thumb_frame.png"
+    title_txt = job_dir / "thumb_title.txt"
+    sub_txt = job_dir / "thumb_sub.txt"
     try:
         probe_cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(output_mp4)]
         result = run_subprocess(probe_cmd, FFPROBE_TIMEOUT_SECONDS)
         duration = max(1.0, float(result.stdout.strip())) if result.returncode == 0 else 10.0
         seek_time = duration * 0.1
-        frame_path = job_dir / "thumb_frame.png"
         run_subprocess(["ffmpeg", "-y", "-ss", str(seek_time), "-i", str(output_mp4), "-vframes", "1", "-vf", "scale=1280:720", str(frame_path)], FFMPEG_TIMEOUT_SECONDS)
         if not frame_path.exists():
             return None
-        safe_title = title.replace("'", "").replace('"', "")[:60]
-        safe_sub = subtitle.replace("'", "").replace('"', "")[:40]
-        draw_text = f"drawtext=text='{safe_title}':fontsize=48:fontcolor=white:x=(w-text_w)/2:y=h-160:shadowcolor=black:shadowx=3:shadowy=3:borderw=2:bordercolor=black"
+        safe_title = thumb_props["title"]
+        safe_sub = thumb_props["subtitle"]
+        # Use UTF-8 textfile= paths so colons, quotes, or % signs in titles never break FFmpeg drawtext parsing.
+        title_txt.write_text(safe_title, encoding="utf-8")
+        t_path_esc = str(title_txt).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+        draw_text = (
+            f"drawtext=textfile='{t_path_esc}':fontsize=48:fontcolor=white:"
+            "x=(w-text_w)/2:y=h-160:shadowcolor=black:shadowx=3:shadowy=3:borderw=2:bordercolor=black"
+        )
         if safe_sub:
-            draw_text += f",drawtext=text='{safe_sub}':fontsize=28:fontcolor=white:x=(w-text_w)/2:y=h-100:shadowcolor=black:shadowx=2:shadowy=2"
+            sub_txt.write_text(safe_sub, encoding="utf-8")
+            s_path_esc = str(sub_txt).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+            draw_text += (
+                f",drawtext=textfile='{s_path_esc}':fontsize=28:fontcolor=white:"
+                "x=(w-text_w)/2:y=h-100:shadowcolor=black:shadowx=2:shadowy=2"
+            )
         run_subprocess(["ffmpeg", "-y", "-i", str(frame_path), "-vf", draw_text, str(thumb_path)], FFMPEG_TIMEOUT_SECONDS)
-        frame_path.unlink(missing_ok=True)
         if thumb_path.exists() and thumb_path.stat().st_size > 0:
             return thumb_path
     except Exception:
         pass
+    finally:
+        frame_path.unlink(missing_ok=True)
+        title_txt.unlink(missing_ok=True)
+        sub_txt.unlink(missing_ok=True)
     return None
 
 def build_youtube_export_command(input_path: Path, output_path: Path) -> list[str]:
@@ -4870,6 +4978,12 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "timeline_version": timeline["timeline_version"],
                     "timeline_timing_mode": timeline["timing_mode"],
                     "thumbnail_path": str(thumbnail_path) if thumbnail_path else None,
+                    "thumbnail_sha256": (
+                        hashlib.sha256(thumbnail_path.read_bytes()).hexdigest()
+                        if thumbnail_path and thumbnail_path.exists()
+                        else None
+                    ),
+                    "thumbnail_props_path": "thumbnail_props.json" if (job_dir / "thumbnail_props.json").exists() else None,
                     "youtube_exported": youtube_exported,
                     "youtube_source": youtube_source_label,
                     "draft": draft,
