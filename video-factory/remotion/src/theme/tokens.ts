@@ -30,8 +30,8 @@ export const requireTextDensity = (text: string, width: number, fontSize: number
 export const lineWindow = (text: string, focusLine: number, rows = 8) => {
   const lines = text.split("\n");
   const focus = Math.max(0, Math.min(lines.length - 1, Math.trunc(focusLine)));
-  let start = Math.max(0, focus - 2);
   const cost = (line: string) => validateTextDensity(line, 1430, FONT_SIZE_BODY, LINE_BUDGETS.code).estimatedLines;
+  let start = Math.max(0, Math.min(Math.max(0, lines.length - rows), focus - 2));
   while (start < focus && lines.slice(start, focus + 1).reduce((sum, line) => sum + cost(line), 0) > LINE_BUDGETS.code) start++;
   let end = start, used = 0;
   while (end < lines.length && end - start < rows && used + cost(lines[end]) <= LINE_BUDGETS.code) used += cost(lines[end++]);

@@ -2608,6 +2608,7 @@ def build_prompt(
         f"never five identical generic boxes. "
         f"Each diagram edge must include from, to, and optional label. Node ids in edges must exist in diagram_nodes. "
         f"DIAGRAM LABELS: Write diagram node labels and edge labels using normal acronyms (HTTP, API, DNS, etc.), not spaced-out letters. Labels must be short (max 3-4 words). "
+        f"SHOT STRUCTURE: Vary visual treatments across consecutive sections so no three repeat the same card layout; prefer a concrete cold open, code-to-result comparison, failure/recovery sequence, and focused conclusion. "
         f"For technical topics, include at least one genuinely concrete section using real examples: commands, config, code, or architecture details that practitioners would recognize. "
         f"Sections should be 10-45 seconds, and shorter videos must prefer fewer, denser sections over long lists."
     )
@@ -4581,6 +4582,12 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             for sec_idx, sec_payload in enumerate(composition_data["sections"]):
                 if sec_idx < len(timeline["sections"]):
                     sec_payload["beats"] = timeline["sections"][sec_idx]["beat_anchors"]
+                if sec_idx < len(beat_sheet["sections"]):
+                    plan_sec = beat_sheet["sections"][sec_idx]
+                    if plan_sec.get("layout_variant"):
+                        sec_payload["layout_variant"] = plan_sec["layout_variant"]
+                    if plan_sec.get("diagram_mode") and not sec_payload.get("diagram_mode"):
+                        sec_payload["diagram_mode"] = plan_sec["diagram_mode"]
 
             audio_fp = compute_audio_fingerprint(speech_provenance)
             alignment_fp = compute_alignment_fingerprint(speech_provenance, timeline)

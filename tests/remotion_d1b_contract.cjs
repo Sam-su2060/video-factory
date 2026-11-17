@@ -173,4 +173,61 @@ if(data.check === 'receipts') {
   assert.equal(scene.evidenceShotLayout({...item,rects_pixels:[{x:0,y:0,width:10,height:2}]}),undefined);
   names.push('strict local receipt paths/linkage','shared image/highlight pixel transform','native matched quote fallback','explicit offline/OCR/rights status');
 }
+if(data.check === 'b1_b2') {
+  const chainSection = {
+    id: 'diag_1',
+    text: 'Ingress routes work through queue workers into state.',
+    section_title: 'Worker Dispatch Topology',
+    visual_hint: 'diagram',
+    visual_icon: 'layers',
+    duration_seconds: 12,
+    audio_path: '',
+    diagram_asset_path: 'generated/job_90/diagrams/section_1.svg',
+    diagram_nodes: [
+      {id: 'ing', label: 'Ingress Proxy', tone: 'control'},
+      {id: 'q', label: 'Queue Worker', tone: 'infra'},
+      {id: 'db', label: 'State Store', tone: 'workload'},
+    ],
+    diagram_edges: [
+      {from: 'ing', to: 'q', label: 'enqueue'},
+      {from: 'q', to: 'db', label: 'commit'},
+    ],
+    beats: [
+      {anchor_id: 'b1', section_id: 'diag_1', start_frame: 0, end_frame: 180, claim_ids: [],
+        scene: 'diagram-reveal-node', focal_target: {active_node_id: 'q', revealed_node_ids: ['ing', 'q']},
+        camera_motion: {mode: 'push-in', start_scale: 1, end_scale: 1.02}},
+    ],
+  };
+  const plan = composition.buildDiagramPlan(chainSection);
+  assert.equal(plan.nodes.length, 3);
+  assert(plan.nodes[0].x < plan.nodes[1].x && plan.nodes[1].x < plan.nodes[2].x);
+  frame = 30;
+  const animatedHtml = render(composition.SectionVisual, {section: chainSection, theme, topic: 'Topology', sectionStartFrame: 0, evidence: []});
+  assert(animatedHtml.includes('Diagram board'));
+  assert(!animatedHtml.includes('<img'));
+  assert(animatedHtml.includes('Focus'));
+  const staticHtml = render(composition.SectionVisual, {section: {...chainSection, diagram_mode: 'static_asset'}, theme, topic: 'Topology', sectionStartFrame: 0, evidence: []});
+  assert(staticHtml.includes('<img'));
+
+  const textLines = Array.from({length: 24}, (_, i) => i >= 22 ? '}' : `  item_${i}: "value",`).join('\n');
+  const endWindow = tokens.lineWindow(textLines, 23);
+  assert.equal(endWindow.start, 16);
+  assert.equal(endWindow.end, 24);
+  assert.equal(endWindow.lines.length, 8);
+
+  const hclSec = {id: 'code_1', text: 'Configure subnet CIDR.', section_title: 'Subnet Resource', visual_hint: 'code', visual_icon: 'code',
+    duration_seconds: 10, audio_path: '', key_points: ['Stable viewport', 'High contrast'],
+    code: 'resource "aws_subnet" "private" {\n  vpc_id = aws_vpc.main.id\n  cidr_block = "10.0.1.0/24"\n}'};
+  const codeHtml = render(composition.SectionVisual, {section: hclSec, theme, topic: 'Infra', sectionStartFrame: 0, evidence: []});
+  assert(codeHtml.includes('HCL'));
+  assert(codeHtml.includes('min-height:590px'));
+
+  const cBase = {id: 'c1', text: 'Compare retry posture.', section_title: 'Retry Strategy', visual_hint: 'concept', visual_icon: 'shield',
+    duration_seconds: 9, audio_path: '', key_points: ['First bound', 'Second guard', 'Third check']};
+  const layouts = [0, 1, 2].map(idx => render(composition.SectionVisual, {section: cBase, theme, topic: 'Retries', sectionStartFrame: 0, sectionIndex: idx, evidence: []}));
+  assert(layouts[0].includes('data-concept-layout="split-signals"'));
+  assert(layouts[1].includes('data-concept-layout="spotlight-grid"'));
+  assert(layouts[2].includes('data-concept-layout="step-timeline"'));
+  names.push('layered left-to-right topology', 'beat-animated diagram routing over static drawio', 'eof code window framing', 'multi-layout concept alternation');
+}
 console.log(JSON.stringify({checks:names}));

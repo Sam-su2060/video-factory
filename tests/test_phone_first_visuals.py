@@ -64,6 +64,9 @@ class PhoneFirstTypeScriptTest(unittest.TestCase):
     def test_exclusive_beat_boundaries_drive_exact_code_focus(self):
         self.run_check("focus")
 
+    def test_b1_diagram_routing_and_b2_stable_code_and_layout_diversity(self):
+        self.run_check("b1_b2")
+
 
 class RenderEvidenceTest(unittest.TestCase):
     def test_exact_revalidated_supports_are_the_only_card_inputs(self):

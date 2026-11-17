@@ -45,6 +45,8 @@ export type AgentVideoSection = {
   diagram_nodes?: Array<{ id: string; label: string; tone?: "control" | "infra" | "workload" }>;
   diagram_edges?: Array<{ from: string; to: string; label?: string }>;
   diagram_asset_path?: string;
+  diagram_mode?: "animated_graph" | "static_asset";
+  layout_variant?: "split-signals" | "step-timeline" | "spotlight-grid";
   table_headers?: string[];
   table_rows?: string[][];
   comparison_items?: Array<{ label: string; value: string; detail?: string }>;
@@ -169,6 +171,8 @@ export const normalizeSections = (sections: AgentVideoSection[], claimCatalog: C
             .filter((edge) => edge.from.length > 0 && edge.to.length > 0)
         : undefined,
       diagram_asset_path: s.diagram_asset_path,
+      diagram_mode: s.diagram_mode,
+      layout_variant: s.layout_variant,
       table_headers: Array.isArray(s.table_headers)
         ? s.table_headers.map((header) => String(header)).filter((header) => header.trim().length > 0).slice(0, 4)
         : undefined,
@@ -379,35 +383,57 @@ const buildKeyPoints = (section: AgentVideoSection): string[] => {
   return [section.section_title];
 };
 
-const getDiagramSlots = (count: number): Array<{ x: number; y: number; width: number; height: number }> => {
-  switch (Math.max(2, Math.min(5, count))) {
-    case 2:
-      return [
-        { x: 80, y: 260, width: 540, height: 140 },
-        { x: 980, y: 260, width: 540, height: 140 },
-      ];
-    case 3:
-      return [
-        { x: 560, y: 70, width: 480, height: 140 },
-        { x: 100, y: 440, width: 480, height: 140 },
-        { x: 1020, y: 440, width: 480, height: 140 },
-      ];
-    case 4:
-      return [
-        { x: 100, y: 100, width: 480, height: 140 },
-        { x: 1020, y: 100, width: 480, height: 140 },
-        { x: 100, y: 440, width: 480, height: 140 },
-        { x: 1020, y: 440, width: 480, height: 140 },
-      ];
-    default:
-      return [
-        { x: 560, y: 40, width: 480, height: 140 },
-        { x: 60, y: 260, width: 440, height: 140 },
-        { x: 1100, y: 260, width: 440, height: 140 },
-        { x: 300, y: 500, width: 440, height: 140 },
-        { x: 860, y: 500, width: 440, height: 140 },
-      ];
+const computeLayeredSlots = (
+  explicitNodes: Array<{ id: string }>,
+  explicitEdges: Array<{ from: string; to: string }>,
+): Array<{ x: number; y: number; width: number; height: number }> => {
+  const indexById = new Map(explicitNodes.map((n, i) => [n.id.trim(), i]));
+  const count = explicitNodes.length;
+  const colOf = new Array<number>(count).fill(0);
+  // Longest-path layering on acyclic steps avoids left-pointing zigzags.
+  for (let pass = 0; pass < count - 1; pass++) {
+    let changed = false;
+    for (const edge of explicitEdges) {
+      const u = indexById.get(edge.from);
+      const v = indexById.get(edge.to);
+      if (u !== undefined && v !== undefined && u !== v && colOf[v] <= colOf[u] && colOf[u] + 1 < count) {
+        colOf[v] = colOf[u] + 1;
+        changed = true;
+      }
+    }
+    if (!changed) break;
   }
+  const maxCol = Math.max(0, ...colOf);
+  const numCols = maxCol + 1;
+  const cols: number[][] = Array.from({ length: numCols }, () => []);
+  colOf.forEach((c, idx) => cols[c].push(idx));
+
+  const boardW = 1600;
+  const boardH = 700;
+  const marginX = 56;
+  const marginY = 56;
+  const gapX = numCols <= 2 ? 240 : numCols === 3 ? 110 : 52;
+  const nodeW = Math.min(480, Math.max(336, Math.floor((boardW - 2 * marginX - gapX * (numCols - 1)) / numCols)));
+  const totalUsedW = numCols * nodeW + (numCols - 1) * gapX;
+  const startX = Math.round((boardW - totalUsedW) / 2);
+
+  const slots: Array<{ x: number; y: number; width: number; height: number }> = new Array(count);
+  cols.forEach((nodeIndices, cIdx) => {
+    const rows = nodeIndices.length;
+    const nodeH = rows >= 3 ? 136 : 154;
+    const gapY = rows >= 3 ? 52 : 76;
+    const totalColH = rows * nodeH + (rows - 1) * gapY;
+    const startY = Math.max(marginY, Math.round((boardH - totalColH) / 2));
+    nodeIndices.forEach((nIdx, rIdx) => {
+      slots[nIdx] = {
+        x: startX + cIdx * (nodeW + gapX),
+        y: startY + rIdx * (nodeH + gapY),
+        width: nodeW,
+        height: nodeH,
+      };
+    });
+  });
+  return slots;
 };
 
 export const buildDiagramPlan = (section: AgentVideoSection): { nodes: DiagramNode[]; edges: DiagramEdge[] } => {
@@ -420,19 +446,8 @@ export const buildDiagramPlan = (section: AgentVideoSection): { nodes: DiagramNo
   if (explicitNodes.length < 2 || explicitNodes.some(n => typeof n.id !== "string" || !n.id || n.id !== n.id.trim() || placeholder.test(n.label.trim())) ||
       new Set(explicitNodes.map(n => n.id)).size !== explicitNodes.length ||
       /learning path|study guide|career roadmap|curriculum/i.test(`${section.section_title} ${section.text}`)) return { nodes: [], edges: [] };
-  const slots = getDiagramSlots(explicitNodes.length);
-  const nodes: DiagramNode[] = explicitNodes.map((node, i) => ({
-          id: node.id.trim(),
-          label: node.label.trim(),
-          x: slots[i].x,
-          y: slots[i].y,
-          width: slots[i].width,
-          height: slots[i].height,
-          tone: toTone(node.tone),
-        }));
-  nodes.forEach(node => requireTextDensity(node.label, node.width - 40, FONT_SIZE_BODY, 2));
 
-  const nodeIdSet = new Set(nodes.map((node) => node.id));
+  const nodeIdSet = new Set(explicitNodes.map((n) => n.id.trim()));
   const explicitEdges = (section.diagram_edges || [])
     .filter((edge) => edge && nodeIdSet.has(edge.from) && nodeIdSet.has(edge.to))
     .slice(0, 14)
@@ -445,6 +460,17 @@ export const buildDiagramPlan = (section: AgentVideoSection): { nodes: DiagramNo
     }));
 
   if (!explicitEdges.length || explicitEdges.length !== (section.diagram_edges || []).length) return { nodes: [], edges: [] };
+  const slots = computeLayeredSlots(explicitNodes, explicitEdges);
+  const nodes: DiagramNode[] = explicitNodes.map((node, i) => ({
+    id: node.id.trim(),
+    label: node.label.trim(),
+    x: slots[i].x,
+    y: slots[i].y,
+    width: slots[i].width,
+    height: slots[i].height,
+    tone: toTone(node.tone),
+  }));
+  nodes.forEach(node => requireTextDensity(node.label, node.width - 40, FONT_SIZE_BODY, 2));
   return { nodes, edges: explicitEdges };
 };
 
@@ -648,20 +674,179 @@ const InsightList: React.FC<{ points: string[]; theme: VideoTheme; compact?: boo
   );
 };
 
-const ConceptPanel: React.FC<{ points: string[]; theme: VideoTheme; iconName: string }> = ({ points, theme, iconName }) => {
-  points.forEach(point => requireTextDensity(point, 560, FONT_SIZE_BODY, 2));
+export type ConceptLayoutVariant = "split-signals" | "step-timeline" | "spotlight-grid";
+
+const ConceptPanel: React.FC<{
+  points: string[];
+  theme: VideoTheme;
+  iconName: string;
+  variant?: ConceptLayoutVariant;
+  beat?: VisualBeat;
+}> = ({ points, theme, iconName, variant = "split-signals", beat }) => {
+  const visible = points.slice(0, 4);
+  visible.forEach(point => requireTextDensity(point, 560, FONT_SIZE_BODY, 2));
   const iconMap = icons as Record<string, LucideIcon>;
   const IconComponent = iconMap[toPascalCase(iconName)] ?? icons.Zap;
+  const activePoint = Math.min(Math.max(0, visible.length - 1), beat?.focal_target?.key_point_index ?? 0);
+
+  if (variant === "step-timeline") {
+    return (
+      <div
+        data-concept-layout="step-timeline"
+        style={{
+          width: "100%",
+          maxWidth: 1600,
+          minHeight: 460,
+          borderRadius: 28,
+          padding: "30px 36px",
+          border: `1px solid ${theme.accent}45`,
+          background: "linear-gradient(180deg, rgba(10,15,28,0.88), rgba(6,10,18,0.95))",
+          boxShadow: `0 28px 70px rgba(0,0,0,0.6)`,
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "center",
+          gap: 18,
+        }}
+      >
+        {visible.map((point, index) => {
+          const isActive = index === activePoint;
+          return (
+            <div
+              key={`${point}-${index}`}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 24,
+                padding: "18px 24px",
+                borderRadius: 20,
+                background: isActive ? `${theme.accent}20` : "rgba(15,23,42,0.78)",
+                border: `1px solid ${isActive ? theme.accent : "rgba(255,255,255,0.08)"}`,
+                opacity: isActive ? 1 : 0.72,
+              }}
+            >
+              <div
+                style={{
+                  width: 58,
+                  height: 58,
+                  borderRadius: 18,
+                  flexShrink: 0,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  background: isActive ? theme.accent : "rgba(30,41,59,0.9)",
+                  color: isActive ? "#0f172a" : "#e2e8f0",
+                  fontSize: FONT_SIZE_SECONDARY,
+                  fontWeight: 800,
+                }}
+              >
+                0{index + 1}
+              </div>
+              <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: "#f8fafc", flex: 1 }}>
+                {point}
+              </div>
+              <IconComponent size={32} color={isActive ? theme.accent : "#64748b"} strokeWidth={1.8} />
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  if (variant === "spotlight-grid") {
+    const [lead, ...supporting] = visible;
+    return (
+      <div
+        data-concept-layout="spotlight-grid"
+        style={{
+          width: "100%",
+          maxWidth: 1600,
+          minHeight: 460,
+          borderRadius: 28,
+          padding: "30px 34px",
+          border: `1px solid ${theme.accent}45`,
+          background: "linear-gradient(180deg, rgba(10,15,28,0.88), rgba(6,10,18,0.95))",
+          boxShadow: `0 28px 70px rgba(0,0,0,0.6)`,
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "space-between",
+          gap: 20,
+        }}
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 28,
+            padding: "26px 30px",
+            borderRadius: 24,
+            background: `linear-gradient(135deg, ${theme.accent}24, rgba(15,23,42,0.92))`,
+            border: `1px solid ${theme.accent}66`,
+          }}
+        >
+          <div
+            style={{
+              width: 96,
+              height: 96,
+              borderRadius: 24,
+              flexShrink: 0,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              background: "rgba(15,23,42,0.9)",
+              border: `1px solid ${theme.accent}66`,
+            }}
+          >
+            <IconComponent size={48} color={theme.accent} strokeWidth={1.8} />
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: theme.accent }}>
+              Core Signal
+            </div>
+            <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 800, color: "#f8fafc" }}>{lead || "Overview"}</div>
+          </div>
+        </div>
+        {supporting.length > 0 ? (
+          <div style={{ display: "grid", gridTemplateColumns: `repeat(${supporting.length}, 1fr)`, gap: 18 }}>
+            {supporting.map((point, index) => {
+              const isActive = index + 1 === activePoint;
+              return (
+                <div
+                  key={`${point}-${index}`}
+                  style={{
+                    minHeight: 150,
+                    borderRadius: 22,
+                    padding: "20px 22px",
+                    background: isActive ? `${theme.accent}18` : "rgba(15,23,42,0.85)",
+                    border: `1px solid ${isActive ? theme.accent : "rgba(255,255,255,0.1)"}`,
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                  }}
+                >
+                  <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: isActive ? theme.accent : "#94a3b8" }}>
+                    Signal {index + 2}
+                  </div>
+                  <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: "#f8fafc" }}>{point}</div>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
   return (
     <div
+      data-concept-layout="split-signals"
       style={{
         width: "100%",
         maxWidth: 1600,
-        minHeight: 440,
+        minHeight: 460,
         borderRadius: 28,
         overflow: "hidden",
         border: `1px solid ${theme.accent}40`,
-        background: "linear-gradient(180deg, rgba(10,15,28,0.78), rgba(6,10,18,0.94))",
+        background: "linear-gradient(180deg, rgba(10,15,28,0.82), rgba(6,10,18,0.95))",
         boxShadow: `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18`,
         display: "grid",
         gridTemplateColumns: "220px 1fr",
@@ -692,32 +877,35 @@ const ConceptPanel: React.FC<{ points: string[]; theme: VideoTheme; iconName: st
         >
           <IconComponent size={74} color={theme.accent} strokeWidth={1.6} />
         </div>
-        <div style={{ fontSize: FONT_SIZE_SECONDARY, lineHeight: 1.6, color: "rgba(226,232,240,0.78)", fontWeight: 700, letterSpacing: 1.8, textTransform: "uppercase" }}>
+        <div style={{ fontSize: FONT_SIZE_SECONDARY, lineHeight: 1.6, color: "rgba(226,232,240,0.82)", fontWeight: 700, letterSpacing: 1.8, textTransform: "uppercase" }}>
           Key Signals
         </div>
       </div>
       <div style={{ padding: "34px 32px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 18 }}>
-        {points.slice(0, 4).map((point, index) => (
-          <div
-            key={`${point}-${index}`}
-            style={{
-              minHeight: 132,
-              borderRadius: 22,
-              padding: "20px 22px",
-              background: "rgba(15,23,42,0.82)",
-              border: `1px solid ${theme.accent}22`,
-              boxShadow: "0 18px 32px rgba(0,0,0,0.28)",
-              display: "flex",
-              flexDirection: "column",
-              justifyContent: "space-between",
-            }}
-          >
-            <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: theme.accent }}>
-              Focus {index + 1}
+        {visible.map((point, index) => {
+          const isActive = index === activePoint;
+          return (
+            <div
+              key={`${point}-${index}`}
+              style={{
+                minHeight: 132,
+                borderRadius: 22,
+                padding: "20px 22px",
+                background: isActive ? `${theme.accent}1c` : "rgba(15,23,42,0.82)",
+                border: `1px solid ${isActive ? theme.accent : `${theme.accent}22`}`,
+                boxShadow: "0 18px 32px rgba(0,0,0,0.28)",
+                display: "flex",
+                flexDirection: "column",
+                justifyContent: "space-between",
+              }}
+            >
+              <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: theme.accent }}>
+                Focus {index + 1}
+              </div>
+              <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: "#f8fafc" }}>{point}</div>
             </div>
-            <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: "#f8fafc" }}>{point}</div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
@@ -819,6 +1007,11 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
 
       <svg width="1600" height="700" viewBox="0 0 1600 700" style={{ position: "absolute", inset: 0 }}>
         <title>Diagram board</title>
+        <defs>
+          <marker id="diag-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill={theme.accent} />
+          </marker>
+        </defs>
         <path
           d={boardPath}
           fill="none"
@@ -836,18 +1029,61 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
             return null;
           }
 
-          const startX = from.x + from.width;
-          const startY = from.y + from.height / 2;
-          const endX = to.x;
-          const endY = to.y + to.height / 2;
-          const horizontal = endX - startX;
-          const c1X = startX + Math.max(40, horizontal * 0.38);
-          const c2X = endX - Math.max(40, horizontal * 0.38);
-          const bend = edge.bend ?? 0;
-          const basePath = `M ${startX} ${startY} C ${c1X} ${startY - bend}, ${c2X} ${endY - bend}, ${endX} ${endY}`;
+          const sameCol = to.x + to.width > from.x && to.x < from.x + from.width;
+          const backward = !sameCol && to.x + to.width <= from.x;
+          let startX: number;
+          let startY: number;
+          let endX: number;
+          let endY: number;
+          let c1X: number;
+          let c1Y: number;
+          let c2X: number;
+          let c2Y: number;
+          let midX: number;
+          let midY: number;
+          if (sameCol) {
+            const down = to.y >= from.y;
+            startX = from.x + from.width / 2;
+            startY = down ? from.y + from.height : from.y;
+            endX = to.x + to.width / 2;
+            endY = down ? to.y : to.y + to.height;
+            const curveX = from.x + from.width + 44;
+            c1X = curveX;
+            c1Y = startY + (endY - startY) * 0.35;
+            c2X = curveX;
+            c2Y = startY + (endY - startY) * 0.65;
+            midX = Math.min(1440, curveX + 14);
+            midY = (startY + endY) / 2;
+          } else if (backward) {
+            startX = from.x + from.width / 2;
+            startY = from.y + from.height;
+            endX = to.x + to.width / 2;
+            endY = to.y + to.height;
+            const detourY = Math.min(672, Math.max(from.y + from.height, to.y + to.height) + 64);
+            c1X = startX;
+            c1Y = detourY;
+            c2X = endX;
+            c2Y = detourY;
+            midX = (startX + endX) / 2;
+            midY = detourY - 10;
+          } else {
+            startX = from.x + from.width;
+            startY = from.y + from.height / 2;
+            endX = to.x;
+            endY = to.y + to.height / 2;
+            const horizontal = Math.max(40, (endX - startX) * 0.42);
+            const bend = edge.bend ?? 0;
+            c1X = startX + horizontal;
+            c1Y = startY - bend * 0.4;
+            c2X = endX - horizontal;
+            c2Y = endY - bend * 0.4;
+            midX = (startX + endX) / 2;
+            midY = (startY + endY) / 2 - bend * 0.35;
+          }
+          const basePath = `M ${startX} ${startY} C ${c1X} ${c1Y}, ${c2X} ${c2Y}, ${endX} ${endY}`;
           const sketchPath = warpPath(basePath, ({ x, y }) => ({
-            x: x + noise2D(`${edge.id}-x`, x / 130, y / 120) * 1.8,
-            y: y + noise2D(`${edge.id}-y`, y / 120, x / 130) * 1.8,
+            x: x + noise2D(`${edge.id}-x`, x / 130, y / 120) * 1.4,
+            y: y + noise2D(`${edge.id}-y`, y / 120, x / 130) * 1.4,
           }));
           const edgeProgress = interpolate(
             drawProgress,
@@ -856,31 +1092,50 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
             { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
           );
           const dash = evolvePath(edgeProgress, sketchPath);
-          const midX = (startX + endX) / 2;
-          const midY = (startY + endY) / 2 - (edge.bend ?? 0) * 0.45;
+          const activeId = beat?.focal_target?.active_node_id;
+          const revealedIds = beat?.focal_target?.revealed_node_ids;
+          const edgeRevealed = !revealedIds || (revealedIds.includes(edge.from) && revealedIds.includes(edge.to));
+          const edgeIncident = Boolean(activeId && (edge.from === activeId || edge.to === activeId));
+          const pillW = Math.min(280, Math.max(88, edge.label.length * 15 + 28));
 
           return (
-            <g key={edge.id}>
+            <g key={edge.id} style={{ opacity: edgeRevealed ? 1 : 0.34 }}>
               <path
                 d={sketchPath}
                 fill="none"
-                stroke={`${theme.accent}cc`}
-                strokeWidth={2.8}
+                stroke={edgeIncident ? theme.accent : `${theme.accent}aa`}
+                strokeWidth={edgeIncident ? 4 : 2.8}
                 strokeDasharray={dash.strokeDasharray}
                 strokeDashoffset={dash.strokeDashoffset}
                 strokeLinecap="round"
+                markerEnd={edgeProgress > 0.85 ? "url(#diag-arrow)" : undefined}
               />
-              <text
-                x={midX}
-                y={midY}
-                fill="#dbeafe"
-                fontSize={FONT_SIZE_SECONDARY}
-                fontFamily={dmSansFontFamily}
-                textAnchor="middle"
-                style={{ letterSpacing: 0.3, opacity: edgeProgress > 0.72 ? 0.95 : 0 }}
-              >
-                {edge.label}
-              </text>
+              {edge.label ? (
+                <g style={{ opacity: edgeProgress > 0.72 ? 1 : 0 }}>
+                  <rect
+                    x={midX - pillW / 2}
+                    y={midY - 24}
+                    width={pillW}
+                    height={36}
+                    rx={12}
+                    fill="#0b1120"
+                    stroke={edgeIncident ? theme.accent : `${theme.accent}55`}
+                    strokeWidth={1.5}
+                  />
+                  <text
+                    x={midX}
+                    y={midY + 3}
+                    fill="#f8fafc"
+                    fontSize={FONT_SIZE_SECONDARY}
+                    fontWeight={edgeIncident ? 700 : 600}
+                    fontFamily={dmSansFontFamily}
+                    textAnchor="middle"
+                    style={{ letterSpacing: 0.3 }}
+                  >
+                    {edge.label}
+                  </text>
+                </g>
+              ) : null}
             </g>
           );
         })}
@@ -1152,15 +1407,16 @@ const TerminalPanel: React.FC<{ commands: string[]; theme: VideoTheme; title: st
 };
 
 const renderHighlightedCode = (line: string, lang: string): React.ReactNode => {
-  const tokenPattern = /(\b(?:const|let|function|return|if|else|import|from|def|class|for|while|apiVersion|kind|metadata|spec|policy|true|false|null)\b|#[^\n]*|\/\/[^\n]*|"[^"]*"|'[^']*'|\b\d+(?:\.\d+)?\b)/g;
+  const tokenPattern = /(\b(?:const|let|function|return|if|else|import|from|def|class|for|while|resource|provider|variable|locals|terraform|output|module|export|set|apiVersion|kind|metadata|spec|policy|true|false|null)\b|#[^\n]*|\/\/[^\n]*|"[^"]*"|'[^']*'|\b\d+(?:\.\d+)?\b)/g;
   const parts = line.split(tokenPattern).filter((part) => part.length > 0);
   return parts.map((part, index) => {
-    let color = "#c9d1d9";
-    if (/^#[^\n]*$|^\/\//.test(part)) color = "#8b949e";
-    else if (/^"[^"]*"$|^'[^']*'$/.test(part)) color = "#a5d6ff";
-    else if (/^\d/.test(part)) color = "#79c0ff";
-    else if (/\b(?:const|let|function|return|if|else|import|from|def|class|for|while)\b/.test(part)) color = "#ff7b72";
-    else if (/\b(?:apiVersion|kind|metadata|spec|policy|true|false|null)\b/.test(part)) color = "#d2a8ff";
+    let color = "#f1f5f9";
+    if (/^#[^\n]*$|^\/\//.test(part)) color = "#a5b4fc";
+    else if (/^"[^"]*"$|^'[^']*'$/.test(part)) color = "#7dd3fc";
+    else if (/^\d/.test(part)) color = "#93c5fd";
+    else if (/\b(?:const|let|function|return|if|else|import|from|def|class|for|while|export|set)\b/.test(part)) color = "#fb7185";
+    else if (/\b(?:resource|provider|variable|locals|terraform|output|module)\b/.test(part)) color = "#fde68a";
+    else if (/\b(?:apiVersion|kind|metadata|spec|policy|true|false|null)\b/.test(part)) color = "#c4b5fd";
     return <span key={`${lang}-${index}-${part}`} style={{ color }}>{part}</span>;
   });
 };
@@ -1184,34 +1440,40 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
   let lang = "CODE";
   const lowerCode = code.toLowerCase();
   if (isYamlLikeCode(code)) lang = "YAML";
+  else if (/\b(resource|provider|variable|terraform|locals)\s+["{]/.test(lowerCode)) lang = "HCL";
   else if (lowerCode.includes("{\"") || (lowerCode.includes("{") && lowerCode.includes("\":") && lowerCode.includes("}"))) lang = "JSON";
   else if (lowerCode.includes("select ") || lowerCode.includes("create table") || lowerCode.includes("insert into")) lang = "SQL";
   else if (lowerCode.includes("[") && lowerCode.includes("]") && lowerCode.includes("=")) lang = "TOML";
   else if (lowerCode.includes("from ") && lowerCode.includes(" as ")) lang = "DOCKERFILE";
   else if (lowerCode.includes("def ") || (lowerCode.includes("import ") && lowerCode.includes("from "))) lang = "PYTHON";
   else if (lowerCode.includes("function") || lowerCode.includes("const ") || lowerCode.includes("=>")) lang = "TYPESCRIPT";
-  else if (lowerCode.includes("echo ") || lowerCode.includes("bash") || lowerCode.includes("npm ")) lang = "BASH";
+  else if (lowerCode.includes("func ") || lowerCode.includes("package ")) lang = "GO";
+  else if (lowerCode.includes("echo ") || lowerCode.includes("bash") || lowerCode.includes("npm ") || lowerCode.includes("#!/")) lang = "BASH";
   else if (lowerCode.includes("fn ") || lowerCode.includes("let mut ")) lang = "RUST";
 
   return (
     <div
       style={{
-        background: "rgba(13, 17, 23, 0.85)",
+        background: "rgba(13, 17, 23, 0.94)",
         backdropFilter: "blur(12px)",
         borderRadius: 24,
-        padding: "40px 0",
-        boxShadow: `inset 0 1px 0 rgba(255,255,255,0.08), 0 24px 48px rgba(0,0,0,0.6), 0 0 0 1px ${theme.accent}22`,
+        padding: "36px 0 28px",
+        boxShadow: `inset 0 1px 0 rgba(255,255,255,0.12), 0 24px 48px rgba(0,0,0,0.65), 0 0 0 1px ${theme.accent}33`,
         fontFamily: jetBrainsFontFamily,
         fontSize: FONT_SIZE_BODY,
         lineHeight: 1.25,
-        color: "#e6edf3",
+        color: "#f1f5f9",
         position: "relative",
         overflow: "hidden",
         transform: `translateY(${interpolate(enter, [0, 1], [20, 0])}px)`,
         opacity: enter,
         width: "100%",
         maxWidth: 1600,
-        border: `1px solid rgba(255,255,255,0.05)`,
+        minHeight: 590,
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "space-between",
+        border: `1px solid rgba(255,255,255,0.08)`,
       }}
     >
       <div
@@ -1219,7 +1481,7 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
           position: "absolute",
           top: 0,
           right: 40,
-          background: `${theme.accent}22`,
+          background: `${theme.accent}28`,
           padding: "8px 20px",
           borderBottomLeftRadius: 16,
           borderBottomRightRadius: 16,
@@ -1227,12 +1489,13 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
           fontWeight: 700,
           letterSpacing: 2,
           color: theme.accent,
-          border: `1px solid ${theme.accent}44`,
+          border: `1px solid ${theme.accent}55`,
           borderTop: "none",
         }}
       >
         {lang}
       </div>
+      <div style={{ minHeight: 376, display: "flex", flexDirection: "column", justifyContent: "flex-start" }}>
       {lines.map((line, i) => {
         const sourceIndex = window.start + i;
         const active = sourceIndex >= focus && sourceIndex < (beat?.focal_target?.end_line ?? focus + 1);
@@ -1241,10 +1504,11 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
           <div data-source-line={sourceIndex + 1} style={{ display: "flex", padding: "0 40px" }}>
             <div
               style={{
-                width: 50,
+                width: 56,
                 textAlign: "right",
                 paddingRight: 24,
-                color: "#94a3b8",
+                color: active ? theme.accent : "#cbd5e1",
+                fontWeight: active ? 700 : 500,
                 fontSize: FONT_SIZE_SECONDARY,
                 flexShrink: 0,
                 userSelect: "none",
@@ -1252,18 +1516,21 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
             >
               {sourceIndex + 1}
             </div>
-            <div style={{ color: "#7ee787", whiteSpace: "pre-wrap", overflowWrap: "anywhere", tabSize: 2, flex: 1, minWidth: 0 }}>
+            <div style={{ color: "#f1f5f9", whiteSpace: "pre-wrap", overflowWrap: "anywhere", tabSize: 2, flex: 1, minWidth: 0 }}>
               {line ? renderHighlightedCode(line, lang) : " "}
             </div>
           </div>
           </ProgressiveFocus>
         );
       })}
-      <div style={{ padding: "16px 40px 0", color: "#94a3b8", fontSize: FONT_SIZE_SECONDARY }}>
-        Lines {window.start + 1}–{window.end} / {window.total} · exact source, focus window
       </div>
-      <div style={{ padding: "18px 34px 0" }}>
-        <InsightList points={keyPoints} theme={theme} compact />
+      <div>
+        <div style={{ padding: "12px 40px 0", color: "#cbd5e1", fontSize: FONT_SIZE_SECONDARY }}>
+          Lines {window.start + 1}–{window.end} / {window.total} · exact source, focus window
+        </div>
+        <div style={{ padding: "14px 34px 0" }}>
+          <InsightList points={keyPoints} theme={theme} compact />
+        </div>
       </div>
     </div>
   );
@@ -1274,6 +1541,7 @@ export const SectionVisual: React.FC<{
   theme: VideoTheme;
   topic: string;
   sectionStartFrame: number;
+  sectionIndex?: number;
   evidence: VisualEvidence[];
   receipts?: EvidenceShotReceipt[];
 }> = ({
@@ -1281,6 +1549,7 @@ export const SectionVisual: React.FC<{
   theme,
   topic,
   sectionStartFrame,
+  sectionIndex = 0,
   evidence,
   receipts,
 }) => {
@@ -1305,7 +1574,11 @@ export const SectionVisual: React.FC<{
   const commandList = extractTerminalCommands(section);
   const diagramPlan = buildDiagramPlan(section);
   const diagramMode = diagramPlan.nodes.length >= 2 && diagramPlan.edges.length > 0;
-  const hasDiagramAsset = diagramMode && Boolean(section.diagram_asset_path?.trim());
+  const hasBeatAnimatedGraph = diagramMode && Boolean(section.beats?.some((b) => (b.scene ?? b.beat_type) === "diagram-reveal-node"));
+  const hasDiagramAsset = Boolean(section.diagram_asset_path?.trim()) && (
+    section.diagram_mode === "static_asset" ||
+    (!hasBeatAnimatedGraph && section.diagram_mode !== "animated_graph" && !diagramMode)
+  );
   const terminalMode =
     commandList.length > 0 &&
     (visualHint === "terminal" ||
@@ -1320,7 +1593,9 @@ export const SectionVisual: React.FC<{
   const keyPoints = buildKeyPoints(section);
   const tableMode = visualHint === "table" && Boolean(section.table_headers?.length && section.table_rows?.length);
   const comparisonMode = visualHint === "comparison" && Boolean(section.comparison_items?.length);
-  const conceptMode = !diagramMode && !terminalMode && !configMode && !hasCode && !tableMode && !comparisonMode;
+  const conceptMode = !diagramMode && !hasDiagramAsset && !terminalMode && !configMode && !hasCode && !tableMode && !comparisonMode;
+  const conceptVariants: ConceptLayoutVariant[] = ["split-signals", "spotlight-grid", "step-timeline"];
+  const conceptVariant: ConceptLayoutVariant = section.layout_variant ?? conceptVariants[sectionIndex % conceptVariants.length];
   const iconMap = icons as Record<string, LucideIcon>;
   const SectionIcon = iconMap[toPascalCase(section.visual_icon)] ?? icons.Zap;
   const scene = beat?.scene ?? beat?.beat_type;
@@ -1342,7 +1617,7 @@ export const SectionVisual: React.FC<{
     </AbsoluteFill>;
   }
 
-  if (diagramMode) {
+  if (diagramMode || hasDiagramAsset) {
     return (
       <AbsoluteFill style={{ padding: "48px 96px 24px", display: "flex", flexDirection: "column", gap: 12 }}>
         <div
@@ -1479,8 +1754,8 @@ export const SectionVisual: React.FC<{
           <CodeBlock code={section.code || ""} theme={theme} keyPoints={keyPoints} beat={beat} />
         ) : null}
         {conceptMode ? <div style={{ width: "100%" }}>
-          {["diagram", "architecture", "workflow"].includes(visualHint) ? <div style={{ fontSize: FONT_SIZE_SECONDARY, marginBottom: 16 }}>No vetted topology · concept preview</div> : null}
-          <ConceptPanel points={keyPoints} theme={theme} iconName={section.visual_icon} />
+          {["diagram", "architecture", "workflow"].includes(visualHint) && !hasDiagramAsset ? <div style={{ fontSize: FONT_SIZE_SECONDARY, marginBottom: 16 }}>No vetted topology · concept preview</div> : null}
+          <ConceptPanel points={keyPoints} theme={theme} iconName={section.visual_icon} variant={conceptVariant} beat={beat} />
           {section.logo_row?.length ? <LogoRow items={section.logo_row} accent={theme.accent} /> : null}</div> : null}
       </CameraFrame>
     </AbsoluteFill>
@@ -1726,6 +2001,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
                   theme={theme}
                    topic={title}
                    sectionStartFrame={range.start_frame}
+                   sectionIndex={index}
                     evidence={visual_evidence}
                     receipts={evidence_shots}
                 />

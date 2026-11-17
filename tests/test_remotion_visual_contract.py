@@ -103,6 +103,15 @@ class RemotionVisualContractTest(unittest.TestCase):
         self.assertIn("maxHeight: 720", panel)
         self.assertIn('height: "auto"', panel)
 
+    def test_b1_b2_stable_code_viewport_multi_layout_and_explicit_diagram_mode(self):
+        source = COMPOSITION_PATH.read_text(encoding="utf-8")
+        self.assertIn("data-concept-layout", source)
+        self.assertIn("step-timeline", source)
+        self.assertIn("spotlight-grid", source)
+        code_block = source.split("const CodeBlock", 1)[1].split("const SectionVisual", 1)[0]
+        self.assertIn("minHeight: 590", code_block)
+        self.assertIn("diagram_mode", source)
+
 
 if __name__ == "__main__":
     unittest.main()

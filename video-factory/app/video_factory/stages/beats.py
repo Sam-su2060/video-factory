@@ -595,6 +595,14 @@ def _choose_section_beat_count(duration_seconds: float, word_count: int, *, is_d
     return min(count, word_count)
 
 
+_BOILERPLATE_CODE_LINE_RE = re.compile(r"^\s*(?:[\]{}(),;]+|(?://|#)\s*)$")
+
+
+def _is_substantive_code_line(line: str) -> bool:
+    stripped = line.strip()
+    return bool(stripped) and not bool(_BOILERPLATE_CODE_LINE_RE.match(stripped))
+
+
 def _select_beat_type_and_focus(
     section: dict[str, Any],
     *,
@@ -635,6 +643,17 @@ def _select_beat_type_and_focus(
         chunk = max(1, math.ceil(total_lines / max(1, beat_count)))
         start_line = min(total_lines, beat_index * chunk + 1)
         end_line = min(total_lines, start_line + chunk - 1)
+        # Avoid focusing solely on closing braces or blank boilerplate when real code exists.
+        if not any(_is_substantive_code_line(lines[idx]) for idx in range(start_line - 1, end_line)):
+            substantive = [idx + 1 for idx, line in enumerate(lines[:end_line]) if _is_substantive_code_line(line)]
+            if substantive:
+                end_line = substantive[-1]
+                start_line = max(1, min(start_line, end_line - min(chunk - 1, 3)))
+        elif not _is_substantive_code_line(lines[start_line - 1]):
+            for idx in range(start_line - 1, end_line):
+                if _is_substantive_code_line(lines[idx]):
+                    start_line = idx + 1
+                    break
         return (
             "code-line-focus",
             {"source_field": "config_snippet" if section.get("config_snippet") else "code",
@@ -897,16 +916,39 @@ def plan_beat_sheet(
                 "hold_reason": hold_reason,
             })
 
+        section_hint = str(section.get("visual_hint", "concept")).strip().lower() or "concept"
+        topology_report = validate_diagram_topology(section, topic=topic or str(script.get("title", "")))
+        has_diagram_beats = any(b.get("beat_type") == "diagram-reveal-node" for b in beats)
+        explicit_diagram_mode = str(section.get("diagram_mode", "")).strip().lower()
+        diagram_mode = (
+            explicit_diagram_mode if explicit_diagram_mode in {"animated_graph", "static_asset"}
+            else ("animated_graph" if has_diagram_beats and topology_report["status"] == "pass" else None)
+        )
+        layout_variants = ("split-signals", "spotlight-grid", "step-timeline")
+        prev_layout = section_plans[-1].get("layout_variant") if section_plans else None
+        title_cue = str(section.get("section_title") or "").lower()
+        preferred_layout = (
+            "step-timeline"
+            if any(k in title_cue or k in section_hint for k in ("recover", "failure", "sequence", "timeline", "conclu", "workflow"))
+            else layout_variants[sec_idx % len(layout_variants)]
+        )
+        if preferred_layout == prev_layout:
+            preferred_layout = layout_variants[(layout_variants.index(preferred_layout) + 1) % len(layout_variants)]
+        explicit_layout = str(section.get("layout_variant", "")).strip().lower()
+        layout_variant = explicit_layout if explicit_layout in layout_variants else preferred_layout
+
         section_plans.append({
             "section_id": section_id,
             "section_index": sec_idx,
             "section_title": str(section.get("section_title") or f"Part {sec_idx + 1}").strip(),
-            "visual_hint": str(section.get("visual_hint", "concept")).strip().lower() or "concept",
+            "visual_hint": section_hint,
+            "layout_variant": layout_variant,
+            **({"diagram_mode": diagram_mode} if diagram_mode else {}),
             "word_count": word_count,
             "target_duration_seconds": section_duration,
             "substantive_anchor": check_substantive_anchor(section, verified_claims=claims_list),
             "banned_prose_lint": lint_banned_prose(display_text, section=section, verified_claims=claims_list),
-            "diagram_topology": validate_diagram_topology(section, topic=topic or str(script.get("title", ""))),
+            "diagram_topology": topology_report,
             "beats": beats,
         })
 

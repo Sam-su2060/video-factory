@@ -434,6 +434,33 @@ class HouseStyleAndBeatsTest(unittest.TestCase):
                 if idx > 0:
                     self.assertEqual(beats[idx - 1]["camera_motion"]["end_scale"], cam["start_scale"])
 
+    def test_b1_b2_code_focus_skips_closing_braces_and_rotates_concept_layouts(self):
+        long_text = " ".join(f"word{i}" for i in range(60))
+        braced_code = "\n".join([f"function run_{i}() {{" if i == 0 else f"  const step_{i} = {i};" for i in range(10)] + ["}", "}"])
+        sections = [
+            {"id": "s1", "visual_hint": "concept", "section_title": "Problem Scope", "duration_seconds": 18.0, "text": long_text, "key_points": ["A", "B", "C"], "claim_ids": []},
+            {"id": "s2", "visual_hint": "concept", "section_title": "Architecture Basis", "duration_seconds": 18.0, "text": long_text, "key_points": ["D", "E", "F"], "claim_ids": []},
+            {"id": "s3", "visual_hint": "concept", "section_title": "Recovery Sequence", "duration_seconds": 18.0, "text": long_text, "key_points": ["G", "H", "I"], "claim_ids": []},
+            {"id": "s4", "visual_hint": "code", "section_title": "Worker Config", "duration_seconds": 24.0, "text": long_text, "code": braced_code, "claim_ids": []},
+            {
+                "id": "s5", "visual_hint": "diagram", "section_title": "Worker Flow", "duration_seconds": 24.0, "text": long_text, "claim_ids": [],
+                "diagram_nodes": [{"id": "n1", "label": "Queue Ingest"}, {"id": "n2", "label": "Worker Pool"}],
+                "diagram_edges": [{"from": "n1", "to": "n2", "label": "enqueue"}],
+            },
+        ]
+        sheet = plan_beat_sheet({"title": "Worker Resilience", "sections": sections}, build_prepared_tts(sections))
+        layouts = [sheet["sections"][i]["layout_variant"] for i in range(3)]
+        self.assertEqual("step-timeline", layouts[2])
+        self.assertNotEqual(layouts[0], layouts[1])
+        self.assertNotEqual(layouts[1], layouts[2])
+        self.assertEqual("animated_graph", sheet["sections"][4]["diagram_mode"])
+
+        code_lines = braced_code.splitlines()
+        code_beats = sheet["sections"][3]["beats"]
+        last_focus = code_beats[-1]["focal_target"]
+        focused_slice = code_lines[last_focus["start_line"] - 1 : last_focus["end_line"]]
+        self.assertTrue(any(line.strip() not in {"", "}"} for line in focused_slice), focused_slice)
+
 
 if __name__ == "__main__":
     unittest.main()
