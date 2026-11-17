@@ -61,6 +61,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("app/video_factory/topic_admission.py", manifest["files"])
         self.assertIn("helpers/select_topic.py", manifest["files"])
         self.assertIn("remotion/render-thumbnail.cjs", manifest["files"])
+        self.assertIn("remotion/scripts/precompute-shiki-tokens.mjs", manifest["files"])
         self.assertIn("remotion/src/compositions/ThumbnailStill.tsx", manifest["files"])
         self.assertIn("remotion/src/thumbnail-index.tsx", manifest["files"])
         for name in ("worker.cjs", "dom.cjs"):

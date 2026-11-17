@@ -57,6 +57,7 @@ from .stages.semantic import (
     SemanticReviewError, prepare_semantic_packet, prepare_semantic_plan, parse_semantic_response,
     validate_semantic_response, validate_semantic_plan_responses, attach_semantic_review,
 )
+from .stages.precompute import precompute_shiki_tokens_for_sections
 from .stages.narration import (
     FITTER_VERSION, RewriteBudget, fit_narration, sentence_prefix, narration_projection, narration_policy,
     MAX_REWRITE_OUTPUT_TOKENS, MAX_REWRITE_RESPONSE_BYTES, REWRITE_TIMEOUT_SECONDS,
@@ -4588,6 +4589,11 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         sec_payload["layout_variant"] = plan_sec["layout_variant"]
                     if plan_sec.get("diagram_mode") and not sec_payload.get("diagram_mode"):
                         sec_payload["diagram_mode"] = plan_sec["diagram_mode"]
+            shiki_warnings = precompute_shiki_tokens_for_sections(
+                composition_data["sections"], remotion_dir=REMOTION_DIR
+            )
+            if shiki_warnings:
+                composition_data["code_token_warnings"] = shiki_warnings
 
             audio_fp = compute_audio_fingerprint(speech_provenance)
             alignment_fp = compute_alignment_fingerprint(speech_provenance, timeline)

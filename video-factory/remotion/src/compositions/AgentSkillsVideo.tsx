@@ -1,4 +1,5 @@
 import { dmSansFontFamily, jetBrainsFontFamily } from "../fonts";
+import { validatePrecomputedCodeTokens, type PrecomputedCodeTokens } from "../codeTokens";
 import { validateClaimReferences, type ClaimCatalogEntry, type ContentKind } from "../claimReferences";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, FONT_SIZE_HEADING, SAFE_FRAME, requireTextDensity, lineWindow } from "../theme/tokens";
 import { activeVisualBeat, resolveRenderTiming, validateVisualBeats, validateVisualEvidence, findPreviewReceipt,
@@ -40,6 +41,8 @@ export type AgentVideoSection = {
   start_time?: number;
   code?: string;
   config_snippet?: string;
+  code_tokens?: PrecomputedCodeTokens;
+  config_tokens?: PrecomputedCodeTokens;
   command_list?: string[];
   key_points?: string[];
   diagram_nodes?: Array<{ id: string; label: string; tone?: "control" | "infra" | "workload" }>;
@@ -146,6 +149,8 @@ export const normalizeSections = (sections: AgentVideoSection[], claimCatalog: C
       start_time: Number.isFinite(s.start_time) ? Number(s.start_time) : undefined,
       code: s.code,
       config_snippet: s.config_snippet,
+      code_tokens: s.code_tokens,
+      config_tokens: s.config_tokens,
       command_list: Array.isArray(s.command_list)
         ? s.command_list.map((line) => String(line))
         : undefined,
@@ -1421,7 +1426,7 @@ const renderHighlightedCode = (line: string, lang: string): React.ReactNode => {
   });
 };
 
-const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]; beat?: VisualBeat }> = ({ code, theme, keyPoints, beat }) => {
+const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]; beat?: VisualBeat; precomputedTokens?: PrecomputedCodeTokens }> = ({ code, theme, keyPoints, beat, precomputedTokens }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
@@ -1436,23 +1441,27 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
   const window = lineWindow(code, focus);
   const lines = window.lines;
   requireTextDensity(lines.join("\n"), 1430, FONT_SIZE_BODY, 10);
+  const validatedShiki = validatePrecomputedCodeTokens(precomputedTokens, code);
 
-  let lang = "CODE";
-  const lowerCode = code.toLowerCase();
-  if (isYamlLikeCode(code)) lang = "YAML";
-  else if (/\b(resource|provider|variable|terraform|locals)\s+["{]/.test(lowerCode)) lang = "HCL";
-  else if (lowerCode.includes("{\"") || (lowerCode.includes("{") && lowerCode.includes("\":") && lowerCode.includes("}"))) lang = "JSON";
-  else if (lowerCode.includes("select ") || lowerCode.includes("create table") || lowerCode.includes("insert into")) lang = "SQL";
-  else if (lowerCode.includes("[") && lowerCode.includes("]") && lowerCode.includes("=")) lang = "TOML";
-  else if (lowerCode.includes("from ") && lowerCode.includes(" as ")) lang = "DOCKERFILE";
-  else if (lowerCode.includes("def ") || (lowerCode.includes("import ") && lowerCode.includes("from "))) lang = "PYTHON";
-  else if (lowerCode.includes("function") || lowerCode.includes("const ") || lowerCode.includes("=>")) lang = "TYPESCRIPT";
-  else if (lowerCode.includes("func ") || lowerCode.includes("package ")) lang = "GO";
-  else if (lowerCode.includes("echo ") || lowerCode.includes("bash") || lowerCode.includes("npm ") || lowerCode.includes("#!/")) lang = "BASH";
-  else if (lowerCode.includes("fn ") || lowerCode.includes("let mut ")) lang = "RUST";
+  let lang = validatedShiki?.language ?? "CODE";
+  if (!validatedShiki) {
+    const lowerCode = code.toLowerCase();
+    if (isYamlLikeCode(code)) lang = "YAML";
+    else if (/\b(resource|provider|variable|terraform|locals)\s+["{]/.test(lowerCode)) lang = "HCL";
+    else if (lowerCode.includes("{\"") || (lowerCode.includes("{") && lowerCode.includes("\":") && lowerCode.includes("}"))) lang = "JSON";
+    else if (lowerCode.includes("select ") || lowerCode.includes("create table") || lowerCode.includes("insert into")) lang = "SQL";
+    else if (lowerCode.includes("[") && lowerCode.includes("]") && lowerCode.includes("=")) lang = "TOML";
+    else if (lowerCode.includes("from ") && lowerCode.includes(" as ")) lang = "DOCKERFILE";
+    else if (lowerCode.includes("def ") || (lowerCode.includes("import ") && lowerCode.includes("from "))) lang = "PYTHON";
+    else if (lowerCode.includes("function") || lowerCode.includes("const ") || lowerCode.includes("=>")) lang = "TYPESCRIPT";
+    else if (lowerCode.includes("func ") || lowerCode.includes("package ")) lang = "GO";
+    else if (lowerCode.includes("echo ") || lowerCode.includes("bash") || lowerCode.includes("npm ") || lowerCode.includes("#!/")) lang = "BASH";
+    else if (lowerCode.includes("fn ") || lowerCode.includes("let mut ")) lang = "RUST";
+  }
 
   return (
     <div
+      data-highlight-engine={validatedShiki ? "shiki" : "fallback"}
       style={{
         background: "rgba(13, 17, 23, 0.94)",
         backdropFilter: "blur(12px)",
@@ -1517,7 +1526,22 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
               {sourceIndex + 1}
             </div>
             <div style={{ color: "#f1f5f9", whiteSpace: "pre-wrap", overflowWrap: "anywhere", tabSize: 2, flex: 1, minWidth: 0 }}>
-              {line ? renderHighlightedCode(line, lang) : " "}
+              {validatedShiki
+                ? (validatedShiki.lines[sourceIndex].length > 0
+                    ? validatedShiki.lines[sourceIndex].map((tok, ti) => (
+                        <span
+                          key={`${sourceIndex}-${ti}`}
+                          style={{
+                            color: tok.color,
+                            fontWeight: tok.bold ? 700 : undefined,
+                            fontStyle: tok.italic ? "italic" : undefined,
+                          }}
+                        >
+                          {tok.c}
+                        </span>
+                      ))
+                    : " ")
+                : (line ? renderHighlightedCode(line, lang) : " ")}
             </div>
           </div>
           </ProgressiveFocus>
@@ -1749,9 +1773,17 @@ export const SectionVisual: React.FC<{
             beat={beat}
           />
         ) : null}
-        {!tableMode && !comparisonMode && !diagramMode && !terminalMode && configMode ? <CodeBlock code={configCode} theme={theme} keyPoints={keyPoints} beat={beat} /> : null}
+        {!tableMode && !comparisonMode && !diagramMode && !terminalMode && configMode ? (
+          <CodeBlock
+            code={configCode}
+            theme={theme}
+            keyPoints={keyPoints}
+            beat={beat}
+            precomputedTokens={beat?.focal_target?.source_field === "code" ? section.code_tokens : (section.config_tokens || section.code_tokens)}
+          />
+        ) : null}
         {!tableMode && !comparisonMode && !diagramMode && !terminalMode && !configMode && hasCode ? (
-          <CodeBlock code={section.code || ""} theme={theme} keyPoints={keyPoints} beat={beat} />
+          <CodeBlock code={section.code || ""} theme={theme} keyPoints={keyPoints} beat={beat} precomputedTokens={section.code_tokens} />
         ) : null}
         {conceptMode ? <div style={{ width: "100%" }}>
           {["diagram", "architecture", "workflow"].includes(visualHint) && !hasDiagramAsset ? <div style={{ fontSize: FONT_SIZE_SECONDARY, marginBottom: 16 }}>No vetted topology · concept preview</div> : null}

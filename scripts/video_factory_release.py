@@ -38,6 +38,7 @@ def release_sources(repo):
     for name in ("package.json", "package-lock.json", "tsconfig.json", "remotion.config.ts", ".node-version"):
         sources[f"remotion/{name}"] = repo / "video-factory/remotion" / name
     sources["remotion/render-thumbnail.cjs"] = repo / "video-factory/remotion/render-thumbnail.cjs"
+    sources["remotion/scripts/precompute-shiki-tokens.mjs"] = repo / "video-factory/remotion/scripts/precompute-shiki-tokens.mjs"
     for name in ("requirements.in", "requirements.lock", "build/Dockerfile", "build/ensure-browser.cjs"):
         sources[name] = repo / "video-factory" / name
     for name in ("worker.cjs", "dom.cjs"):
