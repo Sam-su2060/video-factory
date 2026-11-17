@@ -135,7 +135,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ topic: $json.topic, duration_minutes: $json.duration_minutes, audience: $json.audience, key_points: $json.key_points, tone: $json.tone, draft: $json.draft, background_music: $json.background_music, delivery_targets: $json.delivery_targets, seed_sources: $json.seed_sources, spine_template: $json.spine_template, target_duration_seconds: $json.target_duration_seconds, telegram_chat_id: $json.telegram_chat_id, render_drawio_diagrams: $json.render_drawio_diagrams, n8n_execution_id: $json.n8n_execution_id, n8n_workflow_id: $workflow.id }) }}",
+        "jsonBody": "={{ JSON.stringify({ topic: $json.topic, duration_minutes: $json.duration_minutes, audience: $json.audience, key_points: $json.key_points, tone: $json.tone, draft: $json.draft, background_music: $json.background_music, delivery_targets: $json.delivery_targets, seed_sources: $json.seed_sources, spine_template: $json.spine_template, target_duration_seconds: $json.target_duration_seconds, telegram_chat_id: $json.telegram_chat_id, render_drawio_diagrams: $json.render_drawio_diagrams, n8n_execution_id: (typeof $execution !== 'undefined' && $execution?.id) ? String($execution.id) : $json.n8n_execution_id, n8n_workflow_id: $workflow.id }) }}",
         "options": {
           "timeout": 1800000,
           "allowUnauthorizedCerts": false,

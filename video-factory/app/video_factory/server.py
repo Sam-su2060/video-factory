@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import math
 import os
@@ -1169,6 +1170,13 @@ def coerce_thumbnail_props(title: str, subtitle: str) -> dict[str, str]:
         "title": _fit_ascii_lines(title, columns=16, rows=3, fallback="Video Summary"),
         "subtitle": _fit_ascii_lines(subtitle, columns=32, rows=2, fallback=""),
     }
+
+
+def compute_thumbnail_sha256(thumbnail_path: Optional[Path]) -> Optional[str]:
+    """Return SHA-256 hex digest of an existing thumbnail file, else None."""
+    if thumbnail_path and thumbnail_path.exists():
+        return hashlib.sha256(thumbnail_path.read_bytes()).hexdigest()
+    return None
 
 
 def generate_thumbnail(job_dir: Path, output_mp4: Path, title: str, subtitle: str) -> Optional[Path]:
@@ -4980,11 +4988,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "timeline_version": timeline["timeline_version"],
                     "timeline_timing_mode": timeline["timing_mode"],
                     "thumbnail_path": str(thumbnail_path) if thumbnail_path else None,
-                    "thumbnail_sha256": (
-                        hashlib.sha256(thumbnail_path.read_bytes()).hexdigest()
-                        if thumbnail_path and thumbnail_path.exists()
-                        else None
-                    ),
+                    "thumbnail_sha256": compute_thumbnail_sha256(thumbnail_path),
                     "thumbnail_props_path": "thumbnail_props.json" if (job_dir / "thumbnail_props.json").exists() else None,
                     "youtube_exported": youtube_exported,
                     "youtube_source": youtube_source_label,

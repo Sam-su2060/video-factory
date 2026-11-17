@@ -192,6 +192,25 @@ process.stdout.write(result);
             self.assertEqual(expected, {field: payload[field] for field in expected}, name)
             self.assertFalse(nodes["Start Video Job"].get("retryOnFail"))
 
+    def test_start_video_job_prefers_live_execution_id_when_video_inputs_are_pinned(self):
+        for name in ("video-factory-start-render.json", "video-factory-run-and-preview.json"):
+            workflow = json.loads((ROOT / "workflows" / name).read_text())
+            nodes = {node["name"]: node for node in workflow["nodes"]}
+            expression = nodes["Start Video Job"]["parameters"]["jsonBody"]
+            source = """
+const fs = require('node:fs');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const result = Function('$json', '$workflow', '$execution', 'return (' + input.expression.slice(3, -2) + ')')(
+  input.fields, {id: 'offline-workflow'}, {id: 101});
+process.stdout.write(result);
+"""
+            fields = {**BRIEF, "topic": "Fixture", "target_duration_seconds": 60, "n8n_execution_id": "92"}
+            result = subprocess.run(["node", "-e", source], text=True, capture_output=True, check=True,
+                                    input=json.dumps({"expression": expression, "fields": fields}))
+            payload = json.loads(result.stdout)
+            self.assertEqual("101", payload["n8n_execution_id"], name)
+            self.assertEqual(60, payload["target_duration_seconds"], name)
+
 
 if __name__ == "__main__":
     unittest.main()

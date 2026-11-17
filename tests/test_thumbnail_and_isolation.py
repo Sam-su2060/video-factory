@@ -128,6 +128,22 @@ class ThumbnailAndIsolationTest(unittest.TestCase):
         self.assertFalse((job_dir / "thumb_sub.txt").exists())
         self.assertFalse((job_dir / "thumb_frame.png").exists())
 
+    def test_compute_thumbnail_sha256_hashes_real_png_and_handles_missing(self) -> None:
+        import hashlib
+
+        server = load_server_module()
+        self.assertIsNone(server.compute_thumbnail_sha256(None))
+        missing = self.root / "missing.png"
+        self.assertIsNone(server.compute_thumbnail_sha256(missing))
+
+        thumb = self.root / "thumbnail.png"
+        payload = b"\x89PNG\r\n\x1a\nthumbnail-bytes"
+        thumb.write_bytes(payload)
+        self.assertEqual(
+            hashlib.sha256(payload).hexdigest(),
+            server.compute_thumbnail_sha256(thumb),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
