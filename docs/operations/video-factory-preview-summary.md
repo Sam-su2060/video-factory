@@ -32,6 +32,10 @@ The response is constructed from a fixed allowlist:
   upload approval or authorization to fetch/transmit. Actual download still
   performs its existing checks and can fail (including expiry after polling).
 - `upload_eligible: false`, regardless of helper claims.
+- `requested_duration_seconds` (resolved target) and `measured_duration_seconds`
+  (composition timeline length), with a fixed `duration_assessment` label.
+  The bridge and workflow accept only finite positive numbers up to 3600;
+  absent or invalid values are null, not zero. Neither is independently probed.
 
 Raw paths, URLs, status-code bodies, errors, stderr/stdout, prose, reasons,
 execution/session/remote IDs and private SEO text are not forwarded. Helper
@@ -40,6 +44,24 @@ only `preview_status_unavailable`/502 (helper timeout exit 124: 504), never the
 supplied error or HTTP status. Authentication retains its fixed existing failures.
 No-view status retains legacy payload/HTTP behavior and IDs; streaming download
 implementation and raw development-mode auth are unchanged.
+
+## Operator precheck for one manual preview
+
+From the checkout on the service host, use the approved job-reader account
+and the release ID from the **combined candidate's** verified manifest:
+
+```sh
+python3 scripts/check_preview_readiness.py --expected-release <24-hex-release-id> --check-health
+```
+
+The command is read-only. Unknown state, unreadable jobs, an unexpected release
+or failed service checks are a reason to stop; do not change job permissions
+or force a restart to make it pass. A pass is a snapshot, not a deploy lock or
+proof of running image identity. Confirm the running image and synced inactive
+workflow separately. It reports local artifact evidence, **not** the last
+successful authenticated download. For the actual trial, follow the
+[one-run settings in the README](../../README.md#preview-workflow-template).
+Only playback verifies the operator's preview.
 
 ## Pinned workflow semantics
 
@@ -80,10 +102,11 @@ Bridge + preview template adoption is **atomic and separately approved**. Pause
 clients and preserve the old pair before an authorized rollout; do not import the
 new template against an old bridge (it may ignore the view and expose raw status).
 Qualify the new bridge view before enabling the template, and roll back both
-together. Keep the start-only template untouched, credentials protected, workflow
+together. Both generation templates now support the same opt-in caption field;
+keep credentials protected, workflow
 inactive and upload default off. This document grants no rollout permission.
 
-Actual n8n imports and execution are **unrun**. Fake-handler tests forbid network
+These offline checks do **not** import or execute the candidate in n8n. Fake-handler tests forbid network
 and mock helpers; workflow tests execute actual stored JS expressions with Node
 and simulate the pinned IF/HTTP/Set branch contracts, not n8n internals:
 

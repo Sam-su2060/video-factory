@@ -1,7 +1,7 @@
 name: Video factory offline qualification
 on:
   push:
-    paths: ['video-factory/**', 'scripts/**', 'tests/**', 'systemd/**', '.github/workflows/video-factory.yml']
+    paths: ['video-factory/**', 'scripts/**', 'tests/**', 'systemd/**', 'workflows/**', '.github/workflows/video-factory.yml']
   pull_request:
   workflow_dispatch:
 permissions:

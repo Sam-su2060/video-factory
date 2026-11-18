@@ -1122,20 +1122,22 @@ def generate_subtitles(
 ) -> Optional[Path]:
     if not SUBTITLE_GENERATION or not sections:
         return None
-    if prepared_tts is None and (job_dir / "prepared_tts.json").exists():
-        prepared_tts = _read_json(job_dir / "prepared_tts.json", default=None)
     if timeline is None:
+        if prepared_tts is None and (job_dir / "prepared_tts.json").exists():
+            prepared_tts = _read_json(job_dir / "prepared_tts.json", default=None)
         timeline = build_timeline(
             sections,
             prepared_tts=prepared_tts,
             prepare_fn=_prepare_tts_text,
         )
-    else:
-        validate_timeline(timeline)
     srt_text, payload = timeline_subtitles(
         timeline,
         max_chars_per_second=SUBTITLE_MAX_CHARS_PER_SECOND,
     )
+    return _write_subtitle_files(job_dir, srt_text, payload)
+
+
+def _write_subtitle_files(job_dir: Path, srt_text: str, payload: dict) -> Path:
     srt_path = job_dir / "subtitles.srt"
     srt_path.write_text(srt_text, encoding="utf-8")
     _atomic_write_json(job_dir / "subtitles.json", payload)
@@ -4790,11 +4792,13 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 if diagram_warnings:
                     composition_data["diagram_warnings"] = diagram_warnings
 
+            caption_output = None
             if bool(request_meta.get("captions_enabled")):
-                _, caption_payload = timeline_subtitles(
+                caption_output = timeline_subtitles(
                     timeline,
                     max_chars_per_second=SUBTITLE_MAX_CHARS_PER_SECOND,
                 )
+                _, caption_payload = caption_output
                 composition_data["captions_enabled"] = True
                 composition_data["caption_cues"] = caption_payload.get("cues", [])
                 composition_data["caption_timing_mode"] = caption_payload.get("timing", timeline.get("timing_mode", "estimated"))
@@ -4851,12 +4855,10 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             update_status(job_dir, status="running", stage=stage)
 
             # Subtitles are cheap and useful for previews, so generate them in draft too.
-            subtitle_path = generate_subtitles(
-                composition_data.get("sections", []),
-                job_dir,
-                prepared_tts=prepared_tts,
-                timeline=timeline,
-            )
+            if caption_output is not None:
+                subtitle_path = _write_subtitle_files(job_dir, *caption_output) if SUBTITLE_GENERATION else None
+            else:
+                subtitle_path = generate_subtitles(composition_data.get("sections", []), job_dir, timeline=timeline)
 
             music_applied = False
             thumbnail_path: Optional[Path] = None

@@ -43,6 +43,12 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("app/video_factory/stages/mix.py", manifest["files"])
         self.assertIn("app/video_factory/stages/normalize.py", manifest["files"])
         self.assertIn("helpers/normalize_video_mix.py", manifest["files"])
+        self.assertIn("helpers/check_preview_readiness.py", manifest["files"])
+        installed = subprocess.run([sys.executable, "-S", str(release / "helpers/check_preview_readiness.py"),
+                                    "--help"], capture_output=True, text=True, timeout=5,
+                                   env={"PYTHONDONTWRITEBYTECODE": "1"})
+        self.assertEqual(0, installed.returncode, installed.stderr)
+        self.assertIn("build/check-ffmpeg-security.py", manifest["files"])
         self.assertIn("app/video_factory/stages/sound.py", manifest["files"])
         self.assertIn("helpers/mix_video_assets.py", manifest["files"])
         self.assertIn("helpers/prepare_video_attachments.py", manifest["files"])

@@ -117,6 +117,7 @@ const inputs = Object.fromEntries(nodes['Video Inputs'].parameters.assignments.a
 const report = {job_id:job,status:'completed',qc:{upload_qc_status:'blocked',quality_status:'fail',
     quality_diagnostic_status:'fail',mix_diagnostic_status:'fail',final_text_check_status:'fail'},
   thumbnail_status:'reported_absent',
+  requested_duration_seconds:360,measured_duration_seconds:318.033,
   seo:{title_present:true,thumbnail_text_present:true,pinned_comment_present:true},
   download:{path:'/videojob/download/'+job,header_auth_required:true}, error:secret,stderr:secret,
   output_path:secret,session_url:secret,seo_private:secret,upload_eligible:true};
@@ -144,6 +145,7 @@ function gate(name,item,refs) {
 }
 const keys=['preview_ready','job_id','render_status','qc_assessment','upload_qc_status','quality_status',
   'quality_diagnostic_status','mix_diagnostic_status','final_text_check_status','thumbnail_status',
+  'requested_duration_seconds','measured_duration_seconds','duration_assessment',
   'seo_assessment','title_present','thumbnail_text_present','pinned_comment_present','download_path','upload_eligible'].sort();
 let cases=0;
 for (const flag of [true,false,'true','false',1,0,null,undefined,[],{}]) {
@@ -176,6 +178,9 @@ for (const flag of [true,false,'true','false',1,0,null,undefined,[],{}]) {
   assert.equal(summary.json.mix_diagnostic_status,'fail');
   assert.equal(summary.json.final_text_check_status,'fail');
   assert.equal(summary.json.thumbnail_status,'reported_absent');
+  assert.equal(summary.json.requested_duration_seconds,360);
+  assert.equal(summary.json.measured_duration_seconds,318.033);
+  assert.equal(summary.json.duration_assessment,'Reported timeline estimate only; not media-probed, billed or certified');
   const {preview_ready,...sameSummary}=summary.json;
   const {preview_ready:withoutPreview,...sameWithout}=withoutBinary.json;
   assert.deepEqual(sameSummary,sameWithout);
@@ -245,6 +250,19 @@ for (const path of [secret,'https://example.invalid/videojob/download/'+job,'/vi
   assert.equal(summary.download_path,'');
 }
 assert.equal(project('Preview Summary',{}).job_id,'');
+assert.equal(project('Preview Summary',{}).requested_duration_seconds,null);
+assert.equal(project('Preview Summary',{}).measured_duration_seconds,null);
+for (const value of [60,181.5,0.001,3600,3600.001,0,-1,NaN,Infinity,-Infinity,
+                     secret,'60',null,undefined,true,false,[],{}]) {
+  const summary=project('Preview Summary',{requested_duration_seconds:value,
+    measured_duration_seconds:value,duration_assessment:secret,duration_calibration:{billed:true}});
+  const expected=typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 3600 ? value : null;
+  assert.equal(summary.requested_duration_seconds,expected);
+  assert.equal(summary.measured_duration_seconds,expected);
+  assert.equal(summary.duration_assessment,'Reported timeline estimate only; not media-probed, billed or certified');
+  assert.equal(summary.upload_eligible,false);
+  assert.ok(!JSON.stringify(summary).includes(secret));
+}
 for (const value of ['pass','fail','unknown','not_run',secret,'approved',null,true,1,[],{}]) {
   const summary=project('Preview Summary',{job_id:job,status:'completed',qc:{
     quality_diagnostic_status:value,mix_diagnostic_status:value,final_text_check_status:value}});

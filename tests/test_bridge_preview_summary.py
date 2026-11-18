@@ -87,10 +87,44 @@ class BridgePreviewSummaryTest(unittest.TestCase):
                     "thumbnail_text_present": True, "pinned_comment_present": True},
             "download": {"path": f"/videojob/download/{JOB}", "header_auth_required": True},
             "thumbnail_status": "reported_absent",
+            "requested_duration_seconds": None,
+            "measured_duration_seconds": None,
+            "duration_assessment": "Reported timeline estimate only; not media-probed, billed or certified",
             "upload_eligible": False,
         }, self.decoded(handler))
         self.assertNotIn(PRIVATE, handler.wfile.getvalue().decode())
         self.assertEqual(before, self.payload)
+
+    def test_duration_projection_is_bounded_numeric_and_not_probed_or_certified(self):
+        disclosure = "Reported timeline estimate only; not media-probed, billed or certified"
+        values = (60, 181.5, 0.001, 3600, None, 0, -1, 3600.001, 10**400,
+                  float("nan"), float("inf"), float("-inf"), True, False, "60", PRIVATE, [], {})
+        for value in values:
+            with self.subTest(value=value):
+                payload = {**self.payload, "requested_duration_seconds": value,
+                           "measured_duration_seconds": value, "duration_assessment": PRIVATE,
+                           "duration_calibration": {"assessment": PRIVATE, "billed": True}}
+                before = copy.deepcopy(payload)
+                handler, _ = self.request(payload=payload)
+                summary = self.decoded(handler)
+                expected = value if type(value) in (int, float) and 0 < value <= 3600 else None
+                self.assertEqual(expected, summary["requested_duration_seconds"])
+                self.assertEqual(expected, summary["measured_duration_seconds"])
+                self.assertEqual(disclosure, summary["duration_assessment"])
+                self.assertNotIn("duration_calibration", summary)
+                self.assertNotIn(PRIVATE, handler.wfile.getvalue().decode())
+                self.assertNotIn("NaN", handler.wfile.getvalue().decode())
+                self.assertNotIn("Infinity", handler.wfile.getvalue().decode())
+                self.assertIs(False, summary["upload_eligible"])
+                self.assertEqual(before, payload)
+        for status in ("queued", "processing", "running", "completed", "failed"):
+            handler, _ = self.request(payload={**self.payload, "status": status,
+                                              "requested_duration_seconds": 360,
+                                              "measured_duration_seconds": 318.033})
+            summary = self.decoded(handler)
+            self.assertEqual(360, summary["requested_duration_seconds"])
+            self.assertEqual(318.033, summary["measured_duration_seconds"])
+            self.assertEqual(disclosure, summary["duration_assessment"])
 
     def test_diagnostic_fields_are_fixed_enums_not_errors_or_approval(self):
         fields = ("quality_diagnostic_status", "mix_diagnostic_status", "final_text_check_status")

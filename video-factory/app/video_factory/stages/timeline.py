@@ -704,7 +704,7 @@ def timeline_subtitles(
             )
             timing_modes.append("word_aligned")
             for cue in section_cues:
-                cues.append(cue)
+                cues.append({**cue, "timing": "word_aligned"})
                 srt_lines.extend([
                     str(len(cues)),
                     f"{format_srt_timestamp(cue['start_seconds'])} --> {format_srt_timestamp(cue['end_seconds'])}",
@@ -726,6 +726,7 @@ def timeline_subtitles(
             cps = weight / (cue_end - cue_start)
             cues.append({
                 "text": chunk,
+                "timing": "estimated",
                 "start_seconds": cue_start,
                 "end_seconds": cue_end,
                 "chars_per_second": cps,

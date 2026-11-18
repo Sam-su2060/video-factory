@@ -16,7 +16,7 @@ import tempfile
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "video-factory/app"))
+sys.path.insert(0, str(ROOT / ("app" if Path(__file__).resolve().parent.name == "helpers" else "video-factory/app")))
 from video_factory.state import atomic_write_json, digest, file_lock, read_json
 
 
@@ -38,13 +38,14 @@ def release_sources(repo):
     for name in ("package.json", "package-lock.json", "tsconfig.json", "remotion.config.ts", ".node-version"):
         sources[f"remotion/{name}"] = repo / "video-factory/remotion" / name
     sources["remotion/render-thumbnail.cjs"] = repo / "video-factory/remotion/render-thumbnail.cjs"
+    sources["helpers/video_factory_release.py"] = repo / "scripts/video_factory_release.py"
     sources["remotion/scripts/precompute-shiki-tokens.mjs"] = repo / "video-factory/remotion/scripts/precompute-shiki-tokens.mjs"
     sources["remotion/scripts/precompute-elk-layout.mjs"] = repo / "video-factory/remotion/scripts/precompute-elk-layout.mjs"
-    for name in ("requirements.in", "requirements.lock", "build/Dockerfile", "build/ensure-browser.cjs"):
+    for name in ("requirements.in", "requirements.lock", "build/Dockerfile", "build/ensure-browser.cjs", "build/check-ffmpeg-security.py"):
         sources[name] = repo / "video-factory" / name
     for name in ("worker.cjs", "dom.cjs"):
         sources[f"capture/{name}"] = repo / "video-factory/capture" / name
-    for name in ("videojob.py", "youtube-upload", "n8n_bridge.py", "prune_video_factory_jobs.py", "drawio_diagram.py", "normalize_video_mix.py", "mix_video_assets.py", "prepare_video_attachments.py", "review_video_job.py", "prepare_review_digest.py", "preflight_video_delivery.py", "scout_topics.py", "select_topic.py"):
+    for name in ("videojob.py", "youtube-upload", "n8n_bridge.py", "check_preview_readiness.py", "prune_video_factory_jobs.py", "drawio_diagram.py", "normalize_video_mix.py", "mix_video_assets.py", "prepare_video_attachments.py", "review_video_job.py", "prepare_review_digest.py", "preflight_video_delivery.py", "scout_topics.py", "select_topic.py"):
         sources[f"helpers/{name}"] = repo / "scripts" / name
     for name in ("video-factory.service", "n8n-bridge.service", "video-factory-prune.service"):
         sources[f"systemd/{name}"] = repo / "systemd" / name

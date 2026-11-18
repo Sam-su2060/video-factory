@@ -123,7 +123,7 @@ class CompositionTimingTest(unittest.TestCase):
             job.mkdir()
             (job / "audio").mkdir()
             (job / "script.json").write_text(json.dumps(self.fixture))
-            (job / "request.json").write_text(json.dumps({"topic": "Fixture", "duration_minutes": 1, "draft": True, "delivery_targets": ["youtube"]}))
+            (job / "request.json").write_text(json.dumps({"topic": "Fixture", "duration_minutes": 1, "draft": True, "delivery_targets": ["youtube"], "captions_enabled": True}))
             for index in range(3):
                 (job / "audio" / f"section_{index}.mp3").write_bytes(b"cached-test-audio")
             self.server.DATA_DIR = Path(tmp)
@@ -139,6 +139,7 @@ class CompositionTimingTest(unittest.TestCase):
             with patch.object(self.server, "audio_duration_seconds", side_effect=[2.85, 2.9, 2.95]), \
                  patch.object(self.server, "run_command", side_effect=render), \
                  patch.object(self.server, "TELEGRAM_MAX_SIZE", 1), \
+                 patch.object(self.server, "timeline_subtitles", wraps=timeline_subtitles) as subtitles, \
                  patch.object(self.server, "compress_video") as compress, \
                  patch.object(self.server, "synthesize_speech") as synthesize:
                 self.server.run_pipeline(job.name, job, "Fixture", 1, "")
@@ -146,6 +147,9 @@ class CompositionTimingTest(unittest.TestCase):
                 synthesize.assert_not_called()
             status = json.loads((job / "status.json").read_text())
             self.assertEqual("completed", status["status"], status)
+            subtitles.assert_called_once()
+            self.assertEqual(json.loads((job / "subtitles.json").read_text())["cues"],
+                             json.loads((job / "props.json").read_text())["caption_cues"])
             self.assertEqual("estimated", status["subtitle_timing"])
             self.assertEqual(566, status["total_duration_frames"])
             self.assertEqual(566 / 30, status["total_duration_seconds"])
@@ -294,6 +298,16 @@ class CompositionTimingTest(unittest.TestCase):
         _srt, sub_payload = timeline_subtitles(tl)
         self.assertEqual("word_aligned", sub_payload["timing"])
         self.assertAlmostEqual(97 / 30 + 0.05, sub_payload["cues"][0]["start_seconds"], places=6)
+
+        # The overlay needs cue-level provenance when only some sections have
+        # verified word timing. A timeline-level "mixed" label is insufficient.
+        mixed = build_timeline([section, {"id": "s2", "text": "Next step.", "duration_seconds": 3}],
+                               prepare_fn=self.server._prepare_tts_text)
+        _, subtitles = timeline_subtitles(mixed)
+        self.assertEqual("mixed", subtitles["timing"])
+        self.assertEqual({"word_aligned", "estimated"}, {cue["timing"] for cue in subtitles["cues"]})
+        self.assertTrue(all(c["timing"] == ("word_aligned" if c.get("word_ids") else "estimated")
+                            for c in subtitles["cues"]))
 
 
 if __name__ == "__main__":

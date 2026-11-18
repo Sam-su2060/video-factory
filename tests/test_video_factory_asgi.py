@@ -1,8 +1,10 @@
 """Opt-in real locked FastAPI stack. No network/provider work, only temp data."""
+import hashlib
 import importlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -43,11 +45,100 @@ class RealAsgiTest(unittest.TestCase):
         self.assertEqual(422, self.post(duration_minutes="not a number").status_code)
         self.assertEqual(400, self.post(idempotency_key="x" * 241).status_code)
 
+    def test_real_finalize_thumbnail_checksum_and_authenticated_download(self):
+        from video_factory.providers.tts import speech_result
+
+        response = self.post(draft=False, background_music=False, delivery_targets=[])
+        self.assertEqual(200, response.status_code, response.text)
+        job_id = response.json()["job_id"]
+        job_dir = self.server.DATA_DIR / job_id
+        (job_dir / "script.json").write_text(json.dumps({
+            "title": "Offline finalize fixture",
+            "subtitle": "Synthetic media, not a provider render",
+            "claim_schema_version": 1,
+            "claim_catalog": [],
+            "sections": [{
+                "id": "s1", "text": "A local fixture checks the completed video download.",
+                "duration_seconds": 1.0, "section_title": "Download check",
+                "visual_hint": "concept", "visual_icon": "rocket",
+                "claim_ids": [], "content_kind": "explanatory",
+            }],
+        }))
+
+        def ffmpeg(*args):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", *args],
+                           check=True, capture_output=True, timeout=30)
+
+        def local_speech(text, audio_path, _api_key, *, speed=1.0, **kwargs):
+            ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+                   "-c:a", "libmp3lame", str(audio_path))
+            return speech_result(text, audio_path, provider="openai", model="tts-1", voice="alloy",
+                                 settings={"response_format": "mp3", "speed": speed})
+
+        def local_render(cmd, stage, **kwargs):
+            self.assertEqual("render", stage)
+            duration = json.loads((job_dir / "timeline.json").read_text())["total_duration_seconds"]
+            ffmpeg("-f", "lavfi", "-i", f"color=c=blue:s=320x180:r=30:d={duration}",
+                   "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={duration}",
+                   "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                   "-c:a", "aac", "-movflags", "+faststart", str(job_dir / "output.mp4"))
+            ffmpeg("-i", str(job_dir / "output.mp4"), "-frames:v", "1",
+                   str(job_dir / "thumbnail.png"))
+            # Existing media must not become downloadable before real finalization.
+            self.assertEqual(409, self.client.get(f"/download/{job_id}", headers=self.headers).status_code)
+
+        # Replace only provider/browser/optional export work. Plain functions keep
+        # the production verifier's synthetic-fixture bypass disabled.
+        with patch.object(self.server, "REMOTION_DIR", job_dir / "remotion"), \
+             patch.object(self.server, "RENDER_SCALE", "0.16666666666666666"), \
+             patch.object(self.server, "SEMANTIC_CRITIC_ENABLED", False), \
+             patch.object(self.server, "get_script_candidates", side_effect=AssertionError("provider forbidden")), \
+             patch.object(self.server, "_llm_seo_overrides", return_value={}), \
+             patch.object(self.server, "synthesize_speech", new=local_speech), \
+             patch.object(self.server, "run_command", new=local_render), \
+             patch.object(self.server, "generate_thumbnail", return_value=job_dir / "thumbnail.png"), \
+             patch.object(self.server, "export_youtube_deliverable", return_value=False):
+            self.server.run_pipeline(job_id, job_dir, "Offline fixture", 1, "")
+
+        response = self.client.get(f"/status/{job_id}", headers=self.headers)
+        self.assertEqual(200, response.status_code, response.text)
+        status = response.json()
+        self.assertEqual("completed", status["status"], status)
+        self.assertEqual("finalize", status["stage"])
+        self.assertTrue(status["media_verified"])
+        self.assertFalse(status["upload_eligible"])
+        thumbnail = (job_dir / "thumbnail.png").read_bytes()
+        self.assertGreater(len(thumbnail), 0)
+        self.assertEqual(hashlib.sha256(thumbnail).hexdigest(), status["thumbnail_sha256"])
+        self.assertEqual(str(job_dir / "thumbnail.png"), status["thumbnail_path"])
+        media = (job_dir / "output.mp4").read_bytes()
+        self.assertGreater(len(media), 0)
+        verification = json.loads((job_dir / "media_verification.json").read_text())
+        self.assertTrue(verification["full_decode"])
+        self.assertEqual(hashlib.sha256(media).hexdigest(), verification["sha256"])
+        for endpoint, expected, media_type in (
+            (status["download_endpoint"], media, "video/mp4"),
+            (f"/thumbnail/{job_id}", thumbnail, "image/png"),
+        ):
+            with self.subTest(endpoint=endpoint):
+                for headers in ({}, {"X-N8N-Bridge-Token": "wrong-fixture-token"}):
+                    self.assertEqual(401, self.client.get(endpoint, headers=headers).status_code)
+                downloaded = self.client.get(endpoint, headers=self.headers)
+                self.assertEqual(200, downloaded.status_code, downloaded.text if downloaded.status_code != 200 else "")
+                self.assertEqual(media_type, downloaded.headers["content-type"])
+                self.assertEqual(expected, downloaded.content)
+
     def test_real_idempotency_conflict_drain_and_expiration(self):
         first = self.post()
         self.assertEqual(200, first.status_code, first.text)
         job_id = first.json()["job_id"]
         self.assertEqual(job_id, self.post().json()["job_id"])
+        self.assertEqual(job_id, self.post(captions_enabled=False).json()["job_id"])
+        self.assertEqual(409, self.post(captions_enabled=True).status_code)
+        captioned = self.post(captions_enabled=True, idempotency_key="new-caption-preview")
+        self.assertEqual(200, captioned.status_code, captioned.text)
+        request_file = self.server.DATA_DIR / captioned.json()["job_id"] / "request.json"
+        self.assertIs(json.loads(request_file.read_text())["captions_enabled"], True)
         self.assertEqual(409, self.post(tone="Changed brief").status_code)
         (self.server.DATA_DIR / ".draining").touch()
         self.assertEqual(job_id, self.post().json()["job_id"])

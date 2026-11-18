@@ -61,6 +61,12 @@
               "value": false
             },
             {
+              "id": "44990125-24eb-4ff4-ac8c-c6f253143116",
+              "name": "captions_enabled",
+              "type": "boolean",
+              "value": false
+            },
+            {
               "id": "44990125-24eb-4ff4-ac8c-c6f253143106",
               "name": "delivery_targets",
               "type": "array",
@@ -177,7 +183,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ topic: $json.topic, duration_minutes: $json.duration_minutes, audience: $json.audience, key_points: $json.key_points, tone: $json.tone, draft: $json.draft, background_music: $json.background_music, delivery_targets: $json.delivery_targets, seed_sources: $json.seed_sources, spine_template: $json.spine_template, target_duration_seconds: $json.target_duration_seconds, render_drawio_diagrams: $json.render_drawio_diagrams, telegram_chat_id: $json.telegram_chat_id, n8n_execution_id: (typeof $execution !== 'undefined' && $execution?.id) ? String($execution.id) : $json.n8n_execution_id, n8n_workflow_id: $workflow.id }) }}",
+        "jsonBody": "={{ JSON.stringify({ topic: $json.topic, duration_minutes: $json.duration_minutes, audience: $json.audience, key_points: $json.key_points, tone: $json.tone, draft: $json.draft, background_music: $json.background_music, captions_enabled: $json.captions_enabled === true, delivery_targets: $json.delivery_targets, seed_sources: $json.seed_sources, spine_template: $json.spine_template, target_duration_seconds: $json.target_duration_seconds, render_drawio_diagrams: $json.render_drawio_diagrams, telegram_chat_id: $json.telegram_chat_id, n8n_execution_id: (typeof $execution !== 'undefined' && $execution?.id) ? String($execution.id) : $json.n8n_execution_id, n8n_workflow_id: $workflow.id }) }}",
         "options": {
           "timeout": 30000,
           "allowUnauthorizedCerts": false,
@@ -385,6 +391,24 @@
               "name": "thumbnail_status",
               "type": "string",
               "value": "={{ ['reported_present','reported_absent','unknown'].includes($node[\"Check Status\"].json.thumbnail_status) ? $node[\"Check Status\"].json.thumbnail_status : 'unknown' }}"
+            },
+            {
+              "id": "44990125-24eb-4ff4-ac8c-c6f253143117",
+              "name": "requested_duration_seconds",
+              "type": "number",
+              "value": "={{ typeof $node[\"Check Status\"].json.requested_duration_seconds === 'number' && Number.isFinite($node[\"Check Status\"].json.requested_duration_seconds) && $node[\"Check Status\"].json.requested_duration_seconds > 0 && $node[\"Check Status\"].json.requested_duration_seconds <= 3600 ? $node[\"Check Status\"].json.requested_duration_seconds : null }}"
+            },
+            {
+              "id": "44990125-24eb-4ff4-ac8c-c6f253143118",
+              "name": "measured_duration_seconds",
+              "type": "number",
+              "value": "={{ typeof $node[\"Check Status\"].json.measured_duration_seconds === 'number' && Number.isFinite($node[\"Check Status\"].json.measured_duration_seconds) && $node[\"Check Status\"].json.measured_duration_seconds > 0 && $node[\"Check Status\"].json.measured_duration_seconds <= 3600 ? $node[\"Check Status\"].json.measured_duration_seconds : null }}"
+            },
+            {
+              "id": "44990125-24eb-4ff4-ac8c-c6f253143119",
+              "name": "duration_assessment",
+              "type": "string",
+              "value": "Reported timeline estimate only; not media-probed, billed or certified"
             },
             {
               "id": "56737d75-9d12-44f6-a2d6-a11f3964f79f",

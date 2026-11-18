@@ -22,7 +22,7 @@ import uuid
 BASE_URL = "http://127.0.0.1:50090"
 STATE_FILE = os.path.join(tempfile.gettempdir(), f"videojob_last_job_{os.getuid()}.json")
 MAX_WAIT_SECS = 3600
-CREATIVE_BRIEF_FIELDS = {"audience", "key_points", "tone", "draft", "background_music", "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds"}
+CREATIVE_BRIEF_FIELDS = {"audience", "key_points", "tone", "draft", "background_music", "captions_enabled", "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds"}
 
 
 def _build_request_headers() -> dict[str, str]:
@@ -85,9 +85,11 @@ def _validated_brief(brief: dict[str, object] | None) -> dict[str, object]:
     if set(brief) - CREATIVE_BRIEF_FIELDS:
         raise ValueError("unsupported creative brief field; credentials and request overrides are not allowed")
     for name, value in brief.items():
+        if name == "captions_enabled" and type(value) is not bool:
+            raise ValueError("invalid creative brief type for captions_enabled")
         if value is None:
             continue
-        if name in {"draft", "background_music"}:
+        if name in {"draft", "background_music", "captions_enabled"}:
             valid = isinstance(value, bool)
         elif name in {"audience", "tone", "spine_template"}:
             valid = isinstance(value, str)
@@ -129,7 +131,10 @@ def _same_reuse_scope(
         and _to_bool(state.get("render_drawio_diagrams", False)) == render_drawio_diagrams
         and str(state.get("n8n_execution_id", "") or "").strip() == n8n_execution_id
         and (not idempotency_key or state.get("idempotency_key") == idempotency_key)
-        and state.get("brief", {}) == _validated_brief(brief)
+        # Captions default off, including legacy state/pinned inputs without it.
+        and isinstance(state.get("brief", {}), dict)
+        and {"captions_enabled": False, **state.get("brief", {})}
+        == {"captions_enabled": False, **_validated_brief(brief)}
     )
 
 
@@ -458,7 +463,7 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--drawio-diagrams", action="store_true")
     start.add_argument("--n8n-execution-id", default="")
     start.add_argument("--idempotency-key", default="", help="Stable retry identity; use a new key for an intentional new generation")
-    start.add_argument("--brief-json", default="{}", help="Creative brief JSON: audience, key_points, tone, draft, background_music, delivery_targets, seed_sources, spine_template, target_duration_seconds")
+    start.add_argument("--brief-json", default="{}", help="Creative brief JSON: audience, key_points, tone, draft, background_music, captions_enabled (boolean; estimated captions, default false), delivery_targets, seed_sources, spine_template, target_duration_seconds")
     start.set_defaults(func=cmd_start)
 
     wait = sub.add_parser("wait", help="Wait for job completion")

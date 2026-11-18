@@ -32,11 +32,12 @@ class CreativeBriefTransportTest(unittest.TestCase):
         self.bridge = load_bridge_module_without_drawio_env()
 
     def test_bridge_start_and_run_forward_brief_without_copying_environment_keys(self):
+        brief = {**BRIEF, "captions_enabled": True}
         for command in ("start", "run"):
             with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp:
                 self.cli.STATE_FILE = str(Path(tmp) / "reuse.json")
                 builder = getattr(self.bridge, f"_build_videojob_{command}")
-                cmd = builder({"topic": "Safe deployments", "telegram_chat_id": "123", **BRIEF})
+                cmd = builder({"topic": "Safe deployments", "telegram_chat_id": "123", **brief})
                 args = self.cli.build_parser().parse_args(cmd[1:])
                 with patch.dict(os.environ, {"OPENROUTER_API_KEY": "helper-key-must-not-travel"}), \
                      patch.object(self.cli, "request_json", return_value={"job_id": "job_12345678"}) as request, \
@@ -45,12 +46,12 @@ class CreativeBriefTransportTest(unittest.TestCase):
                      patch.object(self.cli, "emit", return_value=0):
                     self.assertEqual(0, args.func(args))
                 payload = request.call_args.args[2]
-                self.assertEqual(BRIEF, {name: payload[name] for name in BRIEF})
+                self.assertEqual(brief, {name: payload[name] for name in brief})
                 self.assertNotIn("openai_api_key", payload)
                 self.assertNotIn("helper-key-must-not-travel", json.dumps(payload))
                 if command == "run":
                     saved = json.loads(Path(self.cli.STATE_FILE).read_text())
-                    self.assertEqual(BRIEF, saved["brief"])
+                    self.assertEqual(brief, saved["brief"])
                     self.assertNotIn("helper-key-must-not-travel", json.dumps(saved))
 
     def test_omitted_brief_keeps_legacy_chat_delivery_and_draft_defaults(self):
@@ -62,6 +63,54 @@ class CreativeBriefTransportTest(unittest.TestCase):
         payload = request.call_args.args[2]
         self.assertEqual(["telegram"], payload["delivery_targets"])
         self.assertNotIn("draft", payload)
+        self.assertNotIn("captions_enabled", payload)
+
+    def test_caption_boolean_transport_keeps_false_and_missing_distinct_in_payload(self):
+        for command in ("start", "run"):
+            for fields in ({}, {"captions_enabled": False}, {"captions_enabled": True}):
+                with self.subTest(command=command, fields=fields):
+                    builder = getattr(self.bridge, f"_build_videojob_{command}")
+                    args = self.cli.build_parser().parse_args(builder({"topic": "Fixture", **fields})[1:])
+                    brief = self.cli._brief_from_args(args)
+                    self.assertEqual(fields, brief)
+                    with patch.object(self.cli, "request_json", return_value={}) as request:
+                        self.cli.start_job("Fixture", 0, "", brief=brief)
+                    payload = request.call_args.args[2]
+                    self.assertEqual(fields, {key: payload[key] for key in fields})
+                    self.assertEqual("captions_enabled" in fields, "captions_enabled" in payload)
+
+    def test_caption_nonbooleans_are_rejected_before_helpers_or_requests(self):
+        for command in ("start", "run"):
+            for value in (None, "true", "false", 1, 0, [], {}):
+                with self.subTest(command=command, value=value):
+                    builder = getattr(self.bridge, f"_build_videojob_{command}")
+                    with self.assertRaisesRegex(ValueError, "captions_enabled"):
+                        builder({"topic": "Fixture", "captions_enabled": value})
+                    args = self.cli.build_parser().parse_args([
+                        command, "--topic", "Fixture",
+                        "--brief-json", json.dumps({"captions_enabled": value}),
+                    ])
+                    with patch.object(self.cli, "request_json") as request, \
+                         patch.object(self.cli, "_load_state") as state, \
+                         patch.object(self.cli, "emit", return_value=3) as emit:
+                        self.assertEqual(3, args.func(args))
+                    request.assert_not_called()
+                    state.assert_not_called()
+                    self.assertEqual(400, emit.call_args.args[0]["status_code"])
+
+    def test_caption_reuse_defaults_off_but_opt_in_is_a_different_scope(self):
+        for stored in ({}, {"captions_enabled": False}, {"captions_enabled": True}):
+            for requested in ({}, {"captions_enabled": False}, {"captions_enabled": True}):
+                with self.subTest(stored=stored, requested=requested):
+                    state = {"topic": "Fixture", "duration": 0, "brief": {**BRIEF, **stored}}
+                    self.assertEqual(stored.get("captions_enabled", False) is requested.get("captions_enabled", False),
+                                     self.cli._same_reuse_scope(
+                                         state, "Fixture", 0, "", False, "", brief={**BRIEF, **requested}))
+        legacy = {"topic": "Fixture", "duration": 0}
+        self.assertTrue(self.cli._same_reuse_scope(
+            legacy, "Fixture", 0, "", False, "", brief={"captions_enabled": False}))
+        self.assertFalse(self.cli._same_reuse_scope(
+            legacy, "Fixture", 0, "", False, "", brief={"captions_enabled": True}))
 
     def test_direct_cli_accepts_string_key_points_and_explicit_media_target(self):
         brief = {**BRIEF, "key_points": "rollback; recovery", "draft": True,
@@ -103,14 +152,15 @@ class CreativeBriefTransportTest(unittest.TestCase):
 
     def test_brief_cannot_override_request_identity_or_provider_credentials(self):
         with patch.object(self.cli, "request_json") as request:
-            for name in ("topic", "duration_minutes", "idempotency_key", "openai_api_key", "openrouter_api_key"):
+            for name in ("topic", "duration_minutes", "idempotency_key", "openai_api_key", "openrouter_api_key", "three_pilot_enabled"):
                 with self.subTest(field=name), self.assertRaises(ValueError):
                     self.cli.start_job("Fixture", 2, "", brief={name: "override"})
             request.assert_not_called()
         command = self.bridge._build_videojob_start({
-            "topic": "Fixture", "openai_api_key": "must-not-travel", **BRIEF,
+            "topic": "Fixture", "openai_api_key": "must-not-travel", "three_pilot_enabled": True, **BRIEF,
         })
         self.assertNotIn("must-not-travel", json.dumps(command))
+        self.assertNotIn("three_pilot_enabled", json.dumps(command))
 
     def test_nullable_fields_retain_server_defaults(self):
         brief = {name: None for name in BRIEF}
@@ -119,11 +169,12 @@ class CreativeBriefTransportTest(unittest.TestCase):
         self.assertEqual(brief, {name: request.call_args.args[2][name] for name in brief})
 
     def test_retries_retain_the_same_brief_and_identity(self):
+        brief = {**BRIEF, "captions_enabled": True}
         with patch.object(self.cli, "request_json", side_effect=[TimeoutError("lost response"), {}]) as request:
-            self.cli.start_job_with_retries("Fixture", 2, "", brief=BRIEF, backoff_secs=0)
+            self.cli.start_job_with_retries("Fixture", 2, "", brief=brief, backoff_secs=0)
         first, second = [call.args[2] for call in request.call_args_list]
         self.assertEqual(first, second)
-        self.assertEqual(BRIEF, {name: second[name] for name in BRIEF})
+        self.assertEqual(brief, {name: second[name] for name in brief})
         self.assertTrue(second["idempotency_key"])
 
     def test_changed_brief_never_reuses_an_active_job(self):
@@ -172,7 +223,7 @@ class CredentialPreferenceTest(unittest.TestCase):
 
 class WorkflowBriefTest(unittest.TestCase):
     def test_workflow_inputs_and_json_expressions_preserve_false_and_empty_arrays(self):
-        expected = {**BRIEF, "spine_template": "", "target_duration_seconds": 0}
+        expected = {**BRIEF, "spine_template": "", "target_duration_seconds": 0, "captions_enabled": False}
         for name in ("video-factory-start-render.json", "video-factory-run-and-preview.json"):
             workflow = json.loads((ROOT / "workflows" / name).read_text())
             nodes = {node["name"]: node for node in workflow["nodes"]}
@@ -191,6 +242,31 @@ process.stdout.write(result);
             payload = json.loads(result.stdout)
             self.assertEqual(expected, {field: payload[field] for field in expected}, name)
             self.assertFalse(nodes["Start Video Job"].get("retryOnFail"))
+
+    def test_workflow_captions_require_literal_true_even_with_legacy_pinned_inputs(self):
+        source = """
+const assert = require('node:assert/strict');
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const nodes = Object.fromEntries(input.nodes.map(n => [n.name, n]));
+const fields = nodes['Video Inputs'].parameters.assignments.assignments;
+assert.deepEqual(fields.find(a => a.name === 'captions_enabled').value, false);
+assert.equal(fields.find(a => a.name === 'captions_enabled').type, 'boolean');
+assert.ok(!fields.some(a => a.name === 'three_pilot_enabled'));
+const expression = nodes['Start Video Job'].parameters.jsonBody;
+for (const flag of [true,false,'true','false',1,0,null,undefined,[],{}]) {
+  const pinned = {topic:'Fixture',n8n_execution_id:'92',three_pilot_enabled:true};
+  if (flag !== undefined) pinned.captions_enabled = flag;
+  const result = JSON.parse(Function('$json','$workflow','$execution',
+    'return (' + expression.slice(3,-2) + ')')(pinned,{id:'offline'},{id:101}));
+  assert.equal(result.captions_enabled, flag === true);
+  assert.equal(result.n8n_execution_id,'101');
+  assert.ok(!('three_pilot_enabled' in result));
+}
+"""
+        for name in ("video-factory-start-render.json", "video-factory-run-and-preview.json"):
+            with self.subTest(workflow=name):
+                subprocess.run(["node", "-e", source], text=True, capture_output=True, check=True,
+                               input=(ROOT / "workflows" / name).read_text(), timeout=20)
 
     def test_start_video_job_prefers_live_execution_id_when_video_inputs_are_pinned(self):
         for name in ("video-factory-start-render.json", "video-factory-run-and-preview.json"):

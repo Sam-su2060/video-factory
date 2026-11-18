@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -119,6 +120,7 @@ def _command_http_status(path: str, exit_code: int, payload: dict[str, Any]) -> 
 PREVIEW_JOB_ID = re.compile(r"job_[0-9a-f]{8}")
 PREVIEW_STATUSES = {"queued", "processing", "running", "completed", "failed"}
 PREVIEW_DIAGNOSTIC_STATUSES = {"pass", "fail", "unknown", "not_run"}
+PREVIEW_MAX_DURATION_SECONDS = 3600
 
 
 def _preview_summary(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -137,6 +139,14 @@ def _preview_summary(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     def reported(name: str, allowed: set[str]) -> str:
         value = payload.get(name)
         return value if isinstance(value, str) and value in allowed else "unknown"
+
+    def duration(name: str) -> int | float | None:
+        value = payload.get(name)
+        # Status lengths describe the producer's timeline, not probed media.
+        # Zero/absent auto targets and malformed or oversized reports are unknown.
+        return value if (type(value) in (int, float)
+                         and 0 < value <= PREVIEW_MAX_DURATION_SECONDS
+                         and math.isfinite(value)) else None
 
     location = None
     # Missing expiry is the legacy unexpired state; malformed flags fail closed.
@@ -174,6 +184,9 @@ def _preview_summary(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         },
         "download": location,
         "thumbnail_status": thumbnail_status,
+        "requested_duration_seconds": duration("requested_duration_seconds"),
+        "measured_duration_seconds": duration("measured_duration_seconds"),
+        "duration_assessment": "Reported timeline estimate only; not media-probed, billed or certified",
         "upload_eligible": False,
     }
 
@@ -254,8 +267,10 @@ def _append_generation_identity(cmd: list[str], body: dict[str, Any]) -> None:
 def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
     # Allowlist creative fields; never copy credentials or request identity into
     # the brief. Membership, not truthiness, preserves explicit []/False/null.
-    fields = ("audience", "key_points", "tone", "draft", "background_music", "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds")
+    fields = ("audience", "key_points", "tone", "draft", "background_music", "captions_enabled", "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds")
     brief = {name: body[name] for name in fields if name in body}
+    if "captions_enabled" in brief and type(brief["captions_enabled"]) is not bool:
+        raise ValueError("invalid creative brief type for captions_enabled")
     if brief:
         cmd.extend(["--brief-json", json.dumps(brief)])
 
