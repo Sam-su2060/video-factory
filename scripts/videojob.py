@@ -8,6 +8,7 @@ agent can follow a deterministic, low-iteration workflow.
 from __future__ import annotations
 
 import argparse
+from email.utils import mktime_tz, parsedate_tz
 import json
 import os
 import shutil
@@ -22,6 +23,9 @@ import uuid
 BASE_URL = "http://127.0.0.1:50090"
 STATE_FILE = os.path.join(tempfile.gettempdir(), f"videojob_last_job_{os.getuid()}.json")
 MAX_WAIT_SECS = 3600
+# Leave capacity for other requests under the factory's 10/minute limit.
+DEFAULT_POLL_INTERVAL = 15
+MIN_POLL_INTERVAL = 10
 CREATIVE_BRIEF_FIELDS = {"audience", "key_points", "tone", "draft", "background_music", "captions_enabled", "three_pilot_enabled", "visual_test_preset", "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds"}
 
 
@@ -244,6 +248,8 @@ def status_job(job_id: str, retries: int = 3, backoff_secs: float = 0.5) -> dict
         try:
             return request_json("GET", f"/status/{job_id}", timeout=20)
         except Exception as e:  # noqa: BLE001
+            if isinstance(e, urllib.error.HTTPError) and e.code == 429:
+                raise  # Let the wait loop schedule the next attempt, not the short backoff.
             last_exc = e
             if attempt + 1 < max(1, retries):
                 time.sleep(backoff_secs * (2**attempt))
@@ -264,22 +270,51 @@ def download_job(job_id: str, out_path: str) -> str:
     return out_path
 
 
-def wait_for_job(job_id: str, wait_secs: int, poll_interval: int) -> dict[str, object]:
-    deadline = time.time() + max(1, wait_secs)
+def _retry_after_secs(error: urllib.error.HTTPError) -> float:
+    value = error.headers.get("Retry-After", "") if error.headers is not None else ""
+    try:
+        return max(0, int(value))
+    except ValueError:
+        try:
+            date = parsedate_tz(value)
+            if date is not None:
+                return max(0, mktime_tz(date) - time.time())
+        except (OverflowError, ValueError):
+            pass
+    return 0
+
+
+def wait_for_job(
+    job_id: str, wait_secs: int, poll_interval: int, *,
+    reuse_checked: bool = False,
+    reuse_check_error: Exception | None = None,
+) -> dict[str, object]:
+    deadline = time.monotonic() + max(1, wait_secs)
+    interval = max(MIN_POLL_INTERVAL, poll_interval)
     last: dict[str, object] = {}
     last_error = ""
-    while time.time() < deadline:
+    # A reuse-path status check already polled this job; wait one interval before the next poll.
+    delay = interval if reuse_checked or reuse_check_error is not None else 0
+    if reuse_check_error is not None:
+        last_error = str(reuse_check_error)
+        if isinstance(reuse_check_error, urllib.error.HTTPError) and reuse_check_error.code == 429:
+            delay = max(interval, _retry_after_secs(reuse_check_error))
+    while (remaining := deadline - time.monotonic()) > 0:
+        if delay:
+            time.sleep(min(delay, remaining))
+            if time.monotonic() >= deadline:
+                break
+        delay = interval
         try:
-            last = status_job(job_id)
+            last = status_job(job_id, retries=1)
             last_error = ""
         except Exception as e:  # noqa: BLE001
             last_error = str(e)
-            time.sleep(max(1, poll_interval))
+            if isinstance(e, urllib.error.HTTPError) and e.code == 429:
+                delay = max(interval, _retry_after_secs(e))
             continue
-        state = str(last.get("status", ""))
-        if state in ("completed", "failed"):
+        if str(last.get("status", "")) in ("completed", "failed"):
             return last
-        time.sleep(max(1, poll_interval))
     if not last:
         last = {"status": "unknown"}
     if last_error:
@@ -387,6 +422,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         chat_id = _chat_id_from_args(args, brief)
         wait_secs = _bounded_wait_secs(args.wait_secs)
         job_id = ""
+        reuse_checked = False
+        reuse_check_error: Exception | None = None
         state = _load_state()
         same_topic = _same_reuse_scope(
             state,
@@ -405,9 +442,11 @@ def cmd_run(args: argparse.Namespace) -> int:
                     st = status_job(candidate, retries=2)
                     if str(st.get("status", "")) not in ("completed", "failed"):
                         job_id = candidate
-                except Exception:  # noqa: BLE001
+                        reuse_checked = True
+                except Exception as e:  # noqa: BLE001
                     # Under load, status endpoint may briefly fail; keep waiting on known job.
                     job_id = candidate
+                    reuse_check_error = e
 
         if not job_id:
             started = start_job_with_retries(
@@ -439,7 +478,10 @@ def cmd_run(args: argparse.Namespace) -> int:
                 }
             )
 
-        status = wait_for_job(job_id, wait_secs, args.poll_interval)
+        status = wait_for_job(
+            job_id, wait_secs, args.poll_interval,
+            reuse_checked=reuse_checked, reuse_check_error=reuse_check_error,
+        )
         return _emit_wait_result(job_id, status)
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")
@@ -482,14 +524,16 @@ def build_parser() -> argparse.ArgumentParser:
     wait = sub.add_parser("wait", help="Wait for job completion")
     wait.add_argument("--job-id", required=True)
     wait.add_argument("--wait-secs", type=int, default=300)
-    wait.add_argument("--poll-interval", type=int, default=5)
+    wait.add_argument("--poll-interval", type=int, default=DEFAULT_POLL_INTERVAL,
+                      help=f"seconds between status polls (minimum {MIN_POLL_INTERVAL})")
     wait.set_defaults(func=cmd_wait)
 
     run = sub.add_parser("run", help="Start and wait for a job")
     run.add_argument("--topic", required=True)
     run.add_argument("--duration", type=int, default=0, help="minutes; 0 = auto (topic/architect decides)")
     run.add_argument("--wait-secs", type=int, default=600)
-    run.add_argument("--poll-interval", type=int, default=5)
+    run.add_argument("--poll-interval", type=int, default=DEFAULT_POLL_INTERVAL,
+                     help=f"seconds between status polls (minimum {MIN_POLL_INTERVAL})")
     run.add_argument("--telegram-chat-id", default="")
     run.add_argument("--drawio-diagrams", action="store_true")
     run.add_argument("--n8n-execution-id", default="")

@@ -32,6 +32,17 @@ class N8nBridgeDrawioConfigTest(unittest.TestCase):
         self.assertIn("Environment=DRAWIO_DIAGRAM_BIN=/var/lib/video-factory/current/helpers/drawio_diagram.py", unit)
 
 
+class N8nBridgePollingTest(unittest.TestCase):
+    def test_run_and_wait_poll_defaults_and_override(self):
+        module = load_bridge_module_without_drawio_env()
+        for builder, body in ((module._build_videojob_run, {"topic": "Fixture"}),
+                              (module._build_videojob_wait, {"job_id": "job_abc12345"})):
+            for override, expected in (({}, "15"), ({"poll_interval": 30}, "30")):
+                with self.subTest(builder=builder.__name__, override=override):
+                    cmd = builder({**body, **override})
+                    self.assertEqual(expected, cmd[cmd.index("--poll-interval") + 1])
+
+
 class N8nBridgeYoutubeUploadTest(unittest.TestCase):
     def test_youtube_upload_command_uses_n8n_oauth_bearer_token(self):
         module = load_bridge_module_without_drawio_env()

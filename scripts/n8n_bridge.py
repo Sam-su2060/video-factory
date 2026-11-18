@@ -43,6 +43,7 @@ DRAWIO_OUTPUT_ROOT = os.environ.get("DRAWIO_OUTPUT_ROOT", "/tmp/n8n-diagrams").s
 VIDEO_FACTORY_DATA_ROOT = os.environ.get("VIDEO_FACTORY_DATA_ROOT", "/var/lib/video-factory/data").strip() or "/var/lib/video-factory/data"
 VIDEO_FACTORY_BASE_URL = os.environ.get("VIDEO_FACTORY_BASE_URL", "http://127.0.0.1:50090").strip().rstrip("/") or "http://127.0.0.1:50090"
 N8N_INSTANCE_ID = os.environ.get("N8N_INSTANCE_ID", "local").strip() or "local"
+DEFAULT_POLL_INTERVAL = 15  # Match the videojob CLI default.
 
 
 def _json_response(handler: BaseHTTPRequestHandler, status: int, payload: dict[str, Any]) -> None:
@@ -306,7 +307,7 @@ def _build_videojob_run(body: dict[str, Any]) -> list[str]:
     # architect pass size the video for the material.
     duration = int(body.get("duration_minutes", body.get("duration", 0)))
     wait_secs = int(body.get("wait_secs", 900))
-    poll_interval = int(body.get("poll_interval", 5))
+    poll_interval = int(body.get("poll_interval", DEFAULT_POLL_INTERVAL))
     cmd = [
         VIDEOJOB_BIN,
         "run",
@@ -334,7 +335,7 @@ def _build_videojob_wait(body: dict[str, Any]) -> list[str]:
     if not job_id:
         raise ValueError("job_id is required")
     wait_secs = int(body.get("wait_secs", 900))
-    poll_interval = int(body.get("poll_interval", 5))
+    poll_interval = int(body.get("poll_interval", DEFAULT_POLL_INTERVAL))
     return [
         VIDEOJOB_BIN,
         "wait",
