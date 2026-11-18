@@ -1,0 +1,626 @@
+{
+  "id": "7028e8bf-8363-5884-a8f6-24900ff5fc9c",
+  "name": "Video Factory - Fixed Lease Showcase Preview",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "9fbe90d4-b69c-5b83-8f1f-5712681fd98a",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "35aad16e-b96a-5509-9052-0d4dc18e4114",
+              "name": "topic",
+              "type": "string",
+              "value": "Synthetic Lease Queue: Retry Without Duplicate Work"
+            },
+            {
+              "id": "143c8866-76a2-5615-9361-387f74d91462",
+              "name": "audience",
+              "type": "string",
+              "value": "Platform engineers and SREs"
+            },
+            {
+              "id": "d241b245-7157-5281-ba4f-ebb24b97137c",
+              "name": "key_points",
+              "type": "array",
+              "value": [
+                "1. Follow a request: ingress motion_scene motion-request-flow. Trace gateway intake and queueing to a lease-owning worker publishing a result.",
+                "2. Guard the write: show Shiki TypeScript using code and code_language typescript. Claim a lease, commit under its fencing token, and release in finally.",
+                "3. Trace the lease handoff: native ELK graph, diagram_mode animated_graph, with Job Queue \u2192 Worker \u2192 Lease Store in diagram_nodes and diagram_edges.",
+                "4. Replay the lease checks: terminal approved_terminal_fixtures: [\"vf-lease-verify-v1\"]. Show only the approved fixture, not live shell output.",
+                "5. Split work across workers: motion_scene motion-worker-scale. Parallel workers claim different jobs from the same queue.",
+                "6. Recover with a fresh lease: failover motion_scene motion-failure-recovery. A standby waits for a fresh lease rather than reusing the old worker's token.",
+                "7. See the path in depth: motion_scene motion-three-architecture, an eligible 3D architecture pilot with a 2D fallback. Show intake, lease check, execution and guarded write.",
+                "Keep every shot explicitly illustrative. Request caption cues and a short, high-contrast thumbnail for One Request. Built to Recover. No metrics or real incident claims."
+              ]
+            },
+            {
+              "id": "e27e3477-5c5e-560a-8f90-521a61e77cdf",
+              "name": "tone",
+              "type": "string",
+              "value": "Practical, concise, hypothesis clearly labeled; focus on stale-worker fencing"
+            },
+            {
+              "id": "d4705a5a-0742-55cc-b70f-8e8c9ed5a03f",
+              "name": "download_mp4",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "name": "preview_started_at_ms",
+              "type": "number",
+              "value": "={{ Date.now() }}",
+              "id": "5430f053-1260-5039-8b5c-1a8618ae0412"
+            }
+          ]
+        }
+      },
+      "id": "9ea22a10-78a9-5573-b511-f16a15386005",
+      "name": "Video Inputs",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        520,
+        300
+      ],
+      "notes": "Fixed 60-second synthetic storyboard (lease-showcase-v1). The brief documents the preset; use the main Run And Preview workflow for custom topics. Use only with the matching preset-aware release. Run manually and unpinned. Live TTS can cost. No external delivery. 3D and visual coverage are not guaranteed.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.2.2:50092/videojob/start",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($execution?.id && $workflow?.id ? {\n    topic: $json.topic, duration_minutes: 0, target_duration_seconds: 60,\n    audience: $json.audience, key_points: $json.key_points, tone: $json.tone,\n    visual_test_preset: 'lease-showcase-v1', captions_enabled: true, three_pilot_enabled: true,\n    draft: false, background_music: false, render_drawio_diagrams: false, delivery_targets: [],\n    n8n_execution_id: String($execution.id), n8n_workflow_id: $workflow.id\n  } : {}) }}",
+        "options": {
+          "timeout": 30000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "56ca65c3-4b74-5b79-a18e-5e388aea8049",
+      "name": "Start Video Job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        820,
+        300
+      ],
+      "retryOnFail": false
+    },
+    {
+      "parameters": {
+        "amount": 90,
+        "unit": "seconds"
+      },
+      "id": "97828d2c-3fb2-5fe4-9e1b-720cfbaf20a2",
+      "name": "Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [
+        1080,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://10.0.2.2:50092/videojob/status/{{$node[\"Start Video Job\"].json[\"job_id\"]}}?view=preview",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "9c619228-e1d3-5fae-9df1-c7af12677d7f",
+      "name": "Check Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1340,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.status }}",
+              "value2": "completed"
+            }
+          ]
+        }
+      },
+      "id": "d225201f-e1bf-5bff-a4cd-84c4a0f06f30",
+      "name": "Is Done?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1600,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=http://10.0.2.2:50092/videojob/download/{{$node[\"Start Video Job\"].json[\"job_id\"]}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data",
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "596f9d7c-b4b3-57cc-9347-aaf248503c49",
+      "name": "Download MP4",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1880,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "options": {
+          "stripBinary": false
+        },
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1fdd125a-a65c-5f71-95ea-a236be6984ab",
+              "name": "preview_ready",
+              "type": "boolean",
+              "value": "={{ !!$binary?.data }}"
+            },
+            {
+              "id": "9c0c8977-193a-5e35-a5e7-d5fc966d0f48",
+              "name": "job_id",
+              "type": "string",
+              "value": "={{ typeof $node[\"Check Status\"].json.job_id === 'string' && $node[\"Check Status\"].json.job_id.length === 12 && /^job_[0-9a-f]{8}$/.test($node[\"Check Status\"].json.job_id) ? $node[\"Check Status\"].json.job_id : '' }}"
+            },
+            {
+              "id": "20b39c92-3290-59ba-9731-6e24617dbf78",
+              "name": "render_status",
+              "type": "string",
+              "value": "={{ ['queued','processing','running','completed','failed'].includes($node[\"Check Status\"].json.status) ? $node[\"Check Status\"].json.status : 'unknown' }}"
+            },
+            {
+              "id": "ccee3791-97fe-5e2d-8693-2050a3e409a6",
+              "name": "qc_assessment",
+              "type": "string",
+              "value": "reported_unverified"
+            },
+            {
+              "id": "3fa5580e-e2a5-5fc8-9df9-a8540f6f8eae",
+              "name": "upload_qc_status",
+              "type": "string",
+              "value": "={{ ['blocked','pass','unknown'].includes($node[\"Check Status\"].json.qc?.upload_qc_status) ? $node[\"Check Status\"].json.qc.upload_qc_status : 'unknown' }}"
+            },
+            {
+              "id": "811487a2-833f-5a49-a670-f087b19b6b9a",
+              "name": "quality_status",
+              "type": "string",
+              "value": "={{ ['pass','fail','unknown','not_run'].includes($node[\"Check Status\"].json.qc?.quality_status) ? $node[\"Check Status\"].json.qc.quality_status : 'unknown' }}"
+            },
+            {
+              "id": "6c909df5-9431-596e-b272-a91a31ceb1f3",
+              "name": "quality_diagnostic_status",
+              "type": "string",
+              "value": "={{ ['pass','fail','unknown','not_run'].includes($node[\"Check Status\"].json.qc?.quality_diagnostic_status) ? $node[\"Check Status\"].json.qc.quality_diagnostic_status : 'unknown' }}"
+            },
+            {
+              "id": "f052bebf-d689-5802-a8e5-de20185b2941",
+              "name": "mix_diagnostic_status",
+              "type": "string",
+              "value": "={{ ['pass','fail','unknown','not_run'].includes($node[\"Check Status\"].json.qc?.mix_diagnostic_status) ? $node[\"Check Status\"].json.qc.mix_diagnostic_status : 'unknown' }}"
+            },
+            {
+              "id": "800a4bcc-277b-59bd-8a94-120d35aa145a",
+              "name": "final_text_check_status",
+              "type": "string",
+              "value": "={{ ['pass','fail','unknown','not_run'].includes($node[\"Check Status\"].json.qc?.final_text_check_status) ? $node[\"Check Status\"].json.qc.final_text_check_status : 'unknown' }}"
+            },
+            {
+              "id": "e0899694-5615-50fd-97e0-13d4e02ea838",
+              "name": "thumbnail_status",
+              "type": "string",
+              "value": "={{ ['reported_present','reported_absent','unknown'].includes($node[\"Check Status\"].json.thumbnail_status) ? $node[\"Check Status\"].json.thumbnail_status : 'unknown' }}"
+            },
+            {
+              "id": "f7e55efe-ff88-5b44-aaa2-90062bbd70ff",
+              "name": "requested_duration_seconds",
+              "type": "number",
+              "value": "={{ typeof $node[\"Check Status\"].json.requested_duration_seconds === 'number' && Number.isFinite($node[\"Check Status\"].json.requested_duration_seconds) && $node[\"Check Status\"].json.requested_duration_seconds > 0 && $node[\"Check Status\"].json.requested_duration_seconds <= 3600 ? $node[\"Check Status\"].json.requested_duration_seconds : null }}"
+            },
+            {
+              "id": "a0ba997c-5bf4-5f01-981a-17798168ee37",
+              "name": "measured_duration_seconds",
+              "type": "number",
+              "value": "={{ typeof $node[\"Check Status\"].json.measured_duration_seconds === 'number' && Number.isFinite($node[\"Check Status\"].json.measured_duration_seconds) && $node[\"Check Status\"].json.measured_duration_seconds > 0 && $node[\"Check Status\"].json.measured_duration_seconds <= 3600 ? $node[\"Check Status\"].json.measured_duration_seconds : null }}"
+            },
+            {
+              "id": "f684cdad-b6da-5d2e-b166-5f7d356056d7",
+              "name": "duration_assessment",
+              "type": "string",
+              "value": "Reported timeline estimate only; not media-probed, billed or certified"
+            },
+            {
+              "id": "9afd7a0d-be2c-5e75-8333-156a3eb88492",
+              "name": "seo_assessment",
+              "type": "string",
+              "value": "unassessed"
+            },
+            {
+              "id": "c450a26f-c655-5ec9-823f-3c79ed7c8959",
+              "name": "title_present",
+              "type": "boolean",
+              "value": "={{ $node[\"Check Status\"].json.seo?.title_present === true }}"
+            },
+            {
+              "id": "ea005915-f5de-5c3c-a704-d9da1b5c9a7d",
+              "name": "thumbnail_text_present",
+              "type": "boolean",
+              "value": "={{ $node[\"Check Status\"].json.seo?.thumbnail_text_present === true }}"
+            },
+            {
+              "id": "6b123a7a-f076-5e72-907a-a014f2c1d75f",
+              "name": "pinned_comment_present",
+              "type": "boolean",
+              "value": "={{ $node[\"Check Status\"].json.seo?.pinned_comment_present === true }}"
+            },
+            {
+              "id": "cfdc2cac-0ce0-54b1-a2f2-1e0af0f73cea",
+              "name": "download_path",
+              "type": "string",
+              "value": "={{ typeof $node[\"Check Status\"].json.job_id === 'string' && $node[\"Check Status\"].json.job_id.length === 12 && /^job_[0-9a-f]{8}$/.test($node[\"Check Status\"].json.job_id) && $node[\"Check Status\"].json.status === 'completed' && $node[\"Check Status\"].json.download?.header_auth_required === true && $node[\"Check Status\"].json.download?.path === '/videojob/download/' + $node[\"Check Status\"].json.job_id ? '/videojob/download/' + $node[\"Check Status\"].json.job_id : '' }}"
+            },
+            {
+              "id": "eb835fc8-2e4b-50de-80ca-f188fa9e8085",
+              "name": "upload_eligible",
+              "type": "boolean",
+              "value": false
+            },
+            {
+              "name": "requested_visual_test_preset",
+              "type": "string",
+              "value": "lease-showcase-v1",
+              "id": "22880e39-9a2d-53ad-96b2-80835819de0f"
+            },
+            {
+              "name": "showcase_inputs_status",
+              "type": "string",
+              "value": "={{ ['prepared','incomplete'].includes($node['Check Status'].json.showcase_inputs_status) ? $node['Check Status'].json.showcase_inputs_status : 'unknown' }}",
+              "id": "02fe7279-5f76-5d63-a93a-693bfaaad1e5"
+            },
+            {
+              "name": "visual_coverage_assessment",
+              "type": "string",
+              "value": "Not assessed by preview status. Check the job's showcase_coverage.json for prepared inputs and review playback for actual visuals and 3D fallback.",
+              "id": "11f4c9f6-878b-590c-b574-0371080ed356"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "include": "selected",
+        "includeFields": ""
+      },
+      "id": "119342a0-b26f-5678-a992-33f74e2f3707",
+      "name": "Preview Summary",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2160,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ ['queued', 'processing', 'running'].includes($json.status) && Number.isFinite($node[\"Video Inputs\"].json.preview_started_at_ms) && Date.now() - $node[\"Video Inputs\"].json.preview_started_at_ms < 3300000 && $runIndex < 35 }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "af64452a-96f2-5f9c-8352-594e0ff5b339",
+      "name": "Should Continue?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1880,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "9dc910d5-957d-5de2-8aa3-663135d448a4",
+              "name": "job_id",
+              "type": "string",
+              "value": "={{ typeof $node[\"Check Status\"].json.job_id === 'string' && $node[\"Check Status\"].json.job_id.length === 12 && /^job_[0-9a-f]{8}$/.test($node[\"Check Status\"].json.job_id) ? $node[\"Check Status\"].json.job_id : '' }}"
+            },
+            {
+              "id": "06e16056-e784-54f2-be2b-67f7003aa874",
+              "name": "render_status",
+              "type": "string",
+              "value": "={{ ['queued', 'processing', 'running'].includes($json.status) || $json.status === 'failed' ? $json.status : 'unknown' }}"
+            },
+            {
+              "id": "13bb7c4b-b727-516a-9900-ecb182d1f6b1",
+              "name": "error_message",
+              "type": "string",
+              "value": "={{ ['queued', 'processing', 'running'].includes($json.status) ? 'preview_poll_limit_reached_or_unavailable' : 'preview_job_not_completed' }}"
+            },
+            {
+              "id": "353347a9-1266-58b2-9e26-09e063c85628",
+              "name": "upload_eligible",
+              "type": "boolean",
+              "value": false
+            }
+          ]
+        }
+      },
+      "id": "f74e3efb-32ff-59d2-8afc-41acb92c95aa",
+      "name": "Job Failed",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2160,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "Video Factory job did not complete. Check the job ID in Job Failed."
+      },
+      "id": "f274393b-53d5-5dd5-8aae-0b19159ee254",
+      "name": "Stop Failed Preview",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        2400,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $node[\"Video Inputs\"].json[\"download_mp4\"] === true }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "3ce92eb4-9cbe-5c4d-8861-76942c22d8f2",
+      "name": "Should Download MP4?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1740,
+        180
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Video Inputs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Video Inputs": {
+      "main": [
+        [
+          {
+            "node": "Start Video Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start Video Job": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Check Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Status": {
+      "main": [
+        [
+          {
+            "node": "Is Done?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Done?": {
+      "main": [
+        [
+          {
+            "node": "Should Download MP4?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Should Continue?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Continue?": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Job Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Job Failed": {
+      "main": [
+        [
+          {
+            "node": "Stop Failed Preview",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download MP4": {
+      "main": [
+        [
+          {
+            "node": "Preview Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Download MP4?": {
+      "main": [
+        [
+          {
+            "node": "Download MP4",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preview Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionTimeout": 3600,
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}

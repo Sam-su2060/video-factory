@@ -49,6 +49,7 @@ class ReleaseTest(unittest.TestCase):
                                    env={"PYTHONDONTWRITEBYTECODE": "1"})
         self.assertEqual(0, installed.returncode, installed.stderr)
         self.assertIn("build/check-ffmpeg-security.py", manifest["files"])
+        self.assertIn("workflows/video-factory-feature-preview.json", manifest["files"])
         self.assertIn("app/video_factory/stages/sound.py", manifest["files"])
         self.assertIn("helpers/mix_video_assets.py", manifest["files"])
         self.assertIn("helpers/prepare_video_attachments.py", manifest["files"])

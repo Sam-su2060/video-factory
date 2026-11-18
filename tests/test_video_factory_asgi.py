@@ -45,6 +45,18 @@ class RealAsgiTest(unittest.TestCase):
         self.assertEqual(422, self.post(duration_minutes="not a number").status_code)
         self.assertEqual(400, self.post(idempotency_key="x" * 241).status_code)
 
+    def test_showcase_and_three_pilot_request_validation_is_strict(self):
+        for overrides in (
+            {"three_pilot_enabled": "true"}, {"three_pilot_enabled": 1}, {"three_pilot_enabled": None},
+            {"visual_test_preset": False}, {"visual_test_preset": None},
+            {"visual_test_preset": " lease-showcase-v1"}, {"visual_test_preset": "unknown"},
+            {"visual_test_preset": "lease-showcase-v1", "target_duration_seconds": 60,
+             "three_pilot_enabled": True, "captions_enabled": "true"},
+        ):
+            with self.subTest(overrides=overrides):
+                self.assertEqual(422, self.post(**overrides).status_code)
+        self.assertEqual([], list(self.server.DATA_DIR.glob("job_*")))
+
     def test_real_finalize_thumbnail_checksum_and_authenticated_download(self):
         from video_factory.providers.tts import speech_result
 

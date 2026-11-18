@@ -164,6 +164,7 @@ def _preview_summary(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
               str(Path(VIDEO_FACTORY_DATA_ROOT) / job_id / "thumbnail.png"),
           }):
         thumbnail_status = "reported_present"
+    showcase_status = reported("showcase_inputs_status", {"prepared", "incomplete"})
     return {
         "ok": True,
         "job_id": job_id,
@@ -187,6 +188,7 @@ def _preview_summary(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         "requested_duration_seconds": duration("requested_duration_seconds"),
         "measured_duration_seconds": duration("measured_duration_seconds"),
         "duration_assessment": "Reported timeline estimate only; not media-probed, billed or certified",
+        **({"showcase_inputs_status": showcase_status} if showcase_status != "unknown" else {}),
         "upload_eligible": False,
     }
 
@@ -267,10 +269,13 @@ def _append_generation_identity(cmd: list[str], body: dict[str, Any]) -> None:
 def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
     # Allowlist creative fields; never copy credentials or request identity into
     # the brief. Membership, not truthiness, preserves explicit []/False/null.
-    fields = ("audience", "key_points", "tone", "draft", "background_music", "captions_enabled", "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds")
+    fields = ("audience", "key_points", "tone", "draft", "background_music", "captions_enabled", "three_pilot_enabled", "visual_test_preset", "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds")
     brief = {name: body[name] for name in fields if name in body}
-    if "captions_enabled" in brief and type(brief["captions_enabled"]) is not bool:
-        raise ValueError("invalid creative brief type for captions_enabled")
+    for name in ("captions_enabled", "three_pilot_enabled"):
+        if name in brief and type(brief[name]) is not bool:
+            raise ValueError(f"invalid creative brief type for {name}")
+    if brief.get("visual_test_preset", "") not in ("", "lease-showcase-v1"):
+        raise ValueError("invalid visual_test_preset")
     if brief:
         cmd.extend(["--brief-json", json.dumps(brief)])
 

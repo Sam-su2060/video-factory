@@ -65,9 +65,13 @@ class CreativeBriefTransportTest(unittest.TestCase):
         self.assertNotIn("draft", payload)
         self.assertNotIn("captions_enabled", payload)
 
-    def test_caption_boolean_transport_keeps_false_and_missing_distinct_in_payload(self):
+    def test_visual_options_preserve_explicit_defaults_and_opt_ins(self):
         for command in ("start", "run"):
-            for fields in ({}, {"captions_enabled": False}, {"captions_enabled": True}):
+            for fields in (
+                {},
+                {"captions_enabled": False, "three_pilot_enabled": False, "visual_test_preset": ""},
+                {"captions_enabled": True, "three_pilot_enabled": True, "visual_test_preset": "lease-showcase-v1"},
+            ):
                 with self.subTest(command=command, fields=fields):
                     builder = getattr(self.bridge, f"_build_videojob_{command}")
                     args = self.cli.build_parser().parse_args(builder({"topic": "Fixture", **fields})[1:])
@@ -77,26 +81,34 @@ class CreativeBriefTransportTest(unittest.TestCase):
                         self.cli.start_job("Fixture", 0, "", brief=brief)
                     payload = request.call_args.args[2]
                     self.assertEqual(fields, {key: payload[key] for key in fields})
-                    self.assertEqual("captions_enabled" in fields, "captions_enabled" in payload)
+                    for key in ("captions_enabled", "three_pilot_enabled", "visual_test_preset"):
+                        self.assertEqual(key in fields, key in payload)
 
-    def test_caption_nonbooleans_are_rejected_before_helpers_or_requests(self):
+    def test_invalid_visual_options_are_rejected_before_helpers_or_requests(self):
+        invalid_flags = (None, "true", "false", 1, 0, [], {})
+        invalid_fields = {
+            "captions_enabled": invalid_flags,
+            "three_pilot_enabled": invalid_flags,
+            "visual_test_preset": (*invalid_flags, False, " lease-showcase-v1", "unknown"),
+        }
         for command in ("start", "run"):
-            for value in (None, "true", "false", 1, 0, [], {}):
-                with self.subTest(command=command, value=value):
-                    builder = getattr(self.bridge, f"_build_videojob_{command}")
-                    with self.assertRaisesRegex(ValueError, "captions_enabled"):
-                        builder({"topic": "Fixture", "captions_enabled": value})
-                    args = self.cli.build_parser().parse_args([
-                        command, "--topic", "Fixture",
-                        "--brief-json", json.dumps({"captions_enabled": value}),
-                    ])
-                    with patch.object(self.cli, "request_json") as request, \
-                         patch.object(self.cli, "_load_state") as state, \
-                         patch.object(self.cli, "emit", return_value=3) as emit:
-                        self.assertEqual(3, args.func(args))
-                    request.assert_not_called()
-                    state.assert_not_called()
-                    self.assertEqual(400, emit.call_args.args[0]["status_code"])
+            for field, values in invalid_fields.items():
+                for value in values:
+                    with self.subTest(command=command, field=field, value=value):
+                        builder = getattr(self.bridge, f"_build_videojob_{command}")
+                        with self.assertRaisesRegex(ValueError, field):
+                            builder({"topic": "Fixture", field: value})
+                        args = self.cli.build_parser().parse_args([
+                            command, "--topic", "Fixture",
+                            "--brief-json", json.dumps({field: value}),
+                        ])
+                        with patch.object(self.cli, "request_json") as request, \
+                             patch.object(self.cli, "_load_state") as state, \
+                             patch.object(self.cli, "emit", return_value=3) as emit:
+                            self.assertEqual(3, args.func(args))
+                        request.assert_not_called()
+                        state.assert_not_called()
+                        self.assertEqual(400, emit.call_args.args[0]["status_code"])
 
     def test_caption_reuse_defaults_off_but_opt_in_is_a_different_scope(self):
         for stored in ({}, {"captions_enabled": False}, {"captions_enabled": True}):
@@ -111,6 +123,33 @@ class CreativeBriefTransportTest(unittest.TestCase):
             legacy, "Fixture", 0, "", False, "", brief={"captions_enabled": False}))
         self.assertFalse(self.cli._same_reuse_scope(
             legacy, "Fixture", 0, "", False, "", brief={"captions_enabled": True}))
+
+    def test_three_and_preset_participate_in_reuse_with_default_omission_parity(self):
+        scopes = ({}, {"three_pilot_enabled": False, "visual_test_preset": ""},
+                  {"three_pilot_enabled": True},
+                  {"three_pilot_enabled": True, "visual_test_preset": "lease-showcase-v1"})
+        for i, stored in enumerate(scopes):
+            for j, requested in enumerate(scopes):
+                with self.subTest(stored=stored, requested=requested):
+                    state = {"topic": "Fixture", "duration": 0, "brief": stored}
+                    self.assertEqual(i == j or (i < 2 and j < 2), self.cli._same_reuse_scope(
+                        state, "Fixture", 0, "", False, "", brief=requested))
+
+    def test_preset_does_not_inherit_telegram_destination(self):
+        for command in ("start", "run"):
+            args = self.cli.build_parser().parse_args([
+                command, "--topic", "Fixture", "--brief-json", '{"visual_test_preset":"lease-showcase-v1"}',
+            ])
+            with self.subTest(command=command), patch.dict(os.environ, {"ZEROCLAW_TELEGRAM_CHAT_ID": "123"}), \
+                 patch.object(self.cli, "_load_state", return_value={}), \
+                 patch.object(self.cli, "_save_state"), \
+                 patch.object(self.cli, "request_json", return_value={"job_id": "job_12345678"}) as request, \
+                 patch.object(self.cli, "wait_for_job", return_value={}), \
+                 patch.object(self.cli, "_emit_wait_result", return_value=0), \
+                 patch.object(self.cli, "emit", return_value=0):
+                self.assertEqual(0, args.func(args))
+                self.assertNotIn("telegram_chat_id", request.call_args.args[2])
+                self.assertNotIn("delivery_targets", request.call_args.args[2])
 
     def test_direct_cli_accepts_string_key_points_and_explicit_media_target(self):
         brief = {**BRIEF, "key_points": "rollback; recovery", "draft": True,
@@ -152,15 +191,14 @@ class CreativeBriefTransportTest(unittest.TestCase):
 
     def test_brief_cannot_override_request_identity_or_provider_credentials(self):
         with patch.object(self.cli, "request_json") as request:
-            for name in ("topic", "duration_minutes", "idempotency_key", "openai_api_key", "openrouter_api_key", "three_pilot_enabled"):
+            for name in ("topic", "duration_minutes", "idempotency_key", "openai_api_key", "openrouter_api_key"):
                 with self.subTest(field=name), self.assertRaises(ValueError):
                     self.cli.start_job("Fixture", 2, "", brief={name: "override"})
             request.assert_not_called()
         command = self.bridge._build_videojob_start({
-            "topic": "Fixture", "openai_api_key": "must-not-travel", "three_pilot_enabled": True, **BRIEF,
+            "topic": "Fixture", "openai_api_key": "must-not-travel", **BRIEF,
         })
         self.assertNotIn("must-not-travel", json.dumps(command))
-        self.assertNotIn("three_pilot_enabled", json.dumps(command))
 
     def test_nullable_fields_retain_server_defaults(self):
         brief = {name: None for name in BRIEF}
@@ -169,7 +207,8 @@ class CreativeBriefTransportTest(unittest.TestCase):
         self.assertEqual(brief, {name: request.call_args.args[2][name] for name in brief})
 
     def test_retries_retain_the_same_brief_and_identity(self):
-        brief = {**BRIEF, "captions_enabled": True}
+        brief = {**BRIEF, "captions_enabled": True, "three_pilot_enabled": True,
+                 "visual_test_preset": "lease-showcase-v1", "target_duration_seconds": 60}
         with patch.object(self.cli, "request_json", side_effect=[TimeoutError("lost response"), {}]) as request:
             self.cli.start_job_with_retries("Fixture", 2, "", brief=brief, backoff_secs=0)
         first, second = [call.args[2] for call in request.call_args_list]

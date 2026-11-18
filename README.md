@@ -295,6 +295,19 @@ not execute a live n8n workflow or prove the current candidate is deployed.
 See [preview operations and adoption
 gates](docs/operations/video-factory-preview-summary.md).
 
+For one deliberate feature-coverage test, run **Video Factory - Fixed Lease
+Showcase Preview** from the manual trigger (not **Execute step** on Download
+MP4). The workflow is inactive and unpinned, has no upload branch, and sends
+the explicit `lease-showcase-v1` preset. The backend uses a fixed synthetic
+storyboard: request flow, Shiki code, ELK reveal, approved terminal playback,
+worker scaling, recovery and a bounded Three.js segment, with captions and
+thumbnail generation. It does not ask a script model to invent the shots;
+the TTS stage still uses the configured provider and may cost money. The
+summary reports whether all inputs were prepared, not whether WebGL fell back
+to 2D or whether playback passed. Check the finished MP4. For a custom topic,
+use the normal workflow: the planner picks applicable scenes; expensive 3D is
+not an automatic default or enabled by generated text.
+
 Keep using `workflows/video-factory-start-render.json` if you want a lighter start-only workflow that returns quickly with a `job_id`.
 
 ### Creative briefs

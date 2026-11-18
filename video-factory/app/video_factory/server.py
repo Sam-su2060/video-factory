@@ -18,7 +18,7 @@ import urllib.request
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 
 from .state import (
     StateError, StateConflict, admission_lock, job_lock, status_lock,
@@ -45,7 +45,7 @@ from .stages.evidence import load_preview_receipts
 from .stages.qc import write_quality_report
 from .stages.mix import write_mix_diagnostics, attach_mix_summary
 from .stages.beats import (
-    BEATS_SCHEMA_VERSION, BEATS_PLANNER_VERSION, HOUSE_STYLE_VERSION,
+    BEATS_SCHEMA_VERSION, BEATS_PLANNER_VERSION, HOUSE_STYLE_VERSION, THREE_PILOT_SCENE,
     BeatContractError, NARRATIVE_SPINE_SPECS, NON_SYSTEM_DIAGRAM_TOPIC_RE,
     collect_protected_spans, lint_banned_prose, rewrite_banned_prose_bounded,
     is_placeholder_diagram_label, validate_diagram_topology,
@@ -60,6 +60,8 @@ from .stages.semantic import (
 )
 from .stages.precompute import precompute_shiki_tokens_for_sections, precompute_elk_layouts_for_sections
 from .stages.terminal_capture import attach_terminal_recordings_for_sections
+from .stages.feature_showcase import SHOWCASE_PRESET, build_showcase_script
+from .stages.pilot_render import render_pilot_ranges
 from .stages.narration import (
     FITTER_VERSION, RewriteBudget, fit_narration, sentence_prefix, narration_projection, narration_policy,
     MAX_REWRITE_OUTPUT_TOKENS, MAX_REWRITE_RESPONSE_BYTES, REWRITE_TIMEOUT_SECONDS,
@@ -95,7 +97,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from openai import OpenAI
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 
 app = FastAPI(title="Video Factory API")
 
@@ -547,8 +549,9 @@ class VideoRequest(BaseModel):
     seed_sources: Optional[list[str]] = None
     spine_template: Optional[str] = None
     target_duration_seconds: Optional[int] = None
-    three_pilot_enabled: Optional[bool] = False
-    captions_enabled: Optional[bool] = False
+    three_pilot_enabled: StrictBool = False
+    captions_enabled: Optional[StrictBool] = False
+    visual_test_preset: Literal["", "lease-showcase-v1"] = ""
 
 
 SPINE_TEMPLATES = {
@@ -745,10 +748,12 @@ def normalized_request_metadata(req: VideoRequest, topic: str, duration_minutes:
         "background_music": bool(req.background_music),
         "seed_sources": normalize_seed_sources(getattr(req, "seed_sources", None)),
     }
-    if bool(getattr(req, "three_pilot_enabled", False)):
+    if getattr(req, "three_pilot_enabled", False) is True:
         payload["three_pilot_enabled"] = True
     if bool(getattr(req, "captions_enabled", False)):
         payload["captions_enabled"] = True
+    if preset := getattr(req, "visual_test_preset", ""):
+        payload["visual_test_preset"] = preset
     return payload
 
 
@@ -1910,7 +1915,14 @@ def validate_request(req: VideoRequest) -> tuple[str, Optional[float]]:
         raise HTTPException(status_code=422, detail=f"topic is too long (max {MAX_TOPIC_CHARS} chars)")
 
     seconds = normalize_target_seconds(getattr(req, "target_duration_seconds", None))
-    normalize_spine_template(getattr(req, "spine_template", None))
+    spine = normalize_spine_template(getattr(req, "spine_template", None))
+    if getattr(req, "visual_test_preset", "") == SHOWCASE_PRESET:
+        if (seconds != 60 or getattr(req, "captions_enabled", False) is not True
+                or getattr(req, "three_pilot_enabled", False) is not True):
+            raise HTTPException(status_code=422, detail="visual_test_preset requires target_duration_seconds=60, captions_enabled=true and three_pilot_enabled=true")
+        if (req.telegram_chat_id or resolve_delivery_targets(req) or normalize_seed_sources(getattr(req, "seed_sources", None))
+                or req.background_music or req.render_drawio_diagrams or spine or resolve_draft_mode(req)):
+            raise HTTPException(status_code=422, detail="visual_test_preset does not support delivery, seed sources, background music, Draw.io, a narrative spine or draft")
     if seconds:
         if req.duration_minutes is not None and req.duration_minutes > 0 and req.duration_minutes * 60 != seconds:
             raise HTTPException(status_code=422, detail="Conflicting minute and second targets; use duration_minutes=0 with seconds")
@@ -4028,7 +4040,8 @@ def _write_final_text_checks(job_dir, script, prepared_tts, *, composition=None,
     claims = _verified_claims_for_job(job_dir)
     report = build_final_text_report(script, prepared_tts, claims,
                                      composition=composition, seo=seo, narration_policy=fit_policy)
-    if SEMANTIC_CRITIC_ENABLED and composition is not None and seo is not None:
+    if (SEMANTIC_CRITIC_ENABLED and composition is not None and seo is not None
+            and _read_json(job_dir / "request.json").get("visual_test_preset") != SHOWCASE_PRESET):
         review = _run_semantic_review(job_dir, script, prepared_tts, claims, report, composition, seo, api_key)
         report = attach_semantic_review(report, review)
     _atomic_write_json(job_dir / "final_text_checks.json", report)
@@ -4079,6 +4092,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
     public_diagram_dir: Optional[Path] = None
     request_meta = _read_json(job_dir / "request.json", default={})
     draft = bool(request_meta.get("draft", DRAFT_MODE))
+    fixed_showcase = request_meta.get("visual_test_preset") == SHOWCASE_PRESET
     telemetry = JobTelemetry(
         job_dir,
         pricing_catalog_json=os.environ.get("VIDEO_FACTORY_PRICING_CATALOG", "{}"),
@@ -4132,7 +4146,21 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
 
             stage = _enter_stage("script")
             cached_script = script_artifact_is_valid(job_dir)
-            if cached_script:
+            if fixed_showcase:
+                # No free-text prompt or cached provider response can supply
+                # fixture commands or force scene overrides in this path.
+                script_data = build_showcase_script()
+                if cached_script and _read_json(job_dir / "script.json") != script_data:
+                    raise RuntimeError("Showcase storyboard changed; start a fresh test")
+                script_sections = script_data["sections"]
+                claim_catalog, claim_linkage = validate_script_claims(script_data, [])
+                if not cached_script:
+                    _atomic_write_json(job_dir / "script.json", script_data)
+                update_status(job_dir, status="running", stage=stage, extra={
+                    "visual_test_preset": SHOWCASE_PRESET, "section_total": len(script_sections),
+                    "script_cached": cached_script,
+                })
+            elif cached_script:
                 script_data = _read_json(job_dir / "script.json", default={})
                 script_sections = script_data.get("sections", [])
                 claim_catalog, claim_linkage = validate_script_claims(script_data, _claim_catalog_for_job(job_dir))
@@ -4674,6 +4702,17 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             composition_data["evidence_shots"] = receipts
             if receipt_warnings:
                 composition_data["evidence_warnings"] = receipt_warnings
+            if fixed_showcase:
+                for payload, trusted in zip(composition_data["sections"], script_sections, strict=True):
+                    if payload["id"] != trusted["id"]:
+                        raise RuntimeError("Showcase section order mismatch")
+                    for key in ("motion_scene", "code_language", "approved_terminal_fixtures", "diagram_mode"):
+                        if key in trusted:
+                            payload[key] = trusted[key]
+                # Preserve enough visual time for the cold open AND request-flow
+                # beat even when the selected voice finishes this line early.
+                first = composition_data["sections"][0]
+                first["duration_seconds"] = max(first["duration_seconds"], script_sections[0]["duration_seconds"])
             term_warnings = attach_terminal_recordings_for_sections(composition_data["sections"])
             if term_warnings:
                 composition_data["terminal_recording_warnings"] = term_warnings
@@ -4685,7 +4724,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 draft=draft,
                 spine_template=str(request_meta.get("spine_template", "")),
                 topic=topic,
-                three_pilot_enabled=bool(request_meta.get("three_pilot_enabled", False)),
+                three_pilot_enabled=request_meta.get("three_pilot_enabled") is True,
             )
             _atomic_write_json(job_dir / "beats.json", beat_sheet)
 
@@ -4726,10 +4765,16 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         sec_payload["layout_variant"] = plan_sec["layout_variant"]
                     if plan_sec.get("diagram_mode") and not sec_payload.get("diagram_mode"):
                         sec_payload["diagram_mode"] = plan_sec["diagram_mode"]
-                    if plan_sec.get("motion_scene") and not sec_payload.get("motion_scene"):
+                    # The renderer can fall back to a section's motion_scene on
+                    # non-motion beats. Keep Three confined to its timed anchors.
+                    if plan_sec.get("motion_scene") and plan_sec["motion_scene"] != THREE_PILOT_SCENE:
                         sec_payload["motion_scene"] = plan_sec["motion_scene"]
-                    if plan_sec.get("three_pilot_enabled") and sec_payload.get("three_pilot_enabled") is None:
+                    else:
+                        sec_payload.pop("motion_scene", None)
+                    if plan_sec.get("three_pilot_enabled") is True:
                         sec_payload["three_pilot_enabled"] = True
+                    else:
+                        sec_payload.pop("three_pilot_enabled", None)
             shiki_warnings = precompute_shiki_tokens_for_sections(
                 composition_data["sections"], remotion_dir=REMOTION_DIR
             )
@@ -4803,11 +4848,30 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 composition_data["caption_cues"] = caption_payload.get("cues", [])
                 composition_data["caption_timing_mode"] = caption_payload.get("timing", timeline.get("timing_mode", "estimated"))
 
+            if fixed_showcase:
+                sections = composition_data["sections"]
+                scenes = {beat.get("scene") for section in sections for beat in section.get("beats", [])}
+                planned = {
+                    name: name in scenes for name in ("motion-request-flow", "motion-worker-scale",
+                        "motion-failure-recovery", "motion-three-architecture", "diagram-reveal-node",
+                        "terminal-step", "code-line-focus")
+                }
+                planned.update(shiki=any(s.get("code_tokens", {}).get("engine") == "shiki" for s in sections),
+                    elk=any(s.get("diagram_layout", {}).get("engine") == "elkjs" for s in sections),
+                    terminal_fixture=any(s.get("terminal_recording", {}).get("steps") for s in sections),
+                    captions=bool(composition_data.get("caption_cues")))
+                _atomic_write_json(job_dir / "showcase_coverage.json", {
+                    "preset": SHOWCASE_PRESET, "assessment": "prepared_inputs_not_playback", "prepared": planned,
+                })
+                update_status(job_dir, extra={"showcase_inputs_status": "prepared" if all(planned.values()) else "incomplete"})
+                if not all(planned.values()):
+                    raise RuntimeError("Incomplete showcase inputs: " + ", ".join(k for k,v in planned.items() if not v))
+
             props_file = job_dir / "props.json"
             props_file.write_text(json.dumps(composition_data), encoding="utf-8")
 
             seo_metadata = build_seo_metadata(
-                composition_data, topic, duration_minutes, api_key=openai_api_key, use_llm=not draft
+                composition_data, topic, duration_minutes, api_key=openai_api_key, use_llm=not draft and not fixed_showcase
             )
             # Attribute the grounding sources in the description (credibility + reach).
             research_data = _read_json(job_dir / "research.json", default={})
@@ -4838,13 +4902,21 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
 
             output_mp4 = job_dir / "output.mp4"
             frame_range = timeline["render_frame_range"]
-            uses_three_pilot = bool(request_meta.get("three_pilot_enabled")) or any(
-                bool(sec.get("three_pilot_enabled")) for sec in composition_data.get("sections", [])
+            # Only a timed Three beat can dispatch the expensive scene. A request
+            # may opt in yet have only code, diagrams, or other higher-priority beats.
+            uses_three_pilot = request_meta.get("three_pilot_enabled") is True and any(
+                beat.get("scene") == THREE_PILOT_SCENE
+                and beat.get("focal_target", {}).get("three_pilot_enabled") is True
+                for sec in composition_data["sections"] for beat in sec["beats"]
             )
-            effective_gl_mode = "swangle" if uses_three_pilot and RENDER_GL_MODE == "swiftshader" else RENDER_GL_MODE
-
-            render_cmd = build_render_command(output_mp4, props_file, frame_range, draft=draft, gl_mode=effective_gl_mode)
-            run_command(render_cmd, stage=stage, cwd=REMOTION_DIR)
+            if uses_three_pilot and RENDER_GL_MODE == "swiftshader":
+                if not render_pilot_ranges(output_mp4, props_file, timeline, composition_data,
+                        enabled=True, gl_mode=RENDER_GL_MODE, build_render_command=build_render_command,
+                        run_command=run_command, remotion_dir=REMOTION_DIR, ffprobe_timeout=FFPROBE_TIMEOUT_SECONDS,
+                        ffmpeg_timeout=FFMPEG_TIMEOUT_SECONDS, draft=draft):
+                    raise RuntimeError("Could not derive a safe 3D render plan")
+            else:
+                run_command(build_render_command(output_mp4, props_file, frame_range, draft=draft), stage=stage, cwd=REMOTION_DIR)
 
             compressed_mp4 = job_dir / "output_compressed.mp4"
             stage = _enter_stage("compress")

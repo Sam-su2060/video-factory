@@ -51,6 +51,47 @@ class GenerationIdentityTest(unittest.TestCase):
             self.submit(tone="different intent")
         self.assertEqual(409, error.exception.status_code)
 
+    def test_three_and_showcase_change_identity_but_explicit_defaults_do_not(self):
+        first = self.submit(duration_minutes=1)
+        defaults = self.submit(duration_minutes=1, visual_test_preset="", three_pilot_enabled=False)
+        self.assertEqual(first["job_id"], defaults["job_id"])
+        metadata = json.loads((self.root / first["job_id"] / "request.json").read_text())
+        self.assertNotIn("three_pilot_enabled", metadata)
+        self.assertNotIn("visual_test_preset", metadata)
+        with self.assertRaises(Exception) as error:
+            self.submit(duration_minutes=1, three_pilot_enabled=True)
+        self.assertEqual(409, error.exception.status_code)
+
+        fields = dict(duration_minutes=1, target_duration_seconds=60, idempotency_key="visual",
+                      captions_enabled=True, three_pilot_enabled=True, draft=False, delivery_targets=[])
+        self.submit(**fields)
+        with self.assertRaises(Exception) as error:
+            self.submit(**fields, visual_test_preset="lease-showcase-v1")
+        self.assertEqual(409, error.exception.status_code)
+        preset = self.submit(**{**fields, "idempotency_key": "showcase"}, visual_test_preset="lease-showcase-v1")
+        metadata = json.loads((self.root / preset["job_id"] / "request.json").read_text())
+        self.assertEqual("lease-showcase-v1", metadata["visual_test_preset"])
+        self.assertIs(True, metadata["three_pilot_enabled"])
+        self.assertIs(True, metadata["captions_enabled"])
+
+    def test_showcase_refuses_incompatible_requests_before_reservation(self):
+        base = dict(visual_test_preset="lease-showcase-v1", target_duration_seconds=60, duration_minutes=0,
+                    captions_enabled=True, three_pilot_enabled=True, delivery_targets=[])
+        for overrides in (
+            {"target_duration_seconds": 0, "duration_minutes": 1}, {"target_duration_seconds": 61},
+            {"duration_minutes": 2}, {"three_pilot_enabled": False}, {"three_pilot_enabled": "true"},
+            {"captions_enabled": False}, {"captions_enabled": "true"},
+            {"telegram_chat_id": "fixture"}, {"delivery_targets": ["telegram"]},
+            {"seed_sources": ["https://example.org/docs"]}, {"render_drawio_diagrams": True},
+            {"background_music": True}, {"spine_template": "walkthrough"},
+        ):
+            with self.subTest(overrides=overrides), self.assertRaises(Exception) as error:
+                self.submit(**{**base, **overrides})
+            self.assertEqual(422, error.exception.status_code)
+        self.assertEqual([], list(self.root.glob("job_*")))
+        self.credentials.assert_not_called()
+        self.worker.assert_not_called()
+
     def test_failed_or_expired_job_is_returned_not_regenerated(self):
         first = self.submit()
         status = self.root / first["job_id"] / "status.json"

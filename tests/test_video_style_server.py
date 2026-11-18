@@ -113,6 +113,7 @@ def install_server_dependency_stubs():
         pass
 
     pydantic.BaseModel = BaseModel
+    pydantic.StrictBool = bool
     sys.modules["pydantic"] = pydantic
 
 

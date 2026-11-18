@@ -22,7 +22,7 @@ import uuid
 BASE_URL = "http://127.0.0.1:50090"
 STATE_FILE = os.path.join(tempfile.gettempdir(), f"videojob_last_job_{os.getuid()}.json")
 MAX_WAIT_SECS = 3600
-CREATIVE_BRIEF_FIELDS = {"audience", "key_points", "tone", "draft", "background_music", "captions_enabled", "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds"}
+CREATIVE_BRIEF_FIELDS = {"audience", "key_points", "tone", "draft", "background_music", "captions_enabled", "three_pilot_enabled", "visual_test_preset", "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds"}
 
 
 def _build_request_headers() -> dict[str, str]:
@@ -85,11 +85,17 @@ def _validated_brief(brief: dict[str, object] | None) -> dict[str, object]:
     if set(brief) - CREATIVE_BRIEF_FIELDS:
         raise ValueError("unsupported creative brief field; credentials and request overrides are not allowed")
     for name, value in brief.items():
-        if name == "captions_enabled" and type(value) is not bool:
-            raise ValueError("invalid creative brief type for captions_enabled")
+        if name in {"captions_enabled", "three_pilot_enabled"}:
+            if type(value) is not bool:
+                raise ValueError(f"invalid creative brief type for {name}")
+            continue
+        if name == "visual_test_preset":
+            if value not in ("", "lease-showcase-v1"):
+                raise ValueError("invalid visual_test_preset")
+            continue
         if value is None:
             continue
-        if name in {"draft", "background_music", "captions_enabled"}:
+        if name in {"draft", "background_music"}:
             valid = isinstance(value, bool)
         elif name in {"audience", "tone", "spine_template"}:
             valid = isinstance(value, str)
@@ -114,6 +120,12 @@ def _brief_from_args(args: argparse.Namespace) -> dict[str, object]:
     return _validated_brief(brief)
 
 
+def _chat_id_from_args(args: argparse.Namespace, brief: dict[str, object]) -> str:
+    # A private showcase must not inherit a delivery destination from the host.
+    fallback = "" if brief.get("visual_test_preset") else os.environ.get("ZEROCLAW_TELEGRAM_CHAT_ID", "")
+    return _normalize_chat_id(args.telegram_chat_id or fallback)
+
+
 def _same_reuse_scope(
     state: dict[str, object],
     topic: str,
@@ -124,6 +136,7 @@ def _same_reuse_scope(
     idempotency_key: str = "",
     brief: dict[str, object] | None = None,
 ) -> bool:
+    brief_defaults = {"captions_enabled": False, "three_pilot_enabled": False, "visual_test_preset": ""}
     return (
         state.get("topic") == topic
         and _to_int(state.get("duration", 0)) == duration
@@ -131,10 +144,10 @@ def _same_reuse_scope(
         and _to_bool(state.get("render_drawio_diagrams", False)) == render_drawio_diagrams
         and str(state.get("n8n_execution_id", "") or "").strip() == n8n_execution_id
         and (not idempotency_key or state.get("idempotency_key") == idempotency_key)
-        # Captions default off, including legacy state/pinned inputs without it.
+        # Default-off flags and the empty preset are equivalent to legacy omission.
         and isinstance(state.get("brief", {}), dict)
-        and {"captions_enabled": False, **state.get("brief", {})}
-        == {"captions_enabled": False, **_validated_brief(brief)}
+        and {**brief_defaults, **state.get("brief", {})}
+        == {**brief_defaults, **_validated_brief(brief)}
     )
 
 
@@ -276,18 +289,18 @@ def wait_for_job(job_id: str, wait_secs: int, poll_interval: int) -> dict[str, o
 
 
 def cmd_start(args: argparse.Namespace) -> int:
-    chat_id = (args.telegram_chat_id or os.environ.get("ZEROCLAW_TELEGRAM_CHAT_ID", "")).strip()
     execution_id = str(getattr(args, "n8n_execution_id", "") or "").strip()
     try:
+        brief = _brief_from_args(args)
         started = start_job_with_retries(
             args.topic,
             args.duration,
             "",  # Script credentials belong to the factory service, not helper requests.
-            telegram_chat_id=chat_id,
+            telegram_chat_id=_chat_id_from_args(args, brief),
             render_drawio_diagrams=bool(args.drawio_diagrams),
             n8n_execution_id=execution_id,
             idempotency_key=str(getattr(args, "idempotency_key", "") or ""),
-            brief=_brief_from_args(args),
+            brief=brief,
         )
         return emit({"ok": True, **started})
     except urllib.error.HTTPError as e:
@@ -367,11 +380,11 @@ def cmd_wait(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    chat_id = _normalize_chat_id(args.telegram_chat_id or os.environ.get("ZEROCLAW_TELEGRAM_CHAT_ID", ""))
     execution_id = str(getattr(args, "n8n_execution_id", "") or "").strip()
     candidate = ""
     try:
         brief = _brief_from_args(args)
+        chat_id = _chat_id_from_args(args, brief)
         wait_secs = _bounded_wait_secs(args.wait_secs)
         job_id = ""
         state = _load_state()
@@ -463,7 +476,7 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--drawio-diagrams", action="store_true")
     start.add_argument("--n8n-execution-id", default="")
     start.add_argument("--idempotency-key", default="", help="Stable retry identity; use a new key for an intentional new generation")
-    start.add_argument("--brief-json", default="{}", help="Creative brief JSON: audience, key_points, tone, draft, background_music, captions_enabled (boolean; estimated captions, default false), delivery_targets, seed_sources, spine_template, target_duration_seconds")
+    start.add_argument("--brief-json", default="{}", help="Creative brief JSON: audience, key_points, tone, draft, background_music, captions_enabled (boolean; estimated captions, default false), three_pilot_enabled (boolean; default false), visual_test_preset (empty or lease-showcase-v1), delivery_targets, seed_sources, spine_template, target_duration_seconds")
     start.set_defaults(func=cmd_start)
 
     wait = sub.add_parser("wait", help="Wait for job completion")

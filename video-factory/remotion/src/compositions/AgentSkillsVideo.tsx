@@ -1768,7 +1768,7 @@ export const SectionVisual: React.FC<{
   const scene = beat?.scene ?? beat?.beat_type;
   const activeMotionScene: MotionSceneName | undefined =
     (scene && (MOTION_SCENES as readonly string[]).includes(scene) ? (scene as MotionSceneName) : undefined) ??
-    (conceptMode && section.motion_scene && (MOTION_SCENES as readonly string[]).includes(section.motion_scene)
+    (!beat && conceptMode && section.motion_scene && (MOTION_SCENES as readonly string[]).includes(section.motion_scene)
       ? section.motion_scene
       : undefined);
 

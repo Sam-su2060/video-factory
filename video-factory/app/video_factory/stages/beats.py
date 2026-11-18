@@ -35,11 +35,12 @@ COLD_OPEN_MAX_SECONDS = 8.0
 MAX_STINGER_SECONDS = 1.0
 MAX_CAMERA_SCALE = 1.04
 
+THREE_PILOT_SCENE = "motion-three-architecture"
 VALID_MOTION_SCENES = (
     "motion-request-flow",
     "motion-worker-scale",
     "motion-failure-recovery",
-    "motion-three-architecture",
+    THREE_PILOT_SCENE,
 )
 
 VALID_BEAT_TYPES = {
@@ -633,14 +634,14 @@ def _resolve_motion_scene_for_section(
     hint = str(section.get("visual_hint", "concept")).strip().lower()
     explicit = str(section.get("motion_scene") or "").strip().lower()
     if explicit in VALID_MOTION_SCENES:
-        if explicit == "motion-three-architecture" and not three_enabled:
+        if explicit == THREE_PILOT_SCENE and not three_enabled:
             return "motion-request-flow"
         return explicit
 
     cue_text = f"{section.get('section_title', '')} {hint} {section.get('text', '')}"
     if hint in {"architecture", "motion"}:
         if three_enabled and section_index % 2 == 1:
-            return "motion-three-architecture"
+            return THREE_PILOT_SCENE
         return _infer_2d_motion_variant(cue_text)
 
     if section_index > 0 and beat_index >= 0 and beat_count >= 2:
@@ -661,7 +662,7 @@ def _resolve_motion_scene_for_section(
         )
         if len(key_points) >= 2 and any(tok in lower for tok in system_cues):
             if three_enabled and section_index % 2 == 1:
-                return "motion-three-architecture"
+                return THREE_PILOT_SCENE
             return _infer_2d_motion_variant(cue_text)
     return None
 
@@ -831,7 +832,7 @@ def _select_beat_type_and_focus(
             motion_scene,
             {
                 "motion_variant": motion_scene,
-                "three_pilot_enabled": bool(three_enabled and motion_scene == "motion-three-architecture"),
+                "three_pilot_enabled": three_enabled and motion_scene == THREE_PILOT_SCENE,
                 "key_point_index": kp_idx,
                 "total_key_points": len(key_points),
             },
@@ -878,6 +879,8 @@ def plan_beat_sheet(
     if not isinstance(script, dict) or not isinstance(script.get("sections"), list) or not script["sections"]:
         raise BeatContractError("empty_script_sections")
 
+    # Generated script and section fields cannot grant request permission.
+    three_enabled = three_pilot_enabled is True
     spine = str(spine_template or script.get("spine_template") or "").strip().lower()
     if spine and spine not in NARRATIVE_SPINE_SPECS:
         raise BeatContractError("invalid_spine_template")
@@ -971,11 +974,6 @@ def plan_beat_sheet(
             b_end_sec = round(section_duration if b_idx == beat_count - 1 else section_duration * (b_idx + 1) / beat_count, 6)
             b_dur_sec = round(b_end_sec - b_start_sec, 6)
 
-            sec_three_enabled = bool(
-                section.get("three_pilot_enabled")
-                or script.get("three_pilot_enabled")
-                or three_pilot_enabled
-            )
             beat_type, focal_target, camera_motion = _select_beat_type_and_focus(
                 section,
                 section_index=sec_idx,
@@ -984,7 +982,7 @@ def plan_beat_sheet(
                 beat_words=beat_words,
                 verified_claims_by_id=claims_by_id,
                 evidence_by_claim_id=evidence_by_claim,
-                three_enabled=sec_three_enabled,
+                three_enabled=three_enabled,
             )
             camera_motion = _continuous_beat_camera(
                 camera_motion,
@@ -1049,11 +1047,7 @@ def plan_beat_sheet(
             (b["beat_type"] for b in beats if b.get("beat_type") in VALID_MOTION_SCENES),
             None,
         )
-        sec_three_flag = bool(
-            section.get("three_pilot_enabled")
-            or script.get("three_pilot_enabled")
-            or three_pilot_enabled
-        )
+        sec_three_flag = any(b["scene"] == THREE_PILOT_SCENE for b in beats)
 
         section_plans.append({
             "section_id": section_id,

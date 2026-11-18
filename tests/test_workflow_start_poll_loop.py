@@ -72,6 +72,8 @@ class StartPollLoopContractTest(unittest.TestCase):
         should_continue_outputs = conns["Should Continue?"]["main"]
         self.assertEqual("Wait", should_continue_outputs[0][0]["node"])
         self.assertEqual("Job Failed", should_continue_outputs[1][0]["node"])
+        self.assertEqual("Stop Failed Preview", conns["Job Failed"]["main"][0][0]["node"])
+        self.assertEqual("n8n-nodes-base.stopAndError", self.nodes["Stop Failed Preview"]["type"])
 
     def test_download_mp4_follows_literal_boolean_gate(self):
         self.assertIn("Download MP4", self.nodes)

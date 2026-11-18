@@ -644,6 +644,16 @@
     },
     {
       "parameters": {
+        "errorMessage": "Video Factory job did not complete. Check the job ID in Job Failed."
+      },
+      "id": "bae7e87d-e442-46e6-85be-5348681bd79e",
+      "name": "Stop Failed Preview",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [2400, 500]
+    },
+    {
+      "parameters": {
         "conditions": {
           "boolean": [
             {
@@ -752,6 +762,9 @@
           }
         ]
       ]
+    },
+    "Job Failed": {
+      "main": [[{"node": "Stop Failed Preview", "type": "main", "index": 0}]]
     },
     "Download MP4": {
       "main": [
