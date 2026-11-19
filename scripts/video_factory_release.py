@@ -45,11 +45,11 @@ def release_sources(repo):
         sources[name] = repo / "video-factory" / name
     for name in ("worker.cjs", "dom.cjs"):
         sources[f"capture/{name}"] = repo / "video-factory/capture" / name
-    for name in ("videojob.py", "youtube-upload", "n8n_bridge.py", "check_preview_readiness.py", "prune_video_factory_jobs.py", "drawio_diagram.py", "normalize_video_mix.py", "mix_video_assets.py", "prepare_video_attachments.py", "review_video_job.py", "prepare_review_digest.py", "preflight_video_delivery.py", "scout_topics.py", "select_topic.py"):
+    for name in ("videojob.py", "youtube-upload", "n8n_bridge.py", "check_preview_readiness.py", "assess_job_qc.py", "prune_video_factory_jobs.py", "drawio_diagram.py", "normalize_video_mix.py", "mix_video_assets.py", "prepare_video_attachments.py", "review_video_job.py", "prepare_review_digest.py", "preflight_video_delivery.py", "scout_topics.py", "select_topic.py"):
         sources[f"helpers/{name}"] = repo / "scripts" / name
     for name in ("video-factory.service", "n8n-bridge.service", "video-factory-prune.service"):
         sources[f"systemd/{name}"] = repo / "systemd" / name
-    for name in ("video-factory-start-render.json", "video-factory-run-and-preview.json", "video-factory-feature-preview.json"):
+    for name in ("video-factory-start-render.json", "video-factory-run-and-preview.json", "video-factory-feature-preview.json", "video-factory-production.json"):
         sources[f"workflows/{name}"] = repo / "workflows" / name
     if not sources or any(p.is_symlink() or any(parent.is_symlink() for parent in p.parents if parent != repo.parent)
                           for p in sources.values()):

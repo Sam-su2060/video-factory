@@ -44,12 +44,18 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("app/video_factory/stages/normalize.py", manifest["files"])
         self.assertIn("helpers/normalize_video_mix.py", manifest["files"])
         self.assertIn("helpers/check_preview_readiness.py", manifest["files"])
+        self.assertIn("helpers/assess_job_qc.py", manifest["files"])
         installed = subprocess.run([sys.executable, "-S", str(release / "helpers/check_preview_readiness.py"),
                                     "--help"], capture_output=True, text=True, timeout=5,
                                    env={"PYTHONDONTWRITEBYTECODE": "1"})
         self.assertEqual(0, installed.returncode, installed.stderr)
+        assess_help = subprocess.run([sys.executable, "-S", str(release / "helpers/assess_job_qc.py"),
+                                      "--help"], capture_output=True, text=True, timeout=5,
+                                     env={"PYTHONDONTWRITEBYTECODE": "1"})
+        self.assertEqual(0, assess_help.returncode, assess_help.stderr)
         self.assertIn("build/check-ffmpeg-security.py", manifest["files"])
         self.assertIn("workflows/video-factory-feature-preview.json", manifest["files"])
+        self.assertIn("workflows/video-factory-production.json", manifest["files"])
         self.assertIn("app/video_factory/stages/sound.py", manifest["files"])
         self.assertIn("helpers/mix_video_assets.py", manifest["files"])
         self.assertIn("helpers/prepare_video_attachments.py", manifest["files"])
@@ -143,7 +149,7 @@ class ReleaseTest(unittest.TestCase):
 import runpy,sys
 from pathlib import Path
 root=Path(sys.argv[1])
-for name in ('youtube-upload','n8n_bridge.py','prune_video_factory_jobs.py','review_video_job.py','prepare_review_digest.py','preflight_video_delivery.py','scout_topics.py','select_topic.py'):
+for name in ('youtube-upload','n8n_bridge.py','assess_job_qc.py','prune_video_factory_jobs.py','review_video_job.py','prepare_review_digest.py','preflight_video_delivery.py','scout_topics.py','select_topic.py'):
     runpy.run_path(str(root/'helpers'/name),run_name='helper_import_test')
 assert not any(n in sys.modules for n in ('fastapi','pydantic','openai','google.auth'))
 from video_factory.stages.review import _sources

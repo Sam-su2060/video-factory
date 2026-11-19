@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import math
 import os
@@ -44,6 +45,13 @@ VIDEO_FACTORY_DATA_ROOT = os.environ.get("VIDEO_FACTORY_DATA_ROOT", "/var/lib/vi
 VIDEO_FACTORY_BASE_URL = os.environ.get("VIDEO_FACTORY_BASE_URL", "http://127.0.0.1:50090").strip().rstrip("/") or "http://127.0.0.1:50090"
 N8N_INSTANCE_ID = os.environ.get("N8N_INSTANCE_ID", "local").strip() or "local"
 DEFAULT_POLL_INTERVAL = 15  # Match the videojob CLI default.
+MAX_JSON_BODY_BYTES = 1024 * 1024
+
+
+class BridgeRequestError(ValueError):
+    def __init__(self, message, status_code=400):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def _json_response(handler: BaseHTTPRequestHandler, status: int, payload: dict[str, Any]) -> None:
@@ -56,7 +64,15 @@ def _json_response(handler: BaseHTTPRequestHandler, status: int, payload: dict[s
 
 
 def _read_json_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
-    length = int(handler.headers.get("Content-Length", "0") or "0")
+    raw_length = str(handler.headers.get("Content-Length", "0") or "0").strip()
+    try:
+        length = int(raw_length)
+    except ValueError:
+        raise BridgeRequestError("invalid Content-Length", HTTPStatus.BAD_REQUEST) from None
+    if length < 0:
+        raise BridgeRequestError("invalid Content-Length", HTTPStatus.BAD_REQUEST)
+    if length > MAX_JSON_BODY_BYTES:
+        raise BridgeRequestError("request body too large", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
     raw = handler.rfile.read(length) if length > 0 else b"{}"
     if not raw:
         return {}
@@ -121,7 +137,14 @@ def _command_http_status(path: str, exit_code: int, payload: dict[str, Any]) -> 
 PREVIEW_JOB_ID = re.compile(r"job_[0-9a-f]{8}")
 PREVIEW_STATUSES = {"queued", "processing", "running", "completed", "failed"}
 PREVIEW_DIAGNOSTIC_STATUSES = {"pass", "fail", "unknown", "not_run"}
+PREVIEW_STAGES = {
+    "queue", "research", "architect", "script", "polish", "text_checks",
+    "audio", "diagram", "render", "compress", "enhance",
+    "mix_diagnostics", "visual_qc", "finalize",
+}
+PREVIEW_OUTCOMES = {"in_progress", "completed", "failed", "expired", "unknown"}
 PREVIEW_MAX_DURATION_SECONDS = 3600
+PREVIEW_MAX_STAGE_SECONDS = 86400
 
 
 def _preview_summary(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -149,6 +172,10 @@ def _preview_summary(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
                          and 0 < value <= PREVIEW_MAX_DURATION_SECONDS
                          and math.isfinite(value)) else None
 
+    def section_count(name: str) -> int | None:
+        value = payload.get(name)
+        return value if type(value) is int and 0 <= value <= 64 else None
+
     location = None
     # Missing expiry is the legacy unexpired state; malformed flags fail closed.
     if TOKEN and payload["status"] == "completed" and payload.get("artifacts_expired", False) is False:
@@ -166,10 +193,59 @@ def _preview_summary(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
           }):
         thumbnail_status = "reported_present"
     showcase_status = reported("showcase_inputs_status", {"prepared", "incomplete"})
+    stage = reported("stage", PREVIEW_STAGES)
+    if payload.get("artifacts_expired") is True:
+        outcome = "expired"
+    elif payload["status"] == "completed":
+        outcome = "completed"
+    elif payload["status"] == "failed":
+        outcome = "failed"
+    elif payload["status"] in {"queued", "processing", "running"}:
+        outcome = "in_progress"
+    else:
+        outcome = "unknown"
+    sec_done = section_count("section_completed")
+    sec_total = section_count("section_total")
+    if sec_done is not None and sec_total is not None and sec_done > sec_total:
+        sec_done = None
+        sec_total = None
+    raw_durations = payload.get("stage_durations_seconds")
+    stage_durations: dict[str, float] = {}
+    if isinstance(raw_durations, dict):
+        for key in sorted(PREVIEW_STAGES):
+            val = raw_durations.get(key)
+            if type(val) in (int, float) and math.isfinite(val) and 0 <= val <= PREVIEW_MAX_STAGE_SECONDS:
+                stage_durations[key] = round(float(val), 3)
+    render_seconds = stage_durations.get("render")
+    total_elapsed_seconds = round(sum(stage_durations.values()), 3) if stage_durations else None
+    artifacts = None
+    if location is not None:
+        subtitle_val = payload.get("subtitle_path")
+        has_subtitles = isinstance(subtitle_val, str) and subtitle_val in {
+            f"/app/data/{job_id}/subtitles.srt",
+            str(Path(VIDEO_FACTORY_DATA_ROOT) / job_id / "subtitles.srt"),
+        }
+        artifacts = {
+            "download_path": f"/videojob/download/{job_id}",
+            "thumbnail_path": f"/videojob/thumbnail/{job_id}" if thumbnail_status == "reported_present" else None,
+            "subtitles_path": f"/videojob/subtitles/{job_id}" if has_subtitles else None,
+            "header_auth_required": True,
+        }
     return {
         "ok": True,
         "job_id": job_id,
         "status": payload["status"],
+        "stage": stage,
+        "outcome": outcome,
+        "progress": {
+            "section_completed": sec_done,
+            "section_total": sec_total,
+        },
+        "timing": {
+            "stage_durations_seconds": stage_durations,
+            "render_seconds": render_seconds,
+            "total_elapsed_seconds": total_elapsed_seconds,
+        },
         "qc": {
             "assessment": "reported_unverified",
             "upload_qc_status": reported("upload_qc_status", {"blocked", "pass", "unknown"}),
@@ -185,6 +261,7 @@ def _preview_summary(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             "pinned_comment_present": present("pinned_comment"),
         },
         "download": location,
+        "artifacts": artifacts,
         "thumbnail_status": thumbnail_status,
         "requested_duration_seconds": duration("requested_duration_seconds"),
         "measured_duration_seconds": duration("measured_duration_seconds"),
@@ -213,14 +290,14 @@ def _preview_status(handler: BaseHTTPRequestHandler, path: str, query: str) -> N
     _json_response(handler, HTTPStatus.OK, summary)
 
 
-def _stream_video_download(handler: BaseHTTPRequestHandler, job_id: str) -> None:
-    """Proxy the video download in chunks; multi-hundred-MB renders must not
+def _stream_factory_asset(handler: BaseHTTPRequestHandler, job_id: str, factory_path_prefix: str, *, timeout: int = 600) -> None:
+    """Proxy a rendered factory asset in chunks; multi-hundred-MB renders must not
     be buffered whole in bridge memory."""
     headers = {}
     if TOKEN:
         headers["X-N8N-Bridge-Token"] = TOKEN
-    req = urllib.request.Request(f"{VIDEO_FACTORY_BASE_URL}/download/{job_id}", method="GET", headers=headers)
-    with urllib.request.urlopen(req, timeout=600) as resp:
+    req = urllib.request.Request(f"{VIDEO_FACTORY_BASE_URL}{factory_path_prefix}/{job_id}", method="GET", headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         handler.send_response(HTTPStatus.OK)
         handler.send_header("Content-Type", resp.headers.get("Content-Type", "application/octet-stream") or "application/octet-stream")
         content_length = resp.headers.get("Content-Length")
@@ -231,6 +308,50 @@ def _stream_video_download(handler: BaseHTTPRequestHandler, job_id: str) -> None
             handler.send_header("Content-Disposition", content_disposition)
         handler.end_headers()
         shutil.copyfileobj(resp, handler.wfile, length=1024 * 1024)
+
+
+def _stream_video_download(handler: BaseHTTPRequestHandler, job_id: str) -> None:
+    """Proxy the video download in chunks; multi-hundred-MB renders must not
+    be buffered whole in bridge memory."""
+    _stream_factory_asset(handler, job_id, "/download", timeout=600)
+
+
+def _proxy_asset_get(handler: BaseHTTPRequestHandler, job_id: str, factory_path_prefix: str, label: str, *, timeout: int = 120) -> None:
+    try:
+        if factory_path_prefix == "/download":
+            _stream_video_download(handler, job_id)
+        else:
+            _stream_factory_asset(handler, job_id, factory_path_prefix, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        http_status = HTTPStatus(exc.code) if 400 <= exc.code < 500 else HTTPStatus.BAD_GATEWAY
+        _json_response(handler, http_status, {"ok": False, "error": f"{label} http {exc.code}", "detail": detail[:500]})
+    except urllib.error.URLError as exc:
+        _json_response(handler, HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
+
+
+def _requeue_video_job(handler: BaseHTTPRequestHandler, body: dict[str, Any]) -> None:
+    job_id = str(body.get("job_id", "")).strip()
+    if PREVIEW_JOB_ID.fullmatch(job_id) is None:
+        _json_response(handler, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid job_id"})
+        return
+    headers = {}
+    if TOKEN:
+        headers["X-N8N-Bridge-Token"] = TOKEN
+    req = urllib.request.Request(f"{VIDEO_FACTORY_BASE_URL}/jobs/{job_id}/requeue", data=b"", method="POST", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            payload = json.loads(raw) if raw.strip() else {}
+            if not isinstance(payload, dict):
+                raise ValueError("invalid requeue response")
+            _json_response(handler, HTTPStatus.OK, payload)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        http_status = HTTPStatus(exc.code) if 400 <= exc.code < 500 else HTTPStatus.BAD_GATEWAY
+        _json_response(handler, http_status, {"ok": False, "error": f"requeue http {exc.code}", "detail": detail[:500]})
+    except (urllib.error.URLError, ValueError, json.JSONDecodeError) as exc:
+        _json_response(handler, HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
 
 
 def _require_auth(handler: BaseHTTPRequestHandler) -> bool:
@@ -244,7 +365,7 @@ def _require_auth(handler: BaseHTTPRequestHandler) -> bool:
         )
         return False
     provided = handler.headers.get("X-N8N-Bridge-Token", "").strip()
-    if provided == TOKEN:
+    if hmac.compare_digest(provided, TOKEN):
         return True
     _json_response(handler, HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
     return False
@@ -352,11 +473,6 @@ CONTAINER_DATA_PREFIX = "/app/data/"
 JOB_UPLOAD_STATUS_FIELDS = ("youtube_output_path", "selected_output_path", "compressed_output_path")
 JOB_UPLOAD_FALLBACK_NAMES = ("output_youtube.mp4", "output_compressed.mp4", "output.mp4")
 
-class BridgeRequestError(ValueError):
-    def __init__(self, message, status_code=400):
-        super().__init__(message)
-        self.status_code = status_code
-
 
 def _job_dir_for(job_id: str) -> Path:
     if not job_id or not all(char.isalnum() or char in "_-" for char in job_id):
@@ -413,6 +529,19 @@ def _resolve_job_upload_file(job_id: str) -> tuple[Path, dict[str, Any]]:
     raise ValueError(f"no uploadable output found for job {job_id}")
 
 
+CAPTION_LANGUAGE_RE = re.compile(r"^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{2,8})?$")
+
+
+def _resolve_job_attachment_file(job_dir: Path, filename: str) -> Path:
+    raw_path = job_dir / filename
+    if raw_path.is_symlink():
+        raise BridgeRequestError(f"{filename} symlinks are not allowed", 400)
+    resolved = raw_path.resolve()
+    if not resolved.is_relative_to(job_dir) or not resolved.is_file():
+        raise BridgeRequestError(f"{filename} not found for job", 404)
+    return resolved
+
+
 def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tuple[list[str], dict[str, str]]:
     privacy = body.get("privacy_status", "private")
     if privacy != "private":
@@ -453,7 +582,21 @@ def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tu
         str(body.get("timeout", 120)),
     ]
     if job_id:
-        cmd.extend(["--job-dir", str(_job_dir_for(job_id))])
+        job_dir = _job_dir_for(job_id)
+        cmd.extend(["--job-dir", str(job_dir)])
+    elif body.get("upload_thumbnail") is True or body.get("upload_captions") is True:
+        raise BridgeRequestError("job_id is required for attachment upload", 400)
+
+    if body.get("upload_thumbnail") is True:
+        thumb_file = _resolve_job_attachment_file(job_dir, "thumbnail.png")
+        cmd.extend(["--thumbnail", str(thumb_file)])
+    if body.get("upload_captions") is True:
+        cap_file = _resolve_job_attachment_file(job_dir, "subtitles.srt")
+        cap_lang = str(body.get("caption_language") or "en").strip()
+        if not CAPTION_LANGUAGE_RE.fullmatch(cap_lang):
+            raise BridgeRequestError("invalid caption_language", 400)
+        cap_name = str(body.get("caption_name") or "English").strip()[:100] or "English"
+        cmd.extend(["--captions", str(cap_file), "--caption-language", cap_lang, "--caption-name", cap_name])
 
     tags = body.get("tags") or seo.get("youtube_tags") or ""
     if isinstance(tags, list):
@@ -574,15 +717,21 @@ class Handler(BaseHTTPRequestHandler):
             if not job_id:
                 _json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "job_id is required"})
                 return
-            try:
-                _stream_video_download(self, job_id)
-            except urllib.error.HTTPError as exc:
-                detail = exc.read().decode("utf-8", errors="replace")
-                http_status = HTTPStatus(exc.code) if 400 <= exc.code < 500 else HTTPStatus.BAD_GATEWAY
-                _json_response(self, http_status, {"ok": False, "error": f"video download http {exc.code}", "detail": detail[:500]})
-            except urllib.error.URLError as exc:
-                _json_response(self, HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
+            _proxy_asset_get(self, job_id, "/download", "video download", timeout=600)
             return
+
+        for route_prefix, factory_prefix, label in (
+            ("/videojob/thumbnail/", "/thumbnail", "thumbnail download"),
+            ("/videojob/subtitles/", "/subtitles", "subtitles download"),
+            ("/videojob/youtube/", "/youtube", "youtube download"),
+        ):
+            if parsed.path.startswith(route_prefix):
+                job_id = parsed.path.removeprefix(route_prefix)
+                if PREVIEW_JOB_ID.fullmatch(job_id) is None:
+                    _json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid job_id"})
+                    return
+                _proxy_asset_get(self, job_id, factory_prefix, label, timeout=600 if factory_prefix == "/youtube" else 120)
+                return
 
         _json_response(self, HTTPStatus.NOT_FOUND, {"ok": False, "error": "not found"})
 
@@ -593,10 +742,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = _read_json_body(self)
         except Exception as exc:
-            _json_response(self, HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            _json_response(self, getattr(exc, "status_code", HTTPStatus.BAD_REQUEST), {"ok": False, "error": str(exc)})
             return
 
         parsed = urlparse(self.path)
+        if parsed.path == "/videojob/requeue":
+            _requeue_video_job(self, body)
+            return
         extra_env: dict[str, str] = {}
         try:
             if parsed.path == "/videojob/start":

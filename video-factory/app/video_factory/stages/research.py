@@ -34,6 +34,16 @@ DEFAULT_SOURCE_OWNERS = {
     "owasp.org": "owasp", "iso.org": "iso", "pytorch.org": "linux-foundation",
     "tensorflow.org": "google", "openai.com": "openai", "anthropic.com": "anthropic",
     "ai.google.dev": "google",
+    "debian.org": "debian", "ubuntu.com": "canonical", "systemd.io": "systemd",
+    "freedesktop.org": "freedesktop", "ffmpeg.org": "ffmpeg", "remotion.dev": "remotion",
+    "react.dev": "meta", "sqlite.org": "sqlite", "duckdb.org": "duckdb",
+    "clickhouse.com": "clickhouse", "cloudflare.com": "cloudflare", "tailscale.com": "tailscale",
+    "helm.sh": "linux-foundation", "argoproj.io": "linux-foundation",
+    "istio.io": "linux-foundation", "envoyproxy.io": "linux-foundation",
+    "containerd.io": "linux-foundation",
+    "podman.io": "ibm", "terraform.io": "ibm", "ansible.com": "ibm",
+    "docs.github.com": "microsoft", "modelcontextprotocol.io": "anthropic",
+    "langchain.com": "langchain", "n8n.io": "n8n",
 }
 HOSTED_CONTENT_DOMAINS = (
     "github.com", "raw.githubusercontent.com", "github.io", "gitlab.com", "huggingface.co", "arxiv.org",
@@ -97,7 +107,7 @@ def _source_policy(url, preferred_domains, source_owners, retrieval_method=None,
     publication = eligible_repository_publication(url, retrieval_method, content_type)
     if publication:
         return publication["owner_id"], "primary" if _matches(host, preferred_domains) else "secondary", publication
-    if _matches(host, HOSTED_CONTENT_DOMAINS):
+    if host != "docs.github.com" and _matches(host, HOSTED_CONTENT_DOMAINS):
         return None, "secondary", None
     matching = [domain for domain in source_owners if _matches(host, [domain])]
     owner = source_owners[max(matching, key=len)] if matching else None

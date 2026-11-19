@@ -1,0 +1,893 @@
+{
+  "id": "5205d726-ff01-51e0-ad58-6b16f7280019",
+  "name": "Video Factory - Production",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "0166be4c-b743-550b-b8f5-839e771042ad",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f03f76c2-0576-51e9-bf39-7ee0dcba7ba1",
+              "name": "topic",
+              "type": "string",
+              "value": "AI Agents in Production: From Demo Magic to Reliable Systems"
+            },
+            {
+              "id": "d7869f7c-5d56-5023-8c60-e812b5bf0276",
+              "name": "target_duration_seconds",
+              "type": "number",
+              "value": 60
+            },
+            {
+              "id": "2037d2a3-8d95-5f19-8926-cc3c41e4881b",
+              "name": "duration_minutes",
+              "type": "number",
+              "value": 0
+            },
+            {
+              "id": "5914e081-da15-58e7-aeb0-855ae8d582a5",
+              "name": "spine_template",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "53d1f6b0-aabc-5a5b-93ba-b1270c2cfb78",
+              "name": "audience",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "528b04ff-7b40-5ba6-bbcb-b4ce94006b59",
+              "name": "key_points",
+              "type": "array",
+              "value": []
+            },
+            {
+              "id": "61298bf7-8b82-574d-bbba-bcc5b5ddabbc",
+              "name": "tone",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "7a7d0f8e-0505-502a-b885-7924015f477f",
+              "name": "seed_sources",
+              "type": "array",
+              "value": []
+            },
+            {
+              "id": "1e557741-8da7-5e52-a332-a250fff49170",
+              "name": "draft",
+              "type": "boolean",
+              "value": false
+            },
+            {
+              "id": "bffd3d2b-b63c-5ee6-bd65-0be755f318b6",
+              "name": "background_music",
+              "type": "boolean",
+              "value": false
+            },
+            {
+              "id": "a9364ab3-2c82-53ed-ae53-e02154736cda",
+              "name": "captions_enabled",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "5543ec1b-2be5-5196-bf2a-3914138b86a7",
+              "name": "three_pilot_enabled",
+              "type": "boolean",
+              "value": false
+            },
+            {
+              "id": "9c03bb95-5fa8-5c21-ba88-ac886bb527a0",
+              "name": "render_drawio_diagrams",
+              "type": "boolean",
+              "value": false
+            },
+            {
+              "id": "8e808cd8-4026-58e5-a808-41f04fb75107",
+              "name": "delivery_targets",
+              "type": "array",
+              "value": []
+            },
+            {
+              "id": "cb2e7a93-99ab-5f58-9a55-9a14acfefd2c",
+              "name": "telegram_chat_id",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "3506bd7e-6f8f-5307-8ac7-b4b4b47bb5b0",
+              "name": "download_mp4",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "cdf51d38-e637-5ba5-a653-c7ae81a39c08",
+              "name": "upload_to_youtube",
+              "type": "boolean",
+              "value": false
+            },
+            {
+              "id": "b48d787c-db90-585c-aacb-a8be0fee8446",
+              "name": "upload_thumbnail",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "d6d93525-7366-5b99-a7f9-85fe0d00773c",
+              "name": "upload_captions",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "932300ac-81fc-5536-a2d9-da7dde2d80c9",
+              "name": "youtube_privacy_status",
+              "type": "string",
+              "value": "private"
+            },
+            {
+              "id": "7f43bf27-94fa-521a-bf01-80521c464613",
+              "name": "youtube_made_for_kids",
+              "type": "boolean",
+              "value": false
+            },
+            {
+              "id": "73700b80-35b9-5a96-84e2-5fb3bf3fed97",
+              "name": "youtube_dry_run",
+              "type": "boolean",
+              "value": false
+            },
+            {
+              "id": "160c31ed-1ffb-5688-a5f2-66af01fed6b1",
+              "name": "poll_started_at_ms",
+              "type": "number",
+              "value": "={{ Date.now() }}"
+            }
+          ]
+        }
+      },
+      "id": "afef8745-b47e-5f67-ad63-1369717e0a0d",
+      "name": "Production Inputs",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        520,
+        300
+      ],
+      "notes": "Hardened production workflow (inactive by default; upload_to_youtube defaults false, private-only, bounded 85m poll limit, no dead SEO overrides). Run manually and unpinned.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.2.2:50092/videojob/start",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($execution?.id && $workflow?.id ? {\n    topic: $json.topic,\n    duration_minutes: $json.duration_minutes,\n    target_duration_seconds: $json.target_duration_seconds,\n    spine_template: $json.spine_template,\n    audience: $json.audience,\n    key_points: $json.key_points,\n    tone: $json.tone,\n    seed_sources: $json.seed_sources,\n    draft: $json.draft === true,\n    background_music: $json.background_music === true,\n    captions_enabled: $json.captions_enabled === true,\n    three_pilot_enabled: $json.three_pilot_enabled === true,\n    render_drawio_diagrams: $json.render_drawio_diagrams === true,\n    delivery_targets: $json.delivery_targets,\n    telegram_chat_id: $json.telegram_chat_id,\n    n8n_execution_id: String($execution.id),\n    n8n_workflow_id: $workflow.id\n  } : {}) }}",
+        "options": {
+          "timeout": 30000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "40b9bdc1-aafd-5172-820f-be2c879e2117",
+      "name": "Start Video Job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        820,
+        300
+      ],
+      "retryOnFail": false
+    },
+    {
+      "parameters": {
+        "amount": 90,
+        "unit": "seconds"
+      },
+      "id": "f9fe7def-6940-5632-b4d3-6a52e375a156",
+      "name": "Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [
+        1080,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://10.0.2.2:50092/videojob/status/{{$node[\"Start Video Job\"].json[\"job_id\"]}}?view=preview",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "3aa25f44-070d-526f-9ffa-795bb9119fb0",
+      "name": "Check Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1340,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.status }}",
+              "value2": "completed"
+            }
+          ]
+        }
+      },
+      "id": "2b0272e1-6add-5694-8257-75b8d20811da",
+      "name": "Is Done?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1600,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ ['queued', 'processing', 'running'].includes($json.status) && Number.isFinite($node[\"Production Inputs\"].json.poll_started_at_ms) && Date.now() - $node[\"Production Inputs\"].json.poll_started_at_ms < 5100000 && $runIndex < 55 }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "26a6bf78-7ee6-5420-aecf-d38434ce0624",
+      "name": "Should Continue?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1880,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "be50a71b-cb8f-5199-81cb-5c281846a8ab",
+              "name": "job_id",
+              "type": "string",
+              "value": "={{ typeof $node[\"Check Status\"].json.job_id === 'string' && $node[\"Check Status\"].json.job_id.length === 12 && /^job_[0-9a-f]{8}$/.test($node[\"Check Status\"].json.job_id) ? $node[\"Check Status\"].json.job_id : '' }}"
+            },
+            {
+              "id": "98293791-e81d-53ca-92b1-68fdfe745d95",
+              "name": "render_status",
+              "type": "string",
+              "value": "={{ ['queued','processing','running'].includes($json.status) || $json.status === 'failed' ? $json.status : 'unknown' }}"
+            },
+            {
+              "id": "13138231-59c6-58d8-8b4e-104add21d807",
+              "name": "stage",
+              "type": "string",
+              "value": "={{ ['queue','research','architect','script','polish','text_checks','audio','diagram','render','compress','enhance','mix_diagnostics','visual_qc','finalize'].includes($json.stage) ? $json.stage : 'unknown' }}"
+            },
+            {
+              "id": "82db5452-6afc-52e2-b11a-c876d24ebb29",
+              "name": "outcome",
+              "type": "string",
+              "value": "={{ ['in_progress','completed','failed','expired'].includes($json.outcome) ? $json.outcome : 'unknown' }}"
+            },
+            {
+              "id": "cd85210c-1620-5b1c-96bb-df29edfefcd1",
+              "name": "error_message",
+              "type": "string",
+              "value": "={{ ['queued','processing','running'].includes($json.status) ? 'production_poll_limit_reached_or_unavailable' : 'production_job_not_completed' }}"
+            },
+            {
+              "id": "ee51507c-2caa-54d7-8448-2f28674028d6",
+              "name": "upload_eligible",
+              "type": "boolean",
+              "value": false
+            }
+          ]
+        }
+      },
+      "id": "8397ca67-0a35-5d8a-a0f0-3b6070b3bdf7",
+      "name": "Job Failed",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2160,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "Video Factory production job did not complete. Check job_id, stage, and outcome in Job Failed."
+      },
+      "id": "94159f3e-0254-5c7c-bd11-1032f0f09be8",
+      "name": "Stop Failed Production",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        2400,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $node[\"Production Inputs\"].json[\"download_mp4\"] === true }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "c5e485cf-9f11-5449-b4cc-e5a16866b031",
+      "name": "Should Download MP4?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1740,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=http://10.0.2.2:50092/videojob/download/{{$node[\"Start Video Job\"].json[\"job_id\"]}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 600000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data",
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "b33d9130-05fe-589c-a8d1-7cb3c5d976a7",
+      "name": "Download MP4",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1880,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "options": {
+          "stripBinary": false
+        },
+        "assignments": {
+          "assignments": [
+            {
+              "id": "92fc1260-2c30-511d-bd0c-f50fb1150bad",
+              "name": "preview_ready",
+              "type": "boolean",
+              "value": "={{ !!$binary?.data }}"
+            },
+            {
+              "id": "3b4a12a4-21ea-5d94-844d-f052383afdf8",
+              "name": "job_id",
+              "type": "string",
+              "value": "={{ typeof $node[\"Check Status\"].json.job_id === 'string' && $node[\"Check Status\"].json.job_id.length === 12 && /^job_[0-9a-f]{8}$/.test($node[\"Check Status\"].json.job_id) ? $node[\"Check Status\"].json.job_id : '' }}"
+            },
+            {
+              "id": "f407b151-39af-5ea2-807d-b7f39eda2f6c",
+              "name": "render_status",
+              "type": "string",
+              "value": "={{ ['queued','processing','running','completed','failed'].includes($node[\"Check Status\"].json.status) ? $node[\"Check Status\"].json.status : 'unknown' }}"
+            },
+            {
+              "id": "4e8422ee-f34e-5110-a7c5-0658e2190ba3",
+              "name": "stage",
+              "type": "string",
+              "value": "={{ ['queue','research','architect','script','polish','text_checks','audio','diagram','render','compress','enhance','mix_diagnostics','visual_qc','finalize'].includes($node[\"Check Status\"].json.stage) ? $node[\"Check Status\"].json.stage : 'unknown' }}"
+            },
+            {
+              "id": "081f73c6-7aa8-524a-bb8c-0a62422cdda0",
+              "name": "outcome",
+              "type": "string",
+              "value": "={{ ['in_progress','completed','failed','expired'].includes($node[\"Check Status\"].json.outcome) ? $node[\"Check Status\"].json.outcome : 'unknown' }}"
+            },
+            {
+              "id": "00b1f124-a509-563c-9c1f-68cc1ced5b4c",
+              "name": "qc_assessment",
+              "type": "string",
+              "value": "reported_unverified"
+            },
+            {
+              "id": "70fa6771-927f-53cc-9b25-a18827417f5f",
+              "name": "upload_qc_status",
+              "type": "string",
+              "value": "={{ ['blocked','pass','unknown'].includes($node[\"Check Status\"].json.qc?.upload_qc_status) ? $node[\"Check Status\"].json.qc.upload_qc_status : 'unknown' }}"
+            },
+            {
+              "id": "90e44895-413d-51fd-bd59-b799538a4564",
+              "name": "quality_status",
+              "type": "string",
+              "value": "={{ ['pass','fail','unknown','not_run'].includes($node[\"Check Status\"].json.qc?.quality_status) ? $node[\"Check Status\"].json.qc.quality_status : 'unknown' }}"
+            },
+            {
+              "id": "6205da36-ac44-56bb-9b75-5bb14b232fbd",
+              "name": "quality_diagnostic_status",
+              "type": "string",
+              "value": "={{ ['pass','fail','unknown','not_run'].includes($node[\"Check Status\"].json.qc?.quality_diagnostic_status) ? $node[\"Check Status\"].json.qc.quality_diagnostic_status : 'unknown' }}"
+            },
+            {
+              "id": "580c79e0-3e71-5f0e-82c2-15f1f7c87832",
+              "name": "mix_diagnostic_status",
+              "type": "string",
+              "value": "={{ ['pass','fail','unknown','not_run'].includes($node[\"Check Status\"].json.qc?.mix_diagnostic_status) ? $node[\"Check Status\"].json.qc.mix_diagnostic_status : 'unknown' }}"
+            },
+            {
+              "id": "ee72eb55-4152-574a-abf8-984d2dedc7a2",
+              "name": "final_text_check_status",
+              "type": "string",
+              "value": "={{ ['pass','fail','unknown','not_run'].includes($node[\"Check Status\"].json.qc?.final_text_check_status) ? $node[\"Check Status\"].json.qc.final_text_check_status : 'unknown' }}"
+            },
+            {
+              "id": "561c65e9-5ddf-5328-8755-05441878cc90",
+              "name": "thumbnail_status",
+              "type": "string",
+              "value": "={{ ['reported_present','reported_absent','unknown'].includes($node[\"Check Status\"].json.thumbnail_status) ? $node[\"Check Status\"].json.thumbnail_status : 'unknown' }}"
+            },
+            {
+              "id": "5e1efefd-2d9c-5c75-851a-a9f3246fe8d5",
+              "name": "requested_duration_seconds",
+              "type": "number",
+              "value": "={{ typeof $node[\"Check Status\"].json.requested_duration_seconds === 'number' && Number.isFinite($node[\"Check Status\"].json.requested_duration_seconds) && $node[\"Check Status\"].json.requested_duration_seconds > 0 && $node[\"Check Status\"].json.requested_duration_seconds <= 3600 ? $node[\"Check Status\"].json.requested_duration_seconds : null }}"
+            },
+            {
+              "id": "a60d95bf-4012-52bc-b4c1-a348294354d6",
+              "name": "measured_duration_seconds",
+              "type": "number",
+              "value": "={{ typeof $node[\"Check Status\"].json.measured_duration_seconds === 'number' && Number.isFinite($node[\"Check Status\"].json.measured_duration_seconds) && $node[\"Check Status\"].json.measured_duration_seconds > 0 && $node[\"Check Status\"].json.measured_duration_seconds <= 3600 ? $node[\"Check Status\"].json.measured_duration_seconds : null }}"
+            },
+            {
+              "id": "7bee424b-3959-59a9-955d-74764dbe8a0c",
+              "name": "render_seconds",
+              "type": "number",
+              "value": "={{ typeof $node[\"Check Status\"].json.timing?.render_seconds === 'number' && Number.isFinite($node[\"Check Status\"].json.timing.render_seconds) && $node[\"Check Status\"].json.timing.render_seconds >= 0 && $node[\"Check Status\"].json.timing.render_seconds <= 86400 ? $node[\"Check Status\"].json.timing.render_seconds : null }}"
+            },
+            {
+              "id": "a524fca8-7e45-50a0-a68a-89039d8e1d3e",
+              "name": "total_elapsed_seconds",
+              "type": "number",
+              "value": "={{ typeof $node[\"Check Status\"].json.timing?.total_elapsed_seconds === 'number' && Number.isFinite($node[\"Check Status\"].json.timing.total_elapsed_seconds) && $node[\"Check Status\"].json.timing.total_elapsed_seconds >= 0 && $node[\"Check Status\"].json.timing.total_elapsed_seconds <= 86400 ? $node[\"Check Status\"].json.timing.total_elapsed_seconds : null }}"
+            },
+            {
+              "id": "cd257584-cc72-5561-a6ea-6c6b47a5fb31",
+              "name": "duration_assessment",
+              "type": "string",
+              "value": "Reported timeline estimate only; not media-probed, billed or certified"
+            },
+            {
+              "id": "b18eb224-d5e1-5a36-a903-dc78badc1843",
+              "name": "seo_assessment",
+              "type": "string",
+              "value": "unassessed"
+            },
+            {
+              "id": "71e65588-f533-5732-8f6a-a13833113821",
+              "name": "title_present",
+              "type": "boolean",
+              "value": "={{ $node[\"Check Status\"].json.seo?.title_present === true }}"
+            },
+            {
+              "id": "9eea0fdc-a2a4-53e1-b7c6-8f8e0df1a70d",
+              "name": "thumbnail_text_present",
+              "type": "boolean",
+              "value": "={{ $node[\"Check Status\"].json.seo?.thumbnail_text_present === true }}"
+            },
+            {
+              "id": "c0e5654a-7dab-5dcb-b228-c6b6f6799760",
+              "name": "pinned_comment_present",
+              "type": "boolean",
+              "value": "={{ $node[\"Check Status\"].json.seo?.pinned_comment_present === true }}"
+            },
+            {
+              "id": "2f07af6c-851a-5fe9-96ab-4363de6c42a8",
+              "name": "download_path",
+              "type": "string",
+              "value": "={{ typeof $node[\"Check Status\"].json.job_id === 'string' && $node[\"Check Status\"].json.job_id.length === 12 && /^job_[0-9a-f]{8}$/.test($node[\"Check Status\"].json.job_id) && $node[\"Check Status\"].json.status === 'completed' && $node[\"Check Status\"].json.download?.header_auth_required === true && $node[\"Check Status\"].json.download?.path === '/videojob/download/' + $node[\"Check Status\"].json.job_id ? '/videojob/download/' + $node[\"Check Status\"].json.job_id : '' }}"
+            },
+            {
+              "id": "9834f3bd-e73d-529b-a71e-13243702755f",
+              "name": "thumbnail_download_path",
+              "type": "string",
+              "value": "={{ typeof $node[\"Check Status\"].json.job_id === 'string' && $node[\"Check Status\"].json.job_id.length === 12 && /^job_[0-9a-f]{8}$/.test($node[\"Check Status\"].json.job_id) && $node[\"Check Status\"].json.status === 'completed' && $node[\"Check Status\"].json.artifacts?.header_auth_required === true && $node[\"Check Status\"].json.artifacts?.thumbnail_path === '/videojob/thumbnail/' + $node[\"Check Status\"].json.job_id ? $node[\"Check Status\"].json.artifacts.thumbnail_path : '' }}"
+            },
+            {
+              "id": "937ae868-ac3e-5d11-9290-8a8eac46423a",
+              "name": "subtitles_download_path",
+              "type": "string",
+              "value": "={{ typeof $node[\"Check Status\"].json.job_id === 'string' && $node[\"Check Status\"].json.job_id.length === 12 && /^job_[0-9a-f]{8}$/.test($node[\"Check Status\"].json.job_id) && $node[\"Check Status\"].json.status === 'completed' && $node[\"Check Status\"].json.artifacts?.header_auth_required === true && $node[\"Check Status\"].json.artifacts?.subtitles_path === '/videojob/subtitles/' + $node[\"Check Status\"].json.job_id ? $node[\"Check Status\"].json.artifacts.subtitles_path : '' }}"
+            },
+            {
+              "id": "b53a0047-599b-5dd1-a9a7-51b9082e9d2c",
+              "name": "upload_eligible",
+              "type": "boolean",
+              "value": false
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "include": "selected",
+        "includeFields": ""
+      },
+      "id": "4ad534f9-6e9a-509f-866e-913fd355a8fc",
+      "name": "Production Summary",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2160,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $node[\"Production Inputs\"].json[\"upload_to_youtube\"] === true }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "e491d589-24e5-5b45-98bc-93fd0cbbee01",
+      "name": "Should Upload to YouTube?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        2440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.2.2:50092/youtube/upload",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "youTubeOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n    job_id: $json.job_id,\n    privacy_status: \"private\",\n    made_for_kids: $node[\"Production Inputs\"].json[\"youtube_made_for_kids\"] === true,\n    dry_run: $node[\"Production Inputs\"].json[\"youtube_dry_run\"] === true,\n    upload_thumbnail: $node[\"Production Inputs\"].json[\"upload_thumbnail\"] === true,\n    upload_captions: $node[\"Production Inputs\"].json[\"upload_captions\"] === true,\n    timeout: 600\n  }) }}",
+        "options": {
+          "timeout": 900000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "9dd57dd9-f4d7-5477-a5de-299d147027de",
+      "name": "Upload to YouTube",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2720,
+        220
+      ],
+      "retryOnFail": false,
+      "credentials": {
+        "youTubeOAuth2Api": {
+          "id": "uM1kJq7q9N4HB3yG",
+          "name": "YouTube account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f2a2a56d-c97c-5396-8209-d0e8beb5db1e",
+              "name": "youtube_upload_attempted",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "983a1969-393f-5c01-94af-6e8428367eec",
+              "name": "youtube_upload_result",
+              "type": "string",
+              "value": "reported_unverified"
+            },
+            {
+              "id": "56cf35d9-06a8-5cba-b4d6-ee6f1ba11575",
+              "name": "job_id",
+              "type": "string",
+              "value": "={{ $node[\"Production Summary\"].json.job_id }}"
+            },
+            {
+              "id": "cfc34552-bcd5-553f-abe9-72ddebff2be7",
+              "name": "youtube_privacy_status",
+              "type": "string",
+              "value": "private"
+            }
+          ]
+        }
+      },
+      "id": "1373e7e1-571b-510c-a4f2-f21a3f50b799",
+      "name": "Upload Summary",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        3000,
+        220
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Production Inputs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Production Inputs": {
+      "main": [
+        [
+          {
+            "node": "Start Video Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start Video Job": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Check Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Status": {
+      "main": [
+        [
+          {
+            "node": "Is Done?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Done?": {
+      "main": [
+        [
+          {
+            "node": "Should Download MP4?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Should Continue?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Continue?": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Job Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Job Failed": {
+      "main": [
+        [
+          {
+            "node": "Stop Failed Production",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Download MP4?": {
+      "main": [
+        [
+          {
+            "node": "Download MP4",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Production Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download MP4": {
+      "main": [
+        [
+          {
+            "node": "Production Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Production Summary": {
+      "main": [
+        [
+          {
+            "node": "Should Upload to YouTube?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Upload to YouTube?": {
+      "main": [
+        [
+          {
+            "node": "Upload to YouTube",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Upload to YouTube": {
+      "main": [
+        [
+          {
+            "node": "Upload Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionTimeout": 5400,
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}

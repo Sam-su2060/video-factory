@@ -167,6 +167,51 @@ class SourceProvenanceTest(unittest.TestCase):
         ) for index, url in enumerate(("https://cloud.google.com/docs", "https://sre.google/books"))]
         self.assertEqual(docs[0]["owner_id"], docs[1]["owner_id"])
 
+    def test_expanded_official_docs_ownership_and_ibm_microsoft_grouping(self):
+        gh_docs = self.research.make_source_document(
+            {"url": "https://docs.github.com/en/actions"}, QUOTE,
+            retrieval_method="tavily_raw_content", retrieved_at=NOW,
+            preferred_domains=["docs.github.com"], source_owners=self.research.DEFAULT_SOURCE_OWNERS,
+        )
+        self.assertEqual("microsoft", gh_docs["owner_id"])
+        self.assertEqual("primary", gh_docs["tier"])
+
+        gh_repo = self.research.make_source_document(
+            {"url": "https://github.com/someone/repo"}, QUOTE,
+            retrieval_method="tavily_raw_content", retrieved_at=NOW,
+            preferred_domains=["github.com"], source_owners=self.research.DEFAULT_SOURCE_OWNERS,
+        )
+        self.assertIsNone(gh_repo["owner_id"])
+        self.assertEqual("secondary", gh_repo["tier"])
+
+        # podman.io and docs.redhat.com share "ibm" ownership so they cannot corroborate each other.
+        podman_doc = self.research.make_source_document(
+            {"url": "https://podman.io/docs"}, QUOTE,
+            retrieval_method="tavily_raw_content", retrieved_at=NOW,
+            preferred_domains=["podman.io"], source_owners=self.research.DEFAULT_SOURCE_OWNERS,
+        )
+        redhat_doc = self.research.make_source_document(
+            {"url": "https://docs.redhat.com/en/documentation"}, QUOTE + " Extra.",
+            retrieval_method="tavily_raw_content", retrieved_at=NOW,
+            preferred_domains=["docs.redhat.com"], source_owners=self.research.DEFAULT_SOURCE_OWNERS,
+        )
+        self.assertEqual("ibm", podman_doc["owner_id"])
+        self.assertEqual("ibm", redhat_doc["owner_id"])
+        ledger = self.research.build_research_ledger(
+            "Podman", "Podman", [podman_doc, redhat_doc],
+            {"claims": [self.claim([podman_doc, redhat_doc])]},
+            preferred_domains=[], source_owners=self.research.DEFAULT_SOURCE_OWNERS,
+        )
+        self.assertEqual([], ledger["claims"])
+
+        n8n_doc = self.research.make_source_document(
+            {"url": "https://docs.n8n.io/workflows/"}, QUOTE + " Workflow.",
+            retrieval_method="tavily_raw_content", retrieved_at=NOW,
+            preferred_domains=["n8n.io"], source_owners=self.research.DEFAULT_SOURCE_OWNERS,
+        )
+        self.assertEqual("n8n", n8n_doc["owner_id"])
+        self.assertEqual("primary", n8n_doc["tier"])
+
     def test_claim_ids_and_supports_survive_reordering_and_duplicate_claims(self):
         docs = [self.document(), self.document(url="https://example.org/b", text=QUOTE + " Extra.")]
         first = self.ledger(docs, [self.claim(docs)])

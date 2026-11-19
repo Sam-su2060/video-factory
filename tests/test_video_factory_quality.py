@@ -100,6 +100,19 @@ class ColorGradeTest(unittest.TestCase):
         self.assertNotIn("-vf", cmd)
         self.assertIn("+faststart", cmd)
 
+    def test_youtube_export_supports_inline_metadata_and_copy_audio(self):
+        server = load_server_module()
+        cmd = server.build_youtube_export_command(
+            Path("/tmp/in.mp4"),
+            Path("/tmp/yt.mp4"),
+            metadata=("Title", "Desc", "Topic"),
+            copy_audio=True,
+        )
+        self.assertIn("copy", cmd[cmd.index("-c:a") + 1])
+        self.assertIn("title=Title", cmd)
+        self.assertIn("+faststart", cmd)
+        self.assertEqual(server.YOUTUBE_PRESET, cmd[cmd.index("-preset") + 1])
+
 
 class YoutubeSourceTest(unittest.TestCase):
     def test_youtube_source_prefers_original_render_when_telegram_uses_compressed_output(self):
@@ -638,7 +651,7 @@ class RateLimitTest(unittest.TestCase):
             responses.append(await middleware.dispatch(self._request(client_ip, "/videojob/download/job_123"), call_next))
             return responses, marker
 
-        for client_ip in ("127.0.0.1", "::1", "10.0.2.2"):
+        for client_ip in ("127.0.0.1", "::1", "10.0.2.2", "10.0.2.100"):
             with self.subTest(client_ip=client_ip):
                 with server_dependency_stubs():
                     responses, marker = asyncio.run(exercise(client_ip))
@@ -654,7 +667,17 @@ class RateLimitTest(unittest.TestCase):
         async def call_next(_request):
             return marker
 
+        captured_json_calls = []
         with server_dependency_stubs():
+            import fastapi.responses as fr
+            orig_json = fr.JSONResponse
+
+            class CapturingJSONResponse(orig_json):
+                def __init__(self, *args, **kwargs):
+                    captured_json_calls.append((args, kwargs))
+                    super().__init__(*args, **kwargs)
+
+            fr.JSONResponse = CapturingJSONResponse
             responses = [
                 asyncio.run(middleware.dispatch(self._request("203.0.113.10"), call_next))
                 for _ in range(server._RATE_LIMIT_MAX_REQUESTS + 1)
@@ -663,6 +686,31 @@ class RateLimitTest(unittest.TestCase):
         self.assertTrue(all(response is marker for response in responses[:server._RATE_LIMIT_MAX_REQUESTS]))
         self.assertIsNot(responses[-1], marker)
         self.assertNotIn("198.51.100.10", server._rate_limit_store)
+        self.assertEqual(1, len(captured_json_calls))
+        self.assertEqual({"Retry-After": str(server._RATE_LIMIT_WINDOW)}, captured_json_calls[0][1]["headers"])
+
+    def test_thumbnail_and_subtitles_require_completed_unexpired_job(self):
+        server = load_server_module()
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp:
+            root = Path(tmp)
+            server.DATA_DIR = root
+            job_id = "job_abcdef12"
+            job_dir = root / job_id
+            job_dir.mkdir()
+            (job_dir / "thumbnail.png").write_bytes(b"png")
+            (job_dir / "subtitles.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
+
+            (job_dir / "status.json").write_text('{"status": "running"}', encoding="utf-8")
+            for fn in (server.download_thumbnail, server.download_subtitles):
+                with self.assertRaises(server.HTTPException) as exc:
+                    asyncio.run(fn(job_id))
+                self.assertEqual(409, exc.exception.status_code)
+
+            (job_dir / "status.json").write_text('{"status": "completed", "artifacts_expired": true}', encoding="utf-8")
+            for fn in (server.download_thumbnail, server.download_subtitles):
+                with self.assertRaises(server.HTTPException) as exc:
+                    asyncio.run(fn(job_id))
+                self.assertEqual(410, exc.exception.status_code)
 
 
 class TtsPacingTest(unittest.TestCase):

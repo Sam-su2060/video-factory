@@ -173,6 +173,24 @@ class VideoJobWaitLimitsTest(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertEqual(seo, captured["payload"]["seo"])
 
+    def test_run_handles_start_exception_without_same_topic_unbound_local(self):
+        videojob = load_videojob_module()
+        captured = {}
+
+        def fake_emit(payload, code=0):
+            captured["payload"] = payload
+            captured["code"] = code
+            return code
+
+        args = videojob.build_parser().parse_args(["run", "--topic", "Fresh Topic"])
+        with patch.object(videojob, "_load_state", return_value={}), \
+             patch.object(videojob, "_same_reuse_scope", return_value=False), \
+             patch.object(videojob, "start_job_with_retries", side_effect=TimeoutError("start timed out")), \
+             patch.object(videojob, "emit", side_effect=fake_emit):
+            rc = args.func(args)
+        self.assertEqual(3, rc)
+        self.assertEqual({"ok": False, "error": "start timed out"}, captured["payload"])
+
 
 if __name__ == "__main__":
     unittest.main()

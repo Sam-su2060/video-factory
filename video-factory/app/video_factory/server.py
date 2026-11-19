@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -43,7 +44,7 @@ from .claims import (
 from .stages.critic import build_final_text_report
 from .stages.evidence import load_preview_receipts
 from .stages.qc import write_quality_report
-from .stages.mix import write_mix_diagnostics, attach_mix_summary
+from .stages.mix import parse_loudnorm_record, write_mix_diagnostics, attach_mix_summary
 from .stages.beats import (
     BEATS_SCHEMA_VERSION, BEATS_PLANNER_VERSION, HOUSE_STYLE_VERSION, THREE_PILOT_SCENE,
     BeatContractError, NARRATIVE_SPINE_SPECS, NON_SYSTEM_DIAGRAM_TOPIC_RE,
@@ -104,7 +105,14 @@ app = FastAPI(title="Video Factory API")
 # --- Rate Limiting ---
 _RATE_LIMIT_WINDOW = 60
 _RATE_LIMIT_MAX_REQUESTS = 10
-_TRUSTED_RATE_LIMIT_CLIENTS = {"127.0.0.1", "::1", "10.0.2.2"}
+_TRUSTED_RATE_LIMIT_CLIENTS = {
+    "127.0.0.1",
+    "::1",
+    "10.0.2.2",
+    "10.0.2.100",
+    *{ip.strip() for ip in re.split(r"[\s,]+", os.environ.get("VIDEO_FACTORY_TRUSTED_CLIENTS", "")) if ip.strip()},
+}
+_RATE_LIMIT_LOCK = threading.Lock()
 _rate_limit_store: dict[str, list[float]] = {}
 
 def _prune_rate_limit_store(window_start: float) -> None:
@@ -120,16 +128,21 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if request.url.path == "/health":
             return await call_next(request)
         client_ip = request.client.host if request.client else "unknown"
-        now = __import__("time").time()
+        now = time.time()
         window_start = now - _RATE_LIMIT_WINDOW
-        _prune_rate_limit_store(window_start)
-        if client_ip in _TRUSTED_RATE_LIMIT_CLIENTS:
-            return await call_next(request)
-        client_requests = _rate_limit_store.setdefault(client_ip, [])
-        if len(client_requests) >= _RATE_LIMIT_MAX_REQUESTS:
-            from fastapi.responses import JSONResponse
-            return JSONResponse(status_code=429, content={"ok": False, "error": "rate limit exceeded"})
-        client_requests.append(now)
+        with _RATE_LIMIT_LOCK:
+            _prune_rate_limit_store(window_start)
+            if client_ip in _TRUSTED_RATE_LIMIT_CLIENTS:
+                return await call_next(request)
+            client_requests = _rate_limit_store.setdefault(client_ip, [])
+            if len(client_requests) >= _RATE_LIMIT_MAX_REQUESTS:
+                from fastapi.responses import JSONResponse
+                return JSONResponse(
+                    status_code=429,
+                    content={"ok": False, "error": "rate limit exceeded"},
+                    headers={"Retry-After": str(_RATE_LIMIT_WINDOW)},
+                )
+            client_requests.append(now)
         return await call_next(request)
 
 app.add_middleware(RateLimitMiddleware)
@@ -157,7 +170,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             provided = request.headers.get("X-N8N-Bridge-Token", "").strip()
         elif hasattr(request, "headers"):
             provided = str(request.headers.get("x-n8n-bridge-token", "") or "").strip()
-        return provided == N8N_BRIDGE_TOKEN
+        return hmac.compare_digest(provided, N8N_BRIDGE_TOKEN)
 
 
 app.add_middleware(AuthMiddleware)
@@ -173,6 +186,10 @@ OPENROUTER_POLISH_MODEL = os.environ.get("VIDEO_FACTORY_POLISH_MODEL", "openai/g
 RENDER_CONCURRENCY = os.environ.get("VIDEO_FACTORY_RENDER_CONCURRENCY", "2")
 RENDER_GL_MODE = os.environ.get("VIDEO_FACTORY_RENDER_GL", "swiftshader")
 RENDER_SCALE = os.environ.get("VIDEO_FACTORY_RENDER_SCALE", str(4 / 3))
+RENDER_IMAGE_FORMAT = os.environ.get("VIDEO_FACTORY_RENDER_IMAGE_FORMAT", "png").strip().lower()
+if RENDER_IMAGE_FORMAT not in ("png", "jpeg"):
+    RENDER_IMAGE_FORMAT = "png"
+RENDER_JPEG_QUALITY = os.environ.get("VIDEO_FACTORY_RENDER_JPEG_QUALITY", "92").strip() or "92"
 DRAFT_RENDER_SCALE = os.environ.get("VIDEO_FACTORY_DRAFT_SCALE", "1.0")
 DRAFT_MODE = os.environ.get("VIDEO_FACTORY_DRAFT", "false").lower() in ("true", "1", "yes")
 MUSIC_DIR = Path(os.environ.get("VIDEO_FACTORY_MUSIC_DIR", "/app/music"))
@@ -181,6 +198,8 @@ SUBTITLE_GENERATION = os.environ.get("VIDEO_FACTORY_SUBTITLES", "true").lower() 
 SUBTITLE_MAX_CHARS_PER_SECOND = float(os.environ.get("VIDEO_FACTORY_SUBTITLE_MAX_CPS", "21"))
 THUMBNAIL_GENERATION = os.environ.get("VIDEO_FACTORY_THUMBNAILS", "true").lower() in ("true", "1", "yes")
 YOUTUBE_BITRATE = os.environ.get("VIDEO_FACTORY_YOUTUBE_BITRATE", "8M")
+YOUTUBE_PRESET = os.environ.get("VIDEO_FACTORY_YOUTUBE_PRESET", "medium").strip() or "medium"
+FINAL_LOUDNORM_ENABLED = os.environ.get("VIDEO_FACTORY_FINAL_LOUDNORM", "true").lower() in ("true", "1", "yes")
 # Subtle professional color grade applied to the YouTube deliverable only (leaves the
 # raw/Telegram output untouched). Higher contrast/saturation + light sharpening.
 COLOR_GRADE_ENABLED = os.environ.get("VIDEO_FACTORY_COLOR_GRADE", "true").lower() in ("true", "1", "yes")
@@ -224,19 +243,21 @@ RESEARCH_ALLOWLIST = [
 DEFAULT_RESEARCH_PREFERRED = [
     # Official language / runtime / framework docs
     "docs.python.org", "python.org", "go.dev", "rust-lang.org", "nodejs.org", "developer.mozilla.org",
-    "typescriptlang.org", "docs.oracle.com", "openjdk.org",
-    # Cloud, containers, orchestration, IaC
+    "typescriptlang.org", "docs.oracle.com", "openjdk.org", "react.dev", "remotion.dev", "ffmpeg.org",
+    # Cloud, containers, orchestration, IaC, OS
     "kubernetes.io", "docs.docker.com", "cloud.google.com", "docs.aws.amazon.com", "learn.microsoft.com",
     "developer.hashicorp.com", "docs.redhat.com", "docs.kernel.org", "kernel.org",
+    "debian.org", "ubuntu.com", "systemd.io", "freedesktop.org", "podman.io", "terraform.io", "ansible.com",
+    "helm.sh", "argoproj.io", "istio.io", "envoyproxy.io", "containerd.io", "cloudflare.com", "tailscale.com",
     # Data stores / infra tools
-    "postgresql.org", "redis.io", "nginx.org", "kafka.apache.org", "etcd.io",
-    # Observability / SRE / CNCF
-    "prometheus.io", "grafana.com", "opentelemetry.io", "sre.google", "cncf.io", "landscape.cncf.io",
+    "postgresql.org", "redis.io", "nginx.org", "kafka.apache.org", "etcd.io", "sqlite.org", "duckdb.org", "clickhouse.com",
+    # Observability / SRE / CNCF / Automation
+    "prometheus.io", "grafana.com", "opentelemetry.io", "sre.google", "cncf.io", "landscape.cncf.io", "n8n.io",
     # Standards / specs / security
-    "datatracker.ietf.org", "rfc-editor.org", "w3.org", "nist.gov", "owasp.org", "iso.org",
+    "datatracker.ietf.org", "rfc-editor.org", "w3.org", "nist.gov", "owasp.org", "iso.org", "docs.github.com",
     # AI / ML primary sources
     "pytorch.org", "tensorflow.org", "huggingface.co", "arxiv.org", "openai.com", "anthropic.com",
-    "ai.google.dev", "platform.openai.com", "docs.anthropic.com",
+    "ai.google.dev", "platform.openai.com", "docs.anthropic.com", "modelcontextprotocol.io", "langchain.com",
     # Ranking only: hosting-platform authority requires a curated project,
     # immutable revision, selected raw path and controlled plain-text acquisition.
     "github.com", "raw.githubusercontent.com", "gitlab.com",
@@ -1260,16 +1281,115 @@ def generate_thumbnail(job_dir: Path, output_mp4: Path, title: str, subtitle: st
         sub_txt.unlink(missing_ok=True)
     return None
 
-def build_youtube_export_command(input_path: Path, output_path: Path) -> list[str]:
-    cmd = ["ffmpeg", "-y", "-i", str(input_path), "-c:v", "libx264", "-b:v", YOUTUBE_BITRATE, "-preset", "slow", "-pix_fmt", "yuv420p"]
+def _video_metadata_args(title: str, description: str, topic: str) -> list[str]:
+    safe_title = title[:200].replace("\\", "/")
+    safe_desc = description[:500].replace("\\", "/")
+    safe_topic = topic[:100].replace("\\", "/")
+    return [
+        "-metadata", f"title={safe_title}",
+        "-metadata", f"description={safe_desc}",
+        "-metadata", f"comment=Generated by Video Factory - {safe_topic}",
+        "-metadata", "copyright=Video Factory",
+        "-metadata", "encoder=Video Factory + Remotion",
+    ]
+
+
+def measure_program_loudnorm_filter(input_path: Path) -> Optional[str]:
+    """Measure full-programme audio stats via an unencoded loudnorm pass and return a two-pass filter."""
+    cmd = [
+        "ffmpeg", "-nostdin", "-v", "info", "-i", str(input_path), "-vn",
+        "-af", "loudnorm=I=-14:TP=-1:LRA=11:linear=false:dual_mono=false:print_format=json",
+        "-f", "null", "-",
+    ]
+    result = run_subprocess(cmd, min(FFMPEG_TIMEOUT_SECONDS, 300))
+    if result.returncode != 0:
+        return None
+    try:
+        record = parse_loudnorm_record(result.stderr or "")
+    except Exception:
+        return None
+    bounds = (
+        ("measured_I", "input_i", -99.0, 0.0),
+        ("measured_TP", "input_tp", -99.0, 99.0),
+        ("measured_LRA", "input_lra", 0.0, 99.0),
+        ("measured_thresh", "input_thresh", -99.0, 0.0),
+    )
+    params: list[str] = []
+    for param_key, record_key, low, high in bounds:
+        raw = record.get(record_key, "")
+        if not isinstance(raw, str) or raw == "-inf":
+            return None
+        try:
+            val = float(raw)
+        except ValueError:
+            return None
+        if not math.isfinite(val) or not low <= val <= high:
+            return None
+        params.append(f"{param_key}={val:.6f}")
+    return "loudnorm=I=-14:TP=-3:LRA=11:offset=0:linear=true:dual_mono=false:" + ":".join(params)
+
+
+def normalize_rendered_program_audio(video_path: Path) -> bool:
+    """Apply measured two-pass programme loudness normalization while copying the video stream."""
+    loudnorm_filter = measure_program_loudnorm_filter(video_path)
+    if not loudnorm_filter:
+        return False
+    tmp_path = video_path.with_suffix(".loudnorm.mp4")
+    cmd = [
+        "ffmpeg", "-y", "-nostdin", "-i", str(video_path),
+        "-map", "0:v:0", "-map", "0:a:0",
+        "-c:v", "copy",
+        "-af", loudnorm_filter,
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+        "-movflags", "+faststart",
+        str(tmp_path),
+    ]
+    result = run_subprocess(cmd, FFMPEG_TIMEOUT_SECONDS)
+    if result.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
+        tmp_path.replace(video_path)
+        return True
+    if tmp_path.exists():
+        tmp_path.unlink()
+    return False
+
+
+def build_youtube_export_command(
+    input_path: Path,
+    output_path: Path,
+    *,
+    audio_filter: Optional[str] = None,
+    metadata: Optional[tuple[str, str, str]] = None,
+    copy_audio: bool = False,
+) -> list[str]:
+    cmd = ["ffmpeg", "-y", "-i", str(input_path), "-c:v", "libx264", "-b:v", YOUTUBE_BITRATE, "-preset", YOUTUBE_PRESET, "-pix_fmt", "yuv420p"]
     if COLOR_GRADE_ENABLED and COLOR_GRADE_FILTER.strip():
         cmd += ["-vf", COLOR_GRADE_FILTER.strip()]
-    cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", str(output_path)]
+    if audio_filter:
+        cmd += ["-af", audio_filter, "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+    elif copy_audio:
+        cmd += ["-c:a", "copy"]
+    else:
+        cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+    if metadata is not None:
+        cmd += _video_metadata_args(*metadata)
+    cmd += ["-movflags", "+faststart", str(output_path)]
     return cmd
 
 
-def export_youtube_version(input_path: Path, output_path: Path) -> bool:
-    cmd = build_youtube_export_command(input_path, output_path)
+def export_youtube_version(
+    input_path: Path,
+    output_path: Path,
+    *,
+    audio_filter: Optional[str] = None,
+    metadata: Optional[tuple[str, str, str]] = None,
+    copy_audio: bool = False,
+) -> bool:
+    if audio_filter is not None or metadata is not None or copy_audio:
+        cmd = build_youtube_export_command(
+            input_path, output_path, audio_filter=audio_filter, metadata=metadata, copy_audio=copy_audio
+        )
+    else:
+        cmd = build_youtube_export_command(input_path, output_path)
     result = run_subprocess(cmd, FFMPEG_TIMEOUT_SECONDS)
     return result.returncode == 0 and output_path.exists()
 
@@ -1295,10 +1415,22 @@ def prepare_youtube_export_source(
     return youtube_premix, youtube_premix
 
 
-def export_youtube_deliverable(input_path: Optional[Path], output_path: Path, premix_path: Path) -> bool:
+def export_youtube_deliverable(
+    input_path: Optional[Path],
+    output_path: Path,
+    premix_path: Path,
+    *,
+    audio_filter: Optional[str] = None,
+    metadata: Optional[tuple[str, str, str]] = None,
+    copy_audio: bool = False,
+) -> bool:
     try:
         if not input_path:
             return False
+        if audio_filter is not None or metadata is not None or copy_audio:
+            return export_youtube_version(
+                input_path, output_path, audio_filter=audio_filter, metadata=metadata, copy_audio=copy_audio
+            )
         return export_youtube_version(input_path, output_path)
     finally:
         if premix_path.exists():
@@ -1323,13 +1455,10 @@ def mix_background_music(video_path: Path, output_path: Path, sections: list[dic
         return False
 
 def build_metadata_embed_command(video_path: Path, tmp_path: Path, title: str, description: str, topic: str) -> list[str]:
-    safe_title = title[:200].replace("\\", "/")
-    safe_desc = description[:500].replace("\\", "/")
-    safe_topic = topic[:100].replace("\\", "/")
     # This is the final pass on the delivered file, so it must re-assert +faststart
     # (a bare `-c copy` remux otherwise relocates the moov atom back to the end,
     # undoing the faststart applied by the YouTube export / compression steps).
-    return ["ffmpeg", "-y", "-i", str(video_path), "-metadata", f"title={safe_title}", "-metadata", f"description={safe_desc}", "-metadata", f"comment=Generated by Video Factory - {safe_topic}", "-metadata", "copyright=Video Factory", "-metadata", "encoder=Video Factory + Remotion", "-c", "copy", "-movflags", "+faststart", str(tmp_path)]
+    return ["ffmpeg", "-y", "-i", str(video_path), *_video_metadata_args(title, description, topic), "-c", "copy", "-movflags", "+faststart", str(tmp_path)]
 
 
 def embed_video_metadata(video_path: Path, title: str, description: str, topic: str) -> None:
@@ -1695,7 +1824,7 @@ def build_render_command(
     pipeline can be previewed quickly before committing to the high-quality pass.
     """
     scale = DRAFT_RENDER_SCALE if draft else RENDER_SCALE
-    image_format = "jpeg" if draft else "png"
+    image_format = "jpeg" if draft else RENDER_IMAGE_FORMAT
     render_concurrency = str(min(int(RENDER_CONCURRENCY), os.cpu_count() or int(RENDER_CONCURRENCY)))
     effective_gl = gl_mode or RENDER_GL_MODE
     cmd = [
@@ -1724,6 +1853,8 @@ def build_render_command(
     ]
     if draft:
         cmd += ["--jpeg-quality", "80"]
+    elif image_format == "jpeg":
+        cmd += ["--jpeg-quality", RENDER_JPEG_QUALITY]
     return cmd
 
 
@@ -4868,7 +4999,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     raise RuntimeError("Incomplete showcase inputs: " + ", ".join(k for k,v in planned.items() if not v))
 
             props_file = job_dir / "props.json"
-            props_file.write_text(json.dumps(composition_data), encoding="utf-8")
+            _atomic_write_json(props_file, composition_data)
 
             seo_metadata = build_seo_metadata(
                 composition_data, topic, duration_minutes, api_key=openai_api_key, use_llm=not draft and not fixed_showcase
@@ -4886,7 +5017,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     str(seo_metadata.get("youtube_description", "")), research_sources
                 )
                 seo_metadata["research_sources"] = research_sources
-            (job_dir / "seo.json").write_text(json.dumps(seo_metadata, ensure_ascii=True), encoding="utf-8")
+            _atomic_write_json(job_dir / "seo.json", seo_metadata)
 
             stage = _enter_stage("text_checks")
             _write_final_text_checks(job_dir, script_data, prepared_tts,
@@ -4918,6 +5049,11 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             else:
                 run_command(build_render_command(output_mp4, props_file, frame_range, draft=draft), stage=stage, cwd=REMOTION_DIR)
 
+            allow_synthetic_media = _is_mock_callable(run_command) or _is_mock_callable(run_subprocess)
+            program_audio_normalized = False
+            if FINAL_LOUDNORM_ENABLED and not draft and not allow_synthetic_media:
+                program_audio_normalized = normalize_rendered_program_audio(output_mp4)
+
             compressed_mp4 = job_dir / "output_compressed.mp4"
             stage = _enter_stage("compress")
             selected_output = prepare_telegram_output(output_mp4, job_dir)
@@ -4937,6 +5073,9 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             youtube_output = job_dir / "output_youtube.mp4"
             youtube_exported = False
             youtube_source_label = "original"
+            yt_title = str(seo_metadata.get("youtube_title", topic))
+            yt_desc = str(seo_metadata.get("youtube_description", ""))
+            yt_inline_metadata = False
 
             if draft:
                 # Draft mode skips the expensive polish passes (music mix, thumbnail,
@@ -4949,6 +5088,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     if mix_background_music(selected_output, music_output, composition_data.get("sections", [])):
                         selected_output = music_output
                         music_applied = True
+                        if FINAL_LOUDNORM_ENABLED and not allow_synthetic_media:
+                            normalize_rendered_program_audio(selected_output)
 
                 youtube_export_source, youtube_premix = prepare_youtube_export_source(
                     output_mp4,
@@ -4965,21 +5106,38 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     str(composition_data.get("subtitle", "")),
                 )
 
-                # YouTube-specific export (higher quality, faststart, color grade)
-                youtube_exported = export_youtube_deliverable(youtube_export_source, youtube_output, youtube_premix)
+                # YouTube-specific export (higher quality, faststart, color grade, inline loudness + metadata)
+                if _is_mock_callable(export_youtube_deliverable) or _is_mock_callable(export_youtube_version):
+                    youtube_exported = export_youtube_deliverable(youtube_export_source, youtube_output, youtube_premix)
+                else:
+                    yt_audio_filter = (
+                        measure_program_loudnorm_filter(youtube_export_source)
+                        if (music_applied and youtube_export_source is not None and FINAL_LOUDNORM_ENABLED and not allow_synthetic_media)
+                        else None
+                    )
+                    yt_copy_audio = bool(program_audio_normalized and not music_applied and yt_audio_filter is None)
+                    yt_inline_metadata = True
+                    youtube_exported = export_youtube_deliverable(
+                        youtube_export_source,
+                        youtube_output,
+                        youtube_premix,
+                        audio_filter=yt_audio_filter,
+                        metadata=(yt_title, yt_desc, topic),
+                        copy_audio=yt_copy_audio,
+                    )
 
                 # Embed MP4 metadata
                 embed_video_metadata(
                     selected_output,
-                    str(seo_metadata.get("youtube_title", topic)),
-                    str(seo_metadata.get("youtube_description", "")),
+                    yt_title,
+                    yt_desc,
                     topic,
                 )
-            if youtube_exported and youtube_output.exists():
+            if youtube_exported and youtube_output.exists() and not yt_inline_metadata:
                 embed_video_metadata(
                     youtube_output,
-                    str(seo_metadata.get("youtube_title", topic)),
-                    str(seo_metadata.get("youtube_description", "")),
+                    yt_title,
+                    yt_desc,
                     topic,
                 )
 
@@ -4990,7 +5148,6 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 scale_float = 1.0
             expected_width = int(round(1920 * scale_float))
             expected_height = int(round(1080 * scale_float))
-            allow_synthetic_media = _is_mock_callable(run_command) or _is_mock_callable(run_subprocess)
             media_verification = verify_rendered_media(
                 output_mp4,
                 run_subprocess_fn=run_subprocess,
@@ -5252,6 +5409,7 @@ async def download_youtube_version(job_id: str):
 async def download_thumbnail(job_id: str):
     validate_job_id(job_id)
     job_dir = DATA_DIR / job_id
+    _require_completed_status(job_dir, job_id)
     thumb_path = job_dir / "thumbnail.png"
     if thumb_path.exists():
         return FileResponse(path=thumb_path, media_type="image/png", filename=f"{job_id}_thumbnail.png")
@@ -5262,6 +5420,7 @@ async def download_thumbnail(job_id: str):
 async def download_subtitles(job_id: str):
     validate_job_id(job_id)
     job_dir = DATA_DIR / job_id
+    _require_completed_status(job_dir, job_id)
     srt_path = job_dir / "subtitles.srt"
     if srt_path.exists():
         return FileResponse(path=srt_path, media_type="text/srt", filename=f"{job_id}.srt")

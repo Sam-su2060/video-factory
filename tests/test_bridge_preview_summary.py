@@ -16,9 +16,10 @@ PRIVATE = "private-sentinel /secret/file https://example.invalid/session?token=s
 
 
 class FakeHandler:
-    def __init__(self, path, headers):
+    def __init__(self, path, headers, body=b""):
         self.path = path
         self.headers = headers
+        self.rfile = io.BytesIO(body)
         self.wfile = io.BytesIO()
         self.status = None
         self.response_headers = {}
@@ -80,12 +81,22 @@ class BridgePreviewSummaryTest(unittest.TestCase):
         self.assertEqual(200, handler.status)
         self.assertEqual({
             "ok": True, "job_id": JOB, "status": "completed",
+            "stage": "unknown",
+            "outcome": "completed",
+            "progress": {"section_completed": None, "section_total": None},
+            "timing": {"stage_durations_seconds": {}, "render_seconds": None, "total_elapsed_seconds": None},
             "qc": {"assessment": "reported_unverified", "upload_qc_status": "blocked", "quality_status": "fail",
                    "quality_diagnostic_status": "fail", "mix_diagnostic_status": "fail",
                    "final_text_check_status": "fail"},
             "seo": {"assessment": "unassessed", "title_present": True,
                     "thumbnail_text_present": True, "pinned_comment_present": True},
             "download": {"path": f"/videojob/download/{JOB}", "header_auth_required": True},
+            "artifacts": {
+                "download_path": f"/videojob/download/{JOB}",
+                "thumbnail_path": None,
+                "subtitles_path": None,
+                "header_auth_required": True,
+            },
             "thumbnail_status": "reported_absent",
             "requested_duration_seconds": None,
             "measured_duration_seconds": None,
@@ -278,6 +289,112 @@ class BridgePreviewSummaryTest(unittest.TestCase):
         stream.assert_called_once_with(handler, JOB)
         helper.assert_not_called()
         self.assertEqual(b"", handler.wfile.getvalue())
+
+    def test_preview_stage_progress_timing_and_artifacts_sanitized(self):
+        payload = {
+            **self.payload,
+            "stage": "render",
+            "section_completed": 3,
+            "section_total": 5,
+            "thumbnail_path": f"/app/data/{JOB}/thumbnail.png",
+            "subtitle_path": f"/app/data/{JOB}/subtitles.srt",
+            "stage_durations_seconds": {
+                "script": 4.25,
+                "render": 120.5,
+                "evil_stage": 99.0,
+                "audio": True,
+                "polish": -5.0,
+                "enhance": float("nan"),
+                "finalize": 999999.0,
+                "compress": PRIVATE,
+            },
+        }
+        handler, _ = self.request(payload=payload)
+        summary = self.decoded(handler)
+        self.assertEqual("render", summary["stage"])
+        self.assertEqual("completed", summary["outcome"])
+        self.assertEqual({"section_completed": 3, "section_total": 5}, summary["progress"])
+        self.assertEqual({
+            "stage_durations_seconds": {"render": 120.5, "script": 4.25},
+            "render_seconds": 120.5,
+            "total_elapsed_seconds": 124.75,
+        }, summary["timing"])
+        self.assertEqual({
+            "download_path": f"/videojob/download/{JOB}",
+            "thumbnail_path": f"/videojob/thumbnail/{JOB}",
+            "subtitles_path": f"/videojob/subtitles/{JOB}",
+            "header_auth_required": True,
+        }, summary["artifacts"])
+        self.assertNotIn(PRIVATE, handler.wfile.getvalue().decode())
+
+        untrusted_sub, _ = self.request(payload={**self.payload, "subtitle_path": PRIVATE})
+        self.assertIsNone(self.decoded(untrusted_sub)["artifacts"]["subtitles_path"])
+        self.assertNotIn(PRIVATE, untrusted_sub.wfile.getvalue().decode())
+
+    def test_preview_rejects_inconsistent_progress_and_hostile_stages(self):
+        for extra, expected_outcome in (
+            ({"status": "running", "stage": "audio", "section_completed": 6, "section_total": 5}, "in_progress"),
+            ({"status": "failed", "stage": PRIVATE, "section_completed": True, "section_total": -1}, "failed"),
+            ({"status": "completed", "artifacts_expired": True, "stage": "finalize"}, "expired"),
+        ):
+            handler, _ = self.request(payload={**self.payload, **extra})
+            summary = self.decoded(handler)
+            self.assertEqual(expected_outcome, summary["outcome"])
+            if extra["stage"] == PRIVATE:
+                self.assertEqual("unknown", summary["stage"])
+            self.assertEqual({"section_completed": None, "section_total": None}, summary["progress"])
+            if expected_outcome != "completed":
+                self.assertIsNone(summary["artifacts"])
+            self.assertNotIn(PRIVATE, handler.wfile.getvalue().decode())
+
+    def test_asset_proxy_and_requeue_routes_require_auth_and_valid_job_id(self):
+        for route_prefix, factory_prefix in (
+            ("/videojob/thumbnail/", "/thumbnail"),
+            ("/videojob/subtitles/", "/subtitles"),
+            ("/videojob/youtube/", "/youtube"),
+        ):
+            unauth = FakeHandler(f"{route_prefix}{JOB}", {})
+            with patch.object(self.bridge, "_stream_factory_asset") as stream:
+                self.bridge.Handler.do_GET(unauth)
+            self.assertEqual(401, unauth.status)
+            stream.assert_not_called()
+
+            bad = FakeHandler(f"{route_prefix}bad_id", {"X-N8N-Bridge-Token": "fixture-token"})
+            with patch.object(self.bridge, "_stream_factory_asset") as stream:
+                self.bridge.Handler.do_GET(bad)
+            self.assertEqual(400, bad.status)
+            stream.assert_not_called()
+
+            good = FakeHandler(f"{route_prefix}{JOB}", {"X-N8N-Bridge-Token": "fixture-token"})
+            with patch.object(self.bridge, "_stream_factory_asset") as stream:
+                self.bridge.Handler.do_GET(good)
+            self.assertEqual(1, stream.call_count)
+            self.assertEqual((good, JOB, factory_prefix), stream.call_args.args)
+
+        requeue_bad = FakeHandler("/videojob/requeue", {"X-N8N-Bridge-Token": "fixture-token", "Content-Length": "16"}, body=b'{"job_id":"bad"}')
+        self.bridge.Handler.do_POST(requeue_bad)
+        self.assertEqual(400, requeue_bad.status)
+
+        class FakeResp:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return self.body
+
+        requeue_body = json.dumps({"job_id": JOB}).encode("utf-8")
+        requeue_good = FakeHandler("/videojob/requeue", {"X-N8N-Bridge-Token": "fixture-token", "Content-Length": str(len(requeue_body))}, body=requeue_body)
+        with patch.object(self.bridge.urllib.request, "urlopen", return_value=FakeResp(json.dumps({"job_id": JOB, "status": "queued"}).encode("utf-8"))) as req:
+            self.bridge.Handler.do_POST(requeue_good)
+        self.assertEqual(200, requeue_good.status)
+        self.assertEqual({"job_id": JOB, "status": "queued"}, self.decoded(requeue_good))
+        self.assertTrue(req.call_args.args[0].full_url.endswith(f"/jobs/{JOB}/requeue"))
 
 
 if __name__ == "__main__":

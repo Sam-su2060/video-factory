@@ -422,6 +422,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         chat_id = _chat_id_from_args(args, brief)
         wait_secs = _bounded_wait_secs(args.wait_secs)
         job_id = ""
+        candidate = ""
         reuse_checked = False
         reuse_check_error: Exception | None = None
         state = _load_state()

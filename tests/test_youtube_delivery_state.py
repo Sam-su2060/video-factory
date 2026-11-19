@@ -247,6 +247,105 @@ class YoutubeDeliveryTest(unittest.TestCase):
             request.assert_not_called()
         self.assertEqual(503, error.exception.status_code)
 
+    def test_thumbnail_and_captions_upload_idempotently_and_preserve_video_id_on_failure(self):
+        thumb = self.job / "thumbnail.png"
+        thumb.write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 32)
+        srt = self.job / "subtitles.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:02,000\nHello world.\n", encoding="utf-8")
+
+        def req(url, *, method, token, data=None, headers=None, timeout_secs=120):
+            if "thumbnails/set" in url:
+                self.calls.append((method, url, headers, data))
+                return 200, {"items": [{}]}, {}
+            if "/youtube/v3/captions" in url:
+                self.calls.append((method, url, headers, data))
+                return 200, {"id": "cap-123"}, {}
+            return self.request(url, method=method, token=token, data=data, headers=headers, timeout_secs=timeout_secs)
+
+        with patch.object(self.uploader, "youtube_request", side_effect=req):
+            result = self.upload(thumbnail_path=thumb, captions_path=srt)
+        self.assertEqual("video-test", result["video_id"])
+        self.assertEqual("uploaded", result["attachments"]["thumbnail"]["status"])
+        self.assertFalse(result["attachments"]["thumbnail"]["reused"])
+        self.assertEqual("uploaded", result["attachments"]["captions"]["status"])
+        self.assertFalse(result["attachments"]["captions"]["reused"])
+        state = json.loads((self.job / "delivery.json").read_text())
+        self.assertEqual("cap-123", state["youtube"]["live_attachments"]["captions"]["caption_id"])
+
+        # Replay with unchanged files skips both token fetch and network calls.
+        self.calls.clear()
+        self.token.reset_mock()
+        with patch.object(self.uploader, "youtube_request", side_effect=AssertionError("replay must not hit network")):
+            replayed = self.upload(thumbnail_path=thumb, captions_path=srt)
+        self.token.assert_not_called()
+        self.assertTrue(replayed["reused"])
+        self.assertTrue(replayed["attachments"]["thumbnail"]["reused"])
+        self.assertTrue(replayed["attachments"]["captions"]["reused"])
+
+        # Updated captions upload retries only captions on existing video_id without re-uploading video.
+        srt.write_text("1\n00:00:00,000 --> 00:00:02,500\nUpdated line.\n", encoding="utf-8")
+        caption_err = urllib.error.HTTPError("https://www.googleapis.com", 500, "Caption failure", {}, io.BytesIO(b"{}"))
+        self.addCleanup(caption_err.close)
+
+        def fail_caption(url, *, method, token, data=None, headers=None, timeout_secs=120):
+            if "/youtube/v3/captions" in url:
+                raise caption_err
+            raise AssertionError("only caption upload should be attempted")
+
+        with patch.object(self.uploader, "youtube_request", side_effect=fail_caption):
+            with self.assertRaises(self.uploader.UploadError) as err:
+                self.upload(thumbnail_path=thumb, captions_path=srt)
+        self.assertEqual("attachment_failed", err.exception.state)
+        state = json.loads((self.job / "delivery.json").read_text())
+        self.assertEqual("uploaded", state["youtube"]["status"])
+        self.assertEqual("video-test", state["youtube"]["video_id"])
+        self.assertEqual("failed", state["youtube"]["live_attachments"]["captions"]["status"])
+
+    def test_attachment_validation_rejects_oversized_and_symlink(self):
+        big_thumb = self.job / "big.png"
+        big_thumb.write_bytes(b"x" * (self.uploader.MAX_THUMBNAIL_BYTES + 1))
+        with self.assertRaises(self.uploader.UploadError):
+            self.upload(thumbnail_path=big_thumb)
+
+        link_thumb = self.job / "link.png"
+        real_thumb = self.job / "real.png"
+        real_thumb.write_bytes(b"png")
+        link_thumb.symlink_to(real_thumb)
+        with self.assertRaises(self.uploader.UploadError):
+            self.upload(thumbnail_path=link_thumb)
+
+    def test_bridge_youtube_upload_forwards_thumbnail_and_captions_when_requested(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("bridge_attach_test", ROOT / "scripts" / "n8n_bridge.py")
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        bridge.VIDEO_FACTORY_DATA_ROOT = str(self.job.parent)
+        (self.job / "seo.json").write_text("{}")
+        (self.job / "status.json").write_text(json.dumps({
+            "status": "completed",
+            "seo": {"youtube_title": "Test Title", "youtube_description": "Desc"},
+        }))
+        (self.job / "thumbnail.png").write_bytes(b"png")
+        (self.job / "subtitles.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", encoding="utf-8")
+
+        cmd, _ = bridge._build_youtube_upload({
+            "job_id": self.job.name,
+            "dry_run": True,
+            "upload_thumbnail": True,
+            "upload_captions": True,
+            "caption_language": "en-US",
+        })
+        self.assertIn("--thumbnail", cmd)
+        self.assertIn(str((self.job / "thumbnail.png").resolve()), cmd)
+        self.assertIn("--captions", cmd)
+        self.assertIn(str((self.job / "subtitles.srt").resolve()), cmd)
+        self.assertIn("en-US", cmd)
+
+        (self.job / "thumbnail.png").unlink()
+        with self.assertRaises(bridge.BridgeRequestError) as err:
+            bridge._build_youtube_upload({"job_id": self.job.name, "dry_run": True, "upload_thumbnail": True})
+        self.assertEqual(404, err.exception.status_code)
+
 
 if __name__ == "__main__":
     unittest.main()

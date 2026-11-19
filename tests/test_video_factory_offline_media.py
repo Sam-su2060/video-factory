@@ -53,6 +53,49 @@ class OfflineMediaTest(unittest.TestCase):
             content = output.read_bytes()
             self.assertLess(content.index(b"moov"), content.index(b"mdat"))
 
+    def test_program_loudnorm_and_youtube_export_satisfy_mix_diagnostics(self):
+        server = load_server_module()
+        from video_factory.stages.mix import write_mix_diagnostics
+        from video_factory.stages.normalize import inspect_mp4_faststart
+
+        with tempfile.TemporaryDirectory(prefix="video-factory-loudnorm-") as tmp:
+            job = Path(tmp) / "job_12345678"
+            job.mkdir()
+            original = job / "output.mp4"
+            youtube = job / "output_youtube.mp4"
+            # Generate 4 seconds (>=3s minimum programme length) at quiet -26 dB volume (~-29 LUFS).
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=640x360:r=30",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                "-af", "volume=-16dB", "-t", "4.0",
+                "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k", "-ar", "48000", str(original),
+            ], check=True, capture_output=True, timeout=30)
+            self.assertTrue(server.normalize_rendered_program_audio(original))
+            self.assertTrue(
+                server.export_youtube_version(
+                    original,
+                    youtube,
+                    metadata=("Test Title", "Test Desc", "Test Topic"),
+                    copy_audio=True,
+                )
+            )
+            faststart = inspect_mp4_faststart(youtube)
+            self.assertLess(faststart["moov_offset"], faststart["mdat_offset"])
+
+            def runner(cmd, timeout):
+                return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+            report = write_mix_diagnostics(job, [original, youtube], run_subprocess_fn=runner)
+            self.assertEqual("pass", report["diagnostic_status"], report)
+            self.assertEqual(2, len(report["files"]))
+            for entry in report["files"]:
+                self.assertEqual("pass", entry["status"], entry)
+                metrics = entry["measurements"]["metrics"]
+                self.assertGreater(metrics["integrated_lufs"]["value"], -15.0)
+                self.assertLess(metrics["integrated_lufs"]["value"], -13.0)
+                self.assertLessEqual(metrics["true_peak_dbtp"]["value"], -1.0)
+
 
 @unittest.skipUnless(shutil.which("node") and (REMOTION / "node_modules/typescript").is_dir(), "Node/TypeScript dependencies not installed")
 class CrossLanguageTimingTest(unittest.TestCase):

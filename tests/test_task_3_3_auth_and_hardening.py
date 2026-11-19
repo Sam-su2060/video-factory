@@ -160,6 +160,17 @@ class BridgeAuthFailClosedTest(unittest.TestCase):
         self.assertFalse(bridge._require_auth(handler))
         self.assertEqual(401, handler.status)
 
+    def test_bridge_rejects_oversized_and_invalid_content_length(self):
+        bridge = load_bridge_module("n8n_bridge_body_limit")
+        bridge.TOKEN = "secret-token"
+        bridge.ALLOW_INSECURE = False
+        for header_val, expected_status in (("-1", 400), ("not-an-int", 400), (str(bridge.MAX_JSON_BODY_BYTES + 1), 413)):
+            handler = FakeBridgeHandler({"X-N8N-Bridge-Token": "secret-token", "Content-Length": header_val})
+            handler.path = "/videojob/start"
+            handler.rfile = io.BytesIO(b"{}")
+            bridge.Handler.do_POST(handler)
+            self.assertEqual(expected_status, handler.status)
+
 
 class VideoJobAuthHeaderTest(unittest.TestCase):
     def test_videojob_sends_bridge_token_header(self):
