@@ -985,7 +985,9 @@ def validate_speech_result(
         raise SpeechContractError("edge_model_is_unreported")
     if result["provider"] == "openai" and (result["model"] is None or "rate" in settings):
         raise SpeechContractError("invalid_openai_speech_settings")
-    if result["provider"] in {"openai", "edge-tts"}:
+    if result["provider"] == "kokoro" and (result["model"] is None or "rate" in settings):
+        raise SpeechContractError("invalid_kokoro_speech_settings")
+    if result["provider"] in {"openai", "edge-tts", "kokoro"}:
         if result["timing_capability"] != "none" or result["raw_alignment"] is not None or result["normalized_alignment"] is not None:
             raise SpeechContractError("alignment_not_collected_by_mp3_adapter")
     elif result["timing_capability"] == "none":
@@ -1032,7 +1034,7 @@ def speech_result(
 ):
     normalized_raw = None
     normalized_alignment = None
-    if timing_capability == "character_aligned" and provider not in {"openai", "edge-tts"}:
+    if timing_capability == "character_aligned" and provider not in {"openai", "edge-tts", "kokoro"}:
         normalized_raw = normalize_raw_character_alignment(
             raw_alignment, spoken_text, max_duration_seconds=max_duration_seconds
         )

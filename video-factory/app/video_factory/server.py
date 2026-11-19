@@ -286,6 +286,12 @@ RESEARCH_DOC_CHARS = int(os.environ.get("VIDEO_FACTORY_RESEARCH_DOC_CHARS", "400
 OPENAI_TTS_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
 OPENAI_TTS_MODEL = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_MODEL", "tts-1")
 OPENAI_TTS_VOICE = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_VOICE", "alloy")
+TTS_PROVIDER = os.environ.get("VIDEO_FACTORY_TTS_PROVIDER", "").strip().lower()
+KOKORO_TTS_URL = os.environ.get("VIDEO_FACTORY_KOKORO_URL", "").strip().rstrip("/")
+KOKORO_TTS_MODEL = os.environ.get("VIDEO_FACTORY_KOKORO_MODEL", "kokoro-v1.0").strip() or "kokoro-v1.0"
+KOKORO_TTS_VOICE = os.environ.get("VIDEO_FACTORY_KOKORO_VOICE", "am_michael").strip() or "am_michael"
+KOKORO_TTS_LANG = os.environ.get("VIDEO_FACTORY_KOKORO_LANG", "en-us").strip() or "en-us"
+KOKORO_TTS_TIMEOUT = float(os.environ.get("VIDEO_FACTORY_KOKORO_TIMEOUT", "120"))
 MAX_TOPIC_CHARS = 4000
 # Creative brief fields are clamped (not rejected) so oversized n8n inputs
 # cannot inflate prompts, logs, or job metadata.
@@ -1939,6 +1945,86 @@ def synthesize_edge_tts(text: str, output_path: Path, speed: float = 1.0) -> dic
     )
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect_not_allowed", headers, fp)
+
+
+def _kokoro_http_post(
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str],
+    timeout: float,
+) -> tuple[int, bytes]:
+    try:
+        import httpx
+    except ImportError:
+        body = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={**headers, "Content-Type": "application/json"},
+            method="POST",
+        )
+        opener = urllib.request.build_opener(_NoRedirectHandler())
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                return int(resp.status), resp.read()
+        except urllib.error.HTTPError as exc:
+            return int(exc.code), b""
+    else:
+        with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+            resp = client.post(url, json=payload, headers=headers)
+            return int(resp.status_code), resp.content
+
+
+def synthesize_kokoro_tts(text: str, output_path: Path, speed: float = 1.0) -> dict[str, Any]:
+    """Synthesize speech via the local Kokoro ONNX HTTP service."""
+    output_path = Path(output_path)
+    if not isinstance(text, str) or not text.strip():
+        raise SpeechContractError("empty_spoken_input")
+    _edge_rate_from_speed(speed)
+    if output_path.is_symlink() or output_path.parent.is_symlink():
+        raise SpeechContractError("unsafe_speech_artifact")
+    if not KOKORO_TTS_URL:
+        raise RuntimeError("Kokoro TTS URL is not configured")
+    headers: dict[str, str] = {}
+    if N8N_BRIDGE_TOKEN:
+        headers["X-N8N-Bridge-Token"] = N8N_BRIDGE_TOKEN
+    payload = {
+        "text": text,
+        "voice": KOKORO_TTS_VOICE,
+        "speed": float(speed),
+        "lang": KOKORO_TTS_LANG,
+        "response_format": "mp3",
+    }
+    output_path.unlink(missing_ok=True)
+    status_code, content = _kokoro_http_post(
+        f"{KOKORO_TTS_URL}/synthesize",
+        payload,
+        headers,
+        KOKORO_TTS_TIMEOUT,
+    )
+    if status_code != 200:
+        raise RuntimeError(f"Kokoro TTS HTTP {status_code}")
+    if not content:
+        raise SpeechContractError("missing_or_empty_speech_artifact")
+    with open(output_path, "wb") as f:
+        f.write(content)
+    try:
+        return speech_result(
+            text,
+            output_path,
+            provider="kokoro",
+            model=KOKORO_TTS_MODEL,
+            voice=KOKORO_TTS_VOICE,
+            settings={"response_format": "mp3", "speed": speed},
+        )
+    except SpeechContractError:
+        output_path.unlink(missing_ok=True)
+        raise
+
+
 def synthesize_speech(
     text: str,
     output_path: Path,
@@ -1947,16 +2033,61 @@ def synthesize_speech(
     required_provider: str = "",
     on_tts_error=None,
 ) -> dict[str, Any]:
-    """Try OpenAI TTS first, fall back to edge-tts. `speed` paces narration per section."""
+    """Synthesize narration via Kokoro, OpenAI TTS, or Edge-TTS fallback. `speed` paces narration per section."""
     output_path = Path(output_path)
     if not isinstance(text, str) or not text.strip():
         raise SpeechContractError("empty_spoken_input")
     _edge_rate_from_speed(speed)
-    if required_provider not in {"", "openai", "edge-tts"}:
+    if required_provider not in {"", "kokoro", "openai", "edge-tts"}:
         raise SpeechContractError("invalid_required_speech_provider")
     if output_path.is_symlink() or output_path.parent.is_symlink():
         raise SpeechContractError("unsafe_speech_artifact")
     if required_provider == "edge-tts":
+        return validate_speech_result(synthesize_edge_tts(text, output_path, speed=speed), text, output_path)
+
+    want_kokoro = (
+        required_provider == "kokoro"
+        or (
+            required_provider == ""
+            and (TTS_PROVIDER == "kokoro" or (TTS_PROVIDER == "" and bool(KOKORO_TTS_URL)))
+        )
+    )
+    if want_kokoro:
+        if KOKORO_TTS_URL:
+            last_exc: Optional[Exception] = None
+            for attempt in range(1, 4):
+                try:
+                    output_path.unlink(missing_ok=True)
+                    return validate_speech_result(
+                        synthesize_kokoro_tts(text, output_path, speed=speed),
+                        text,
+                        output_path,
+                    )
+                except SpeechContractError:
+                    output_path.unlink(missing_ok=True)
+                    raise
+                except Exception as exc:
+                    output_path.unlink(missing_ok=True)
+                    last_exc = exc
+                    if attempt < 3:
+                        time.sleep((2 ** (attempt - 1)) + random.uniform(0.0, 0.5))
+            if last_exc is not None:
+                error = {
+                    "provider": "kokoro",
+                    "exception_type": type(last_exc).__name__,
+                    "message": str(last_exc),
+                    "attempts": 3,
+                }
+                if on_tts_error:
+                    on_tts_error(error)
+                if required_provider == "kokoro":
+                    raise RuntimeError(
+                        f"Kokoro TTS failed after 3 attempts: {type(last_exc).__name__}: {last_exc}"
+                    ) from last_exc
+        elif required_provider == "kokoro":
+            raise RuntimeError("Kokoro TTS required but VIDEO_FACTORY_KOKORO_URL is not configured")
+
+    if required_provider == "" and TTS_PROVIDER == "edge-tts":
         return validate_speech_result(synthesize_edge_tts(text, output_path, speed=speed), text, output_path)
 
     request_key = (openai_api_key or "").strip()

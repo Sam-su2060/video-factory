@@ -2317,6 +2317,7 @@ class JobTelemetry:
 
 
 VOICE_DEFAULT_WPM: dict[str, float] = {
+    "kokoro": 150.0,
     "openai": 150.0,
     "elevenlabs": 145.0,
     "default": 150.0,
