@@ -100,6 +100,78 @@ class KokoroHTTPServiceTest(unittest.TestCase):
         self.assertEqual(200, v_code)
         self.assertEqual(["af_heart", "am_michael", "bm_george"], json.loads(v_body)["voices"])
 
+        for route in ("/", "/api/gallery", "/preview?voice=am_michael&text=Hi"):
+            gcode, _, _ = _http_request(f"{self.base_url}{route}")
+            self.assertEqual(401, gcode, f"Gallery route {route} must stay 401 when disabled")
+
+    def test_gallery_enabled_serves_ui_and_rate_limits_previews_while_post_stays_authenticated(self):
+        httpd = kts.create_server(
+            "127.0.0.1",
+            0,
+            engine=self.engine,
+            bridge_token=self.token,
+            gallery_enabled=True,
+        )
+        port = httpd.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+
+        # POST /synthesize and GET /voices stay strictly token-gated.
+        unauth_post, _, _ = _http_request(
+            f"{base}/synthesize",
+            method="POST",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps({"text": "No token"}).encode("utf-8"),
+        )
+        self.assertEqual(401, unauth_post)
+        unauth_voices, _, _ = _http_request(f"{base}/voices")
+        self.assertEqual(401, unauth_voices)
+
+        code, hdrs, body = _http_request(f"{base}/")
+        self.assertEqual(200, code)
+        self.assertIn("text/html", hdrs.get("Content-Type", ""))
+        self.assertIn("Kokoro-82M Voice Gallery", body.decode("utf-8"))
+
+        api_code, _, api_body = _http_request(f"{base}/api/gallery")
+        self.assertEqual(200, api_code)
+        catalog = json.loads(api_body)
+        self.assertEqual(["af_heart", "am_michael", "bm_george"], catalog["voices"])
+        self.assertEqual("am_michael", catalog["default_voice"])
+
+        for bad_q in (
+            "/preview?voice=missing_voice&text=Hello",
+            f"/preview?voice=am_michael&text={'x' * (kts.GALLERY_MAX_TEXT_CHARS + 1)}",
+            "/preview?voice=am_michael&speed=3.5&text=Hello",
+            "/preview?voice=am_michael&text=+++",
+        ):
+            bad_code, _, _ = _http_request(f"{base}{bad_q}")
+            self.assertEqual(400, bad_code, bad_q)
+
+        p_code, p_hdrs, mp3_bytes = _http_request(f"{base}/preview?voice=bm_george&speed=1.0&text=Hello%20Kokoro")
+        self.assertEqual(200, p_code)
+        self.assertEqual("audio/mpeg", p_hdrs.get("Content-Type"))
+        self.assertEqual("bm_george", p_hdrs.get("X-Kokoro-Voice"))
+        self.assertEqual("en-gb", self.engine.calls[-1]["lang"])
+        out = self.root / "gallery_preview.mp3"
+        out.write_bytes(mp3_bytes)
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "json", str(out)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual("mp3", json.loads(probe.stdout)["streams"][0]["codec_name"])
+
+        # Exhaust remaining preview slots in window -> 429 with Retry-After.
+        for _ in range(kts.GALLERY_RATE_LIMIT - 1):
+            ok_code, _, _ = _http_request(f"{base}/preview?voice=am_michael&text=Ok")
+            self.assertEqual(200, ok_code)
+        limit_code, limit_hdrs, _ = _http_request(f"{base}/preview?voice=am_michael&text=OverLimit")
+        self.assertEqual(429, limit_code)
+        self.assertTrue(int(limit_hdrs.get("Retry-After", "0")) >= 1)
+
     def test_synthesize_validates_inputs_and_returns_ffprobe_verified_mp3(self):
         auth_headers = {"X-N8N-Bridge-Token": self.token, "Content-Type": "application/json"}
         for bad_payload in (
@@ -277,6 +349,7 @@ class KokoroSystemdConfigTest(unittest.TestCase):
             "EnvironmentFile=-/etc/n8n/n8n.env",
             "KOKORO_HOST=127.0.0.1",
             "KOKORO_PORT=50093",
+            "KOKORO_GALLERY_ENABLED=true",
             "NoNewPrivileges=yes",
             "ProtectSystem=strict",
             "ProtectHome=read-only",

@@ -13,6 +13,7 @@ Environment=KOKORO_MODEL_PATH=/opt/kokoro-tts/models/kokoro-v1.0.onnx
 Environment=KOKORO_VOICES_PATH=/opt/kokoro-tts/models/voices-v1.0.bin
 Environment=KOKORO_MODEL_ID=kokoro-v1.0
 Environment=KOKORO_DEFAULT_VOICE=am_michael
+Environment=KOKORO_GALLERY_ENABLED=true
 Environment=OMP_NUM_THREADS=4
 ExecStart=/opt/kokoro-tts/venv/bin/python /var/lib/video-factory/current/helpers/kokoro_tts_service.py
 Restart=always
