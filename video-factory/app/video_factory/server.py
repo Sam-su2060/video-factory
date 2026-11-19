@@ -576,6 +576,10 @@ class VideoRequest(BaseModel):
     seed_sources: Optional[list[str]] = None
     spine_template: Optional[str] = None
     target_duration_seconds: Optional[int] = None
+    tts_voice: Optional[str] = None
+    tts_speed: Optional[Any] = None
+    tts_provider: Optional[str] = None
+    call_to_action: Optional[str] = None
     three_pilot_enabled: StrictBool = False
     captions_enabled: Optional[StrictBool] = False
     visual_test_preset: Literal["", "lease-showcase-v1"] = ""
@@ -604,6 +608,72 @@ def normalize_target_seconds(value) -> int:
     if type(value) is not int or not 60 <= value <= 600:
         raise HTTPException(status_code=422, detail="target_duration_seconds must be 0 (auto) or 60-600")
     return value
+
+
+_TTS_VOICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+def normalize_tts_voice(value) -> str:
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise HTTPException(status_code=422, detail="Invalid tts_voice")
+    cleaned = value.strip()
+    if not cleaned:
+        return ""
+    if not _TTS_VOICE_RE.fullmatch(cleaned):
+        raise HTTPException(status_code=422, detail="Invalid tts_voice")
+    return cleaned
+
+
+def normalize_tts_speed(value) -> Optional[float]:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise HTTPException(status_code=422, detail="Invalid tts_speed")
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        try:
+            num = float(cleaned)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Invalid tts_speed") from None
+    elif isinstance(value, (int, float)):
+        num = float(value)
+    else:
+        raise HTTPException(status_code=422, detail="Invalid tts_speed")
+    if not math.isfinite(num):
+        raise HTTPException(status_code=422, detail="Invalid tts_speed")
+    if num == 0.0:
+        return None
+    if not 0.75 <= num <= 1.35:
+        raise HTTPException(status_code=422, detail="tts_speed must be 0 (default) or between 0.75 and 1.35")
+    return round(num, 3)
+
+
+def normalize_tts_provider(value) -> str:
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise HTTPException(status_code=422, detail="Invalid tts_provider")
+    cleaned = value.strip().lower()
+    if not cleaned:
+        return ""
+    if cleaned not in {"kokoro", "openai", "edge-tts"}:
+        raise HTTPException(status_code=422, detail="Invalid tts_provider")
+    return cleaned
+
+
+def normalize_call_to_action(value) -> str:
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise HTTPException(status_code=422, detail="Invalid call_to_action")
+    cleaned = " ".join(value.split())
+    if len(cleaned) > 120:
+        raise HTTPException(status_code=422, detail="call_to_action is too long (max 120 chars)")
+    return cleaned
 
 
 def _minutes_from_seconds(seconds: int):
@@ -775,6 +845,14 @@ def normalized_request_metadata(req: VideoRequest, topic: str, duration_minutes:
         "background_music": bool(req.background_music),
         "seed_sources": normalize_seed_sources(getattr(req, "seed_sources", None)),
     }
+    if tts_voice := normalize_tts_voice(getattr(req, "tts_voice", None)):
+        payload["tts_voice"] = tts_voice
+    if (tts_speed := normalize_tts_speed(getattr(req, "tts_speed", None))) is not None:
+        payload["tts_speed"] = tts_speed
+    if tts_provider := normalize_tts_provider(getattr(req, "tts_provider", None)):
+        payload["tts_provider"] = tts_provider
+    if call_to_action := normalize_call_to_action(getattr(req, "call_to_action", None)):
+        payload["call_to_action"] = call_to_action
     if getattr(req, "three_pilot_enabled", False) is True:
         payload["three_pilot_enabled"] = True
     if bool(getattr(req, "captions_enabled", False)):
@@ -1895,7 +1973,7 @@ def get_script_candidates(openai_api_key: str) -> list[tuple[OpenAI, str, str]]:
     return candidates
 
 
-def tts_speed_for_section(section: dict) -> float:
+def tts_speed_for_section(section: dict, speed_multiplier: Optional[float] = None) -> float:
     """Subtle pacing variation by content type for a more natural, professional read.
 
     Slower for conceptual/summary emphasis, slightly faster for dense enumerations
@@ -1911,8 +1989,11 @@ def tts_speed_for_section(section: dict) -> float:
         speed = 0.98
     else:
         speed = 1.0
-    speed = max(0.85, min(1.15, speed)) * tts_speed_multiplier()
-    return max(0.8, min(1.35, speed))
+    if speed_multiplier is None:
+        speed = max(0.85, min(1.15, speed)) * tts_speed_multiplier()
+        return max(0.8, min(1.35, speed))
+    speed = max(0.85, min(1.15, speed)) * max(0.75, min(1.35, float(speed_multiplier)))
+    return round(max(0.7, min(1.4, speed)), 4)
 
 
 def _edge_rate_from_speed(speed: float) -> str:
@@ -1925,7 +2006,7 @@ async def _edge_tts_async(text: str, output_path: Path, voice: str, rate: str = 
     await communicate.save(str(output_path))
 
 
-def synthesize_edge_tts(text: str, output_path: Path, speed: float = 1.0) -> dict[str, Any]:
+def synthesize_edge_tts(text: str, output_path: Path, speed: float = 1.0, voice: str = "") -> dict[str, Any]:
     output_path = Path(output_path)
     if not isinstance(text, str) or not text.strip():
         raise SpeechContractError("empty_spoken_input")
@@ -1933,16 +2014,34 @@ def synthesize_edge_tts(text: str, output_path: Path, speed: float = 1.0) -> dic
     if output_path.is_symlink() or output_path.parent.is_symlink():
         raise SpeechContractError("unsafe_speech_artifact")
     output_path.unlink(missing_ok=True)
-    voice = os.environ.get("VIDEO_FACTORY_TTS_VOICE", "en-US-GuyNeural")
-    asyncio.run(_edge_tts_async(text, output_path, voice, rate=rate))
+    selected_voice = (voice or "").strip() or os.environ.get("VIDEO_FACTORY_TTS_VOICE", "en-US-GuyNeural")
+    asyncio.run(_edge_tts_async(text, output_path, selected_voice, rate=rate))
     return speech_result(
         text,
         output_path,
         provider="edge-tts",
         model=None,
-        voice=voice,
+        voice=selected_voice,
         settings={"response_format": "mp3", "speed": speed, "rate": rate},
     )
+
+
+_KOKORO_VOICE_LANG_PREFIX = {
+    "a": "en-us",
+    "b": "en-gb",
+    "e": "es",
+    "f": "fr-fr",
+    "h": "hi",
+    "i": "it",
+    "p": "pt-br",
+}
+
+
+def _kokoro_lang_for_voice(voice: str) -> str:
+    cleaned = (voice or "").strip().lower()
+    if cleaned and cleaned != KOKORO_TTS_VOICE.lower():
+        return _KOKORO_VOICE_LANG_PREFIX.get(cleaned[:1], KOKORO_TTS_LANG)
+    return KOKORO_TTS_LANG
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -1971,14 +2070,16 @@ def _kokoro_http_post(
             with opener.open(req, timeout=timeout) as resp:
                 return int(resp.status), resp.read()
         except urllib.error.HTTPError as exc:
-            return int(exc.code), b""
+            code = int(exc.code)
+            exc.close()
+            return code, b""
     else:
         with httpx.Client(timeout=timeout, follow_redirects=False) as client:
             resp = client.post(url, json=payload, headers=headers)
             return int(resp.status_code), resp.content
 
 
-def synthesize_kokoro_tts(text: str, output_path: Path, speed: float = 1.0) -> dict[str, Any]:
+def synthesize_kokoro_tts(text: str, output_path: Path, speed: float = 1.0, voice: str = "") -> dict[str, Any]:
     """Synthesize speech via the local Kokoro ONNX HTTP service."""
     output_path = Path(output_path)
     if not isinstance(text, str) or not text.strip():
@@ -1988,14 +2089,17 @@ def synthesize_kokoro_tts(text: str, output_path: Path, speed: float = 1.0) -> d
         raise SpeechContractError("unsafe_speech_artifact")
     if not KOKORO_TTS_URL:
         raise RuntimeError("Kokoro TTS URL is not configured")
+    explicit_voice = (voice or "").strip()
+    selected_voice = explicit_voice or KOKORO_TTS_VOICE
+    selected_lang = _kokoro_lang_for_voice(selected_voice)
     headers: dict[str, str] = {}
     if N8N_BRIDGE_TOKEN:
         headers["X-N8N-Bridge-Token"] = N8N_BRIDGE_TOKEN
     payload = {
         "text": text,
-        "voice": KOKORO_TTS_VOICE,
+        "voice": selected_voice,
         "speed": float(speed),
-        "lang": KOKORO_TTS_LANG,
+        "lang": selected_lang,
         "response_format": "mp3",
     }
     output_path.unlink(missing_ok=True)
@@ -2005,6 +2109,8 @@ def synthesize_kokoro_tts(text: str, output_path: Path, speed: float = 1.0) -> d
         headers,
         KOKORO_TTS_TIMEOUT,
     )
+    if status_code == 400 and explicit_voice:
+        raise SpeechContractError("invalid_kokoro_voice_or_params")
     if status_code != 200:
         raise RuntimeError(f"Kokoro TTS HTTP {status_code}")
     if not content:
@@ -2017,7 +2123,7 @@ def synthesize_kokoro_tts(text: str, output_path: Path, speed: float = 1.0) -> d
             output_path,
             provider="kokoro",
             model=KOKORO_TTS_MODEL,
-            voice=KOKORO_TTS_VOICE,
+            voice=selected_voice,
             settings={"response_format": "mp3", "speed": speed},
         )
     except SpeechContractError:
@@ -2032,6 +2138,7 @@ def synthesize_speech(
     speed: float = 1.0,
     required_provider: str = "",
     on_tts_error=None,
+    voice: str = "",
 ) -> dict[str, Any]:
     """Synthesize narration via Kokoro, OpenAI TTS, or Edge-TTS fallback. `speed` paces narration per section."""
     output_path = Path(output_path)
@@ -2042,8 +2149,20 @@ def synthesize_speech(
         raise SpeechContractError("invalid_required_speech_provider")
     if output_path.is_symlink() or output_path.parent.is_symlink():
         raise SpeechContractError("unsafe_speech_artifact")
+    explicit_voice = (voice or "").strip()
+
+    def _call_edge() -> dict[str, Any]:
+        if explicit_voice:
+            return synthesize_edge_tts(text, output_path, speed=speed, voice=explicit_voice)
+        return synthesize_edge_tts(text, output_path, speed=speed)
+
+    def _call_kokoro() -> dict[str, Any]:
+        if explicit_voice:
+            return synthesize_kokoro_tts(text, output_path, speed=speed, voice=explicit_voice)
+        return synthesize_kokoro_tts(text, output_path, speed=speed)
+
     if required_provider == "edge-tts":
-        return validate_speech_result(synthesize_edge_tts(text, output_path, speed=speed), text, output_path)
+        return validate_speech_result(_call_edge(), text, output_path)
 
     want_kokoro = (
         required_provider == "kokoro"
@@ -2059,7 +2178,7 @@ def synthesize_speech(
                 try:
                     output_path.unlink(missing_ok=True)
                     return validate_speech_result(
-                        synthesize_kokoro_tts(text, output_path, speed=speed),
+                        _call_kokoro(),
                         text,
                         output_path,
                     )
@@ -2088,7 +2207,7 @@ def synthesize_speech(
             raise RuntimeError("Kokoro TTS required but VIDEO_FACTORY_KOKORO_URL is not configured")
 
     if required_provider == "" and TTS_PROVIDER == "edge-tts":
-        return validate_speech_result(synthesize_edge_tts(text, output_path, speed=speed), text, output_path)
+        return validate_speech_result(_call_edge(), text, output_path)
 
     request_key = (openai_api_key or "").strip()
     api_key = request_key if request_key.startswith("sk-") and not request_key.startswith("sk-or-") else OPENAI_TTS_API_KEY
@@ -2098,11 +2217,11 @@ def synthesize_speech(
             try:
                 output_path.unlink(missing_ok=True)
                 model = OPENAI_TTS_MODEL
-                voice = OPENAI_TTS_VOICE
+                selected_voice = explicit_voice or OPENAI_TTS_VOICE
                 client = OpenAI(api_key=api_key, timeout=60.0)
                 response = client.audio.speech.create(
                     model=model,
-                    voice=voice,  # type: ignore[arg-type]
+                    voice=selected_voice,  # type: ignore[arg-type]
                     input=text,
                     response_format="mp3",
                     speed=speed,
@@ -2115,7 +2234,7 @@ def synthesize_speech(
                     output_path,
                     provider="openai",
                     model=model,
-                    voice=voice,
+                    voice=selected_voice,
                     settings={"response_format": "mp3", "speed": speed},
                 )
             except SpeechContractError:
@@ -2143,7 +2262,7 @@ def synthesize_speech(
     elif required_provider == "openai":
         raise RuntimeError("OpenAI TTS required but no OpenAI TTS API key is configured")
 
-    return validate_speech_result(synthesize_edge_tts(text, output_path, speed=speed), text, output_path)
+    return validate_speech_result(_call_edge(), text, output_path)
 
 
 DEFAULT_AUTO_DURATION_MINUTES = 4
@@ -2178,6 +2297,10 @@ def validate_request(req: VideoRequest) -> tuple[str, Optional[float]]:
 
     seconds = normalize_target_seconds(getattr(req, "target_duration_seconds", None))
     spine = normalize_spine_template(getattr(req, "spine_template", None))
+    normalize_tts_voice(getattr(req, "tts_voice", None))
+    normalize_tts_speed(getattr(req, "tts_speed", None))
+    normalize_tts_provider(getattr(req, "tts_provider", None))
+    normalize_call_to_action(getattr(req, "call_to_action", None))
     if getattr(req, "visual_test_preset", "") == SHOWCASE_PRESET:
         if (seconds != 60 or getattr(req, "captions_enabled", False) is not True
                 or getattr(req, "three_pilot_enabled", False) is not True):
@@ -3015,7 +3138,7 @@ def build_prompt(
         f"A realistic infra diagram mixes kinds — e.g. client -> gateway -> service -> database with a queue branch — "
         f"never five identical generic boxes. "
         f"Each diagram edge must include from, to, and optional label. Node ids in edges must exist in diagram_nodes. "
-        f"DIAGRAM LABELS: Write diagram node labels and edge labels using normal acronyms (HTTP, API, DNS, etc.), not spaced-out letters. Labels must be short (max 3-4 words). "
+        f"DIAGRAM LABELS: Write diagram node labels and edge labels using normal acronyms (HTTP, API, DNS, etc.), not spaced-out letters. Node labels max 2-3 words (<= 22 chars); edge labels max 1-2 short words (<= 18 chars). "
         f"SHOT STRUCTURE: Vary visual treatments across consecutive sections so no three repeat the same card layout; prefer a concrete cold open, code-to-result comparison, failure/recovery sequence, and focused conclusion. "
         f"For technical topics, include at least one genuinely concrete section using real examples: commands, config, code, or architecture details that practitioners would recognize. "
         f"Sections should be 10-45 seconds, and shorter videos must prefer fewer, denser sections over long lists."
@@ -3501,6 +3624,13 @@ def _sanitize_diagram_nodes(value: Any) -> list[dict[str, str]]:
         data: dict[str, str] = {"id": node_id, "label": label}
         if tone in {"control", "infra", "workload"}:
             data["tone"] = tone
+        elif kind in NODE_KIND_SHAPES:
+            if kind in {"database", "storage", "cache"}:
+                data["tone"] = "workload"
+            elif kind in {"gateway", "decision", "control", "monitor", "security", "user", "client", "actor", "team"}:
+                data["tone"] = "control"
+            else:
+                data["tone"] = "infra"
         if kind in NODE_KIND_SHAPES:
             data["kind"] = kind
         cleaned.append(data)
@@ -4634,6 +4764,10 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             public_audio_dir = REMOTION_DIR / "public" / "generated" / job_id
             public_audio_dir.mkdir(parents=True, exist_ok=True)
             processing_filter = f"{TTS_SILENCE_TRIM_FILTER},loudnorm=I=-14:TP=-1:LRA=11"
+            requested_tts_voice = normalize_tts_voice(request_meta.get("tts_voice"))
+            requested_tts_provider = normalize_tts_provider(request_meta.get("tts_provider"))
+            requested_tts_speed = normalize_tts_speed(request_meta.get("tts_speed"))
+            requested_cta = normalize_call_to_action(request_meta.get("call_to_action"))
             first_tts_provider = ""
             first_speech_identity: Optional[tuple[str, Optional[str], str]] = None
             tts_errors: list[dict[str, Any]] = []
@@ -4642,7 +4776,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 "title": script_data.get("title", topic),
                 "subtitle": script_data.get("subtitle", f"{_duration_label(duration_minutes)} generated explainer"),
                 "presenter": "Video Factory",
-                "callToAction": "Thanks for watching",
+                "callToAction": requested_cta or "Thanks for watching",
                 "sections": [],
                 "total_duration_seconds": 0,
                 "claim_catalog": claim_catalog,
@@ -4677,7 +4811,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                             job_dir,
                             idx,
                             prepared_tts["sections"][idx],
-                            expected_speed=tts_speed_for_section(section),
+                            expected_speed=tts_speed_for_section(section, speed_multiplier=requested_tts_speed),
                             processing_filter=processing_filter,
                             run_subprocess_fn=run_subprocess,
                             ffprobe_timeout=FFPROBE_TIMEOUT_SECONDS,
@@ -4685,8 +4819,22 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                             allow_synthetic_fixture=allow_synthetic_audio,
                         )
                     )
+                if requested_tts_voice or requested_tts_provider:
+                    for v in section_validations:
+                        ident = v.get("identity")
+                        if v.get("valid") and ident and (
+                            (requested_tts_voice and ident[2] != requested_tts_voice)
+                            or (requested_tts_provider and ident[0] != requested_tts_provider)
+                        ):
+                            v["valid"] = False
+                            v["reason"] = "requested_tts_override_mismatch"
                 valid_identities = {v["identity"] for v in section_validations if v.get("valid")}
                 receipt_identities = _extract_receipt_identities(audio_dir, len(script_sections))
+                compatible_receipt_identities = {
+                    ident for ident in receipt_identities
+                    if (not requested_tts_voice or ident[2] == requested_tts_voice)
+                    and (not requested_tts_provider or ident[0] == requested_tts_provider)
+                }
                 if len(valid_identities) > 1 or len(receipt_identities) > 1:
                     for v in section_validations:
                         v["valid"] = False
@@ -4694,8 +4842,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 elif len(valid_identities) == 1:
                     first_speech_identity = next(iter(valid_identities))
                     first_tts_provider = first_speech_identity[0]
-                elif len(receipt_identities) == 1:
-                    first_speech_identity = next(iter(receipt_identities))
+                elif len(compatible_receipt_identities) == 1 and len(receipt_identities) == 1:
+                    first_speech_identity = next(iter(compatible_receipt_identities))
                     first_tts_provider = first_speech_identity[0]
 
             all_cached_valid = bool(
@@ -4772,7 +4920,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         sec_data["timing_transform"] = val["timing_transform"]
                     if val.get("normalization_outcome") is not None:
                         sec_data["normalization_outcome"] = val["normalization_outcome"]
-                    sec_data["tts_speed"] = tts_speed_for_section(section)
+                    sec_data["tts_speed"] = tts_speed_for_section(section, speed_multiplier=requested_tts_speed)
                     composition_data["sections"].append(sec_data)
                     cursor += duration
                     public_audio_path = public_audio_dir / f"section_{idx}.mp3"
@@ -4796,15 +4944,20 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     update_status(job_dir, status="running", stage=stage, extra={"tts_errors": tts_errors})
 
                 spoken_text = prepared_tts["sections"][idx]["text"]
-                section_speed = tts_speed_for_section(section)
+                section_speed = tts_speed_for_section(section, speed_multiplier=requested_tts_speed)
+                synth_kwargs: dict[str, Any] = {
+                    "speed": section_speed,
+                    "required_provider": first_tts_provider or requested_tts_provider,
+                    "on_tts_error": record_tts_error,
+                }
+                if requested_tts_voice:
+                    synth_kwargs["voice"] = requested_tts_voice
                 speech = validate_speech_result(
                     synthesize_speech(
                         spoken_text,
                         audio_path,
                         openai_api_key,
-                        speed=section_speed,
-                        required_provider=first_tts_provider,
-                        on_tts_error=record_tts_error,
+                        **synth_kwargs,
                     ),
                     spoken_text,
                     audio_path,
@@ -4935,7 +5088,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 prepared_tts["sections"],
                 processing_filter,
                 audio_cached=audio_cached,
-                expected_speeds=[tts_speed_for_section(sec) for sec in script_sections],
+                expected_speeds=[tts_speed_for_section(sec, speed_multiplier=requested_tts_speed) for sec in script_sections],
             )
             _atomic_write_json(job_dir / "speech_provenance.json", speech_provenance)
             if not legacy_preview_only and speech_provenance["provenance_status"] != "byte_bound":

@@ -391,13 +391,36 @@ def _append_generation_identity(cmd: list[str], body: dict[str, Any]) -> None:
 def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
     # Allowlist creative fields; never copy credentials or request identity into
     # the brief. Membership, not truthiness, preserves explicit []/False/null.
-    fields = ("audience", "key_points", "tone", "draft", "background_music", "captions_enabled", "three_pilot_enabled", "visual_test_preset", "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds")
+    fields = (
+        "audience", "key_points", "tone", "draft", "background_music",
+        "captions_enabled", "three_pilot_enabled", "visual_test_preset",
+        "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds",
+        "tts_voice", "tts_speed", "tts_provider", "call_to_action",
+    )
     brief = {name: body[name] for name in fields if name in body}
     for name in ("captions_enabled", "three_pilot_enabled"):
         if name in brief and type(brief[name]) is not bool:
             raise ValueError(f"invalid creative brief type for {name}")
     if brief.get("visual_test_preset", "") not in ("", "lease-showcase-v1"):
         raise ValueError("invalid visual_test_preset")
+    for name in ("tts_voice", "tts_provider", "call_to_action"):
+        if name in brief and brief[name] is not None and not isinstance(brief[name], str):
+            raise ValueError(f"invalid creative brief type for {name}")
+    if "tts_voice" in brief and brief["tts_voice"]:
+        voice = brief["tts_voice"].strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", voice):
+            raise ValueError("invalid creative brief value for tts_voice")
+    if "tts_provider" in brief and brief["tts_provider"]:
+        if brief["tts_provider"].strip().lower() not in {"kokoro", "openai", "edge-tts"}:
+            raise ValueError("invalid creative brief value for tts_provider")
+    if "call_to_action" in brief and brief["call_to_action"] and len(" ".join(brief["call_to_action"].split())) > 120:
+        raise ValueError("invalid creative brief value for call_to_action")
+    if "tts_speed" in brief and brief["tts_speed"] is not None:
+        spd = brief["tts_speed"]
+        if isinstance(spd, bool) or not isinstance(spd, (int, float)) or not math.isfinite(spd):
+            raise ValueError("invalid creative brief type for tts_speed")
+        if float(spd) != 0.0 and not 0.75 <= float(spd) <= 1.35:
+            raise ValueError("invalid creative brief value for tts_speed")
     if brief:
         cmd.extend(["--brief-json", json.dumps(brief)])
 

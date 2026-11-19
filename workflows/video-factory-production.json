@@ -61,6 +61,30 @@
               "value": ""
             },
             {
+              "id": "d8212ecc-36da-5e9b-9b9a-75bc1043ebbd",
+              "name": "tts_voice",
+              "type": "string",
+              "value": "am_liam"
+            },
+            {
+              "id": "e7969164-2a8f-5543-8b75-6b08453a3a74",
+              "name": "tts_speed",
+              "type": "number",
+              "value": 1.1
+            },
+            {
+              "id": "6bb5e6c2-6db4-5212-9721-1f3d6ff8f034",
+              "name": "tts_provider",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "12a7b32e-e56b-5035-833e-55728dacd154",
+              "name": "call_to_action",
+              "type": "string",
+              "value": ""
+            },
+            {
               "id": "7a7d0f8e-0505-502a-b885-7924015f477f",
               "name": "seed_sources",
               "type": "array",
@@ -167,7 +191,7 @@
         520,
         300
       ],
-      "notes": "Hardened production workflow (inactive by default; upload_to_youtube defaults false, private-only, bounded 85m poll limit, no dead SEO overrides). Run manually and unpinned.",
+      "notes": "Hardened production workflow (inactive by default; upload_to_youtube defaults false, private-only, bounded 85m poll limit, no dead SEO overrides). Voice Gallery: https://clawsrv.tail6629b1.ts.net:50493/ | Popular voices: am_liam, am_michael, af_heart, bm_george, bf_emma | tts_speed: 0.75-1.35 (0=server default) | spine_template: how_it_works, walkthrough, comparison, release_explainer, incident_analysis. Run manually and unpinned.",
       "notesInFlow": true
     },
     {
@@ -185,7 +209,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify($execution?.id && $workflow?.id ? {\n    topic: $json.topic,\n    duration_minutes: $json.duration_minutes,\n    target_duration_seconds: $json.target_duration_seconds,\n    spine_template: $json.spine_template,\n    audience: $json.audience,\n    key_points: $json.key_points,\n    tone: $json.tone,\n    seed_sources: $json.seed_sources,\n    draft: $json.draft === true,\n    background_music: $json.background_music === true,\n    captions_enabled: $json.captions_enabled === true,\n    three_pilot_enabled: $json.three_pilot_enabled === true,\n    render_drawio_diagrams: $json.render_drawio_diagrams === true,\n    delivery_targets: $json.delivery_targets,\n    telegram_chat_id: $json.telegram_chat_id,\n    n8n_execution_id: String($execution.id),\n    n8n_workflow_id: $workflow.id\n  } : {}) }}",
+        "jsonBody": "={{ JSON.stringify($execution?.id && $workflow?.id ? {\n    topic: $json.topic,\n    duration_minutes: $json.duration_minutes,\n    target_duration_seconds: $json.target_duration_seconds,\n    spine_template: $json.spine_template,\n    audience: $json.audience,\n    key_points: $json.key_points,\n    tone: $json.tone,\n    ...($json.tts_voice && String($json.tts_voice).trim() ? { tts_voice: String($json.tts_voice).trim() } : {}),\n    ...(typeof $json.tts_speed === 'number' && Number.isFinite($json.tts_speed) && $json.tts_speed > 0 ? { tts_speed: $json.tts_speed } : {}),\n    ...($json.tts_provider && String($json.tts_provider).trim() ? { tts_provider: String($json.tts_provider).trim().toLowerCase() } : {}),\n    ...($json.call_to_action && String($json.call_to_action).trim() ? { call_to_action: String($json.call_to_action).trim() } : {}),\n    seed_sources: $json.seed_sources,\n    draft: $json.draft === true,\n    background_music: $json.background_music === true,\n    captions_enabled: $json.captions_enabled === true,\n    three_pilot_enabled: $json.three_pilot_enabled === true,\n    render_drawio_diagrams: $json.render_drawio_diagrams === true,\n    delivery_targets: $json.delivery_targets,\n    telegram_chat_id: $json.telegram_chat_id,\n    n8n_execution_id: String($execution.id),\n    n8n_workflow_id: $workflow.id\n  } : {}) }}",
         "options": {
           "timeout": 30000,
           "allowUnauthorizedCerts": false,

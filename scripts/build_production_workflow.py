@@ -60,6 +60,10 @@ def build_workflow() -> dict:
         _assignment("Production Inputs", "audience", "string", ""),
         _assignment("Production Inputs", "key_points", "array", []),
         _assignment("Production Inputs", "tone", "string", ""),
+        _assignment("Production Inputs", "tts_voice", "string", "am_liam"),
+        _assignment("Production Inputs", "tts_speed", "number", 1.1),
+        _assignment("Production Inputs", "tts_provider", "string", ""),
+        _assignment("Production Inputs", "call_to_action", "string", ""),
         _assignment("Production Inputs", "seed_sources", "array", []),
         _assignment("Production Inputs", "draft", "boolean", False),
         _assignment("Production Inputs", "background_music", "boolean", False),
@@ -86,6 +90,10 @@ def build_workflow() -> dict:
     audience: $json.audience,
     key_points: $json.key_points,
     tone: $json.tone,
+    ...($json.tts_voice && String($json.tts_voice).trim() ? { tts_voice: String($json.tts_voice).trim() } : {}),
+    ...(typeof $json.tts_speed === 'number' && Number.isFinite($json.tts_speed) && $json.tts_speed > 0 ? { tts_speed: $json.tts_speed } : {}),
+    ...($json.tts_provider && String($json.tts_provider).trim() ? { tts_provider: String($json.tts_provider).trim().toLowerCase() } : {}),
+    ...($json.call_to_action && String($json.call_to_action).trim() ? { call_to_action: String($json.call_to_action).trim() } : {}),
     seed_sources: $json.seed_sources,
     draft: $json.draft === true,
     background_music: $json.background_music === true,
@@ -282,7 +290,14 @@ def build_workflow() -> dict:
             "type": "n8n-nodes-base.set",
             "typeVersion": 3.4,
             "position": [520, 300],
-            "notes": "Hardened production workflow (inactive by default; upload_to_youtube defaults false, private-only, bounded 85m poll limit, no dead SEO overrides). Run manually and unpinned.",
+            "notes": (
+                "Hardened production workflow (inactive by default; upload_to_youtube defaults false, private-only, bounded 85m poll limit, no dead SEO overrides). "
+                "Voice Gallery: https://clawsrv.tail6629b1.ts.net:50493/ | "
+                "Popular voices: am_liam, am_michael, af_heart, bm_george, bf_emma | "
+                "tts_speed: 0.75-1.35 (0=server default) | "
+                "spine_template: how_it_works, walkthrough, comparison, release_explainer, incident_analysis. "
+                "Run manually and unpinned."
+            ),
             "notesInFlow": True,
         },
         {

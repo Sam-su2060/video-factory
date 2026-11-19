@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "video-factory/app"))
 
 import kokoro_tts_service as kts
 from tests import test_video_style_server as style_fixtures
+from tests.test_review_hardening import make_request
 from video_factory.providers.tts import SpeechContractError, speech_result, validate_speech_result
 
 
@@ -339,6 +340,72 @@ class KokoroProviderIntegrationTest(unittest.TestCase):
         bad_align["timing_capability"] = "character_aligned"
         with self.assertRaises(SpeechContractError):
             validate_speech_result(bad_align, "Valid Kokoro narration.", audio)
+
+    def test_per_job_voice_speed_and_cta_overrides_and_legacy_hash_parity(self):
+        engine = FakeKokoroEngine()
+        httpd = kts.create_server("127.0.0.1", 0, engine=engine, bridge_token="bridge-secret")
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+
+        self.server.TTS_PROVIDER = "kokoro"
+        self.server.KOKORO_TTS_URL = f"http://127.0.0.1:{port}"
+        self.server.KOKORO_TTS_MODEL = "kokoro-v1.0"
+        self.server.KOKORO_TTS_VOICE = "am_michael"
+        self.server.KOKORO_TTS_LANG = "en-us"
+        self.server.N8N_BRIDGE_TOKEN = "bridge-secret"
+
+        # 1. Explicit voice override routes en-gb language for bm_george and preserves speed.
+        out = self.root / "override.mp3"
+        spd = self.server.tts_speed_for_section({"visual_hint": "diagram"}, speed_multiplier=0.9)
+        self.assertAlmostEqual(0.9, spd, places=4)
+        res = self.server.synthesize_speech("British voice test.", out, "", speed=spd, voice="bm_george")
+        self.assertEqual("bm_george", res["voice"])
+        self.assertEqual("en-gb", engine.calls[-1]["lang"])
+        self.assertAlmostEqual(0.9, engine.calls[-1]["speed"], places=4)
+
+        # 2. Invalid explicit Kokoro voice fails fast (HTTP 400 -> SpeechContractError, no Edge fallback).
+        edge_calls = []
+        self.server.synthesize_edge_tts = lambda *args, **kwargs: edge_calls.append(args)
+        with self.assertRaisesRegex(SpeechContractError, "invalid_kokoro_voice_or_params"):
+            self.server.synthesize_speech("Invalid voice test.", self.root / "bad.mp3", "", voice="missing_voice")
+        self.assertEqual([], edge_calls)
+
+        # 3. Request normalization omits unset overrides (preserving legacy request_hash parity)
+        #    and rejects invalid voice / out-of-range speed cleanly with HTTP 422.
+        base_req = make_request(topic="Test topic", duration_minutes=1)
+        base_meta = self.server.normalized_request_metadata(base_req, "Test topic", 1)
+        empty_req = make_request(
+            topic="Test topic", duration_minutes=1, tts_voice="", tts_speed=0, tts_provider="", call_to_action=""
+        )
+        self.assertEqual(base_meta, self.server.normalized_request_metadata(empty_req, "Test topic", 1))
+
+        custom_req = make_request(
+            topic="Test topic",
+            duration_minutes=1,
+            tts_voice="af_heart",
+            tts_speed=1.15,
+            tts_provider="kokoro",
+            call_to_action="Subscribe for weekly deep dives",
+        )
+        custom_meta = self.server.normalized_request_metadata(custom_req, "Test topic", 1)
+        self.assertEqual("af_heart", custom_meta["tts_voice"])
+        self.assertEqual(1.15, custom_meta["tts_speed"])
+        self.assertEqual("kokoro", custom_meta["tts_provider"])
+        self.assertEqual("Subscribe for weekly deep dives", custom_meta["call_to_action"])
+
+        for bad_kwargs in (
+            {"tts_voice": "bad voice!"},
+            {"tts_speed": 0.5},
+            {"tts_speed": 1.6},
+            {"tts_speed": True},
+            {"tts_provider": "elevenlabs"},
+            {"call_to_action": "x" * 121},
+        ):
+            with self.subTest(bad_kwargs=bad_kwargs), self.assertRaises(self.server.HTTPException) as ctx:
+                self.server.validate_request(make_request(topic="Test topic", duration_minutes=1, **bad_kwargs))
+            self.assertEqual(422, ctx.exception.status_code)
 
 
 class KokoroSystemdConfigTest(unittest.TestCase):

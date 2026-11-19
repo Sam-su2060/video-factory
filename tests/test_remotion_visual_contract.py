@@ -118,6 +118,9 @@ class RemotionVisualContractTest(unittest.TestCase):
         self.assertNotIn("noise2D", source)
         self.assertIn("Diagram board", source)
         self.assertIn("data-diagram-engine", source)
+        self.assertIn("resolveDiagramNodeStyle", source)
+        self.assertIn("data-diagram-labels-overlay", source)
+        self.assertIn("36px 96px 140px", source)
 
 
 if __name__ == "__main__":

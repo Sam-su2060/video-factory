@@ -10,7 +10,9 @@ from __future__ import annotations
 import argparse
 from email.utils import mktime_tz, parsedate_tz
 import json
+import math
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -26,7 +28,13 @@ MAX_WAIT_SECS = 3600
 # Leave capacity for other requests under the factory's 10/minute limit.
 DEFAULT_POLL_INTERVAL = 15
 MIN_POLL_INTERVAL = 10
-CREATIVE_BRIEF_FIELDS = {"audience", "key_points", "tone", "draft", "background_music", "captions_enabled", "three_pilot_enabled", "visual_test_preset", "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds"}
+_TTS_VOICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+CREATIVE_BRIEF_FIELDS = {
+    "audience", "key_points", "tone", "draft", "background_music",
+    "captions_enabled", "three_pilot_enabled", "visual_test_preset",
+    "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds",
+    "tts_voice", "tts_speed", "tts_provider", "call_to_action",
+}
 
 
 def _build_request_headers() -> dict[str, str]:
@@ -103,6 +111,19 @@ def _validated_brief(brief: dict[str, object] | None) -> dict[str, object]:
             valid = isinstance(value, bool)
         elif name in {"audience", "tone", "spine_template"}:
             valid = isinstance(value, str)
+        elif name == "tts_voice":
+            valid = isinstance(value, str) and (value.strip() == "" or bool(_TTS_VOICE_RE.fullmatch(value.strip())))
+        elif name == "tts_provider":
+            valid = isinstance(value, str) and value.strip().lower() in {"", "kokoro", "openai", "edge-tts"}
+        elif name == "call_to_action":
+            valid = isinstance(value, str) and len(" ".join(value.split())) <= 120
+        elif name == "tts_speed":
+            valid = (
+                not isinstance(value, bool)
+                and isinstance(value, (int, float))
+                and math.isfinite(float(value))
+                and (float(value) == 0.0 or 0.75 <= float(value) <= 1.35)
+            )
         elif name == "target_duration_seconds":
             valid = type(value) is int and (value == 0 or 60 <= value <= 600)
         else:
@@ -130,6 +151,26 @@ def _chat_id_from_args(args: argparse.Namespace, brief: dict[str, object]) -> st
     return _normalize_chat_id(args.telegram_chat_id or fallback)
 
 
+def _canonical_reuse_brief(brief: dict[str, object] | None) -> dict[str, object]:
+    normalized = _validated_brief(brief)
+    merged: dict[str, object] = {
+        "captions_enabled": False,
+        "three_pilot_enabled": False,
+        "visual_test_preset": "",
+        "tts_voice": "",
+        "tts_speed": None,
+        "tts_provider": "",
+        "call_to_action": "",
+        **normalized,
+    }
+    merged["tts_voice"] = str(merged.get("tts_voice") or "").strip()
+    merged["tts_provider"] = str(merged.get("tts_provider") or "").strip().lower()
+    merged["call_to_action"] = " ".join(str(merged.get("call_to_action") or "").split())
+    spd = merged.get("tts_speed")
+    merged["tts_speed"] = None if spd is None or float(spd) == 0.0 else round(float(spd), 3)
+    return merged
+
+
 def _same_reuse_scope(
     state: dict[str, object],
     topic: str,
@@ -140,7 +181,6 @@ def _same_reuse_scope(
     idempotency_key: str = "",
     brief: dict[str, object] | None = None,
 ) -> bool:
-    brief_defaults = {"captions_enabled": False, "three_pilot_enabled": False, "visual_test_preset": ""}
     return (
         state.get("topic") == topic
         and _to_int(state.get("duration", 0)) == duration
@@ -148,10 +188,9 @@ def _same_reuse_scope(
         and _to_bool(state.get("render_drawio_diagrams", False)) == render_drawio_diagrams
         and str(state.get("n8n_execution_id", "") or "").strip() == n8n_execution_id
         and (not idempotency_key or state.get("idempotency_key") == idempotency_key)
-        # Default-off flags and the empty preset are equivalent to legacy omission.
+        # Default-off flags and empty overrides are equivalent to legacy omission.
         and isinstance(state.get("brief", {}), dict)
-        and {**brief_defaults, **state.get("brief", {})}
-        == {**brief_defaults, **_validated_brief(brief)}
+        and _canonical_reuse_brief(state.get("brief", {})) == _canonical_reuse_brief(brief)
     )
 
 
@@ -519,7 +558,7 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--drawio-diagrams", action="store_true")
     start.add_argument("--n8n-execution-id", default="")
     start.add_argument("--idempotency-key", default="", help="Stable retry identity; use a new key for an intentional new generation")
-    start.add_argument("--brief-json", default="{}", help="Creative brief JSON: audience, key_points, tone, draft, background_music, captions_enabled (boolean; estimated captions, default false), three_pilot_enabled (boolean; default false), visual_test_preset (empty or lease-showcase-v1), delivery_targets, seed_sources, spine_template, target_duration_seconds")
+    start.add_argument("--brief-json", default="{}", help="Creative brief JSON: audience, key_points, tone, draft, background_music, captions_enabled (boolean; estimated captions, default false), three_pilot_enabled (boolean; default false), visual_test_preset (empty or lease-showcase-v1), delivery_targets, seed_sources, spine_template, target_duration_seconds, tts_voice, tts_speed, tts_provider, call_to_action")
     start.set_defaults(func=cmd_start)
 
     wait = sub.add_parser("wait", help="Wait for job completion")

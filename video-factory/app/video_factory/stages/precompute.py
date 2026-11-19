@@ -210,7 +210,7 @@ def validate_elk_layout_artifact(
         x, y, w, h = (float(v) for v in coords)
         if w < 200 or h < 100 or x < 0 or y < 0 or x + w > 1600 or y + h > 700:
             raise PrecomputeError("elk_node_out_of_bounds")
-        cleaned_nodes.append({
+        node_entry = {
             "id": got["id"],
             "label": got["label"],
             "tone": str(got.get("tone") or exp.get("tone") or "infra"),
@@ -218,13 +218,18 @@ def validate_elk_layout_artifact(
             "y": round(y, 2),
             "width": round(w, 2),
             "height": round(h, 2),
-        })
+        }
+        kind_val = got.get("kind") if isinstance(got.get("kind"), str) else exp.get("kind")
+        if isinstance(kind_val, str) and kind_val.strip():
+            node_entry["kind"] = kind_val.strip().lower()
+        cleaned_nodes.append(node_entry)
     for i in range(len(cleaned_nodes)):
         for j in range(i + 1, len(cleaned_nodes)):
             if _boxes_overlap(cleaned_nodes[i], cleaned_nodes[j], pad=16.0):
                 raise PrecomputeError("elk_node_collision")
 
     cleaned_edges = []
+    label_boxes: list[dict[str, float]] = []
     for exp, got in zip(expected_edges, edges):
         if (
             not isinstance(got, dict)
@@ -257,7 +262,24 @@ def validate_elk_layout_artifact(
         if isinstance(got.get("label_pos"), dict):
             lp = got["label_pos"]
             if all(not isinstance(lp.get(k), bool) and isinstance(lp.get(k), (int, float)) for k in ("x", "y", "width", "height")):
-                entry["label_pos"] = {k: round(float(lp[k]), 2) for k in ("x", "y", "width", "height")}
+                cleaned_lp = {k: round(float(lp[k]), 2) for k in ("x", "y", "width", "height")}
+                if (
+                    cleaned_lp["width"] <= 0
+                    or cleaned_lp["height"] <= 0
+                    or cleaned_lp["x"] < 0
+                    or cleaned_lp["y"] < 0
+                    or cleaned_lp["x"] + cleaned_lp["width"] > 1600
+                    or cleaned_lp["y"] + cleaned_lp["height"] > 700
+                ):
+                    raise PrecomputeError("elk_edge_label_out_of_bounds")
+                for node_box in cleaned_nodes:
+                    if _boxes_overlap(cleaned_lp, node_box, pad=2.0):
+                        raise PrecomputeError("elk_edge_label_collision")
+                for prev_lp in label_boxes:
+                    if _boxes_overlap(cleaned_lp, prev_lp, pad=2.0):
+                        raise PrecomputeError("elk_edge_label_collision")
+                label_boxes.append(cleaned_lp)
+                entry["label_pos"] = cleaned_lp
         cleaned_edges.append(entry)
 
     return {

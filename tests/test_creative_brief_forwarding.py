@@ -84,6 +84,53 @@ class CreativeBriefTransportTest(unittest.TestCase):
                     for key in ("captions_enabled", "three_pilot_enabled", "visual_test_preset"):
                         self.assertEqual(key in fields, key in payload)
 
+    def test_voice_speed_provider_and_cta_forwarding_validation_and_reuse_scope(self):
+        valid_override = {
+            **BRIEF,
+            "tts_voice": "af_heart",
+            "tts_speed": 0.95,
+            "tts_provider": "kokoro",
+            "call_to_action": "Subscribe for architecture deep dives",
+        }
+        for command in ("start", "run"):
+            with self.subTest(command=command):
+                builder = getattr(self.bridge, f"_build_videojob_{command}")
+                args = self.cli.build_parser().parse_args(builder({"topic": "Fixture", **valid_override})[1:])
+                brief = self.cli._brief_from_args(args)
+                for field in ("tts_voice", "tts_speed", "tts_provider", "call_to_action"):
+                    self.assertEqual(valid_override[field], brief[field])
+
+        for bad in (
+            {"tts_voice": "bad voice"},
+            {"tts_speed": 0.4},
+            {"tts_speed": 1.6},
+            {"tts_speed": True},
+            {"tts_provider": "unknown"},
+            {"call_to_action": "x" * 121},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.bridge._build_videojob_start({"topic": "Fixture", **bad})
+            with self.subTest(bad_cli=bad), self.assertRaises(ValueError):
+                self.cli._validated_brief(bad)
+
+        legacy = {"topic": "Fixture", "duration": 0, "brief": {}}
+        self.assertTrue(
+            self.cli._same_reuse_scope(
+                legacy,
+                "Fixture",
+                0,
+                "",
+                False,
+                "",
+                brief={"tts_voice": "", "tts_speed": 0, "tts_provider": "", "call_to_action": ""},
+            )
+        )
+        self.assertFalse(
+            self.cli._same_reuse_scope(
+                legacy, "Fixture", 0, "", False, "", brief={"tts_voice": "bm_george"}
+            )
+        )
+
     def test_invalid_visual_options_are_rejected_before_helpers_or_requests(self):
         invalid_flags = (None, "true", "false", 1, 0, [], {})
         invalid_fields = {

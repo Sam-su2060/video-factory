@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,10 @@ class ProductionWorkflowTest(unittest.TestCase):
         self.assertEqual("private", assignments["youtube_privacy_status"])
         self.assertIs(False, assignments["youtube_made_for_kids"])
         self.assertIs(False, assignments["youtube_dry_run"])
+        self.assertEqual("am_liam", assignments["tts_voice"])
+        self.assertEqual(1.1, assignments["tts_speed"])
+        self.assertEqual("", assignments["tts_provider"])
+        self.assertEqual("", assignments["call_to_action"])
         # Dead SEO override fields must not exist in Production Inputs.
         for dead in ("youtube_title", "youtube_description", "youtube_tags"):
             self.assertNotIn(dead, assignments)
@@ -91,6 +96,10 @@ class ProductionWorkflowTest(unittest.TestCase):
         self.assertIn("n8n_workflow_id: $workflow.id", start_body)
         self.assertIn("captions_enabled:", start_body)
         self.assertIn("three_pilot_enabled:", start_body)
+        self.assertIn("tts_voice:", start_body)
+        self.assertIn("tts_speed:", start_body)
+        self.assertIn("tts_provider:", start_body)
+        self.assertIn("call_to_action:", start_body)
 
         upload = self.nodes["Upload to YouTube"]
         self.assertEqual({"youTubeOAuth2Api": {"id": "uM1kJq7q9N4HB3yG", "name": "YouTube account"}}, upload["credentials"])
@@ -140,6 +149,62 @@ class ProductionWorkflowTest(unittest.TestCase):
             self.assertEqual("Video Factory - Production", rendered["name"])
             self.assertNotIn("__N8N_BRIDGE_TOKEN__", out_path.read_text(encoding="utf-8"))
             self.assertIn("test-render-token", out_path.read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(shutil.which("node"), "Node required to evaluate workflow expression")
+    def test_start_body_expression_forwards_and_omits_optional_voice_speed_cta(self):
+        expression = self.nodes["Start Video Job"]["parameters"]["jsonBody"]
+        js = """
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const fn = Function('$json', '$workflow', '$execution', 'return (' + input.expression.slice(3, -2) + ')');
+process.stdout.write(fn(input.fields, {id: 'wf-1'}, {id: 105}));
+"""
+        base_fields = {
+            "topic": "Fixture",
+            "duration_minutes": 0,
+            "target_duration_seconds": 60,
+            "spine_template": "",
+            "audience": "",
+            "key_points": [],
+            "tone": "",
+            "tts_voice": "",
+            "tts_speed": 0,
+            "tts_provider": "",
+            "call_to_action": "",
+            "seed_sources": [],
+            "draft": False,
+            "background_music": False,
+            "captions_enabled": True,
+            "three_pilot_enabled": False,
+            "render_drawio_diagrams": False,
+            "delivery_targets": [],
+            "telegram_chat_id": "",
+        }
+        res_empty = subprocess.run(
+            ["node", "-e", js],
+            input=json.dumps({"expression": expression, "fields": base_fields}),
+            text=True, capture_output=True, check=True, timeout=15,
+        )
+        payload_empty = json.loads(res_empty.stdout)
+        for key in ("tts_voice", "tts_speed", "tts_provider", "call_to_action"):
+            self.assertNotIn(key, payload_empty)
+
+        override_fields = {
+            **base_fields,
+            "tts_voice": "bm_george",
+            "tts_speed": 0.95,
+            "tts_provider": "kokoro",
+            "call_to_action": "Follow for more!",
+        }
+        res_set = subprocess.run(
+            ["node", "-e", js],
+            input=json.dumps({"expression": expression, "fields": override_fields}),
+            text=True, capture_output=True, check=True, timeout=15,
+        )
+        payload_set = json.loads(res_set.stdout)
+        self.assertEqual("bm_george", payload_set["tts_voice"])
+        self.assertEqual(0.95, payload_set["tts_speed"])
+        self.assertEqual("kokoro", payload_set["tts_provider"])
+        self.assertEqual("Follow for more!", payload_set["call_to_action"])
 
 
 if __name__ == "__main__":

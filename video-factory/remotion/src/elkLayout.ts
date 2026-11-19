@@ -6,6 +6,7 @@ export type ElkLabelBox = { x: number; y: number; width: number; height: number 
 export type ElkLayoutNode = {
   id: string;
   label: string;
+  kind?: string;
   tone?: "control" | "infra" | "workload";
   x: number;
   y: number;
@@ -99,6 +100,22 @@ export function validatePrecomputedElkLayout(
       got.points.some((p) => !p || !Number.isFinite(p.x) || !Number.isFinite(p.y))
     ) {
       return null;
+    }
+    if (got.label_pos !== undefined) {
+      const lp = got.label_pos;
+      if (
+        !lp ||
+        ![lp.x, lp.y, lp.width, lp.height].every(Number.isFinite) ||
+        lp.width <= 0 ||
+        lp.height <= 0 ||
+        lp.x < 0 ||
+        lp.y < 0 ||
+        lp.x + lp.width > BOARD_WIDTH ||
+        lp.y + lp.height > BOARD_HEIGHT ||
+        artifact.nodes.some((n) => boxesOverlap(lp, n))
+      ) {
+        return null;
+      }
     }
   }
 

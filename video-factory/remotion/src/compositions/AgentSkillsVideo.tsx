@@ -50,7 +50,7 @@ export type AgentVideoSection = {
   command_list?: string[];
   terminal_recording?: PrecomputedTerminalRecording;
   key_points?: string[];
-  diagram_nodes?: Array<{ id: string; label: string; tone?: "control" | "infra" | "workload" }>;
+  diagram_nodes?: Array<{ id: string; label: string; kind?: string; tone?: "control" | "infra" | "workload" }>;
   diagram_edges?: Array<{ from: string; to: string; label?: string }>;
   diagram_asset_path?: string;
   diagram_mode?: "animated_graph" | "static_asset";
@@ -112,6 +112,7 @@ type DiagramNode = {
   y: number;
   width: number;
   height: number;
+  kind?: string;
   tone: "control" | "infra" | "workload";
 };
 
@@ -176,6 +177,7 @@ export const normalizeSections = (sections: AgentVideoSection[], claimCatalog: C
             .map((node) => ({
               id: String((node as { id?: string }).id || ""),
               label: String((node as { label?: string }).label || ""),
+              kind: (node as { kind?: string }).kind ? String((node as { kind?: string }).kind).trim().toLowerCase() : undefined,
               tone: (node as { tone?: "control" | "infra" | "workload" }).tone,
             }))
             .filter((node) => node.label.trim().length > 0)
@@ -259,29 +261,84 @@ function getTheme(topic: string): VideoTheme {
 const DIAGRAM_TONE_STYLES = {
   control: {
     border: "#38bdf8",
-    glow: "rgba(56, 189, 248, 0.32)",
+    glow: "rgba(56, 189, 248, 0.34)",
     bg: "linear-gradient(180deg, rgba(12, 36, 66, 0.94), rgba(7, 17, 36, 0.98))",
     pillBg: "rgba(56, 189, 248, 0.16)",
     pillText: "#7dd3fc",
     role: "Control",
+    marker: "diag-arrow-control",
   },
   infra: {
     border: "#818cf8",
-    glow: "rgba(129, 140, 248, 0.32)",
+    glow: "rgba(129, 140, 248, 0.34)",
     bg: "linear-gradient(180deg, rgba(22, 26, 66, 0.94), rgba(10, 14, 36, 0.98))",
     pillBg: "rgba(129, 140, 248, 0.16)",
     pillText: "#c7d2fe",
     role: "Engine",
+    marker: "diag-arrow-infra",
   },
   workload: {
     border: "#34d399",
-    glow: "rgba(52, 211, 153, 0.32)",
+    glow: "rgba(52, 211, 153, 0.34)",
     bg: "linear-gradient(180deg, rgba(10, 42, 42, 0.94), rgba(6, 20, 26, 0.98))",
     pillBg: "rgba(52, 211, 153, 0.16)",
     pillText: "#6ee7b7",
     role: "Data",
+    marker: "diag-arrow-workload",
+  },
+  amber: {
+    border: "#f59e0b",
+    glow: "rgba(245, 158, 11, 0.32)",
+    bg: "linear-gradient(180deg, rgba(46, 28, 10, 0.94), rgba(22, 14, 7, 0.98))",
+    pillBg: "rgba(245, 158, 11, 0.16)",
+    pillText: "#fcd34d",
+    role: "External",
+    marker: "diag-arrow-amber",
   },
 } as const;
+
+const DIAGRAM_KIND_STYLES: Record<string, { palette: keyof typeof DIAGRAM_TONE_STYLES; roleLabel: string }> = {
+  database: { palette: "workload", roleLabel: "DATABASE" },
+  storage: { palette: "workload", roleLabel: "STORAGE" },
+  cache: { palette: "workload", roleLabel: "CACHE" },
+  model: { palette: "workload", roleLabel: "MODEL" },
+  service: { palette: "infra", roleLabel: "SERVICE" },
+  api: { palette: "infra", roleLabel: "API" },
+  app: { palette: "infra", roleLabel: "APP" },
+  queue: { palette: "infra", roleLabel: "QUEUE" },
+  broker: { palette: "infra", roleLabel: "BROKER" },
+  stream: { palette: "infra", roleLabel: "STREAM" },
+  scheduler: { palette: "infra", roleLabel: "SCHEDULER" },
+  gateway: { palette: "control", roleLabel: "GATEWAY" },
+  decision: { palette: "control", roleLabel: "DECISION" },
+  control: { palette: "control", roleLabel: "CONTROL" },
+  monitor: { palette: "control", roleLabel: "MONITOR" },
+  security: { palette: "control", roleLabel: "SECURITY" },
+  client: { palette: "amber", roleLabel: "CLIENT" },
+  user: { palette: "amber", roleLabel: "USER" },
+  actor: { palette: "amber", roleLabel: "ACTOR" },
+  team: { palette: "amber", roleLabel: "TEAM" },
+  cloud: { palette: "amber", roleLabel: "CLOUD" },
+  external: { palette: "amber", roleLabel: "EXTERNAL" },
+  saas: { palette: "amber", roleLabel: "SAAS" },
+  internet: { palette: "amber", roleLabel: "INTERNET" },
+};
+
+const resolveDiagramNodeStyle = (node: { kind?: string; tone?: string }, index: number) => {
+  const kind = (node.kind || "").trim().toLowerCase();
+  if (kind && DIAGRAM_KIND_STYLES[kind]) {
+    const spec = DIAGRAM_KIND_STYLES[kind];
+    return { ...DIAGRAM_TONE_STYLES[spec.palette], roleLabel: spec.roleLabel };
+  }
+  const tone = node.tone;
+  if (tone === "control" || tone === "infra" || tone === "workload") {
+    const base = DIAGRAM_TONE_STYLES[tone];
+    return { ...base, roleLabel: base.role.toUpperCase() };
+  }
+  const cycle = ["control", "infra", "workload", "amber"] as const;
+  const fallback = DIAGRAM_TONE_STYLES[cycle[index % cycle.length]];
+  return { ...fallback, roleLabel: fallback.role.toUpperCase() };
+};
 
 const SEMANTIC_CARD_PALETTE = [
   { border: "#f59e0b", text: "#fbbf24", glow: "rgba(245, 158, 11, 0.24)", bg: "rgba(245, 158, 11, 0.08)" },
@@ -393,11 +450,15 @@ const STOP_WORDS = new Set([
   "how",
 ]);
 
-const toTone = (value?: string): "control" | "infra" | "workload" => {
+const toTone = (value?: string, kind?: string, index = 0): "control" | "infra" | "workload" => {
   if (value === "control" || value === "infra" || value === "workload") {
     return value;
   }
-  return "workload";
+  const palette = kind ? DIAGRAM_KIND_STYLES[kind.trim().toLowerCase()]?.palette : undefined;
+  if (palette === "workload") return "workload";
+  if (palette === "infra") return "infra";
+  if (palette === "control" || palette === "amber") return "control";
+  return (["control", "infra", "workload"] as const)[index % 3];
 };
 
 const pickKeywords = (text: string, maxCount: number): string[] => {
@@ -439,10 +500,81 @@ const buildKeyPoints = (section: AgentVideoSection): string[] => {
   return [section.section_title];
 };
 
+const detectFallbackChainOrder = (
+  explicitNodes: Array<{ id: string }>,
+  explicitEdges: Array<{ from: string; to: string }>,
+): number[] | null => {
+  const n = explicitNodes.length;
+  if (n !== 4 && n !== 5) return null;
+  if (explicitEdges.length !== n - 1 && explicitEdges.length !== n) return null;
+
+  const indexById = new Map(explicitNodes.map((node, idx) => [node.id.trim(), idx]));
+  const outMap: number[][] = Array.from({ length: n }, () => []);
+  const inDeg = new Array<number>(n).fill(0);
+  const edgeKeys = new Set<string>();
+
+  for (const edge of explicitEdges) {
+    const u = indexById.get(edge.from);
+    const v = indexById.get(edge.to);
+    if (u === undefined || v === undefined || u === v) return null;
+    const key = `${u}->${v}`;
+    if (edgeKeys.has(key)) return null;
+    edgeKeys.add(key);
+    outMap[u].push(v);
+    inDeg[v] += 1;
+  }
+  if (outMap.some((outs) => outs.length > 1) || inDeg.some((deg) => deg > 1)) {
+    return null;
+  }
+  const roots = inDeg.map((deg, idx) => (deg === 0 ? idx : -1)).filter((idx) => idx >= 0);
+  if (explicitEdges.length === n - 1 && roots.length !== 1) return null;
+  if (explicitEdges.length === n && roots.length !== 0) return null;
+
+  const order: number[] = [];
+  const visited = new Set<number>();
+  let cur: number | undefined = roots.length === 1 ? roots[0] : 0;
+  while (cur !== undefined && !visited.has(cur)) {
+    visited.add(cur);
+    order.push(cur);
+    cur = outMap[cur][0];
+  }
+  if (order.length !== n) return null;
+  if (explicitEdges.length === n && outMap[order[n - 1]][0] !== order[0]) return null;
+  return order;
+};
+
 const computeLayeredSlots = (
   explicitNodes: Array<{ id: string }>,
   explicitEdges: Array<{ from: string; to: string }>,
 ): Array<{ x: number; y: number; width: number; height: number }> => {
+  const serpentineOrder = detectFallbackChainOrder(explicitNodes, explicitEdges);
+  if (serpentineOrder) {
+    const slots: Array<{ x: number; y: number; width: number; height: number }> = new Array(explicitNodes.length);
+    if (serpentineOrder.length === 4) {
+      const coords = [
+        { x: 110, y: 64, width: 420, height: 172 },
+        { x: 1070, y: 64, width: 420, height: 172 },
+        { x: 1070, y: 432, width: 420, height: 172 },
+        { x: 110, y: 432, width: 420, height: 172 },
+      ];
+      serpentineOrder.forEach((nodeIdx, pos) => {
+        slots[nodeIdx] = coords[pos];
+      });
+      return slots;
+    }
+    const coords5 = [
+      { x: 52, y: 64, width: 328, height: 172 },
+      { x: 636, y: 64, width: 328, height: 172 },
+      { x: 1220, y: 64, width: 328, height: 172 },
+      { x: 1220, y: 432, width: 328, height: 172 },
+      { x: 52, y: 432, width: 328, height: 172 },
+    ];
+    serpentineOrder.forEach((nodeIdx, pos) => {
+      slots[nodeIdx] = coords5[pos];
+    });
+    return slots;
+  }
+
   const indexById = new Map(explicitNodes.map((n, i) => [n.id.trim(), i]));
   const count = explicitNodes.length;
   const colOf = new Array<number>(count).fill(0);
@@ -468,8 +600,8 @@ const computeLayeredSlots = (
   const boardH = 700;
   const marginX = 56;
   const marginY = 56;
-  const gapX = numCols <= 2 ? 240 : numCols === 3 ? 110 : 52;
-  const nodeW = Math.min(480, Math.max(336, Math.floor((boardW - 2 * marginX - gapX * (numCols - 1)) / numCols)));
+  const gapX = numCols <= 2 ? 260 : numCols === 3 ? 180 : 72;
+  const nodeW = Math.min(460, Math.max(296, Math.floor((boardW - 2 * marginX - gapX * (numCols - 1)) / numCols)));
   const totalUsedW = numCols * nodeW + (numCols - 1) * gapX;
   const startX = Math.round((boardW - totalUsedW) / 2);
 
@@ -518,16 +650,21 @@ export const buildDiagramPlan = (section: AgentVideoSection): { nodes: DiagramNo
   if (!explicitEdges.length || explicitEdges.length !== (section.diagram_edges || []).length) return { nodes: [], edges: [] };
   const elkValid = validatePrecomputedElkLayout(section.diagram_layout, explicitNodes, explicitEdges);
   if (elkValid) {
+    const kindById = new Map(explicitNodes.map((n) => [n.id.trim(), n.kind]));
     return {
-      nodes: elkValid.nodes.map((n) => ({
-        id: n.id,
-        label: n.label,
-        x: n.x,
-        y: n.y,
-        width: n.width,
-        height: n.height,
-        tone: toTone(n.tone),
-      })),
+      nodes: elkValid.nodes.map((n, i) => {
+        const kind = n.kind ?? kindById.get(n.id);
+        return {
+          id: n.id,
+          label: n.label,
+          x: n.x,
+          y: n.y,
+          width: n.width,
+          height: n.height,
+          ...(kind ? { kind } : {}),
+          tone: toTone(n.tone, kind, i),
+        };
+      }),
       edges: elkValid.edges.map((e, i) => ({
         id: e.id || `edge_${i + 1}`,
         from: e.from,
@@ -546,7 +683,8 @@ export const buildDiagramPlan = (section: AgentVideoSection): { nodes: DiagramNo
     y: slots[i].y,
     width: slots[i].width,
     height: slots[i].height,
-    tone: toTone(node.tone),
+    ...(node.kind ? { kind: node.kind } : {}),
+    tone: toTone(node.tone, node.kind, i),
   }));
   nodes.forEach(node => requireTextDensity(node.label, node.width - 40, FONT_SIZE_BODY, 2));
   return { nodes, edges: explicitEdges };
@@ -1055,6 +1193,42 @@ const DIAGRAM_CORNER_TICKS = [
   "M 1562 682 L 1582 682 L 1582 662",
 ] as const;
 
+const splitEdgePillLines = (label: string, maxWidthPx: number, forceTwoLines: boolean): string[] => {
+  const trimmed = label.trim().replace(/\s+/g, " ");
+  if (!trimmed) return [];
+  const estCharPx = FONT_SIZE_SECONDARY * 0.6;
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  if (words.length >= 2 && (forceTwoLines || trimmed.length * estCharPx > maxWidthPx)) {
+    let bestSplit = 1;
+    let bestScore = Infinity;
+    for (let i = 1; i < words.length; i++) {
+      const l1 = words.slice(0, i).join(" ");
+      const l2 = words.slice(i).join(" ");
+      const score = Math.max(l1.length, l2.length);
+      if (score < bestScore) {
+        bestScore = score;
+        bestSplit = i;
+      }
+    }
+    return [words.slice(0, bestSplit).join(" "), words.slice(bestSplit).join(" ")];
+  }
+  return [trimmed];
+};
+
+const trimPathEnd = (pts: Array<{ x: number; y: number }>, trimPx = 4): Array<{ x: number; y: number }> => {
+  if (pts.length < 2) return pts;
+  const prev = pts[pts.length - 2];
+  const last = pts[pts.length - 1];
+  const dx = last.x - prev.x;
+  const dy = last.y - prev.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist <= trimPx + 4) return pts;
+  return [
+    ...pts.slice(0, -1),
+    { x: last.x - (dx / dist) * trimPx, y: last.y - (dy / dist) * trimPx },
+  ];
+};
+
 const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme: VideoTheme; beat?: VisualBeat }> = ({
   nodes,
   edges,
@@ -1071,6 +1245,7 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
   });
 
   const nodeMap = Object.fromEntries(nodes.map((node) => [node.id, node])) as Record<string, DiagramNode>;
+  const nodeIndexMap = Object.fromEntries(nodes.map((node, i) => [node.id, i])) as Record<string, number>;
   const hasElkRoutes = edges.length > 0 && edges.every((e) => Array.isArray(e.points) && e.points.length >= 2);
   const polylineToPath = (pts: Array<{ x: number; y: number }>): string => {
     if (pts.length <= 2) return `M ${pts[0].x} ${pts[0].y} L ${pts[pts.length - 1].x} ${pts[pts.length - 1].y}`;
@@ -1097,6 +1272,153 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
     return segments.join(" ");
   };
 
+  const renderedEdges = edges.map((edge, index) => {
+    const from = nodeMap[edge.from];
+    const to = nodeMap[edge.to];
+    if (!from || !to) {
+      return null;
+    }
+
+    let basePath: string;
+    let midX: number;
+    let midY: number;
+    let fallbackMaxW = 280;
+    if (edge.points && edge.points.length >= 2) {
+      basePath = polylineToPath(trimPathEnd(edge.points, 4));
+      if (edge.label_pos) {
+        midX = edge.label_pos.x + edge.label_pos.width / 2;
+        midY = edge.label_pos.y + edge.label_pos.height / 2;
+      } else {
+        const midIdx = Math.floor(edge.points.length / 2);
+        const pa = edge.points[midIdx - 1] ?? edge.points[0];
+        const pb = edge.points[midIdx] ?? edge.points[edge.points.length - 1];
+        midX = (pa.x + pb.x) / 2;
+        midY = (pa.y + pb.y) / 2;
+      }
+    } else {
+      const sameRow = to.y + to.height > from.y && to.y < from.y + from.height;
+      const sameCol = to.x + to.width > from.x && to.x < from.x + from.width;
+      const rowBackward = sameRow && to.x + to.width <= from.x;
+      const backward = !sameCol && !sameRow && to.x + to.width <= from.x;
+      if (rowBackward) {
+        const startX = from.x;
+        const startY = from.y + from.height / 2;
+        const endX = to.x + to.width + 4;
+        const endY = to.y + to.height / 2;
+        basePath = `M ${startX} ${startY} L ${endX} ${endY}`;
+        midX = (startX + endX) / 2;
+        midY = (startY + endY) / 2;
+        fallbackMaxW = Math.max(96, from.x - (to.x + to.width) - 24);
+      } else if (sameCol) {
+        const down = to.y >= from.y;
+        const alignedCenters = Math.abs(from.x + from.width / 2 - (to.x + to.width / 2)) <= 16;
+        const cx = (Math.max(from.x, to.x) + Math.min(from.x + from.width, to.x + to.width)) / 2;
+        if (alignedCenters) {
+          const startY = down ? from.y + from.height : from.y;
+          const endY = down ? to.y - 4 : to.y + to.height + 4;
+          basePath = `M ${cx} ${startY} L ${cx} ${endY}`;
+          midX = cx;
+          midY = (startY + endY) / 2;
+        } else {
+          const startX = from.x + from.width / 2;
+          const startY = down ? from.y + from.height : from.y;
+          const endX = to.x + to.width / 2;
+          const endY = down ? to.y - 4 : to.y + to.height + 4;
+          const curveX = Math.min(1536, Math.max(from.x + from.width, to.x + to.width) + 44);
+          basePath = `M ${startX} ${startY} C ${curveX} ${startY + (endY - startY) * 0.35}, ${curveX} ${startY + (endY - startY) * 0.65}, ${endX} ${endY}`;
+          midX = Math.min(1440, curveX + 14);
+          midY = (startY + endY) / 2;
+        }
+      } else if (backward) {
+        const startX = from.x + from.width / 2;
+        const startY = from.y + from.height;
+        const endX = to.x + to.width / 2;
+        const endY = to.y + to.height + 4;
+        const detourY = Math.min(672, Math.max(from.y + from.height, to.y + to.height) + 64);
+        basePath = `M ${startX} ${startY} C ${startX} ${detourY}, ${endX} ${detourY}, ${endX} ${endY}`;
+        midX = (startX + endX) / 2;
+        midY = detourY - 10;
+      } else {
+        const startX = from.x + from.width;
+        const startY = from.y + from.height / 2;
+        const endX = to.x - 4;
+        const endY = to.y + to.height / 2;
+        const horizontal = Math.max(40, (endX - startX) * 0.42);
+        const bend = sameRow ? 0 : edge.bend ?? 0;
+        basePath = `M ${startX} ${startY} C ${startX + horizontal} ${startY - bend * 0.4}, ${endX - horizontal} ${endY - bend * 0.4}, ${endX} ${endY}`;
+        midX = (startX + endX) / 2;
+        midY = (startY + endY) / 2 - bend * 0.35;
+        fallbackMaxW = Math.max(96, to.x - (from.x + from.width) - 24);
+      }
+    }
+
+    const edgeProgress = interpolate(
+      drawProgress,
+      [index / edges.length, (index + 0.92) / edges.length],
+      [0, 1],
+      { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
+    );
+    const dash = evolvePath(edgeProgress, basePath);
+    const activeId = beat?.focal_target?.active_node_id;
+    const revealedIds = beat?.focal_target?.revealed_node_ids;
+    const edgeRevealed = !revealedIds || (revealedIds.includes(edge.from) && revealedIds.includes(edge.to));
+    const edgeIncident = Boolean(activeId && (edge.from === activeId || edge.to === activeId));
+    const fromStyle = resolveDiagramNodeStyle(from, nodeIndexMap[from.id] ?? index);
+    const edgeColor = edgeIncident ? "#38bdf8" : fromStyle.border;
+    const markerId = edgeIncident ? "diag-arrow-active" : fromStyle.marker;
+
+    let pulsePoint: { x: number; y: number } | null = null;
+    if (edgeProgress > 0.85 && edgeRevealed) {
+      try {
+        const totalLen = getLength(basePath);
+        if (Number.isFinite(totalLen) && totalLen > 4) {
+          const pulseT = (frame * 0.022 + index * 0.27) % 1;
+          const pt = getPointAtLength(basePath, pulseT * totalLen);
+          if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+            pulsePoint = { x: pt.x, y: pt.y };
+          }
+        }
+      } catch {
+        pulsePoint = null;
+      }
+    }
+
+    const pillLines = edge.label
+      ? splitEdgePillLines(
+          edge.label,
+          edge.label_pos ? Infinity : Math.max(76, Math.min(256, fallbackMaxW - 24)),
+          Boolean(edge.label_pos && edge.label_pos.height >= 64),
+        )
+      : [];
+    const pillRect = edge.label_pos
+      ? edge.label_pos
+      : (() => {
+          const longestLine = Math.max(4, ...pillLines.map((l) => l.length));
+          const w = Math.min(280, Math.min(fallbackMaxW, Math.max(88, Math.round(longestLine * 17 + 30))));
+          const h = pillLines.length > 1 ? 74 : 46;
+          return {
+            x: Math.round(midX - w / 2),
+            y: Math.round(midY - h / 2),
+            width: w,
+            height: h,
+          };
+        })();
+
+    return {
+      edge,
+      basePath,
+      dash,
+      edgeProgress,
+      edgeRevealed,
+      edgeIncident,
+      edgeColor,
+      markerId,
+      pulsePoint,
+      pillLines,
+      pillRect,
+    };
+  });
+
   return (
     <div
       data-diagram-engine={hasElkRoutes ? "elkjs" : "layered-fallback"}
@@ -1121,7 +1443,7 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
         }}
       />
 
-      <svg width="1600" height="700" viewBox="0 0 1600 700" style={{ position: "absolute", inset: 0 }}>
+      <svg width="1600" height="700" viewBox="0 0 1600 700" style={{ position: "absolute", inset: 0, zIndex: 1 }}>
         <title>Diagram board</title>
         <defs>
           {(
@@ -1130,16 +1452,17 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
               ["diag-arrow-control", DIAGRAM_TONE_STYLES.control.border],
               ["diag-arrow-infra", DIAGRAM_TONE_STYLES.infra.border],
               ["diag-arrow-workload", DIAGRAM_TONE_STYLES.workload.border],
+              ["diag-arrow-amber", DIAGRAM_TONE_STYLES.amber.border],
             ] as const
           ).map(([markerId, fillColor]) => (
             <marker
               key={markerId}
               id={markerId}
               viewBox="0 0 10 10"
-              refX="8"
+              refX="8.5"
               refY="5"
-              markerWidth="6.5"
-              markerHeight="6.5"
+              markerWidth="8"
+              markerHeight="8"
               orient="auto-start-reverse"
             >
               <path d="M 0 1 L 10 5 L 0 9 z" fill={fillColor} />
@@ -1158,113 +1481,9 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
           />
         ))}
 
-        {edges.map((edge, index) => {
-          const from = nodeMap[edge.from];
-          const to = nodeMap[edge.to];
-          if (!from || !to) {
-            return null;
-          }
-
-          let basePath: string;
-          let midX: number;
-          let midY: number;
-          if (edge.points && edge.points.length >= 2) {
-            basePath = polylineToPath(edge.points);
-            if (edge.label_pos) {
-              midX = edge.label_pos.x + edge.label_pos.width / 2;
-              midY = edge.label_pos.y + edge.label_pos.height / 2 + 4;
-            } else {
-              const midIdx = Math.floor(edge.points.length / 2);
-              const pa = edge.points[midIdx - 1] ?? edge.points[0];
-              const pb = edge.points[midIdx] ?? edge.points[edge.points.length - 1];
-              midX = (pa.x + pb.x) / 2;
-              midY = (pa.y + pb.y) / 2;
-            }
-          } else {
-            const sameCol = to.x + to.width > from.x && to.x < from.x + from.width;
-            const backward = !sameCol && to.x + to.width <= from.x;
-            let startX: number;
-            let startY: number;
-            let endX: number;
-            let endY: number;
-            let c1X: number;
-            let c1Y: number;
-            let c2X: number;
-            let c2Y: number;
-            if (sameCol) {
-              const down = to.y >= from.y;
-              startX = from.x + from.width / 2;
-              startY = down ? from.y + from.height : from.y;
-              endX = to.x + to.width / 2;
-              endY = down ? to.y : to.y + to.height;
-              const curveX = from.x + from.width + 44;
-              c1X = curveX;
-              c1Y = startY + (endY - startY) * 0.35;
-              c2X = curveX;
-              c2Y = startY + (endY - startY) * 0.65;
-              midX = Math.min(1440, curveX + 14);
-              midY = (startY + endY) / 2;
-            } else if (backward) {
-              startX = from.x + from.width / 2;
-              startY = from.y + from.height;
-              endX = to.x + to.width / 2;
-              endY = to.y + to.height;
-              const detourY = Math.min(672, Math.max(from.y + from.height, to.y + to.height) + 64);
-              c1X = startX;
-              c1Y = detourY;
-              c2X = endX;
-              c2Y = detourY;
-              midX = (startX + endX) / 2;
-              midY = detourY - 10;
-            } else {
-              startX = from.x + from.width;
-              startY = from.y + from.height / 2;
-              endX = to.x;
-              endY = to.y + to.height / 2;
-              const horizontal = Math.max(40, (endX - startX) * 0.42);
-              const bend = edge.bend ?? 0;
-              c1X = startX + horizontal;
-              c1Y = startY - bend * 0.4;
-              c2X = endX - horizontal;
-              c2Y = endY - bend * 0.4;
-              midX = (startX + endX) / 2;
-              midY = (startY + endY) / 2 - bend * 0.35;
-            }
-            basePath = `M ${startX} ${startY} C ${c1X} ${c1Y}, ${c2X} ${c2Y}, ${endX} ${endY}`;
-          }
-
-          const edgeProgress = interpolate(
-            drawProgress,
-            [index / edges.length, (index + 0.92) / edges.length],
-            [0, 1],
-            { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
-          );
-          const dash = evolvePath(edgeProgress, basePath);
-          const activeId = beat?.focal_target?.active_node_id;
-          const revealedIds = beat?.focal_target?.revealed_node_ids;
-          const edgeRevealed = !revealedIds || (revealedIds.includes(edge.from) && revealedIds.includes(edge.to));
-          const edgeIncident = Boolean(activeId && (edge.from === activeId || edge.to === activeId));
-          const toneKey = from.tone ?? "control";
-          const edgeColor = edgeIncident ? "#38bdf8" : DIAGRAM_TONE_STYLES[toneKey].border;
-          const markerId = edgeIncident ? "diag-arrow-active" : `diag-arrow-${toneKey}`;
-          const pillW = Math.min(280, Math.max(88, edge.label.length * 15 + 28));
-
-          let pulsePoint: { x: number; y: number } | null = null;
-          if (edgeProgress > 0.85 && edgeRevealed) {
-            try {
-              const totalLen = getLength(basePath);
-              if (Number.isFinite(totalLen) && totalLen > 4) {
-                const pulseT = (frame * 0.022 + index * 0.27) % 1;
-                const pt = getPointAtLength(basePath, pulseT * totalLen);
-                if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
-                  pulsePoint = { x: pt.x, y: pt.y };
-                }
-              }
-            } catch {
-              pulsePoint = null;
-            }
-          }
-
+        {renderedEdges.map((item) => {
+          if (!item) return null;
+          const { edge, basePath, dash, edgeProgress, edgeRevealed, edgeIncident, edgeColor, markerId, pulsePoint } = item;
           return (
             <g key={edge.id} style={{ opacity: edgeRevealed ? 1 : 0.36 }}>
               <path
@@ -1293,32 +1512,6 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
                   <circle cx={pulsePoint.x} cy={pulsePoint.y} r={4.5} fill="#f8fafc" stroke={edgeColor} strokeWidth={2} />
                 </g>
               ) : null}
-              {edge.label ? (
-                <g style={{ opacity: edgeProgress > 0.72 ? 1 : 0 }}>
-                  <rect
-                    x={midX - pillW / 2}
-                    y={midY - 24}
-                    width={pillW}
-                    height={36}
-                    rx={14}
-                    fill="#071022"
-                    stroke={edgeIncident ? edgeColor : `${edgeColor}88`}
-                    strokeWidth={1.5}
-                  />
-                  <text
-                    x={midX}
-                    y={midY + 3}
-                    fill="#f8fafc"
-                    fontSize={FONT_SIZE_SECONDARY}
-                    fontWeight={700}
-                    fontFamily={dmSansFontFamily}
-                    textAnchor="middle"
-                    style={{ letterSpacing: 0.3 }}
-                  >
-                    {edge.label}
-                  </text>
-                </g>
-              ) : null}
             </g>
           );
         })}
@@ -1331,9 +1524,10 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
           [0, 1],
           { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
         );
-        const toneStyle = DIAGRAM_TONE_STYLES[node.tone] ?? DIAGRAM_TONE_STYLES.control;
+        const toneStyle = resolveDiagramNodeStyle(node, index);
         const isActive = beat?.focal_target?.active_node_id === node.id;
         const isRevealed = !beat?.focal_target?.revealed_node_ids || beat.focal_target.revealed_node_ids.includes(node.id);
+        const stepTag = String(index + 1).padStart(2, "0");
 
         return (
           <div
@@ -1344,6 +1538,7 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
               top: node.y,
               width: node.width,
               height: node.height,
+              zIndex: 2,
               boxSizing: "border-box",
               borderRadius: 18,
               overflow: "hidden",
@@ -1357,7 +1552,7 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
                 ? `0 0 32px ${toneStyle.glow}, 0 18px 36px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.18)`
                 : "0 14px 28px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.08)",
               display: "flex",
-              alignItems: "flex-start",
+              alignItems: "stretch",
               justifyContent: "space-between",
               flexDirection: "column",
               color: "#f8fafc",
@@ -1385,39 +1580,101 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
                 opacity: isActive ? 1 : 0.72,
               }}
             />
-            <div
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 8,
-                padding: "2px 14px",
-                borderRadius: 999,
-                border: `1px solid ${toneStyle.border}88`,
-                background: toneStyle.pillBg,
-                fontSize: FONT_SIZE_SECONDARY,
-                fontWeight: 700,
-                textTransform: "uppercase",
-                letterSpacing: 1.1,
-                color: toneStyle.pillText,
-              }}
-            >
-              {isActive ? (
-                <span
-                  style={{
-                    width: 8,
-                    height: 8,
-                    borderRadius: 999,
-                    background: toneStyle.border,
-                    boxShadow: `0 0 10px ${toneStyle.border}`,
-                  }}
-                />
-              ) : null}
-              <span>{isActive ? "Focus" : toneStyle.role}</span>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <div
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "2px 14px",
+                  borderRadius: 999,
+                  border: `1px solid ${toneStyle.border}88`,
+                  background: toneStyle.pillBg,
+                  fontSize: FONT_SIZE_SECONDARY,
+                  fontWeight: 700,
+                  textTransform: "uppercase",
+                  letterSpacing: 1.1,
+                  color: toneStyle.pillText,
+                }}
+              >
+                {isActive ? (
+                  <span
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: 999,
+                      background: toneStyle.border,
+                      boxShadow: `0 0 10px ${toneStyle.border}`,
+                    }}
+                  />
+                ) : null}
+                <span>{isActive ? "Focus" : toneStyle.roleLabel}</span>
+              </div>
+              <span
+                style={{
+                  fontFamily: jetBrainsFontFamily,
+                  fontSize: FONT_SIZE_SECONDARY,
+                  fontWeight: 700,
+                  color: "rgba(226, 232, 240, 0.56)",
+                }}
+              >
+                {stepTag}
+              </span>
             </div>
             <div style={{ lineHeight: 1.12 }}>{node.label}</div>
           </div>
         );
       })}
+
+      <svg
+        width="1600"
+        height="700"
+        viewBox="0 0 1600 700"
+        data-diagram-labels-overlay="true"
+        style={{ position: "absolute", inset: 0, zIndex: 4, pointerEvents: "none" }}
+      >
+        {renderedEdges.map((item) => {
+          if (!item || !item.edge.label || item.pillLines.length === 0) return null;
+          const { edge, edgeProgress, edgeRevealed, edgeIncident, edgeColor, pillLines, pillRect } = item;
+          const cx = pillRect.x + pillRect.width / 2;
+          const cy = pillRect.y + pillRect.height / 2;
+          const twoLines = pillLines.length > 1;
+          return (
+            <g key={`${edge.id}-label`} style={{ opacity: edgeRevealed && edgeProgress > 0.72 ? 1 : 0 }}>
+              <rect
+                x={pillRect.x}
+                y={pillRect.y}
+                width={pillRect.width}
+                height={pillRect.height}
+                rx={14}
+                fill="#071022"
+                fillOpacity={0.96}
+                stroke={edgeIncident ? edgeColor : `${edgeColor}aa`}
+                strokeWidth={1.6}
+              />
+              <text
+                x={cx}
+                y={twoLines ? cy - 8 : cy + 9}
+                fill="#f8fafc"
+                fontSize={FONT_SIZE_SECONDARY}
+                fontWeight={700}
+                fontFamily={dmSansFontFamily}
+                textAnchor="middle"
+                style={{ letterSpacing: 0.25 }}
+              >
+                {twoLines ? (
+                  <>
+                    <tspan x={cx} dy="-0.15em">{pillLines[0]}</tspan>
+                    <tspan x={cx} dy="1.15em">{pillLines[1]}</tspan>
+                  </>
+                ) : (
+                  pillLines[0]
+                )}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
     </div>
   );
 };
@@ -1961,17 +2218,20 @@ export const SectionVisual: React.FC<{
 
   if (!activeMotionScene && (diagramMode || hasDiagramAsset)) {
     return (
-      <AbsoluteFill style={{ padding: "48px 96px 24px", display: "flex", flexDirection: "column", gap: 12 }}>
+      <AbsoluteFill style={{ padding: "36px 96px 140px", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
         <div
           style={{
+            flex: "0 0 auto",
             display: "flex",
+            flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
-            gap: 20,
+            gap: 28,
+            width: SAFE_FRAME.width,
             zIndex: 10,
           }}
         >
-          <div style={{ display: "flex", alignItems: "flex-start", gap: 14, maxWidth: 1160 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 20, flex: 1, minWidth: 0 }}>
             <div
               style={{
                 width: 58,
@@ -1988,27 +2248,27 @@ export const SectionVisual: React.FC<{
             >
               <SectionIcon size={26} color={theme.accent} strokeWidth={1.8} />
             </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <h1
-                style={{
-                  margin: 0,
-                  fontSize: FONT_SIZE_HEADING,
-                  lineHeight: 1.06,
-                  letterSpacing: -0.8,
-                  fontWeight: 700,
-                  color: "#ffffff",
-                  fontFamily: dmSansFontFamily,
-                  transform: `translateY(${interpolate(enter, [0, 1], [22, 0])}px)`,
-                  opacity: enter,
-                  textShadow: "0 12px 28px rgba(0,0,0,0.45)",
-                }}
-              >
-                {section.section_title}
-              </h1>
-              <div data-visual-hint style={visualHintPillStyle(theme.accent)}>
-                {section.content_kind === "illustrative" ? "Illustrative example" : section.visual_hint}
-              </div>
-            </div>
+            <h1
+              style={{
+                margin: 0,
+                fontSize: FONT_SIZE_HEADING,
+                lineHeight: 1.06,
+                letterSpacing: -0.8,
+                fontWeight: 700,
+                color: "#ffffff",
+                fontFamily: dmSansFontFamily,
+                transform: `translateY(${interpolate(enter, [0, 1], [22, 0])}px)`,
+                opacity: enter,
+                textShadow: "0 12px 28px rgba(0,0,0,0.45)",
+                flex: 1,
+                minWidth: 0,
+              }}
+            >
+              {section.section_title}
+            </h1>
+          </div>
+          <div data-visual-hint style={{ ...visualHintPillStyle(theme.accent), alignSelf: "center", flexShrink: 0 }}>
+            {section.content_kind === "illustrative" ? "Illustrative example" : section.visual_hint}
           </div>
         </div>
 

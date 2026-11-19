@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * Precompute real ELK.js layered graph layouts once per job before Remotion renders.
- * Enforces phone-reading typography bounds and geometric collision checks;
- * refuses over-dense layouts rather than shrinking text below readable floors.
+ * Precompute real ELK.js layered graph layouts (plus 2-row S-Flow serpentine
+ * layouts for 4-5 node linear chains/cycles) once per job before Remotion
+ * renders. Enforces phone-reading typography bounds (36px/28px) and strict 2D
+ * geometric clearance checks so cards and edge labels never collide.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -20,8 +21,54 @@ const MIN_NODE_WIDTH = 250;
 const MAX_NODE_WIDTH = 460;
 const NODE_PADDING_X = 40;
 const MIN_NODE_GAP = 24;
+const MIN_LABEL_CLEARANCE = 8;
+const MAX_EDGE_LABEL_CHARS = 36;
+const MAX_EDGE_PILL_WIDTH = 280;
 const ALLOWED_TONES = new Set(["control", "infra", "workload"]);
+const DEFAULT_TONE_CYCLE = ["control", "infra", "workload"];
+const KIND_TO_TONE = {
+  gateway: "control",
+  decision: "control",
+  control: "control",
+  security: "control",
+  monitor: "control",
+  user: "control",
+  client: "control",
+  actor: "control",
+  team: "control",
+  service: "infra",
+  api: "infra",
+  app: "infra",
+  model: "infra",
+  queue: "infra",
+  broker: "infra",
+  stream: "infra",
+  scheduler: "infra",
+  cloud: "infra",
+  external: "infra",
+  saas: "infra",
+  internet: "infra",
+  database: "workload",
+  storage: "workload",
+  cache: "workload",
+};
 const PLACEHOLDER_RE = /^(?:(?:node|service|component|box|step|item|system|module|layer|stage|element|entity)\s*(?:[a-z]|\d+)|placeholder|tbd|todo|unknown|n\/a|monitoring\s+hub|hub|generic\s+\w+|key detail|practical outcome)$/i;
+
+function glyphAdvanceFactor(ch) {
+  if ("ilI.,:;|!'` ".includes(ch)) return 0.38;
+  if ("mwMW@%".includes(ch)) return 0.9;
+  if (ch >= "A" && ch <= "Z") return 0.72;
+  if (ch.codePointAt(0) > 0x2fff) return 1.05;
+  return 0.62;
+}
+
+function estimateTextWidthPx(text, fontSize = FONT_SIZE_SECONDARY) {
+  let width = 0;
+  for (const ch of String(text || "")) {
+    width += glyphAdvanceFactor(ch) * fontSize;
+  }
+  return width;
+}
 
 function estimateWrappedLines(text, innerWidth, fontSize) {
   const columns = Math.max(1, Math.floor(innerWidth / (fontSize * 0.64)));
@@ -34,6 +81,18 @@ function estimateWrappedLines(text, innerWidth, fontSize) {
     total += Math.max(1, Math.ceil(units / columns));
   }
   return total;
+}
+
+function resolveSemanticTone(node, index) {
+  const rawTone = typeof node?.tone === "string" ? node.tone.trim().toLowerCase() : "";
+  if (ALLOWED_TONES.has(rawTone)) {
+    return rawTone;
+  }
+  const rawKind = typeof node?.kind === "string" ? node.kind.trim().toLowerCase() : "";
+  if (rawKind && KIND_TO_TONE[rawKind]) {
+    return KIND_TO_TONE[rawKind];
+  }
+  return DEFAULT_TONE_CYCLE[index % DEFAULT_TONE_CYCLE.length];
 }
 
 function measureNodeBox(label, minWidth = MIN_NODE_WIDTH, compactHeight = false) {
@@ -49,16 +108,65 @@ function measureNodeBox(label, minWidth = MIN_NODE_WIDTH, compactHeight = false)
   throw new Error(`elk_overdense_node_label:${trimmed.slice(0, 40)}`);
 }
 
-function measureEdgeLabel(label) {
-  const trimmed = String(label || "").trim();
+function splitBalancedTwoLines(text) {
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length < 2) return null;
+  let best = null;
+  let bestMaxW = Infinity;
+  for (let splitAt = 1; splitAt < words.length; splitAt++) {
+    const line1 = words.slice(0, splitAt).join(" ");
+    const line2 = words.slice(splitAt).join(" ");
+    const maxW = Math.max(estimateTextWidthPx(line1, FONT_SIZE_SECONDARY), estimateTextWidthPx(line2, FONT_SIZE_SECONDARY));
+    if (maxW < bestMaxW) {
+      bestMaxW = maxW;
+      best = { lines: [line1, line2], maxWidthPx: maxW };
+    }
+  }
+  return best;
+}
+
+function measureEdgeLabel(label, { allowTwoLine = false, forceTwoLine = false, maxPillWidth = MAX_EDGE_PILL_WIDTH } = {}) {
+  const trimmed = String(label || "").trim().replace(/\s+/g, " ");
   if (!trimmed) return null;
-  if (estimateWrappedLines(trimmed, 240, FONT_SIZE_SECONDARY) > 1) {
+  if (trimmed.length > MAX_EDGE_LABEL_CHARS) {
+    throw new Error(`elk_overdense_edge_label:${trimmed.slice(0, 40)}`);
+  }
+  const singleWidth = Math.max(84, Math.ceil(estimateTextWidthPx(trimmed, FONT_SIZE_SECONDARY) + 28));
+  if (forceTwoLine && singleWidth > 120) {
+    const split = splitBalancedTwoLines(trimmed);
+    if (split) {
+      const twoLineWidth = Math.max(88, Math.ceil(split.maxWidthPx + 28));
+      if (twoLineWidth <= MAX_EDGE_PILL_WIDTH && twoLineWidth < singleWidth) {
+        return {
+          text: trimmed,
+          width: twoLineWidth,
+          height: 74,
+        };
+      }
+    }
+  }
+  if (singleWidth <= maxPillWidth) {
+    return {
+      text: trimmed,
+      width: singleWidth,
+      height: 46,
+    };
+  }
+  if (!allowTwoLine) {
+    throw new Error(`elk_overdense_edge_label:${trimmed.slice(0, 40)}`);
+  }
+  const split = splitBalancedTwoLines(trimmed);
+  if (!split) {
+    throw new Error(`elk_overdense_edge_label:${trimmed.slice(0, 40)}`);
+  }
+  const twoLineWidth = Math.max(88, Math.ceil(split.maxWidthPx + 28));
+  if (twoLineWidth > MAX_EDGE_PILL_WIDTH) {
     throw new Error(`elk_overdense_edge_label:${trimmed.slice(0, 40)}`);
   }
   return {
     text: trimmed,
-    width: Math.min(156, Math.max(56, Math.ceil(trimmed.length * FONT_SIZE_SECONDARY * 0.42) + 8)),
-    height: 32,
+    width: twoLineWidth,
+    height: 74,
   };
 }
 
@@ -86,6 +194,240 @@ function segmentIntersectsRect(p1, p2, rect) {
   return true;
 }
 
+function verifyLayoutGeometry(nodes, edges) {
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (
+      n.x < BOARD_MARGIN ||
+      n.y < BOARD_MARGIN ||
+      n.x + n.width > BOARD_WIDTH - BOARD_MARGIN ||
+      n.y + n.height > BOARD_HEIGHT - BOARD_MARGIN
+    ) {
+      throw new Error("elk_node_out_of_bounds");
+    }
+    for (let j = i + 1; j < nodes.length; j++) {
+      if (boxesOverlap(n, nodes[j], MIN_NODE_GAP - 0.5)) {
+        throw new Error("elk_node_collision");
+      }
+    }
+  }
+
+  const labelBoxes = [];
+  for (const edge of edges) {
+    for (let sIdx = 0; sIdx < edge.points.length - 1; sIdx++) {
+      for (const n of nodes) {
+        if (n.id === edge.from || n.id === edge.to) continue;
+        if (segmentIntersectsRect(edge.points[sIdx], edge.points[sIdx + 1], n)) {
+          throw new Error(`elk_non_incident_edge_node_crossing:${edge.id}:${n.id}`);
+        }
+      }
+    }
+    if (edge.label_pos) {
+      const lp = edge.label_pos;
+      if (
+        lp.x < BOARD_MARGIN ||
+        lp.y < BOARD_MARGIN ||
+        lp.x + lp.width > BOARD_WIDTH - BOARD_MARGIN ||
+        lp.y + lp.height > BOARD_HEIGHT - BOARD_MARGIN
+      ) {
+        throw new Error(`elk_edge_label_out_of_bounds:${edge.id}`);
+      }
+      for (const n of nodes) {
+        if (boxesOverlap(lp, n, MIN_LABEL_CLEARANCE)) {
+          throw new Error(`elk_edge_label_node_collision:${edge.id}:${n.id}`);
+        }
+      }
+      for (const prevLbl of labelBoxes) {
+        if (boxesOverlap(lp, prevLbl, MIN_LABEL_CLEARANCE)) {
+          throw new Error(`elk_edge_label_overlap:${edge.id}`);
+        }
+      }
+      labelBoxes.push(lp);
+    }
+  }
+}
+
+function detectLinearChainOrder(parsedNodes, rawEdges) {
+  const n = parsedNodes.length;
+  if (n !== 4 && n !== 5) return null;
+  if (rawEdges.length !== n - 1 && rawEdges.length !== n) return null;
+
+  const outMap = new Map(parsedNodes.map((node) => [node.id, []]));
+  const inDeg = new Map(parsedNodes.map((node) => [node.id, 0]));
+  const edgeKeys = new Set();
+
+  for (const edge of rawEdges) {
+    const from = String(edge?.from || "");
+    const to = String(edge?.to || "");
+    const key = `${from}->${to}`;
+    if (edgeKeys.has(key)) return null;
+    edgeKeys.add(key);
+    outMap.get(from).push(to);
+    inDeg.set(to, (inDeg.get(to) || 0) + 1);
+  }
+
+  for (const node of parsedNodes) {
+    if (outMap.get(node.id).length > 1 || (inDeg.get(node.id) || 0) > 1) {
+      return null;
+    }
+  }
+
+  const roots = parsedNodes.filter((node) => (inDeg.get(node.id) || 0) === 0);
+  if (rawEdges.length === n - 1 && roots.length !== 1) return null;
+  if (rawEdges.length === n && roots.length !== 0) return null;
+
+  const startId = roots.length === 1 ? roots[0].id : parsedNodes[0].id;
+  const order = [];
+  const visited = new Set();
+  let cur = startId;
+  while (cur && !visited.has(cur)) {
+    visited.add(cur);
+    order.push(cur);
+    const nexts = outMap.get(cur) || [];
+    cur = nexts[0] || "";
+  }
+  if (order.length !== n) return null;
+  // For cyclic N-edge graphs, the final edge must return to the start node.
+  if (rawEdges.length === n) {
+    const tailNext = (outMap.get(order[n - 1]) || [])[0];
+    if (tailNext !== order[0]) return null;
+  }
+  return order;
+}
+
+function tryBuildSerpentineChainLayout(parsedNodes, rawEdges, topologyDigest) {
+  const order = detectLinearChainOrder(parsedNodes, rawEdges);
+  if (!order) return null;
+
+  const nodeById = new Map(parsedNodes.map((n) => [n.id, n]));
+  const slotById = new Map();
+  const n = order.length;
+
+  if (n === 4) {
+    const boxes = order.map((id) => measureNodeBox(nodeById.get(id).label, 420, false));
+    const colLeftW = Math.min(MAX_NODE_WIDTH, Math.max(420, boxes[0].width, boxes[3].width));
+    const colRightW = Math.min(MAX_NODE_WIDTH, Math.max(420, boxes[1].width, boxes[2].width));
+    const colLeftX = 110;
+    const colRightX = 1490 - colRightW;
+    const h0 = Math.max(boxes[0].height, boxes[1].height);
+    const h1 = Math.max(boxes[2].height, boxes[3].height);
+    const row0Y = 64;
+    const row1Y = 432;
+    slotById.set(order[0], { x: colLeftX, y: row0Y, width: colLeftW, height: h0 });
+    slotById.set(order[1], { x: colRightX, y: row0Y, width: colRightW, height: h0 });
+    slotById.set(order[2], { x: colRightX, y: row1Y, width: colRightW, height: h1 });
+    slotById.set(order[3], { x: colLeftX, y: row1Y, width: colLeftW, height: h1 });
+  } else {
+    const boxes = order.map((id) => measureNodeBox(nodeById.get(id).label, 320, false));
+    const col0W = Math.max(320, boxes[0].width, boxes[4].width);
+    const col1W = Math.max(320, boxes[1].width);
+    const col2W = Math.max(320, boxes[2].width, boxes[3].width);
+    if (col0W > 368 || col1W > 368 || col2W > 368) {
+      return null;
+    }
+    const row0H = Math.max(boxes[0].height, boxes[1].height, boxes[2].height);
+    const row1H = Math.max(boxes[3].height, boxes[4].height);
+    const col0X = 52;
+    const col2X = 1548 - col2W;
+    const col1X = Math.round((col0X + col0W + col2X - col1W) / 2);
+    const row0Y = 64;
+    const row1Y = 432;
+    slotById.set(order[0], { x: col0X, y: row0Y, width: col0W, height: row0H });
+    slotById.set(order[1], { x: col1X, y: row0Y, width: col1W, height: row0H });
+    slotById.set(order[2], { x: col2X, y: row0Y, width: col2W, height: row0H });
+    slotById.set(order[3], { x: col2X, y: row1Y, width: col2W, height: row1H });
+    slotById.set(order[4], { x: col0X, y: row1Y, width: col0W, height: row1H });
+  }
+
+  // Always preserve exact original input node ordering for validator parity.
+  const nodes = parsedNodes.map((node) => {
+    const s = slotById.get(node.id);
+    return {
+      id: node.id,
+      label: node.label,
+      ...(node.kind ? { kind: node.kind } : {}),
+      tone: node.tone,
+      x: s.x,
+      y: s.y,
+      width: s.width,
+      height: s.height,
+    };
+  });
+
+  const laidById = new Map(nodes.map((node) => [node.id, node]));
+  const rankById = new Map(order.map((id, idx) => [id, idx]));
+
+  const edges = rawEdges.map((rawEdge, idx) => {
+    const fromId = String(rawEdge?.from || "");
+    const toId = String(rawEdge?.to || "");
+    const a = laidById.get(fromId);
+    const b = laidById.get(toId);
+    const rA = rankById.get(fromId);
+    const rB = rankById.get(toId);
+
+    let pStart;
+    let pEnd;
+    let maxPillW = MAX_EDGE_PILL_WIDTH;
+
+    if (rA + 1 === rB && Math.abs(a.y - b.y) < 12) {
+      if (a.x < b.x) {
+        pStart = { x: a.x + a.width, y: Math.round(a.y + a.height / 2) };
+        pEnd = { x: b.x, y: Math.round(b.y + b.height / 2) };
+        maxPillW = Math.min(MAX_EDGE_PILL_WIDTH, Math.max(88, pEnd.x - pStart.x - 24));
+      } else {
+        pStart = { x: a.x, y: Math.round(a.y + a.height / 2) };
+        pEnd = { x: b.x + b.width, y: Math.round(b.y + b.height / 2) };
+        maxPillW = Math.min(MAX_EDGE_PILL_WIDTH, Math.max(88, pStart.x - pEnd.x - 24));
+      }
+    } else if (rA + 1 === rB) {
+      const cx = Math.round((Math.max(a.x, b.x) + Math.min(a.x + a.width, b.x + b.width)) / 2);
+      pStart = { x: cx, y: a.y + a.height };
+      pEnd = { x: cx, y: b.y };
+    } else {
+      // Closing feedback edge from last row-2 node back up to row-1 head.
+      const cx = Math.round((Math.max(a.x, b.x) + Math.min(a.x + a.width, b.x + b.width)) / 2);
+      pStart = { x: cx, y: a.y };
+      pEnd = { x: cx, y: b.y + b.height };
+    }
+
+    const labelMeta = measureEdgeLabel(rawEdge?.label || "", {
+      allowTwoLine: true,
+      maxPillWidth: maxPillW,
+    });
+    const midX = Math.round((pStart.x + pEnd.x) / 2);
+    const midY = Math.round((pStart.y + pEnd.y) / 2);
+    const labelPos = labelMeta
+      ? {
+          x: Math.round(midX - labelMeta.width / 2),
+          y: Math.round(midY - labelMeta.height / 2),
+          width: labelMeta.width,
+          height: labelMeta.height,
+        }
+      : undefined;
+
+    return {
+      id: `edge_${idx + 1}`,
+      from: fromId,
+      to: toId,
+      label: labelMeta ? labelMeta.text : "",
+      points: [pStart, pEnd],
+      ...(labelPos ? { label_pos: labelPos } : {}),
+    };
+  });
+
+  verifyLayoutGeometry(nodes, edges);
+  return {
+    schema_version: 1,
+    engine: "elkjs",
+    algorithm: "org.eclipse.elk.layered",
+    direction: "RIGHT",
+    board: { width: BOARD_WIDTH, height: BOARD_HEIGHT },
+    topology_sha256: topologyDigest,
+    nodes,
+    edges,
+  };
+}
+
 async function runElkCandidate(elk, children, elkEdges, topologyDigest, { betweenLayers, nodeNode, edgeNodeBetweenLayers }) {
   const graph = {
     id: "root",
@@ -93,11 +435,13 @@ async function runElkCandidate(elk, children, elkEdges, topologyDigest, { betwee
       "elk.algorithm": "layered",
       "elk.direction": "RIGHT",
       "elk.edgeRouting": "ORTHOGONAL",
+      "elk.edgeLabels.placement": "CENTER",
       "elk.spacing.nodeNode": String(nodeNode),
       "elk.layered.spacing.nodeNodeBetweenLayers": String(betweenLayers),
       "elk.spacing.edgeEdge": "16",
-      "elk.spacing.edgeNode": "10",
-      "elk.layered.spacing.edgeEdgeBetweenLayers": "14",
+      "elk.spacing.edgeNode": "14",
+      "elk.spacing.edgeLabel": "8",
+      "elk.layered.spacing.edgeEdgeBetweenLayers": "16",
       "elk.layered.spacing.edgeNodeBetweenLayers": String(edgeNodeBetweenLayers),
       "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
       "elk.padding": "[top=8,left=8,bottom=8,right=8]",
@@ -125,6 +469,7 @@ async function runElkCandidate(elk, children, elkEdges, topologyDigest, { betwee
     return {
       id: c.id,
       label: meta.label,
+      ...(meta.kind ? { kind: meta.kind } : {}),
       tone: meta.tone,
       x: Math.round(Number(c.x) + offsetX),
       y: Math.round(Number(c.y) + offsetY),
@@ -133,26 +478,6 @@ async function runElkCandidate(elk, children, elkEdges, topologyDigest, { betwee
     };
   });
 
-  // Strict board bounds & node-node separation verification.
-  for (let i = 0; i < nodes.length; i++) {
-    const n = nodes[i];
-    if (
-      n.x < BOARD_MARGIN ||
-      n.y < BOARD_MARGIN ||
-      n.x + n.width > BOARD_WIDTH - BOARD_MARGIN ||
-      n.y + n.height > BOARD_HEIGHT - BOARD_MARGIN
-    ) {
-      throw new Error("elk_node_out_of_bounds");
-    }
-    for (let j = i + 1; j < nodes.length; j++) {
-      if (boxesOverlap(n, nodes[j], MIN_NODE_GAP - 0.5)) {
-        throw new Error("elk_node_collision");
-      }
-    }
-  }
-
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-  const labelBoxes = [];
   const edges = (laid.edges || []).map((e) => {
     const sec = Array.isArray(e.sections) && e.sections[0];
     if (!sec || !sec.startPoint || !sec.endPoint) {
@@ -165,14 +490,6 @@ async function runElkCandidate(elk, children, elkEdges, topologyDigest, { betwee
     }));
     const fromId = e.sources[0];
     const toId = e.targets[0];
-    for (let sIdx = 0; sIdx < points.length - 1; sIdx++) {
-      for (const n of nodes) {
-        if (n.id === fromId || n.id === toId) continue;
-        if (segmentIntersectsRect(points[sIdx], points[sIdx + 1], n)) {
-          throw new Error(`elk_non_incident_edge_node_crossing:${e.id}:${n.id}`);
-        }
-      }
-    }
     let labelPos;
     const lbl = Array.isArray(e.labels) && e.labels[0];
     if (lbl && Number.isFinite(lbl.x) && Number.isFinite(lbl.y)) {
@@ -182,17 +499,6 @@ async function runElkCandidate(elk, children, elkEdges, topologyDigest, { betwee
         width: Math.round(Number(lbl.width)),
         height: Math.round(Number(lbl.height)),
       };
-      for (const n of nodes) {
-        if (boxesOverlap(labelPos, n, 2)) {
-          throw new Error(`elk_edge_label_node_collision:${e.id}:${n.id}`);
-        }
-      }
-      for (const prevLbl of labelBoxes) {
-        if (boxesOverlap(labelPos, prevLbl, 4)) {
-          throw new Error(`elk_edge_label_overlap:${e.id}`);
-        }
-      }
-      labelBoxes.push(labelPos);
     }
     return {
       id: e.id,
@@ -203,6 +509,8 @@ async function runElkCandidate(elk, children, elkEdges, topologyDigest, { betwee
       ...(labelPos ? { label_pos: labelPos } : {}),
     };
   });
+
+  verifyLayoutGeometry(nodes, edges);
 
   return {
     schema_version: 1,
@@ -224,59 +532,89 @@ async function computeOneLayout(elk, spec) {
   }
   const seenIds = new Set();
   const minWidth = rawNodes.length <= 3 ? 320 : rawNodes.length === 4 ? 292 : 256;
-  const parsedNodes = rawNodes.map((node) => {
+  const parsedNodes = rawNodes.map((node, index) => {
     const id = typeof node?.id === "string" ? node.id : "";
     const label = typeof node?.label === "string" ? node.label.trim() : "";
     if (!id || id !== id.trim() || seenIds.has(id) || !label || PLACEHOLDER_RE.test(label)) {
       throw new Error("elk_invalid_node");
     }
     seenIds.add(id);
-    // Validate 2-line phone-readable density immediately before layout search.
+    const kind = typeof node?.kind === "string" ? node.kind.trim().toLowerCase() : "";
     const box = measureNodeBox(label, minWidth, false);
-    return { id, label, tone: ALLOWED_TONES.has(node?.tone) ? node.tone : "infra", ...box };
+    return {
+      id,
+      label,
+      ...(kind ? { kind } : {}),
+      tone: resolveSemanticTone(node, index),
+      ...box,
+    };
   });
 
-  const elkEdges = rawEdges.map((edge, idx) => {
+  for (const edge of rawEdges) {
     const from = String(edge?.from || "");
     const to = String(edge?.to || "");
     if (!seenIds.has(from) || !seenIds.has(to) || from === to) {
       throw new Error("elk_invalid_edge_endpoint");
     }
-    const labelMeta = measureEdgeLabel(edge?.label || "");
-    return {
-      id: `edge_${idx + 1}`,
-      sources: [from],
-      targets: [to],
-      ...(labelMeta ? { labels: [labelMeta] } : {}),
-    };
-  });
+  }
 
   const topologyDigest = crypto
     .createHash("sha256")
     .update(JSON.stringify({ nodes: rawNodes, edges: rawEdges }), "utf8")
     .digest("hex");
 
+  // Prefer the 2-row S-Flow serpentine board for pure 4-5 node chains/cycles so
+  // large cards fill the 1600x700 canvas without horizontal label squeezing.
+  let serpentineErr = null;
+  try {
+    const serpentine = tryBuildSerpentineChainLayout(parsedNodes, rawEdges, topologyDigest);
+    if (serpentine) return serpentine;
+  } catch (err) {
+    serpentineErr = err;
+  }
+
   const isMultiRow = parsedNodes.length >= 4;
-  const edgeNodeBetweenLayers = isMultiRow ? 10 : 24;
-  const betweenCandidates = [128, 104, 84, 56, 28, 14];
+  const edgeNodeBetweenLayers = isMultiRow ? 14 : 24;
+  const betweenCandidates = [148, 128, 104, 84, 56, 28, 14];
   const nodeNodeCandidates = isMultiRow ? [56, 44] : [56, 44];
   const heightModes = parsedNodes.length >= 5 ? [false, true] : [false];
 
-  let lastErr = null;
-  for (const compactHeight of heightModes) {
-    const children = compactHeight
-      ? parsedNodes.map((n) => ({ ...n, ...measureNodeBox(n.label, minWidth, true) }))
-      : parsedNodes;
-    for (const betweenLayers of betweenCandidates) {
-      for (const nodeNode of nodeNodeCandidates) {
-        try {
-          return await runElkCandidate(elk, children, elkEdges, topologyDigest, {
-            betweenLayers,
-            nodeNode,
-            edgeNodeBetweenLayers,
-          });
-        } catch (err) {
-          lastErr = err;
+  let lastErr = serpentineErr;
+  for (const forceTwoLine of [false, true]) {
+    let elkEdges;
+    try {
+      elkEdges = rawEdges.map((edge, idx) => {
+        const labelMeta = measureEdgeLabel(edge?.label || "", {
+          allowTwoLine: true,
+          forceTwoLine,
+        });
+        return {
+          id: `edge_${idx + 1}`,
+          sources: [String(edge?.from || "")],
+          targets: [String(edge?.to || "")],
+          ...(labelMeta ? { labels: [labelMeta] } : {}),
+        };
+      });
+    } catch (err) {
+      lastErr = err;
+      continue;
+    }
+
+    for (const compactHeight of heightModes) {
+      const children = compactHeight
+        ? parsedNodes.map((n) => ({ ...n, ...measureNodeBox(n.label, minWidth, true) }))
+        : parsedNodes;
+      for (const betweenLayers of betweenCandidates) {
+        for (const nodeNode of nodeNodeCandidates) {
+          try {
+            return await runElkCandidate(elk, children, elkEdges, topologyDigest, {
+              betweenLayers,
+              nodeNode,
+              edgeNodeBetweenLayers,
+            });
+          } catch (err) {
+            lastErr = err;
+          }
         }
       }
     }
