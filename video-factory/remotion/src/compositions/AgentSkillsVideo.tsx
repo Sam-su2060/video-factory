@@ -15,8 +15,7 @@ import { KineticStat } from "../scenes/KineticStat";
 import { LogoRow } from "../scenes/LogoRow";
 import { MotionArchitectureScene, normalizeMotionStages, type Motion2DVariant } from "../scenes/MotionArchitectureScene";
 import { ThreeArchitecturePilot } from "../scenes/ThreeArchitecturePilot";
-import { noise2D } from "@remotion/noise";
-import { evolvePath, warpPath } from "@remotion/paths";
+import { evolvePath, getLength, getPointAtLength } from "@remotion/paths";
 import { icons, type LucideIcon } from "lucide-react";
 import React from "react";
 import {
@@ -238,13 +237,13 @@ export const getAgentSkillsDurationInFrames = (sections: AgentVideoSection[] = [
 
 function getTheme(topic: string): VideoTheme {
   const palettes: VideoTheme[] = [
-    { bg1: "#0a0f1a", bg2: "#141e30", accent: "#60a5fa" },
-    { bg1: "#111827", bg2: "#1f2937", accent: "#22d3ee" },
-    { bg1: "#1a1025", bg2: "#2b1d3f", accent: "#a78bfa" },
-    { bg1: "#0f172a", bg2: "#1e293b", accent: "#38bdf8" },
-    { bg1: "#10261f", bg2: "#1c3a32", accent: "#34d399" },
-    { bg1: "#24140f", bg2: "#3a231d", accent: "#f59e0b" },
-    { bg1: "#1a1018", bg2: "#2c1a28", accent: "#f472b6" },
+    { bg1: "#050a18", bg2: "#0f1e3a", accent: "#38bdf8" },
+    { bg1: "#060b19", bg2: "#102542", accent: "#22d3ee" },
+    { bg1: "#070b1a", bg2: "#171d42", accent: "#818cf8" },
+    { bg1: "#050d1a", bg2: "#0d2636", accent: "#34d399" },
+    { bg1: "#070c1b", bg2: "#1d1b3f", accent: "#a78bfa" },
+    { bg1: "#070c19", bg2: "#1e2038", accent: "#f59e0b" },
+    { bg1: "#080b19", bg2: "#211638", accent: "#f472b6" },
   ];
   const t = (topic || "").trim().toLowerCase();
   if (!t) {
@@ -256,6 +255,40 @@ function getTheme(topic: string): VideoTheme {
   }
   return palettes[hash % palettes.length];
 }
+
+const DIAGRAM_TONE_STYLES = {
+  control: {
+    border: "#38bdf8",
+    glow: "rgba(56, 189, 248, 0.32)",
+    bg: "linear-gradient(180deg, rgba(12, 36, 66, 0.94), rgba(7, 17, 36, 0.98))",
+    pillBg: "rgba(56, 189, 248, 0.16)",
+    pillText: "#7dd3fc",
+    role: "Control",
+  },
+  infra: {
+    border: "#818cf8",
+    glow: "rgba(129, 140, 248, 0.32)",
+    bg: "linear-gradient(180deg, rgba(22, 26, 66, 0.94), rgba(10, 14, 36, 0.98))",
+    pillBg: "rgba(129, 140, 248, 0.16)",
+    pillText: "#c7d2fe",
+    role: "Engine",
+  },
+  workload: {
+    border: "#34d399",
+    glow: "rgba(52, 211, 153, 0.32)",
+    bg: "linear-gradient(180deg, rgba(10, 42, 42, 0.94), rgba(6, 20, 26, 0.98))",
+    pillBg: "rgba(52, 211, 153, 0.16)",
+    pillText: "#6ee7b7",
+    role: "Data",
+  },
+} as const;
+
+const SEMANTIC_CARD_PALETTE = [
+  { border: "#f59e0b", text: "#fbbf24", glow: "rgba(245, 158, 11, 0.24)", bg: "rgba(245, 158, 11, 0.08)" },
+  { border: "#38bdf8", text: "#7dd3fc", glow: "rgba(56, 189, 248, 0.24)", bg: "rgba(56, 189, 248, 0.08)" },
+  { border: "#818cf8", text: "#c7d2fe", glow: "rgba(129, 140, 248, 0.24)", bg: "rgba(129, 140, 248, 0.08)" },
+  { border: "#34d399", text: "#6ee7b7", glow: "rgba(52, 211, 153, 0.24)", bg: "rgba(52, 211, 153, 0.08)" },
+] as const;
 
 const toPascalCase = (str: string) => {
   if (!str) return "Zap";
@@ -443,8 +476,8 @@ const computeLayeredSlots = (
   const slots: Array<{ x: number; y: number; width: number; height: number }> = new Array(count);
   cols.forEach((nodeIndices, cIdx) => {
     const rows = nodeIndices.length;
-    const nodeH = rows >= 3 ? 136 : 154;
-    const gapY = rows >= 3 ? 52 : 76;
+    const nodeH = rows >= 3 ? 144 : 172;
+    const gapY = rows >= 3 ? 48 : 72;
     const totalColH = rows * nodeH + (rows - 1) * gapY;
     const startY = Math.max(marginY, Math.round((boardH - totalColH) / 2));
     nodeIndices.forEach((nIdx, rIdx) => {
@@ -690,31 +723,36 @@ const InsightList: React.FC<{ points: string[]; theme: VideoTheme; compact?: boo
         width: "100%",
       }}
     >
-      {visible.map((point, index) => (
-        <div
-          key={`${point}-${index}`}
-          style={{
-            padding: compact ? "10px 14px" : "14px 16px",
-            borderRadius: 18,
-            border: `1px solid ${theme.accent}33`,
-            background: compact ? "rgba(15, 23, 42, 0.72)" : "rgba(15, 23, 42, 0.62)",
-            boxShadow: "0 12px 24px rgba(0,0,0,0.18)",
-            minWidth: compact ? "unset" : 0,
-          }}
-        >
+      {visible.map((point, index) => {
+        const pal = SEMANTIC_CARD_PALETTE[index % SEMANTIC_CARD_PALETTE.length];
+        return (
           <div
+            key={`${point}-${index}`}
             style={{
-              fontSize: FONT_SIZE_SECONDARY,
-              lineHeight: 1.35,
-              color: "#dbeafe",
-              fontWeight: 600,
-              letterSpacing: 0.2,
+              padding: compact ? "10px 16px" : "14px 18px",
+              borderRadius: 14,
+              border: `1.5px solid ${pal.border}66`,
+              background: compact
+                ? "linear-gradient(180deg, rgba(10, 18, 36, 0.92), rgba(6, 11, 24, 0.96))"
+                : "linear-gradient(180deg, rgba(11, 20, 40, 0.88), rgba(6, 11, 24, 0.95))",
+              boxShadow: `0 10px 24px rgba(0,0,0,0.28), inset 0 1px 0 ${theme.accent}1a`,
+              minWidth: compact ? "unset" : 0,
             }}
           >
-            {point}
+            <div
+              style={{
+                fontSize: FONT_SIZE_SECONDARY,
+                lineHeight: 1.35,
+                color: "#e2e8f0",
+                fontWeight: 600,
+                letterSpacing: 0.2,
+              }}
+            >
+              {point}
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 };
@@ -742,11 +780,11 @@ const ConceptPanel: React.FC<{
           width: "100%",
           maxWidth: 1600,
           minHeight: 460,
-          borderRadius: 28,
+          borderRadius: 24,
           padding: "30px 36px",
-          border: `1px solid ${theme.accent}45`,
-          background: "linear-gradient(180deg, rgba(10,15,28,0.88), rgba(6,10,18,0.95))",
-          boxShadow: `0 28px 70px rgba(0,0,0,0.6)`,
+          border: `1.5px solid ${theme.accent}45`,
+          background: "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
+          boxShadow: `0 28px 70px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.1)`,
           display: "flex",
           flexDirection: "column",
           justifyContent: "center",
@@ -755,6 +793,7 @@ const ConceptPanel: React.FC<{
       >
         {visible.map((point, index) => {
           const isActive = index === activePoint;
+          const pal = SEMANTIC_CARD_PALETTE[index % SEMANTIC_CARD_PALETTE.length];
           return (
             <div
               key={`${point}-${index}`}
@@ -763,23 +802,25 @@ const ConceptPanel: React.FC<{
                 alignItems: "center",
                 gap: 24,
                 padding: "18px 24px",
-                borderRadius: 20,
-                background: isActive ? `${theme.accent}20` : "rgba(15,23,42,0.78)",
-                border: `1px solid ${isActive ? theme.accent : "rgba(255,255,255,0.08)"}`,
-                opacity: isActive ? 1 : 0.72,
+                borderRadius: 18,
+                background: isActive ? `linear-gradient(90deg, ${pal.bg}, rgba(11, 20, 40, 0.94))` : "rgba(11, 20, 40, 0.84)",
+                border: `1.5px solid ${isActive ? pal.border : `${pal.border}55`}`,
+                boxShadow: isActive ? `0 0 26px ${pal.glow}` : "0 10px 24px rgba(0,0,0,0.28)",
+                opacity: isActive ? 1 : 0.78,
               }}
             >
               <div
                 style={{
                   width: 58,
                   height: 58,
-                  borderRadius: 18,
+                  borderRadius: 16,
                   flexShrink: 0,
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  background: isActive ? theme.accent : "rgba(30,41,59,0.9)",
-                  color: isActive ? "#0f172a" : "#e2e8f0",
+                  background: isActive ? pal.border : pal.bg,
+                  border: `1px solid ${pal.border}88`,
+                  color: isActive ? "#050a18" : pal.text,
                   fontSize: FONT_SIZE_SECONDARY,
                   fontWeight: 800,
                 }}
@@ -789,7 +830,7 @@ const ConceptPanel: React.FC<{
               <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: "#f8fafc", flex: 1 }}>
                 {point}
               </div>
-              <IconComponent size={32} color={isActive ? theme.accent : "#64748b"} strokeWidth={1.8} />
+              <IconComponent size={32} color={isActive ? pal.text : "#64748b"} strokeWidth={1.8} />
             </div>
           );
         })}
@@ -799,6 +840,7 @@ const ConceptPanel: React.FC<{
 
   if (variant === "spotlight-grid") {
     const [lead, ...supporting] = visible;
+    const leadPal = SEMANTIC_CARD_PALETTE[1];
     return (
       <div
         data-concept-layout="spotlight-grid"
@@ -806,11 +848,11 @@ const ConceptPanel: React.FC<{
           width: "100%",
           maxWidth: 1600,
           minHeight: 460,
-          borderRadius: 28,
+          borderRadius: 24,
           padding: "30px 34px",
-          border: `1px solid ${theme.accent}45`,
-          background: "linear-gradient(180deg, rgba(10,15,28,0.88), rgba(6,10,18,0.95))",
-          boxShadow: `0 28px 70px rgba(0,0,0,0.6)`,
+          border: `1.5px solid ${theme.accent}45`,
+          background: "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
+          boxShadow: `0 28px 70px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.1)`,
           display: "flex",
           flexDirection: "column",
           justifyContent: "space-between",
@@ -823,28 +865,29 @@ const ConceptPanel: React.FC<{
             alignItems: "center",
             gap: 28,
             padding: "26px 30px",
-            borderRadius: 24,
-            background: `linear-gradient(135deg, ${theme.accent}24, rgba(15,23,42,0.92))`,
-            border: `1px solid ${theme.accent}66`,
+            borderRadius: 20,
+            background: `linear-gradient(135deg, ${leadPal.bg}, rgba(11,20,40,0.95))`,
+            border: `1.5px solid ${leadPal.border}99`,
+            boxShadow: `0 0 28px ${leadPal.glow}`,
           }}
         >
           <div
             style={{
               width: 96,
               height: 96,
-              borderRadius: 24,
+              borderRadius: 22,
               flexShrink: 0,
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              background: "rgba(15,23,42,0.9)",
-              border: `1px solid ${theme.accent}66`,
+              background: "rgba(7,13,28,0.92)",
+              border: `1.5px solid ${leadPal.border}88`,
             }}
           >
-            <IconComponent size={48} color={theme.accent} strokeWidth={1.8} />
+            <IconComponent size={48} color={leadPal.text} strokeWidth={1.8} />
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: theme.accent }}>
+            <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: leadPal.text }}>
               Core Signal
             </div>
             <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 800, color: "#f8fafc" }}>{lead || "Overview"}</div>
@@ -854,21 +897,23 @@ const ConceptPanel: React.FC<{
           <div style={{ display: "grid", gridTemplateColumns: `repeat(${supporting.length}, 1fr)`, gap: 18 }}>
             {supporting.map((point, index) => {
               const isActive = index + 1 === activePoint;
+              const pal = SEMANTIC_CARD_PALETTE[(index + 2) % SEMANTIC_CARD_PALETTE.length];
               return (
                 <div
                   key={`${point}-${index}`}
                   style={{
                     minHeight: 150,
-                    borderRadius: 22,
+                    borderRadius: 18,
                     padding: "20px 22px",
-                    background: isActive ? `${theme.accent}18` : "rgba(15,23,42,0.85)",
-                    border: `1px solid ${isActive ? theme.accent : "rgba(255,255,255,0.1)"}`,
+                    background: isActive ? `linear-gradient(180deg, ${pal.bg}, rgba(11,20,40,0.94))` : "rgba(11,20,40,0.88)",
+                    border: `1.5px solid ${isActive ? pal.border : `${pal.border}55`}`,
+                    boxShadow: isActive ? `0 0 24px ${pal.glow}` : "0 12px 24px rgba(0,0,0,0.3)",
                     display: "flex",
                     flexDirection: "column",
                     justifyContent: "space-between",
                   }}
                 >
-                  <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: isActive ? theme.accent : "#94a3b8" }}>
+                  <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: pal.text }}>
                     Signal {index + 2}
                   </div>
                   <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: "#f8fafc" }}>{point}</div>
@@ -888,11 +933,11 @@ const ConceptPanel: React.FC<{
         width: "100%",
         maxWidth: 1600,
         minHeight: 460,
-        borderRadius: 28,
+        borderRadius: 24,
         overflow: "hidden",
-        border: `1px solid ${theme.accent}40`,
-        background: "linear-gradient(180deg, rgba(10,15,28,0.82), rgba(6,10,18,0.95))",
-        boxShadow: `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18`,
+        border: `1.5px solid ${theme.accent}44`,
+        background: "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
+        boxShadow: `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18, inset 0 1px 0 rgba(255,255,255,0.1)`,
         display: "grid",
         gridTemplateColumns: "220px 1fr",
       }}
@@ -904,7 +949,7 @@ const ConceptPanel: React.FC<{
           display: "flex",
           flexDirection: "column",
           justifyContent: "space-between",
-          background: `radial-gradient(circle at top left, ${theme.accent}22, transparent 55%)`,
+          background: `radial-gradient(circle at top left, ${theme.accent}24, transparent 58%)`,
         }}
       >
         <div
@@ -914,37 +959,38 @@ const ConceptPanel: React.FC<{
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            borderRadius: 36,
-            border: `1px solid ${theme.accent}55`,
-            background: "rgba(15,23,42,0.85)",
+            borderRadius: 32,
+            border: `1.5px solid ${theme.accent}66`,
+            background: "rgba(11,20,40,0.9)",
             boxShadow: `0 12px 30px rgba(0,0,0,0.35), 0 0 40px ${theme.accent}1a`,
           }}
         >
           <IconComponent size={74} color={theme.accent} strokeWidth={1.6} />
         </div>
-        <div style={{ fontSize: FONT_SIZE_SECONDARY, lineHeight: 1.6, color: "rgba(226,232,240,0.82)", fontWeight: 700, letterSpacing: 1.8, textTransform: "uppercase" }}>
+        <div style={{ fontSize: FONT_SIZE_SECONDARY, lineHeight: 1.6, color: "rgba(226,232,240,0.88)", fontWeight: 700, letterSpacing: 1.8, textTransform: "uppercase" }}>
           Key Signals
         </div>
       </div>
       <div style={{ padding: "34px 32px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 18 }}>
         {visible.map((point, index) => {
           const isActive = index === activePoint;
+          const pal = SEMANTIC_CARD_PALETTE[index % SEMANTIC_CARD_PALETTE.length];
           return (
             <div
               key={`${point}-${index}`}
               style={{
                 minHeight: 132,
-                borderRadius: 22,
+                borderRadius: 18,
                 padding: "20px 22px",
-                background: isActive ? `${theme.accent}1c` : "rgba(15,23,42,0.82)",
-                border: `1px solid ${isActive ? theme.accent : `${theme.accent}22`}`,
-                boxShadow: "0 18px 32px rgba(0,0,0,0.28)",
+                background: isActive ? `linear-gradient(180deg, ${pal.bg}, rgba(11,20,40,0.94))` : "rgba(11,20,40,0.86)",
+                border: `1.5px solid ${isActive ? pal.border : `${pal.border}55`}`,
+                boxShadow: isActive ? `0 0 26px ${pal.glow}` : "0 16px 30px rgba(0,0,0,0.28)",
                 display: "flex",
                 flexDirection: "column",
                 justifyContent: "space-between",
               }}
             >
-              <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: theme.accent }}>
+              <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: pal.text }}>
                 Focus {index + 1}
               </div>
               <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: "#f8fafc" }}>{point}</div>
@@ -1002,6 +1048,13 @@ const DrawioDiagramPanel: React.FC<{ assetPath: string; theme: VideoTheme }> = (
   );
 };
 
+const DIAGRAM_CORNER_TICKS = [
+  "M 18 38 L 18 18 L 38 18",
+  "M 1562 18 L 1582 18 L 1582 38",
+  "M 18 662 L 18 682 L 38 682",
+  "M 1562 682 L 1582 682 L 1582 662",
+] as const;
+
 const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme: VideoTheme; beat?: VisualBeat }> = ({
   nodes,
   edges,
@@ -1018,12 +1071,6 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
   });
 
   const nodeMap = Object.fromEntries(nodes.map((node) => [node.id, node])) as Record<string, DiagramNode>;
-  const boardFrame = "M 10 10 L 1590 10 L 1590 690 L 10 690 Z";
-  const boardPath = warpPath(boardFrame, ({ x, y }) => ({
-    x: x + noise2D("board-x", x / 150, y / 150) * 2,
-    y: y + noise2D("board-y", y / 150, x / 150) * 2,
-  }));
-  const boardDash = evolvePath(Math.min(1, drawProgress + 0.15), boardPath);
   const hasElkRoutes = edges.length > 0 && edges.every((e) => Array.isArray(e.points) && e.points.length >= 2);
   const polylineToPath = (pts: Array<{ x: number; y: number }>): string => {
     if (pts.length <= 2) return `M ${pts[0].x} ${pts[0].y} L ${pts[pts.length - 1].x} ${pts[pts.length - 1].y}`;
@@ -1034,7 +1081,7 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
       const p2 = pts[k + 1];
       const d1 = Math.hypot(p1.x - p0.x, p1.y - p0.y);
       const d2 = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-      const r = Math.min(12, d1 * 0.35, d2 * 0.35);
+      const r = Math.min(14, d1 * 0.35, d2 * 0.35);
       if (r < 2) {
         segments.push(`L ${p1.x} ${p1.y}`);
       } else {
@@ -1057,11 +1104,11 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
         width: 1600,
         height: 700,
         maxWidth: "100%",
-        borderRadius: 28,
+        borderRadius: 24,
         position: "relative",
-        background: "linear-gradient(180deg, rgba(10, 15, 28, 0.82), rgba(6, 10, 18, 0.92))",
-        border: `1px solid ${theme.accent}40`,
-        boxShadow: `0 30px 80px rgba(0,0,0,0.55), 0 0 60px ${theme.accent}1f`,
+        background: "linear-gradient(180deg, rgba(7, 13, 28, 0.94), rgba(4, 8, 18, 0.98))",
+        border: "1.5px solid rgba(56, 189, 248, 0.28)",
+        boxShadow: `inset 0 1px 0 rgba(255,255,255,0.12), 0 30px 80px rgba(0,0,0,0.6), 0 0 60px ${theme.accent}1a`,
         overflow: "hidden",
       }}
     >
@@ -1069,29 +1116,47 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
         style={{
           position: "absolute",
           inset: 0,
-          backgroundImage:
-            "linear-gradient(to right, rgba(255,255,255,0.035) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.035) 1px, transparent 1px)",
-          backgroundSize: "30px 30px",
-          opacity: 0.4,
+          backgroundImage: "radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px)",
+          backgroundSize: "28px 28px",
         }}
       />
 
       <svg width="1600" height="700" viewBox="0 0 1600 700" style={{ position: "absolute", inset: 0 }}>
         <title>Diagram board</title>
         <defs>
-          <marker id="diag-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M 0 1 L 10 5 L 0 9 z" fill={theme.accent} />
-          </marker>
+          {(
+            [
+              ["diag-arrow-active", "#38bdf8"],
+              ["diag-arrow-control", DIAGRAM_TONE_STYLES.control.border],
+              ["diag-arrow-infra", DIAGRAM_TONE_STYLES.infra.border],
+              ["diag-arrow-workload", DIAGRAM_TONE_STYLES.workload.border],
+            ] as const
+          ).map(([markerId, fillColor]) => (
+            <marker
+              key={markerId}
+              id={markerId}
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6.5"
+              markerHeight="6.5"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1 L 10 5 L 0 9 z" fill={fillColor} />
+            </marker>
+          ))}
         </defs>
-        <path
-          d={boardPath}
-          fill="none"
-          stroke={`${theme.accent}aa`}
-          strokeWidth={2.2}
-          strokeDasharray={boardDash.strokeDasharray}
-          strokeDashoffset={boardDash.strokeDashoffset}
-          strokeLinecap="round"
-        />
+
+        {DIAGRAM_CORNER_TICKS.map((d, idx) => (
+          <path
+            key={idx}
+            d={d}
+            fill="none"
+            stroke="rgba(56, 189, 248, 0.45)"
+            strokeWidth={2}
+            strokeLinecap="square"
+          />
+        ))}
 
         {edges.map((edge, index) => {
           const from = nodeMap[edge.from];
@@ -1116,86 +1181,118 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
               midY = (pa.y + pb.y) / 2;
             }
           } else {
-          const sameCol = to.x + to.width > from.x && to.x < from.x + from.width;
-          const backward = !sameCol && to.x + to.width <= from.x;
-          let startX: number;
-          let startY: number;
-          let endX: number;
-          let endY: number;
-          let c1X: number;
-          let c1Y: number;
-          let c2X: number;
-          let c2Y: number;
-          if (sameCol) {
-            const down = to.y >= from.y;
-            startX = from.x + from.width / 2;
-            startY = down ? from.y + from.height : from.y;
-            endX = to.x + to.width / 2;
-            endY = down ? to.y : to.y + to.height;
-            const curveX = from.x + from.width + 44;
-            c1X = curveX;
-            c1Y = startY + (endY - startY) * 0.35;
-            c2X = curveX;
-            c2Y = startY + (endY - startY) * 0.65;
-            midX = Math.min(1440, curveX + 14);
-            midY = (startY + endY) / 2;
-          } else if (backward) {
-            startX = from.x + from.width / 2;
-            startY = from.y + from.height;
-            endX = to.x + to.width / 2;
-            endY = to.y + to.height;
-            const detourY = Math.min(672, Math.max(from.y + from.height, to.y + to.height) + 64);
-            c1X = startX;
-            c1Y = detourY;
-            c2X = endX;
-            c2Y = detourY;
-            midX = (startX + endX) / 2;
-            midY = detourY - 10;
-          } else {
-            startX = from.x + from.width;
-            startY = from.y + from.height / 2;
-            endX = to.x;
-            endY = to.y + to.height / 2;
-            const horizontal = Math.max(40, (endX - startX) * 0.42);
-            const bend = edge.bend ?? 0;
-            c1X = startX + horizontal;
-            c1Y = startY - bend * 0.4;
-            c2X = endX - horizontal;
-            c2Y = endY - bend * 0.4;
-            midX = (startX + endX) / 2;
-            midY = (startY + endY) / 2 - bend * 0.35;
+            const sameCol = to.x + to.width > from.x && to.x < from.x + from.width;
+            const backward = !sameCol && to.x + to.width <= from.x;
+            let startX: number;
+            let startY: number;
+            let endX: number;
+            let endY: number;
+            let c1X: number;
+            let c1Y: number;
+            let c2X: number;
+            let c2Y: number;
+            if (sameCol) {
+              const down = to.y >= from.y;
+              startX = from.x + from.width / 2;
+              startY = down ? from.y + from.height : from.y;
+              endX = to.x + to.width / 2;
+              endY = down ? to.y : to.y + to.height;
+              const curveX = from.x + from.width + 44;
+              c1X = curveX;
+              c1Y = startY + (endY - startY) * 0.35;
+              c2X = curveX;
+              c2Y = startY + (endY - startY) * 0.65;
+              midX = Math.min(1440, curveX + 14);
+              midY = (startY + endY) / 2;
+            } else if (backward) {
+              startX = from.x + from.width / 2;
+              startY = from.y + from.height;
+              endX = to.x + to.width / 2;
+              endY = to.y + to.height;
+              const detourY = Math.min(672, Math.max(from.y + from.height, to.y + to.height) + 64);
+              c1X = startX;
+              c1Y = detourY;
+              c2X = endX;
+              c2Y = detourY;
+              midX = (startX + endX) / 2;
+              midY = detourY - 10;
+            } else {
+              startX = from.x + from.width;
+              startY = from.y + from.height / 2;
+              endX = to.x;
+              endY = to.y + to.height / 2;
+              const horizontal = Math.max(40, (endX - startX) * 0.42);
+              const bend = edge.bend ?? 0;
+              c1X = startX + horizontal;
+              c1Y = startY - bend * 0.4;
+              c2X = endX - horizontal;
+              c2Y = endY - bend * 0.4;
+              midX = (startX + endX) / 2;
+              midY = (startY + endY) / 2 - bend * 0.35;
+            }
+            basePath = `M ${startX} ${startY} C ${c1X} ${c1Y}, ${c2X} ${c2Y}, ${endX} ${endY}`;
           }
-          basePath = `M ${startX} ${startY} C ${c1X} ${c1Y}, ${c2X} ${c2Y}, ${endX} ${endY}`;
-          }
-          const sketchPath = warpPath(basePath, ({ x, y }) => ({
-            x: x + noise2D(`${edge.id}-x`, x / 130, y / 120) * 1.4,
-            y: y + noise2D(`${edge.id}-y`, y / 120, x / 130) * 1.4,
-          }));
+
           const edgeProgress = interpolate(
             drawProgress,
             [index / edges.length, (index + 0.92) / edges.length],
             [0, 1],
             { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
           );
-          const dash = evolvePath(edgeProgress, sketchPath);
+          const dash = evolvePath(edgeProgress, basePath);
           const activeId = beat?.focal_target?.active_node_id;
           const revealedIds = beat?.focal_target?.revealed_node_ids;
           const edgeRevealed = !revealedIds || (revealedIds.includes(edge.from) && revealedIds.includes(edge.to));
           const edgeIncident = Boolean(activeId && (edge.from === activeId || edge.to === activeId));
+          const toneKey = from.tone ?? "control";
+          const edgeColor = edgeIncident ? "#38bdf8" : DIAGRAM_TONE_STYLES[toneKey].border;
+          const markerId = edgeIncident ? "diag-arrow-active" : `diag-arrow-${toneKey}`;
           const pillW = Math.min(280, Math.max(88, edge.label.length * 15 + 28));
 
+          let pulsePoint: { x: number; y: number } | null = null;
+          if (edgeProgress > 0.85 && edgeRevealed) {
+            try {
+              const totalLen = getLength(basePath);
+              if (Number.isFinite(totalLen) && totalLen > 4) {
+                const pulseT = (frame * 0.022 + index * 0.27) % 1;
+                const pt = getPointAtLength(basePath, pulseT * totalLen);
+                if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+                  pulsePoint = { x: pt.x, y: pt.y };
+                }
+              }
+            } catch {
+              pulsePoint = null;
+            }
+          }
+
           return (
-            <g key={edge.id} style={{ opacity: edgeRevealed ? 1 : 0.34 }}>
+            <g key={edge.id} style={{ opacity: edgeRevealed ? 1 : 0.36 }}>
               <path
-                d={sketchPath}
+                d={basePath}
                 fill="none"
-                stroke={edgeIncident ? theme.accent : `${theme.accent}aa`}
-                strokeWidth={edgeIncident ? 4 : 2.8}
+                stroke={edgeColor}
+                strokeWidth={edgeIncident ? 10 : 6}
+                opacity={edgeIncident ? 0.22 : 0.08}
                 strokeDasharray={dash.strokeDasharray}
                 strokeDashoffset={dash.strokeDashoffset}
                 strokeLinecap="round"
-                markerEnd={edgeProgress > 0.85 ? "url(#diag-arrow)" : undefined}
               />
+              <path
+                d={basePath}
+                fill="none"
+                stroke={edgeColor}
+                strokeWidth={edgeIncident ? 3.5 : 2.5}
+                strokeDasharray={dash.strokeDasharray}
+                strokeDashoffset={dash.strokeDashoffset}
+                strokeLinecap="round"
+                markerEnd={edgeProgress > 0.85 ? `url(#${markerId})` : undefined}
+              />
+              {pulsePoint ? (
+                <g>
+                  <circle cx={pulsePoint.x} cy={pulsePoint.y} r={9} fill={edgeColor} opacity={0.28} />
+                  <circle cx={pulsePoint.x} cy={pulsePoint.y} r={4.5} fill="#f8fafc" stroke={edgeColor} strokeWidth={2} />
+                </g>
+              ) : null}
               {edge.label ? (
                 <g style={{ opacity: edgeProgress > 0.72 ? 1 : 0 }}>
                   <rect
@@ -1203,9 +1300,9 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
                     y={midY - 24}
                     width={pillW}
                     height={36}
-                    rx={12}
-                    fill="#0b1120"
-                    stroke={edgeIncident ? theme.accent : `${theme.accent}55`}
+                    rx={14}
+                    fill="#071022"
+                    stroke={edgeIncident ? edgeColor : `${edgeColor}88`}
                     strokeWidth={1.5}
                   />
                   <text
@@ -1213,7 +1310,7 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
                     y={midY + 3}
                     fill="#f8fafc"
                     fontSize={FONT_SIZE_SECONDARY}
-                    fontWeight={edgeIncident ? 700 : 600}
+                    fontWeight={700}
                     fontFamily={dmSansFontFamily}
                     textAnchor="middle"
                     style={{ letterSpacing: 0.3 }}
@@ -1234,13 +1331,9 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
           [0, 1],
           { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
         );
-
-        const toneColor =
-          node.tone === "control"
-            ? `${theme.accent}66`
-            : node.tone === "workload"
-            ? "#34d39966"
-            : "#93c5fd66";
+        const toneStyle = DIAGRAM_TONE_STYLES[node.tone] ?? DIAGRAM_TONE_STYLES.control;
+        const isActive = beat?.focal_target?.active_node_id === node.id;
+        const isRevealed = !beat?.focal_target?.revealed_node_ids || beat.focal_target.revealed_node_ids.includes(node.id);
 
         return (
           <div
@@ -1248,13 +1341,21 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
             style={{
               position: "absolute",
               left: node.x,
-              top: node.y + 8,
+              top: node.y,
               width: node.width,
               height: node.height,
-              borderRadius: 20,
-              border: `1px solid ${toneColor}`,
-              background: "rgba(15, 23, 42, 0.92)",
-              boxShadow: `0 12px 28px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.06)`,
+              boxSizing: "border-box",
+              borderRadius: 18,
+              overflow: "hidden",
+              border: isActive
+                ? `2.5px solid ${toneStyle.border}`
+                : isRevealed
+                  ? `1.5px solid ${toneStyle.border}88`
+                  : `1.5px solid ${toneStyle.border}44`,
+              background: toneStyle.bg,
+              boxShadow: isActive
+                ? `0 0 32px ${toneStyle.glow}, 0 18px 36px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.18)`
+                : "0 14px 28px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.08)",
               display: "flex",
               alignItems: "flex-start",
               justifyContent: "space-between",
@@ -1264,31 +1365,59 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
               fontWeight: 700,
               fontFamily: dmSansFontFamily,
               letterSpacing: 0.2,
-              padding: "16px 18px",
-              transform: `translateY(${interpolate(nodeProgress, [0, 1], [20, 0])}px) scale(${interpolate(
+              padding: "16px 20px",
+              transform: `translateY(${interpolate(nodeProgress, [0, 1], [18, 0])}px) scale(${interpolate(
                 nodeProgress,
                 [0, 1],
-                [0.94, 1]
+                [0.95, 1]
               )})`,
-              opacity: nodeProgress * (!beat?.focal_target?.revealed_node_ids || beat.focal_target.revealed_node_ids.includes(node.id) ? 1 : .4),
+              opacity: nodeProgress * (isRevealed ? 1 : 0.44),
             }}
           >
             <div
               style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                right: 0,
+                height: 3,
+                background: toneStyle.border,
+                opacity: isActive ? 1 : 0.72,
+              }}
+            />
+            <div
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "2px 14px",
+                borderRadius: 999,
+                border: `1px solid ${toneStyle.border}88`,
+                background: toneStyle.pillBg,
                 fontSize: FONT_SIZE_SECONDARY,
                 fontWeight: 700,
                 textTransform: "uppercase",
                 letterSpacing: 1.1,
-                color: node.tone === "control" ? theme.accent : node.tone === "workload" ? "#86efac" : "#93c5fd",
+                color: toneStyle.pillText,
               }}
             >
-              {beat?.focal_target?.active_node_id === node.id ? "Focus" : ""}
+              {isActive ? (
+                <span
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: 999,
+                    background: toneStyle.border,
+                    boxShadow: `0 0 10px ${toneStyle.border}`,
+                  }}
+                />
+              ) : null}
+              <span>{isActive ? "Focus" : toneStyle.role}</span>
             </div>
-            <div style={{ lineHeight: 1.1 }}>{node.label}</div>
+            <div style={{ lineHeight: 1.12 }}>{node.label}</div>
           </div>
         );
       })}
-
     </div>
   );
 };
@@ -1312,11 +1441,11 @@ const ComparisonPanel: React.FC<{
       style={{
         width: "100%",
         maxWidth: 1600,
-        borderRadius: 28,
+        borderRadius: 24,
         padding: 28,
-        background: "linear-gradient(180deg, rgba(10,15,28,0.84), rgba(6,10,18,0.94))",
-        border: `1px solid ${theme.accent}44`,
-        boxShadow: `0 28px 70px rgba(0,0,0,0.58), 0 0 50px ${theme.accent}18`,
+        background: "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
+        border: `1.5px solid ${theme.accent}44`,
+        boxShadow: `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18, inset 0 1px 0 rgba(255,255,255,0.1)`,
       }}
     >
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${columns}, 1fr)`, gap: 18 }}>
@@ -1325,23 +1454,40 @@ const ComparisonPanel: React.FC<{
             extrapolateLeft: "clamp",
             extrapolateRight: "clamp",
           });
+          const pal = SEMANTIC_CARD_PALETTE[index % SEMANTIC_CARD_PALETTE.length];
+          const isFocused = beat?.focal_target?.focus_index === index;
           return (
             <div
               key={`${item.label}-${index}`}
               style={{
                 minHeight: 320,
-                borderRadius: 24,
+                borderRadius: 20,
                 padding: 24,
-                background: "rgba(15,23,42,0.86)",
-                border: `1px solid ${index === beat?.focal_target?.focus_index ? theme.accent : "rgba(255,255,255,0.12)"}`,
-                opacity: reveal * (beat?.focal_target?.focus_index === undefined || beat.focal_target.focus_index === index ? 1 : .66),
+                background: isFocused
+                  ? `linear-gradient(180deg, ${pal.bg}, rgba(11,20,40,0.95))`
+                  : "linear-gradient(180deg, rgba(11,20,40,0.92), rgba(7,13,28,0.96))",
+                border: `1.5px solid ${isFocused ? pal.border : `${pal.border}66`}`,
+                boxShadow: isFocused ? `0 0 30px ${pal.glow}` : "0 14px 28px rgba(0,0,0,0.35)",
+                opacity: reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66),
                 transform: `translateY(${interpolate(reveal, [0, 1], [18, 0])}px)`,
+                display: "flex",
+                flexDirection: "column",
               }}
             >
-              <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, letterSpacing: 1.5, textTransform: "uppercase", color: theme.accent }}>
+              <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, letterSpacing: 1.5, textTransform: "uppercase", color: pal.text }}>
                 {item.label}
               </div>
-              <div style={{ marginTop: 22, fontSize: 48, lineHeight: 1.15, fontWeight: 800, color: "#f8fafc" }}>
+              <div style={{ marginTop: 14, width: "100%", height: 6, borderRadius: 999, background: "rgba(255,255,255,0.06)", overflow: "hidden" }}>
+                <div
+                  style={{
+                    width: `${Math.round(reveal * 100)}%`,
+                    height: "100%",
+                    borderRadius: 999,
+                    background: `linear-gradient(90deg, ${pal.border}, ${pal.text})`,
+                  }}
+                />
+              </div>
+              <div style={{ marginTop: 20, fontSize: 48, lineHeight: 1.15, fontWeight: 800, color: "#f8fafc" }}>
                 {item.value}
               </div>
               {item.detail ? <div style={{ marginTop: 18, fontSize: FONT_SIZE_BODY, lineHeight: 1.3, color: "#cbd5e1" }}>{item.detail}</div> : null}
@@ -1373,17 +1519,17 @@ const TablePanel: React.FC<{ headers: string[]; rows: string[][]; theme: VideoTh
       style={{
         width: "100%",
         maxWidth: 1600,
-        borderRadius: 28,
+        borderRadius: 24,
         overflow: "hidden",
-        background: "rgba(8,13,26,0.92)",
-        border: `1px solid ${theme.accent}44`,
-        boxShadow: `0 28px 70px rgba(0,0,0,0.58), 0 0 50px ${theme.accent}18`,
+        background: "linear-gradient(180deg, rgba(7,13,28,0.95), rgba(4,8,18,0.98))",
+        border: `1.5px solid ${theme.accent}44`,
+        boxShadow: `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18, inset 0 1px 0 rgba(255,255,255,0.1)`,
       }}
     >
       <div style={{ padding: "20px 26px", borderBottom: `1px solid ${theme.accent}33`, color: theme.accent, fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, letterSpacing: 1.6, textTransform: "uppercase" }}>
         Operational Snapshot
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: `repeat(${columnCount}, 1fr)`, background: `${theme.accent}18` }}>
+      <div style={{ display: "grid", gridTemplateColumns: `repeat(${columnCount}, 1fr)`, background: `${theme.accent}1a` }}>
         {headers.map((header) => (
           <div key={header} style={{ padding: "16px 20px", fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, color: "#f8fafc", borderRight: "1px solid rgba(255,255,255,0.08)" }}>
             {header}
@@ -1395,14 +1541,22 @@ const TablePanel: React.FC<{ headers: string[]; rows: string[][]; theme: VideoTh
           extrapolateLeft: "clamp",
           extrapolateRight: "clamp",
         });
+        const pal = SEMANTIC_CARD_PALETTE[rowIndex % SEMANTIC_CARD_PALETTE.length];
+        const isFocused = beat?.focal_target?.focus_index === rowIndex;
         return (
           <div
             key={`row-${rowIndex}`}
             style={{
               display: "grid",
               gridTemplateColumns: `repeat(${columnCount}, 1fr)`,
-              background: rowIndex % 2 === 0 ? "rgba(15,23,42,0.78)" : "rgba(30,41,59,0.58)",
-              opacity: reveal * (beat?.focal_target?.focus_index === undefined || beat.focal_target.focus_index === rowIndex ? 1 : .66),
+              background: isFocused
+                ? `linear-gradient(90deg, ${pal.bg}, rgba(15,23,42,0.88))`
+                : rowIndex % 2 === 0
+                  ? "rgba(11,20,40,0.86)"
+                  : "rgba(15,23,42,0.68)",
+              borderLeft: `4px solid ${isFocused ? pal.border : `${pal.border}88`}`,
+              boxShadow: isFocused ? `inset 0 0 24px ${pal.glow}` : undefined,
+              opacity: reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66),
             }}
           >
             {headers.map((_, colIndex) => (
@@ -1703,6 +1857,21 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
   );
 };
 
+const visualHintPillStyle = (accent: string): React.CSSProperties => ({
+  display: "inline-flex",
+  alignItems: "center",
+  alignSelf: "flex-start",
+  padding: "6px 18px",
+  borderRadius: 999,
+  border: `1.5px solid ${accent}77`,
+  background: `${accent}18`,
+  fontSize: FONT_SIZE_SECONDARY,
+  fontWeight: 700,
+  letterSpacing: 1.6,
+  textTransform: "uppercase",
+  color: accent,
+});
+
 export const SectionVisual: React.FC<{
   section: AgentVideoSection;
   theme: VideoTheme;
@@ -1778,7 +1947,7 @@ export const SectionVisual: React.FC<{
     const receipt = findPreviewReceipt(receipts, target, item);
     return <AbsoluteFill style={{ padding: "48px 96px 24px", display: "flex", flexDirection: "column", gap: 12 }}>
       <h1 style={{ margin: 0, fontSize: FONT_SIZE_HEADING }}>{section.section_title}</h1>
-      <div data-visual-hint style={{ fontSize: FONT_SIZE_SECONDARY, color: theme.accent }}>
+      <div data-visual-hint style={visualHintPillStyle(theme.accent)}>
         {section.content_kind === "illustrative" ? "Illustrative example" : section.visual_hint}
       </div>
       <CameraFrame motion={beat?.camera_motion} prevMotion={prevBeat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
@@ -1836,15 +2005,7 @@ export const SectionVisual: React.FC<{
               >
                 {section.section_title}
               </h1>
-              <div data-visual-hint
-                style={{
-                  fontSize: FONT_SIZE_SECONDARY,
-                  fontWeight: 700,
-                  letterSpacing: 1.8,
-                  textTransform: "uppercase",
-                  color: theme.accent,
-                }}
-              >
+              <div data-visual-hint style={visualHintPillStyle(theme.accent)}>
                 {section.content_kind === "illustrative" ? "Illustrative example" : section.visual_hint}
               </div>
             </div>
@@ -1896,15 +2057,7 @@ export const SectionVisual: React.FC<{
         >
           {section.section_title}
         </h1>
-        <div data-visual-hint
-          style={{
-            fontSize: FONT_SIZE_SECONDARY,
-            fontWeight: 700,
-            letterSpacing: 1.8,
-            textTransform: "uppercase",
-            color: theme.accent,
-          }}
-        >
+        <div data-visual-hint style={{ ...visualHintPillStyle(theme.accent), alignSelf: "center" }}>
           {section.content_kind === "illustrative" ? "Illustrative example" : section.visual_hint}
         </div>
       </div>
@@ -2150,6 +2303,38 @@ const SectionDissolve: React.FC<{ durationInFrames: number; children: React.Reac
   return <AbsoluteFill style={{ opacity: Math.min(fadeIn, fadeOut) }}>{children}</AbsoluteFill>;
 };
 
+const BottomProgressBar: React.FC<{ totalFrames: number; accent: string }> = ({ totalFrames, accent }) => {
+  const frame = useCurrentFrame();
+  const progress = interpolate(frame, [0, Math.max(1, totalFrames)], [0, 1], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+  });
+
+  return (
+    <div
+      data-progress-bar
+      style={{
+        position: "absolute",
+        left: 0,
+        right: 0,
+        bottom: 0,
+        height: 4,
+        background: "rgba(255, 255, 255, 0.08)",
+        zIndex: 120,
+      }}
+    >
+      <div
+        style={{
+          width: `${progress * 100}%`,
+          height: "100%",
+          background: `linear-gradient(90deg, #38bdf8, ${accent})`,
+          boxShadow: `0 0 14px ${accent}`,
+        }}
+      />
+    </div>
+  );
+};
+
 export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
   title = "Generated Video",
   subtitle,
@@ -2229,6 +2414,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
           <EndScreenWithSubscribe callToAction={callToAction} theme={theme} />
         </Sequence>
         <CaptionBar enabled={captions_enabled} cues={caption_cues} timingMode={caption_timing_mode} fontFamily={dmSansFontFamily} />
+        <BottomProgressBar totalFrames={timing.total_duration_frames} accent={theme.accent} />
     </AbsoluteFill>
   );
 };

@@ -112,6 +112,13 @@ class RemotionVisualContractTest(unittest.TestCase):
         self.assertIn("minHeight: 590", code_block)
         self.assertIn("diagram_mode", source)
 
+    def test_diagram_board_uses_sleek_geometry_without_sketch_warp(self):
+        source = COMPOSITION_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("warpPath", source)
+        self.assertNotIn("noise2D", source)
+        self.assertIn("Diagram board", source)
+        self.assertIn("data-diagram-engine", source)
+
 
 if __name__ == "__main__":
     unittest.main()

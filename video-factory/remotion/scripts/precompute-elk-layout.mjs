@@ -17,7 +17,7 @@ const BOARD_MARGIN = 12;
 const FONT_SIZE_BODY = 36;
 const FONT_SIZE_SECONDARY = 28;
 const MIN_NODE_WIDTH = 250;
-const MAX_NODE_WIDTH = 440;
+const MAX_NODE_WIDTH = 460;
 const NODE_PADDING_X = 40;
 const MIN_NODE_GAP = 24;
 const ALLOWED_TONES = new Set(["control", "infra", "workload"]);
@@ -36,12 +36,14 @@ function estimateWrappedLines(text, innerWidth, fontSize) {
   return total;
 }
 
-function measureNodeBox(label) {
+function measureNodeBox(label, minWidth = MIN_NODE_WIDTH, compactHeight = false) {
   const trimmed = String(label || "").trim();
-  for (let w = MIN_NODE_WIDTH; w <= MAX_NODE_WIDTH; w += 8) {
+  const floorWidth = Math.max(MIN_NODE_WIDTH, minWidth);
+  for (let w = floorWidth; w <= MAX_NODE_WIDTH; w += 8) {
     const lines = estimateWrappedLines(trimmed, w - NODE_PADDING_X, FONT_SIZE_BODY);
     if (lines <= 2) {
-      return { width: w, height: lines > 1 ? 144 : 136 };
+      const height = compactHeight ? (lines > 1 ? 144 : 136) : (lines > 1 ? 176 : 164);
+      return { width: w, height };
     }
   }
   throw new Error(`elk_overdense_node_label:${trimmed.slice(0, 40)}`);
@@ -84,54 +86,19 @@ function segmentIntersectsRect(p1, p2, rect) {
   return true;
 }
 
-async function computeOneLayout(elk, spec) {
-  const rawNodes = Array.isArray(spec?.nodes) ? spec.nodes : [];
-  const rawEdges = Array.isArray(spec?.edges) ? spec.edges : [];
-  if (rawNodes.length < 2 || rawNodes.length > 5 || !rawEdges.length || rawEdges.length > 14) {
-    throw new Error("elk_invalid_topology_counts");
-  }
-  const seenIds = new Set();
-  const children = rawNodes.map((node) => {
-    const id = typeof node?.id === "string" ? node.id : "";
-    const label = typeof node?.label === "string" ? node.label.trim() : "";
-    if (!id || id !== id.trim() || seenIds.has(id) || !label || PLACEHOLDER_RE.test(label)) {
-      throw new Error("elk_invalid_node");
-    }
-    seenIds.add(id);
-    const box = measureNodeBox(label);
-    return { id, label, tone: ALLOWED_TONES.has(node?.tone) ? node.tone : "infra", ...box };
-  });
-
-  const elkEdges = rawEdges.map((edge, idx) => {
-    const from = String(edge?.from || "");
-    const to = String(edge?.to || "");
-    if (!seenIds.has(from) || !seenIds.has(to) || from === to) {
-      throw new Error("elk_invalid_edge_endpoint");
-    }
-    const labelMeta = measureEdgeLabel(edge?.label || "");
-    return {
-      id: `edge_${idx + 1}`,
-      sources: [from],
-      targets: [to],
-      ...(labelMeta ? { labels: [labelMeta] } : {}),
-    };
-  });
-
-  const isMultiRow = children.length >= 4;
-  const hasEdgeLabels = elkEdges.some((e) => Array.isArray(e.labels) && e.labels.length > 0);
-  const betweenLayers = hasEdgeLabels ? (children.length <= 3 ? "84" : "14") : "56";
+async function runElkCandidate(elk, children, elkEdges, topologyDigest, { betweenLayers, nodeNode, edgeNodeBetweenLayers }) {
   const graph = {
     id: "root",
     layoutOptions: {
       "elk.algorithm": "layered",
       "elk.direction": "RIGHT",
       "elk.edgeRouting": "ORTHOGONAL",
-      "elk.spacing.nodeNode": isMultiRow ? "44" : "56",
-      "elk.layered.spacing.nodeNodeBetweenLayers": betweenLayers,
+      "elk.spacing.nodeNode": String(nodeNode),
+      "elk.layered.spacing.nodeNodeBetweenLayers": String(betweenLayers),
       "elk.spacing.edgeEdge": "16",
       "elk.spacing.edgeNode": "10",
       "elk.layered.spacing.edgeEdgeBetweenLayers": "14",
-      "elk.layered.spacing.edgeNodeBetweenLayers": isMultiRow ? "10" : "24",
+      "elk.layered.spacing.edgeNodeBetweenLayers": String(edgeNodeBetweenLayers),
       "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
       "elk.padding": "[top=8,left=8,bottom=8,right=8]",
     },
@@ -237,11 +204,6 @@ async function computeOneLayout(elk, spec) {
     };
   });
 
-  const topologyDigest = crypto
-    .createHash("sha256")
-    .update(JSON.stringify({ nodes: rawNodes, edges: rawEdges }), "utf8")
-    .digest("hex");
-
   return {
     schema_version: 1,
     engine: "elkjs",
@@ -252,6 +214,74 @@ async function computeOneLayout(elk, spec) {
     nodes,
     edges,
   };
+}
+
+async function computeOneLayout(elk, spec) {
+  const rawNodes = Array.isArray(spec?.nodes) ? spec.nodes : [];
+  const rawEdges = Array.isArray(spec?.edges) ? spec.edges : [];
+  if (rawNodes.length < 2 || rawNodes.length > 5 || !rawEdges.length || rawEdges.length > 14) {
+    throw new Error("elk_invalid_topology_counts");
+  }
+  const seenIds = new Set();
+  const minWidth = rawNodes.length <= 3 ? 320 : rawNodes.length === 4 ? 292 : 256;
+  const parsedNodes = rawNodes.map((node) => {
+    const id = typeof node?.id === "string" ? node.id : "";
+    const label = typeof node?.label === "string" ? node.label.trim() : "";
+    if (!id || id !== id.trim() || seenIds.has(id) || !label || PLACEHOLDER_RE.test(label)) {
+      throw new Error("elk_invalid_node");
+    }
+    seenIds.add(id);
+    // Validate 2-line phone-readable density immediately before layout search.
+    const box = measureNodeBox(label, minWidth, false);
+    return { id, label, tone: ALLOWED_TONES.has(node?.tone) ? node.tone : "infra", ...box };
+  });
+
+  const elkEdges = rawEdges.map((edge, idx) => {
+    const from = String(edge?.from || "");
+    const to = String(edge?.to || "");
+    if (!seenIds.has(from) || !seenIds.has(to) || from === to) {
+      throw new Error("elk_invalid_edge_endpoint");
+    }
+    const labelMeta = measureEdgeLabel(edge?.label || "");
+    return {
+      id: `edge_${idx + 1}`,
+      sources: [from],
+      targets: [to],
+      ...(labelMeta ? { labels: [labelMeta] } : {}),
+    };
+  });
+
+  const topologyDigest = crypto
+    .createHash("sha256")
+    .update(JSON.stringify({ nodes: rawNodes, edges: rawEdges }), "utf8")
+    .digest("hex");
+
+  const isMultiRow = parsedNodes.length >= 4;
+  const edgeNodeBetweenLayers = isMultiRow ? 10 : 24;
+  const betweenCandidates = [128, 104, 84, 56, 28, 14];
+  const nodeNodeCandidates = isMultiRow ? [56, 44] : [56, 44];
+  const heightModes = parsedNodes.length >= 5 ? [false, true] : [false];
+
+  let lastErr = null;
+  for (const compactHeight of heightModes) {
+    const children = compactHeight
+      ? parsedNodes.map((n) => ({ ...n, ...measureNodeBox(n.label, minWidth, true) }))
+      : parsedNodes;
+    for (const betweenLayers of betweenCandidates) {
+      for (const nodeNode of nodeNodeCandidates) {
+        try {
+          return await runElkCandidate(elk, children, elkEdges, topologyDigest, {
+            betweenLayers,
+            nodeNode,
+            edgeNodeBetweenLayers,
+          });
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+    }
+  }
+  throw lastErr || new Error("elk_layout_failed");
 }
 
 async function main() {
