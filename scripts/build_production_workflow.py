@@ -46,40 +46,406 @@ def _http_options(*, timeout: int, response_format: str | None = None) -> dict:
     }
 
 
+def _form_text_field(
+    field_name: str,
+    label: str,
+    *,
+    field_type: str = "text",
+    default_value: str = "",
+    placeholder: str = "",
+    required: bool = False,
+) -> dict:
+    entry = {
+        "fieldName": field_name,
+        "fieldLabel": label,
+        "fieldType": field_type,
+        "requiredField": required,
+    }
+    if default_value:
+        entry["defaultValue"] = default_value
+    if placeholder:
+        entry["placeholder"] = placeholder
+    return entry
+
+
+def _form_dropdown_field(
+    field_name: str,
+    label: str,
+    options: list[str],
+    *,
+    default_value: str | None = None,
+    required: bool = False,
+) -> dict:
+    return {
+        "fieldName": field_name,
+        "fieldLabel": label,
+        "fieldType": "dropdown",
+        "defaultValue": default_value if default_value is not None else options[0],
+        "fieldOptions": {"values": [{"option": opt} for opt in options]},
+        "requiredField": required,
+    }
+
+
+def _bool_dropdown_expr(field_name: str, *, default_true: bool = False) -> str:
+    if default_true:
+        return (
+            f"={{{{ typeof $json.{field_name} === 'boolean' ? $json.{field_name} "
+            f": ($json.{field_name} == null || String($json.{field_name}).trim() === '' "
+            f"? true : String($json.{field_name}).trim().split(/\\s+/)[0].toLowerCase() === 'true') }}}}"
+        )
+    return (
+        f"={{{{ typeof $json.{field_name} === 'boolean' ? $json.{field_name} "
+        f": String($json.{field_name} ?? '').trim().split(/\\s+/)[0].toLowerCase() === 'true' }}}}"
+    )
+
+
 def build_workflow() -> dict:
     inputs_assignments = [
         _assignment(
             "Production Inputs",
             "topic",
             "string",
-            "AI Agents in Production: From Demo Magic to Reliable Systems",
+            '={{ $json.topic != null && String($json.topic).trim() ? String($json.topic).trim() : "AI Agents in Production: From Demo Magic to Reliable Systems" }}',
         ),
-        _assignment("Production Inputs", "target_duration_seconds", "number", 60),
-        _assignment("Production Inputs", "duration_minutes", "number", 0),
-        _assignment("Production Inputs", "spine_template", "string", ""),
-        _assignment("Production Inputs", "audience", "string", ""),
-        _assignment("Production Inputs", "key_points", "array", []),
-        _assignment("Production Inputs", "tone", "string", ""),
-        _assignment("Production Inputs", "tts_voice", "string", "am_liam"),
-        _assignment("Production Inputs", "tts_speed", "number", 1.1),
-        _assignment("Production Inputs", "tts_provider", "string", ""),
-        _assignment("Production Inputs", "call_to_action", "string", ""),
+        _assignment(
+            "Production Inputs",
+            "target_duration_seconds",
+            "number",
+            "={{ (() => { const raw = $json.target_duration_seconds; if (typeof raw === 'number' && Number.isFinite(raw)) return raw; const m = String(raw ?? '').trim().match(/^(\\d+)/); return m ? Number(m[1]) : 60; })() }}",
+        ),
+        _assignment(
+            "Production Inputs",
+            "duration_minutes",
+            "number",
+            "={{ typeof $json.duration_minutes === 'number' && Number.isFinite($json.duration_minutes) ? $json.duration_minutes : 0 }}",
+        ),
+        _assignment(
+            "Production Inputs",
+            "spine_template",
+            "string",
+            "={{ (() => { const tok = String($json.spine_template ?? '').trim().split(/\\s+/)[0].toLowerCase(); return !tok || tok === 'auto' || tok === 'default' ? '' : tok; })() }}",
+        ),
+        _assignment(
+            "Production Inputs",
+            "visual_focus",
+            "string",
+            "={{ (() => { const tok = String($json.visual_focus ?? '').trim().split(/\\s+/)[0].toLowerCase(); return !tok || tok === 'auto' ? '' : tok; })() }}",
+        ),
+        _assignment(
+            "Production Inputs",
+            "theme_palette",
+            "string",
+            "={{ (() => { const tok = String($json.theme_palette ?? '').trim().split(/\\s+/)[0].toLowerCase(); return !tok || tok === 'auto' ? '' : tok; })() }}",
+        ),
+        _assignment(
+            "Production Inputs",
+            "script_model",
+            "string",
+            "={{ (() => { const tok = String($json.script_model ?? '').trim().split(/\\s+/)[0]; return !tok || tok === 'default' || tok === 'auto' ? '' : tok; })() }}",
+        ),
+        _assignment(
+            "Production Inputs",
+            "research_enabled",
+            "string",
+            "={{ (() => { if (typeof $json.research_enabled === 'boolean') return String($json.research_enabled); const tok = String($json.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'off') return 'false'; if (tok.startsWith('on_')) return 'true'; return ''; })() }}",
+        ),
+        _assignment(
+            "Production Inputs",
+            "research_recency_days",
+            "number",
+            "={{ (() => { if (typeof $json.research_recency_days === 'number' && Number.isInteger($json.research_recency_days)) return $json.research_recency_days; const tok = String($json.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); const m = tok.match(/^on_(\\d+)d$/); return m ? Number(m[1]) : 0; })() }}",
+        ),
+        _assignment("Production Inputs", "audience", "string", "={{ String($json.audience ?? '').trim() }}"),
+        _assignment(
+            "Production Inputs",
+            "key_points",
+            "array",
+            "={{ Array.isArray($json.key_points) ? $json.key_points : ($json.key_points ? String($json.key_points).split(/\\r?\\n|;/).map(s => s.trim()).filter(Boolean) : []) }}",
+        ),
+        _assignment("Production Inputs", "tone", "string", "={{ String($json.tone ?? '').trim() }}"),
+        _assignment(
+            "Production Inputs",
+            "tts_voice",
+            "string",
+            "={{ (() => { const custom = String($json.tts_voice_custom ?? '').trim(); if (custom) return custom; const raw = String($json.tts_voice ?? '').trim(); if (!raw) return 'am_liam'; const tok = raw.split(/\\s+/)[0]; return tok === 'server_default' ? '' : tok; })() }}",
+        ),
+        _assignment(
+            "Production Inputs",
+            "tts_speed",
+            "number",
+            "={{ (() => { const raw = $json.tts_speed; if (typeof raw === 'number' && Number.isFinite(raw)) return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0]; const n = tok ? Number(tok) : NaN; return Number.isFinite(n) ? n : 1.1; })() }}",
+        ),
+        _assignment(
+            "Production Inputs",
+            "tts_provider",
+            "string",
+            "={{ (() => { const tok = String($json.tts_provider ?? '').trim().split(/\\s+/)[0].toLowerCase(); return !tok || tok === 'auto' ? '' : tok; })() }}",
+        ),
+        _assignment("Production Inputs", "presenter", "string", "={{ String($json.presenter ?? '').trim() }}"),
+        _assignment("Production Inputs", "call_to_action", "string", "={{ String($json.call_to_action ?? '').trim() }}"),
+        _assignment("Production Inputs", "description_footer", "string", "={{ String($json.description_footer ?? '').trim() }}"),
         _assignment("Production Inputs", "seed_sources", "array", []),
-        _assignment("Production Inputs", "draft", "boolean", False),
-        _assignment("Production Inputs", "background_music", "boolean", False),
-        _assignment("Production Inputs", "captions_enabled", "boolean", True),
-        _assignment("Production Inputs", "three_pilot_enabled", "boolean", False),
-        _assignment("Production Inputs", "render_drawio_diagrams", "boolean", False),
+        _assignment("Production Inputs", "draft", "boolean", _bool_dropdown_expr("draft")),
+        _assignment("Production Inputs", "background_music", "boolean", _bool_dropdown_expr("background_music")),
+        _assignment("Production Inputs", "captions_enabled", "boolean", _bool_dropdown_expr("captions_enabled", default_true=True)),
+        _assignment("Production Inputs", "three_pilot_enabled", "boolean", _bool_dropdown_expr("three_pilot_enabled")),
+        _assignment("Production Inputs", "render_drawio_diagrams", "boolean", _bool_dropdown_expr("render_drawio_diagrams")),
         _assignment("Production Inputs", "delivery_targets", "array", []),
         _assignment("Production Inputs", "telegram_chat_id", "string", ""),
         _assignment("Production Inputs", "download_mp4", "boolean", True),
-        _assignment("Production Inputs", "upload_to_youtube", "boolean", False),
+        _assignment("Production Inputs", "upload_to_youtube", "boolean", _bool_dropdown_expr("upload_to_youtube")),
         _assignment("Production Inputs", "upload_thumbnail", "boolean", True),
         _assignment("Production Inputs", "upload_captions", "boolean", True),
         _assignment("Production Inputs", "youtube_privacy_status", "string", "private"),
+        _assignment(
+            "Production Inputs",
+            "youtube_category_id",
+            "string",
+            "={{ (() => { const tok = String($json.youtube_category_id ?? '').trim().split(/\\s+/)[0]; return /^\\d{1,2}$/.test(tok) ? tok : '28'; })() }}",
+        ),
+        _assignment(
+            "Production Inputs",
+            "caption_language",
+            "string",
+            "={{ (() => { const tok = String($json.caption_language ?? '').trim().split(/\\s+/)[0]; return tok || 'en'; })() }}",
+        ),
+        _assignment(
+            "Production Inputs",
+            "caption_name",
+            "string",
+            "={{ (() => { const explicit = String($json.caption_name ?? '').trim(); if (explicit) return explicit; const rawLang = String($json.caption_language ?? '').trim(); const m = rawLang.match(/\\(([^)]+)\\)/); return m ? m[1].trim() : 'English'; })() }}",
+        ),
         _assignment("Production Inputs", "youtube_made_for_kids", "boolean", False),
         _assignment("Production Inputs", "youtube_dry_run", "boolean", False),
         _assignment("Production Inputs", "poll_started_at_ms", "number", "={{ Date.now() }}"),
+    ]
+
+    form_fields = [
+        _form_text_field(
+            "topic",
+            "Video Topic / Prompt",
+            field_type="textarea",
+            default_value="AI Agents in Production: From Demo Magic to Reliable Systems",
+            placeholder="Describe the topic or full production brief...",
+            required=True,
+        ),
+        _form_dropdown_field(
+            "target_duration_seconds",
+            "Target Duration",
+            [
+                "0 (Auto - let Architect decide)",
+                "60 (1 min)",
+                "90 (1.5 min)",
+                "120 (2 min)",
+                "180 (3 min)",
+                "240 (4 min)",
+                "300 (5 min)",
+                "420 (7 min)",
+                "600 (10 min)",
+            ],
+            default_value="60 (1 min)",
+        ),
+        _form_dropdown_field(
+            "tts_voice",
+            "Voice (Kokoro Gallery)",
+            [
+                "server_default (Use server setting)",
+                "am_liam (US Male - Liam)",
+                "am_michael (US Male - Michael)",
+                "am_adam (US Male - Adam)",
+                "am_echo (US Male - Echo)",
+                "am_eric (US Male - Eric)",
+                "af_heart (US Female - Heart)",
+                "af_bella (US Female - Bella)",
+                "af_nova (US Female - Nova)",
+                "af_sky (US Female - Sky)",
+                "bm_george (UK Male - George)",
+                "bm_daniel (UK Male - Daniel)",
+                "bm_lewis (UK Male - Lewis)",
+                "bf_emma (UK Female - Emma)",
+                "bf_alice (UK Female - Alice)",
+            ],
+            default_value="am_liam (US Male - Liam)",
+        ),
+        _form_text_field(
+            "tts_voice_custom",
+            "Custom Voice ID (optional, overrides dropdown)",
+            placeholder="Any voice ID from Gallery (e.g. af_jessica)",
+        ),
+        _form_dropdown_field(
+            "tts_speed",
+            "Narration Speed",
+            [
+                "0 (Server default)",
+                "0.85 (Slow / Clear)",
+                "0.95 (Relaxed)",
+                "1.0 (Natural)",
+                "1.1 (Crisp / Default)",
+                "1.2 (Energetic)",
+                "1.3 (Fast)",
+            ],
+            default_value="1.1 (Crisp / Default)",
+        ),
+        _form_dropdown_field(
+            "tts_provider",
+            "TTS Provider",
+            [
+                "auto (Server default - Kokoro)",
+                "kokoro (Local Kokoro-82M)",
+                "openai (OpenAI TTS)",
+                "edge-tts (Microsoft Edge TTS)",
+            ],
+        ),
+        _form_dropdown_field(
+            "spine_template",
+            "Narrative Structure (Spine)",
+            [
+                "auto (Default)",
+                "how_it_works (Problem -> Mechanism -> Example -> Takeaway)",
+                "walkthrough (Goal -> Steps -> Verify -> Rollback)",
+                "comparison (Decision -> Criteria -> Evidence -> Recommendation)",
+                "release_explainer (What Changed -> Before/After -> Migration)",
+                "incident_analysis (Symptom -> Evidence -> Cause -> Prevention)",
+            ],
+        ),
+        _form_dropdown_field(
+            "visual_focus",
+            "Visual Style / Scene Focus",
+            [
+                "auto (Balanced studio mix)",
+                "diagrams (Favor architecture & workflow diagrams)",
+                "code (Favor code, YAML config & terminal walkthroughs)",
+                "motion (Favor animated 2D motion graphics scenes)",
+                "tables (Favor comparison cards & decision tables)",
+            ],
+        ),
+        _form_dropdown_field(
+            "theme_palette",
+            "Color Theme Palette",
+            [
+                "auto (Topic-matched dark theme)",
+                "midnight-cyan (Midnight Navy + Cyan)",
+                "teal-frost (Deep Navy + Teal)",
+                "indigo-violet (Royal Navy + Indigo)",
+                "emerald-ops (Dark Slate + Emerald)",
+                "purple-neon (Deep Violet + Purple)",
+                "amber-incident (Slate Navy + Amber)",
+                "rose-pulse (Plum Navy + Rose)",
+            ],
+        ),
+        _form_dropdown_field(
+            "script_model",
+            "Script LLM Model",
+            [
+                "default (Server default - GPT-4o)",
+                "openai/gpt-4o",
+                "openai/gpt-4o-mini",
+                "anthropic/claude-sonnet-4",
+                "google/gemini-2.5-pro",
+                "google/gemini-2.5-flash",
+            ],
+        ),
+        _form_dropdown_field(
+            "research_mode",
+            "Web Research Grounding",
+            [
+                "auto (Server default)",
+                "on_all (Enable - All time)",
+                "on_7d (Enable - Last 7 days)",
+                "on_30d (Enable - Last 30 days)",
+                "on_90d (Enable - Last 90 days)",
+                "off (Disable web research)",
+            ],
+        ),
+        _form_text_field("audience", "Target Audience (optional)", placeholder="e.g. Platform engineers, DevOps teams"),
+        _form_text_field("tone", "Tone / Brand Voice (optional)", placeholder="e.g. Practical, architecture-first"),
+        _form_text_field(
+            "key_points",
+            "Key Points to Cover (optional)",
+            field_type="textarea",
+            placeholder="One point per line (or semicolon-separated)",
+        ),
+        _form_text_field("presenter", "Channel / Presenter Branding (optional)", placeholder="Default: Video Factory"),
+        _form_text_field(
+            "call_to_action",
+            "Outro Call to Action (optional)",
+            placeholder="Default: Thanks for watching",
+        ),
+        _form_text_field(
+            "description_footer",
+            "YouTube Description Footer (optional)",
+            field_type="textarea",
+            placeholder="Optional links, socials, or disclaimer appended below sources",
+        ),
+        _form_dropdown_field(
+            "captions_enabled",
+            "Burned-in Captions",
+            ["true (On - Burned-in captions)", "false (Off)"],
+        ),
+        _form_dropdown_field(
+            "three_pilot_enabled",
+            "3D Architecture Scenes (Experimental, slower)",
+            [
+                "false (Off - Fast 2D render, default)",
+                "true (On - Experimental 3D scene, slower)",
+            ],
+        ),
+        _form_dropdown_field(
+            "render_drawio_diagrams",
+            "Diagram Engine",
+            [
+                "false (Off - Sleek Remotion diagrams, default)",
+                "true (On - Static Draw.io assets)",
+            ],
+        ),
+        _form_dropdown_field(
+            "draft",
+            "Render Quality Mode",
+            ["false (Production 1080p quality)", "true (Fast draft preview)"],
+        ),
+        _form_dropdown_field(
+            "background_music",
+            "Background Music",
+            ["false (Off)", "true (On - Subtle music bed)"],
+        ),
+        _form_dropdown_field(
+            "upload_to_youtube",
+            "YouTube Private Preview Upload",
+            [
+                "false (Preview only - Do not upload)",
+                "true (Upload as Private for YouTube preview)",
+            ],
+        ),
+        _form_dropdown_field(
+            "youtube_category_id",
+            "YouTube Category",
+            [
+                "28 (Science & Technology)",
+                "27 (Education)",
+                "26 (Howto & Style)",
+                "25 (News & Politics)",
+                "22 (People & Blogs)",
+            ],
+        ),
+        _form_dropdown_field(
+            "caption_language",
+            "Subtitle Language",
+            [
+                "en (English)",
+                "es (Spanish)",
+                "fr (French)",
+                "de (German)",
+                "pt (Portuguese)",
+                "it (Italian)",
+                "hi (Hindi)",
+                "ar (Arabic)",
+            ],
+        ),
+        _form_text_field(
+            "caption_name",
+            "Subtitle Track Label (optional)",
+            placeholder="Defaults to selected language name (e.g. English)",
+        ),
     ]
 
     start_body = """={{ JSON.stringify($execution?.id && $workflow?.id ? {
@@ -94,6 +460,13 @@ def build_workflow() -> dict:
     ...(typeof $json.tts_speed === 'number' && Number.isFinite($json.tts_speed) && $json.tts_speed > 0 ? { tts_speed: $json.tts_speed } : {}),
     ...($json.tts_provider && String($json.tts_provider).trim() ? { tts_provider: String($json.tts_provider).trim().toLowerCase() } : {}),
     ...($json.call_to_action && String($json.call_to_action).trim() ? { call_to_action: String($json.call_to_action).trim() } : {}),
+    ...($json.presenter && String($json.presenter).trim() ? { presenter: String($json.presenter).trim() } : {}),
+    ...($json.description_footer && String($json.description_footer).trim() ? { description_footer: String($json.description_footer).trim() } : {}),
+    ...($json.theme_palette && String($json.theme_palette).trim() && String($json.theme_palette).trim().toLowerCase() !== 'auto' ? { theme_palette: String($json.theme_palette).trim().toLowerCase() } : {}),
+    ...($json.script_model && String($json.script_model).trim() && !['auto', 'default'].includes(String($json.script_model).trim().toLowerCase()) ? { script_model: String($json.script_model).trim() } : {}),
+    ...($json.research_enabled === true || String($json.research_enabled ?? '').trim().toLowerCase() === 'true' ? { research_enabled: true } : ($json.research_enabled === false || String($json.research_enabled ?? '').trim().toLowerCase() === 'false' ? { research_enabled: false } : {})),
+    ...(typeof $json.research_recency_days === 'number' && Number.isInteger($json.research_recency_days) && $json.research_recency_days > 0 ? { research_recency_days: $json.research_recency_days } : {}),
+    ...($json.visual_focus && String($json.visual_focus).trim() && String($json.visual_focus).trim().toLowerCase() !== 'auto' ? { visual_focus: String($json.visual_focus).trim().toLowerCase() } : {}),
     seed_sources: $json.seed_sources,
     draft: $json.draft === true,
     background_music: $json.background_music === true,
@@ -109,6 +482,9 @@ def build_workflow() -> dict:
     upload_body = """={{ JSON.stringify({
     job_id: $json.job_id,
     privacy_status: "private",
+    category_id: $node["Production Inputs"].json["youtube_category_id"] || "28",
+    caption_language: $node["Production Inputs"].json["caption_language"] || "en",
+    caption_name: $node["Production Inputs"].json["caption_name"] || "English",
     made_for_kids: $node["Production Inputs"].json["youtube_made_for_kids"] === true,
     dry_run: $node["Production Inputs"].json["youtube_dry_run"] === true,
     upload_thumbnail: $node["Production Inputs"].json["upload_thumbnail"] === true,
@@ -276,12 +652,34 @@ def build_workflow() -> dict:
     bridge_headers = {"parameters": [{"name": "X-N8N-Bridge-Token", "value": "__N8N_BRIDGE_TOKEN__"}]}
     nodes = [
         {
+            "parameters": {
+                "authentication": "none",
+                "formTitle": "Video Factory — Create Production Video",
+                "formDescription": (
+                    'Configure topic, voice, pacing, visual style, and optional private YouTube upload. '
+                    '<a href="https://clawsrv.tail6629b1.ts.net:50493/" target="_blank">Preview all 54 Kokoro voices</a>.'
+                ),
+                "formFields": {"values": form_fields},
+                "responseMode": "onReceived",
+                "options": {
+                    "buttonLabel": "Start Video Job",
+                    "appendAttribution": False,
+                },
+            },
+            "id": _uid("Production Form"),
+            "name": "Production Form",
+            "type": "n8n-nodes-base.formTrigger",
+            "typeVersion": 2.5,
+            "position": [220, 140],
+            "webhookId": _uid("Production Form/webhook"),
+        },
+        {
             "parameters": {},
             "id": _uid("Manual Trigger"),
             "name": "Manual Trigger",
             "type": "n8n-nodes-base.manualTrigger",
             "typeVersion": 1,
-            "position": [240, 300],
+            "position": [220, 420],
         },
         {
             "parameters": {"options": {}, "assignments": {"assignments": inputs_assignments}},
@@ -289,14 +687,11 @@ def build_workflow() -> dict:
             "name": "Production Inputs",
             "type": "n8n-nodes-base.set",
             "typeVersion": 3.4,
-            "position": [520, 300],
+            "position": [540, 300],
             "notes": (
-                "Hardened production workflow (inactive by default; upload_to_youtube defaults false, private-only, bounded 85m poll limit, no dead SEO overrides). "
-                "Voice Gallery: https://clawsrv.tail6629b1.ts.net:50493/ | "
-                "Popular voices: am_liam, am_michael, af_heart, bm_george, bf_emma | "
-                "tts_speed: 0.75-1.35 (0=server default) | "
-                "spine_template: how_it_works, walkthrough, comparison, release_explainer, incident_analysis. "
-                "Run manually and unpinned."
+                "Hardened production workflow (inactive by default; upload_to_youtube defaults false, private-only, bounded 85m poll limit). "
+                "Use Production Form ('Execute step') for interactive dropdowns, or click 'Execute workflow' via Manual Trigger. "
+                "Voice Gallery: https://clawsrv.tail6629b1.ts.net:50493/"
             ),
             "notesInFlow": True,
         },
@@ -495,6 +890,7 @@ def build_workflow() -> dict:
     ]
 
     connections = {
+        "Production Form": {"main": [[{"node": "Production Inputs", "type": "main", "index": 0}]]},
         "Manual Trigger": {"main": [[{"node": "Production Inputs", "type": "main", "index": 0}]]},
         "Production Inputs": {"main": [[{"node": "Start Video Job", "type": "main", "index": 0}]]},
         "Start Video Job": {"main": [[{"node": "Wait", "type": "main", "index": 0}]]},

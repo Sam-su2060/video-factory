@@ -137,6 +137,30 @@ class BridgeJobUploadResolutionTest(unittest.TestCase):
             self.bridge._build_youtube_upload({"job_id": "job_expired"})
         self.assertEqual(410, error.exception.status_code)
 
+    def test_upload_forwards_and_validates_category_and_caption_locale(self):
+        job = self._make_job(
+            "job_meta",
+            files=("output_youtube.mp4", "subtitles.srt"),
+            extra_status={"seo": {"youtube_title": "Meta Title"}},
+        )
+        cmd, _ = self.bridge._build_youtube_upload({
+            "job_id": job.name,
+            "category_id": "27",
+            "upload_captions": True,
+            "caption_language": "es",
+            "caption_name": "Spanish",
+        })
+        self.assertEqual("27", cmd[cmd.index("--category-id") + 1])
+        self.assertEqual("es", cmd[cmd.index("--caption-language") + 1])
+        self.assertEqual("Spanish", cmd[cmd.index("--caption-name") + 1])
+
+        cmd_default, _ = self.bridge._build_youtube_upload({"file": "/tmp/render.mp4", "title": "Render", "category_id": ""})
+        self.assertEqual("28", cmd_default[cmd_default.index("--category-id") + 1])
+
+        for bad_cat in ("0", "100", "abc", True):
+            with self.subTest(bad_cat=bad_cat), self.assertRaisesRegex(ValueError, "category_id"):
+                self.bridge._build_youtube_upload({"file": "/tmp/render.mp4", "title": "Render", "category_id": bad_cat})
+
 
 if __name__ == "__main__":
     unittest.main()

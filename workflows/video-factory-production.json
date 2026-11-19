@@ -3,14 +3,563 @@
   "name": "Video Factory - Production",
   "nodes": [
     {
+      "parameters": {
+        "authentication": "none",
+        "formTitle": "Video Factory \u2014 Create Production Video",
+        "formDescription": "Configure topic, voice, pacing, visual style, and optional private YouTube upload. <a href=\"https://clawsrv.tail6629b1.ts.net:50493/\" target=\"_blank\">Preview all 54 Kokoro voices</a>.",
+        "formFields": {
+          "values": [
+            {
+              "fieldName": "topic",
+              "fieldLabel": "Video Topic / Prompt",
+              "fieldType": "textarea",
+              "requiredField": true,
+              "defaultValue": "AI Agents in Production: From Demo Magic to Reliable Systems",
+              "placeholder": "Describe the topic or full production brief..."
+            },
+            {
+              "fieldName": "target_duration_seconds",
+              "fieldLabel": "Target Duration",
+              "fieldType": "dropdown",
+              "defaultValue": "60 (1 min)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "0 (Auto - let Architect decide)"
+                  },
+                  {
+                    "option": "60 (1 min)"
+                  },
+                  {
+                    "option": "90 (1.5 min)"
+                  },
+                  {
+                    "option": "120 (2 min)"
+                  },
+                  {
+                    "option": "180 (3 min)"
+                  },
+                  {
+                    "option": "240 (4 min)"
+                  },
+                  {
+                    "option": "300 (5 min)"
+                  },
+                  {
+                    "option": "420 (7 min)"
+                  },
+                  {
+                    "option": "600 (10 min)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "tts_voice",
+              "fieldLabel": "Voice (Kokoro Gallery)",
+              "fieldType": "dropdown",
+              "defaultValue": "am_liam (US Male - Liam)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "server_default (Use server setting)"
+                  },
+                  {
+                    "option": "am_liam (US Male - Liam)"
+                  },
+                  {
+                    "option": "am_michael (US Male - Michael)"
+                  },
+                  {
+                    "option": "am_adam (US Male - Adam)"
+                  },
+                  {
+                    "option": "am_echo (US Male - Echo)"
+                  },
+                  {
+                    "option": "am_eric (US Male - Eric)"
+                  },
+                  {
+                    "option": "af_heart (US Female - Heart)"
+                  },
+                  {
+                    "option": "af_bella (US Female - Bella)"
+                  },
+                  {
+                    "option": "af_nova (US Female - Nova)"
+                  },
+                  {
+                    "option": "af_sky (US Female - Sky)"
+                  },
+                  {
+                    "option": "bm_george (UK Male - George)"
+                  },
+                  {
+                    "option": "bm_daniel (UK Male - Daniel)"
+                  },
+                  {
+                    "option": "bm_lewis (UK Male - Lewis)"
+                  },
+                  {
+                    "option": "bf_emma (UK Female - Emma)"
+                  },
+                  {
+                    "option": "bf_alice (UK Female - Alice)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "tts_voice_custom",
+              "fieldLabel": "Custom Voice ID (optional, overrides dropdown)",
+              "fieldType": "text",
+              "requiredField": false,
+              "placeholder": "Any voice ID from Gallery (e.g. af_jessica)"
+            },
+            {
+              "fieldName": "tts_speed",
+              "fieldLabel": "Narration Speed",
+              "fieldType": "dropdown",
+              "defaultValue": "1.1 (Crisp / Default)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "0 (Server default)"
+                  },
+                  {
+                    "option": "0.85 (Slow / Clear)"
+                  },
+                  {
+                    "option": "0.95 (Relaxed)"
+                  },
+                  {
+                    "option": "1.0 (Natural)"
+                  },
+                  {
+                    "option": "1.1 (Crisp / Default)"
+                  },
+                  {
+                    "option": "1.2 (Energetic)"
+                  },
+                  {
+                    "option": "1.3 (Fast)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "tts_provider",
+              "fieldLabel": "TTS Provider",
+              "fieldType": "dropdown",
+              "defaultValue": "auto (Server default - Kokoro)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "auto (Server default - Kokoro)"
+                  },
+                  {
+                    "option": "kokoro (Local Kokoro-82M)"
+                  },
+                  {
+                    "option": "openai (OpenAI TTS)"
+                  },
+                  {
+                    "option": "edge-tts (Microsoft Edge TTS)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "spine_template",
+              "fieldLabel": "Narrative Structure (Spine)",
+              "fieldType": "dropdown",
+              "defaultValue": "auto (Default)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "auto (Default)"
+                  },
+                  {
+                    "option": "how_it_works (Problem -> Mechanism -> Example -> Takeaway)"
+                  },
+                  {
+                    "option": "walkthrough (Goal -> Steps -> Verify -> Rollback)"
+                  },
+                  {
+                    "option": "comparison (Decision -> Criteria -> Evidence -> Recommendation)"
+                  },
+                  {
+                    "option": "release_explainer (What Changed -> Before/After -> Migration)"
+                  },
+                  {
+                    "option": "incident_analysis (Symptom -> Evidence -> Cause -> Prevention)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "visual_focus",
+              "fieldLabel": "Visual Style / Scene Focus",
+              "fieldType": "dropdown",
+              "defaultValue": "auto (Balanced studio mix)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "auto (Balanced studio mix)"
+                  },
+                  {
+                    "option": "diagrams (Favor architecture & workflow diagrams)"
+                  },
+                  {
+                    "option": "code (Favor code, YAML config & terminal walkthroughs)"
+                  },
+                  {
+                    "option": "motion (Favor animated 2D motion graphics scenes)"
+                  },
+                  {
+                    "option": "tables (Favor comparison cards & decision tables)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "theme_palette",
+              "fieldLabel": "Color Theme Palette",
+              "fieldType": "dropdown",
+              "defaultValue": "auto (Topic-matched dark theme)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "auto (Topic-matched dark theme)"
+                  },
+                  {
+                    "option": "midnight-cyan (Midnight Navy + Cyan)"
+                  },
+                  {
+                    "option": "teal-frost (Deep Navy + Teal)"
+                  },
+                  {
+                    "option": "indigo-violet (Royal Navy + Indigo)"
+                  },
+                  {
+                    "option": "emerald-ops (Dark Slate + Emerald)"
+                  },
+                  {
+                    "option": "purple-neon (Deep Violet + Purple)"
+                  },
+                  {
+                    "option": "amber-incident (Slate Navy + Amber)"
+                  },
+                  {
+                    "option": "rose-pulse (Plum Navy + Rose)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "script_model",
+              "fieldLabel": "Script LLM Model",
+              "fieldType": "dropdown",
+              "defaultValue": "default (Server default - GPT-4o)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "default (Server default - GPT-4o)"
+                  },
+                  {
+                    "option": "openai/gpt-4o"
+                  },
+                  {
+                    "option": "openai/gpt-4o-mini"
+                  },
+                  {
+                    "option": "anthropic/claude-sonnet-4"
+                  },
+                  {
+                    "option": "google/gemini-2.5-pro"
+                  },
+                  {
+                    "option": "google/gemini-2.5-flash"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "research_mode",
+              "fieldLabel": "Web Research Grounding",
+              "fieldType": "dropdown",
+              "defaultValue": "auto (Server default)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "auto (Server default)"
+                  },
+                  {
+                    "option": "on_all (Enable - All time)"
+                  },
+                  {
+                    "option": "on_7d (Enable - Last 7 days)"
+                  },
+                  {
+                    "option": "on_30d (Enable - Last 30 days)"
+                  },
+                  {
+                    "option": "on_90d (Enable - Last 90 days)"
+                  },
+                  {
+                    "option": "off (Disable web research)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "audience",
+              "fieldLabel": "Target Audience (optional)",
+              "fieldType": "text",
+              "requiredField": false,
+              "placeholder": "e.g. Platform engineers, DevOps teams"
+            },
+            {
+              "fieldName": "tone",
+              "fieldLabel": "Tone / Brand Voice (optional)",
+              "fieldType": "text",
+              "requiredField": false,
+              "placeholder": "e.g. Practical, architecture-first"
+            },
+            {
+              "fieldName": "key_points",
+              "fieldLabel": "Key Points to Cover (optional)",
+              "fieldType": "textarea",
+              "requiredField": false,
+              "placeholder": "One point per line (or semicolon-separated)"
+            },
+            {
+              "fieldName": "presenter",
+              "fieldLabel": "Channel / Presenter Branding (optional)",
+              "fieldType": "text",
+              "requiredField": false,
+              "placeholder": "Default: Video Factory"
+            },
+            {
+              "fieldName": "call_to_action",
+              "fieldLabel": "Outro Call to Action (optional)",
+              "fieldType": "text",
+              "requiredField": false,
+              "placeholder": "Default: Thanks for watching"
+            },
+            {
+              "fieldName": "description_footer",
+              "fieldLabel": "YouTube Description Footer (optional)",
+              "fieldType": "textarea",
+              "requiredField": false,
+              "placeholder": "Optional links, socials, or disclaimer appended below sources"
+            },
+            {
+              "fieldName": "captions_enabled",
+              "fieldLabel": "Burned-in Captions",
+              "fieldType": "dropdown",
+              "defaultValue": "true (On - Burned-in captions)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "true (On - Burned-in captions)"
+                  },
+                  {
+                    "option": "false (Off)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "three_pilot_enabled",
+              "fieldLabel": "3D Architecture Scenes (Experimental, slower)",
+              "fieldType": "dropdown",
+              "defaultValue": "false (Off - Fast 2D render, default)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "false (Off - Fast 2D render, default)"
+                  },
+                  {
+                    "option": "true (On - Experimental 3D scene, slower)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "render_drawio_diagrams",
+              "fieldLabel": "Diagram Engine",
+              "fieldType": "dropdown",
+              "defaultValue": "false (Off - Sleek Remotion diagrams, default)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "false (Off - Sleek Remotion diagrams, default)"
+                  },
+                  {
+                    "option": "true (On - Static Draw.io assets)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "draft",
+              "fieldLabel": "Render Quality Mode",
+              "fieldType": "dropdown",
+              "defaultValue": "false (Production 1080p quality)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "false (Production 1080p quality)"
+                  },
+                  {
+                    "option": "true (Fast draft preview)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "background_music",
+              "fieldLabel": "Background Music",
+              "fieldType": "dropdown",
+              "defaultValue": "false (Off)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "false (Off)"
+                  },
+                  {
+                    "option": "true (On - Subtle music bed)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "upload_to_youtube",
+              "fieldLabel": "YouTube Private Preview Upload",
+              "fieldType": "dropdown",
+              "defaultValue": "false (Preview only - Do not upload)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "false (Preview only - Do not upload)"
+                  },
+                  {
+                    "option": "true (Upload as Private for YouTube preview)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "youtube_category_id",
+              "fieldLabel": "YouTube Category",
+              "fieldType": "dropdown",
+              "defaultValue": "28 (Science & Technology)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "28 (Science & Technology)"
+                  },
+                  {
+                    "option": "27 (Education)"
+                  },
+                  {
+                    "option": "26 (Howto & Style)"
+                  },
+                  {
+                    "option": "25 (News & Politics)"
+                  },
+                  {
+                    "option": "22 (People & Blogs)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "caption_language",
+              "fieldLabel": "Subtitle Language",
+              "fieldType": "dropdown",
+              "defaultValue": "en (English)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "en (English)"
+                  },
+                  {
+                    "option": "es (Spanish)"
+                  },
+                  {
+                    "option": "fr (French)"
+                  },
+                  {
+                    "option": "de (German)"
+                  },
+                  {
+                    "option": "pt (Portuguese)"
+                  },
+                  {
+                    "option": "it (Italian)"
+                  },
+                  {
+                    "option": "hi (Hindi)"
+                  },
+                  {
+                    "option": "ar (Arabic)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "caption_name",
+              "fieldLabel": "Subtitle Track Label (optional)",
+              "fieldType": "text",
+              "requiredField": false,
+              "placeholder": "Defaults to selected language name (e.g. English)"
+            }
+          ]
+        },
+        "responseMode": "onReceived",
+        "options": {
+          "buttonLabel": "Start Video Job",
+          "appendAttribution": false
+        }
+      },
+      "id": "fba32c6a-8fb1-50b0-b709-377d03251cff",
+      "name": "Production Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.5,
+      "position": [
+        220,
+        140
+      ],
+      "webhookId": "b9d9ecde-966e-5b24-b23b-a3ba7285e742"
+    },
+    {
       "parameters": {},
       "id": "0166be4c-b743-550b-b8f5-839e771042ad",
       "name": "Manual Trigger",
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
       "position": [
-        240,
-        300
+        220,
+        420
       ]
     },
     {
@@ -22,67 +571,109 @@
               "id": "f03f76c2-0576-51e9-bf39-7ee0dcba7ba1",
               "name": "topic",
               "type": "string",
-              "value": "AI Agents in Production: From Demo Magic to Reliable Systems"
+              "value": "={{ $json.topic != null && String($json.topic).trim() ? String($json.topic).trim() : \"AI Agents in Production: From Demo Magic to Reliable Systems\" }}"
             },
             {
               "id": "d7869f7c-5d56-5023-8c60-e812b5bf0276",
               "name": "target_duration_seconds",
               "type": "number",
-              "value": 60
+              "value": "={{ (() => { const raw = $json.target_duration_seconds; if (typeof raw === 'number' && Number.isFinite(raw)) return raw; const m = String(raw ?? '').trim().match(/^(\\d+)/); return m ? Number(m[1]) : 60; })() }}"
             },
             {
               "id": "2037d2a3-8d95-5f19-8926-cc3c41e4881b",
               "name": "duration_minutes",
               "type": "number",
-              "value": 0
+              "value": "={{ typeof $json.duration_minutes === 'number' && Number.isFinite($json.duration_minutes) ? $json.duration_minutes : 0 }}"
             },
             {
               "id": "5914e081-da15-58e7-aeb0-855ae8d582a5",
               "name": "spine_template",
               "type": "string",
-              "value": ""
+              "value": "={{ (() => { const tok = String($json.spine_template ?? '').trim().split(/\\s+/)[0].toLowerCase(); return !tok || tok === 'auto' || tok === 'default' ? '' : tok; })() }}"
+            },
+            {
+              "id": "3333f4bc-0809-51c4-ba47-8f3c27d5c960",
+              "name": "visual_focus",
+              "type": "string",
+              "value": "={{ (() => { const tok = String($json.visual_focus ?? '').trim().split(/\\s+/)[0].toLowerCase(); return !tok || tok === 'auto' ? '' : tok; })() }}"
+            },
+            {
+              "id": "d12b9e1c-ebdb-550a-8890-80822b454b41",
+              "name": "theme_palette",
+              "type": "string",
+              "value": "={{ (() => { const tok = String($json.theme_palette ?? '').trim().split(/\\s+/)[0].toLowerCase(); return !tok || tok === 'auto' ? '' : tok; })() }}"
+            },
+            {
+              "id": "c919f2e3-b404-5670-814e-f33326b8a74d",
+              "name": "script_model",
+              "type": "string",
+              "value": "={{ (() => { const tok = String($json.script_model ?? '').trim().split(/\\s+/)[0]; return !tok || tok === 'default' || tok === 'auto' ? '' : tok; })() }}"
+            },
+            {
+              "id": "0a466b7c-72c5-5c16-992d-340130fac3a9",
+              "name": "research_enabled",
+              "type": "string",
+              "value": "={{ (() => { if (typeof $json.research_enabled === 'boolean') return String($json.research_enabled); const tok = String($json.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'off') return 'false'; if (tok.startsWith('on_')) return 'true'; return ''; })() }}"
+            },
+            {
+              "id": "570fb4ba-728d-579d-b243-fc386d32a75f",
+              "name": "research_recency_days",
+              "type": "number",
+              "value": "={{ (() => { if (typeof $json.research_recency_days === 'number' && Number.isInteger($json.research_recency_days)) return $json.research_recency_days; const tok = String($json.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); const m = tok.match(/^on_(\\d+)d$/); return m ? Number(m[1]) : 0; })() }}"
             },
             {
               "id": "53d1f6b0-aabc-5a5b-93ba-b1270c2cfb78",
               "name": "audience",
               "type": "string",
-              "value": ""
+              "value": "={{ String($json.audience ?? '').trim() }}"
             },
             {
               "id": "528b04ff-7b40-5ba6-bbcb-b4ce94006b59",
               "name": "key_points",
               "type": "array",
-              "value": []
+              "value": "={{ Array.isArray($json.key_points) ? $json.key_points : ($json.key_points ? String($json.key_points).split(/\\r?\\n|;/).map(s => s.trim()).filter(Boolean) : []) }}"
             },
             {
               "id": "61298bf7-8b82-574d-bbba-bcc5b5ddabbc",
               "name": "tone",
               "type": "string",
-              "value": ""
+              "value": "={{ String($json.tone ?? '').trim() }}"
             },
             {
               "id": "d8212ecc-36da-5e9b-9b9a-75bc1043ebbd",
               "name": "tts_voice",
               "type": "string",
-              "value": "am_liam"
+              "value": "={{ (() => { const custom = String($json.tts_voice_custom ?? '').trim(); if (custom) return custom; const raw = String($json.tts_voice ?? '').trim(); if (!raw) return 'am_liam'; const tok = raw.split(/\\s+/)[0]; return tok === 'server_default' ? '' : tok; })() }}"
             },
             {
               "id": "e7969164-2a8f-5543-8b75-6b08453a3a74",
               "name": "tts_speed",
               "type": "number",
-              "value": 1.1
+              "value": "={{ (() => { const raw = $json.tts_speed; if (typeof raw === 'number' && Number.isFinite(raw)) return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0]; const n = tok ? Number(tok) : NaN; return Number.isFinite(n) ? n : 1.1; })() }}"
             },
             {
               "id": "6bb5e6c2-6db4-5212-9721-1f3d6ff8f034",
               "name": "tts_provider",
               "type": "string",
-              "value": ""
+              "value": "={{ (() => { const tok = String($json.tts_provider ?? '').trim().split(/\\s+/)[0].toLowerCase(); return !tok || tok === 'auto' ? '' : tok; })() }}"
+            },
+            {
+              "id": "2b26ff4c-3585-59ca-833a-600bf44a28cf",
+              "name": "presenter",
+              "type": "string",
+              "value": "={{ String($json.presenter ?? '').trim() }}"
             },
             {
               "id": "12a7b32e-e56b-5035-833e-55728dacd154",
               "name": "call_to_action",
               "type": "string",
-              "value": ""
+              "value": "={{ String($json.call_to_action ?? '').trim() }}"
+            },
+            {
+              "id": "179bc3fa-34f5-575c-ac43-53eba88277ce",
+              "name": "description_footer",
+              "type": "string",
+              "value": "={{ String($json.description_footer ?? '').trim() }}"
             },
             {
               "id": "7a7d0f8e-0505-502a-b885-7924015f477f",
@@ -94,31 +685,31 @@
               "id": "1e557741-8da7-5e52-a332-a250fff49170",
               "name": "draft",
               "type": "boolean",
-              "value": false
+              "value": "={{ typeof $json.draft === 'boolean' ? $json.draft : String($json.draft ?? '').trim().split(/\\s+/)[0].toLowerCase() === 'true' }}"
             },
             {
               "id": "bffd3d2b-b63c-5ee6-bd65-0be755f318b6",
               "name": "background_music",
               "type": "boolean",
-              "value": false
+              "value": "={{ typeof $json.background_music === 'boolean' ? $json.background_music : String($json.background_music ?? '').trim().split(/\\s+/)[0].toLowerCase() === 'true' }}"
             },
             {
               "id": "a9364ab3-2c82-53ed-ae53-e02154736cda",
               "name": "captions_enabled",
               "type": "boolean",
-              "value": true
+              "value": "={{ typeof $json.captions_enabled === 'boolean' ? $json.captions_enabled : ($json.captions_enabled == null || String($json.captions_enabled).trim() === '' ? true : String($json.captions_enabled).trim().split(/\\s+/)[0].toLowerCase() === 'true') }}"
             },
             {
               "id": "5543ec1b-2be5-5196-bf2a-3914138b86a7",
               "name": "three_pilot_enabled",
               "type": "boolean",
-              "value": false
+              "value": "={{ typeof $json.three_pilot_enabled === 'boolean' ? $json.three_pilot_enabled : String($json.three_pilot_enabled ?? '').trim().split(/\\s+/)[0].toLowerCase() === 'true' }}"
             },
             {
               "id": "9c03bb95-5fa8-5c21-ba88-ac886bb527a0",
               "name": "render_drawio_diagrams",
               "type": "boolean",
-              "value": false
+              "value": "={{ typeof $json.render_drawio_diagrams === 'boolean' ? $json.render_drawio_diagrams : String($json.render_drawio_diagrams ?? '').trim().split(/\\s+/)[0].toLowerCase() === 'true' }}"
             },
             {
               "id": "8e808cd8-4026-58e5-a808-41f04fb75107",
@@ -142,7 +733,7 @@
               "id": "cdf51d38-e637-5ba5-a653-c7ae81a39c08",
               "name": "upload_to_youtube",
               "type": "boolean",
-              "value": false
+              "value": "={{ typeof $json.upload_to_youtube === 'boolean' ? $json.upload_to_youtube : String($json.upload_to_youtube ?? '').trim().split(/\\s+/)[0].toLowerCase() === 'true' }}"
             },
             {
               "id": "b48d787c-db90-585c-aacb-a8be0fee8446",
@@ -161,6 +752,24 @@
               "name": "youtube_privacy_status",
               "type": "string",
               "value": "private"
+            },
+            {
+              "id": "a2bbdcfc-408c-5ad5-aea6-c0adc9b26414",
+              "name": "youtube_category_id",
+              "type": "string",
+              "value": "={{ (() => { const tok = String($json.youtube_category_id ?? '').trim().split(/\\s+/)[0]; return /^\\d{1,2}$/.test(tok) ? tok : '28'; })() }}"
+            },
+            {
+              "id": "493a6dd5-d85a-59d2-b323-95276031589a",
+              "name": "caption_language",
+              "type": "string",
+              "value": "={{ (() => { const tok = String($json.caption_language ?? '').trim().split(/\\s+/)[0]; return tok || 'en'; })() }}"
+            },
+            {
+              "id": "86ff244c-7c8b-5fa8-a0eb-05fb2d28f7cc",
+              "name": "caption_name",
+              "type": "string",
+              "value": "={{ (() => { const explicit = String($json.caption_name ?? '').trim(); if (explicit) return explicit; const rawLang = String($json.caption_language ?? '').trim(); const m = rawLang.match(/\\(([^)]+)\\)/); return m ? m[1].trim() : 'English'; })() }}"
             },
             {
               "id": "7f43bf27-94fa-521a-bf01-80521c464613",
@@ -188,10 +797,10 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        520,
+        540,
         300
       ],
-      "notes": "Hardened production workflow (inactive by default; upload_to_youtube defaults false, private-only, bounded 85m poll limit, no dead SEO overrides). Voice Gallery: https://clawsrv.tail6629b1.ts.net:50493/ | Popular voices: am_liam, am_michael, af_heart, bm_george, bf_emma | tts_speed: 0.75-1.35 (0=server default) | spine_template: how_it_works, walkthrough, comparison, release_explainer, incident_analysis. Run manually and unpinned.",
+      "notes": "Hardened production workflow (inactive by default; upload_to_youtube defaults false, private-only, bounded 85m poll limit). Use Production Form ('Execute step') for interactive dropdowns, or click 'Execute workflow' via Manual Trigger. Voice Gallery: https://clawsrv.tail6629b1.ts.net:50493/",
       "notesInFlow": true
     },
     {
@@ -209,7 +818,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify($execution?.id && $workflow?.id ? {\n    topic: $json.topic,\n    duration_minutes: $json.duration_minutes,\n    target_duration_seconds: $json.target_duration_seconds,\n    spine_template: $json.spine_template,\n    audience: $json.audience,\n    key_points: $json.key_points,\n    tone: $json.tone,\n    ...($json.tts_voice && String($json.tts_voice).trim() ? { tts_voice: String($json.tts_voice).trim() } : {}),\n    ...(typeof $json.tts_speed === 'number' && Number.isFinite($json.tts_speed) && $json.tts_speed > 0 ? { tts_speed: $json.tts_speed } : {}),\n    ...($json.tts_provider && String($json.tts_provider).trim() ? { tts_provider: String($json.tts_provider).trim().toLowerCase() } : {}),\n    ...($json.call_to_action && String($json.call_to_action).trim() ? { call_to_action: String($json.call_to_action).trim() } : {}),\n    seed_sources: $json.seed_sources,\n    draft: $json.draft === true,\n    background_music: $json.background_music === true,\n    captions_enabled: $json.captions_enabled === true,\n    three_pilot_enabled: $json.three_pilot_enabled === true,\n    render_drawio_diagrams: $json.render_drawio_diagrams === true,\n    delivery_targets: $json.delivery_targets,\n    telegram_chat_id: $json.telegram_chat_id,\n    n8n_execution_id: String($execution.id),\n    n8n_workflow_id: $workflow.id\n  } : {}) }}",
+        "jsonBody": "={{ JSON.stringify($execution?.id && $workflow?.id ? {\n    topic: $json.topic,\n    duration_minutes: $json.duration_minutes,\n    target_duration_seconds: $json.target_duration_seconds,\n    spine_template: $json.spine_template,\n    audience: $json.audience,\n    key_points: $json.key_points,\n    tone: $json.tone,\n    ...($json.tts_voice && String($json.tts_voice).trim() ? { tts_voice: String($json.tts_voice).trim() } : {}),\n    ...(typeof $json.tts_speed === 'number' && Number.isFinite($json.tts_speed) && $json.tts_speed > 0 ? { tts_speed: $json.tts_speed } : {}),\n    ...($json.tts_provider && String($json.tts_provider).trim() ? { tts_provider: String($json.tts_provider).trim().toLowerCase() } : {}),\n    ...($json.call_to_action && String($json.call_to_action).trim() ? { call_to_action: String($json.call_to_action).trim() } : {}),\n    ...($json.presenter && String($json.presenter).trim() ? { presenter: String($json.presenter).trim() } : {}),\n    ...($json.description_footer && String($json.description_footer).trim() ? { description_footer: String($json.description_footer).trim() } : {}),\n    ...($json.theme_palette && String($json.theme_palette).trim() && String($json.theme_palette).trim().toLowerCase() !== 'auto' ? { theme_palette: String($json.theme_palette).trim().toLowerCase() } : {}),\n    ...($json.script_model && String($json.script_model).trim() && !['auto', 'default'].includes(String($json.script_model).trim().toLowerCase()) ? { script_model: String($json.script_model).trim() } : {}),\n    ...($json.research_enabled === true || String($json.research_enabled ?? '').trim().toLowerCase() === 'true' ? { research_enabled: true } : ($json.research_enabled === false || String($json.research_enabled ?? '').trim().toLowerCase() === 'false' ? { research_enabled: false } : {})),\n    ...(typeof $json.research_recency_days === 'number' && Number.isInteger($json.research_recency_days) && $json.research_recency_days > 0 ? { research_recency_days: $json.research_recency_days } : {}),\n    ...($json.visual_focus && String($json.visual_focus).trim() && String($json.visual_focus).trim().toLowerCase() !== 'auto' ? { visual_focus: String($json.visual_focus).trim().toLowerCase() } : {}),\n    seed_sources: $json.seed_sources,\n    draft: $json.draft === true,\n    background_music: $json.background_music === true,\n    captions_enabled: $json.captions_enabled === true,\n    three_pilot_enabled: $json.three_pilot_enabled === true,\n    render_drawio_diagrams: $json.render_drawio_diagrams === true,\n    delivery_targets: $json.delivery_targets,\n    telegram_chat_id: $json.telegram_chat_id,\n    n8n_execution_id: String($execution.id),\n    n8n_workflow_id: $workflow.id\n  } : {}) }}",
         "options": {
           "timeout": 30000,
           "allowUnauthorizedCerts": false,
@@ -665,7 +1274,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({\n    job_id: $json.job_id,\n    privacy_status: \"private\",\n    made_for_kids: $node[\"Production Inputs\"].json[\"youtube_made_for_kids\"] === true,\n    dry_run: $node[\"Production Inputs\"].json[\"youtube_dry_run\"] === true,\n    upload_thumbnail: $node[\"Production Inputs\"].json[\"upload_thumbnail\"] === true,\n    upload_captions: $node[\"Production Inputs\"].json[\"upload_captions\"] === true,\n    timeout: 600\n  }) }}",
+        "jsonBody": "={{ JSON.stringify({\n    job_id: $json.job_id,\n    privacy_status: \"private\",\n    category_id: $node[\"Production Inputs\"].json[\"youtube_category_id\"] || \"28\",\n    caption_language: $node[\"Production Inputs\"].json[\"caption_language\"] || \"en\",\n    caption_name: $node[\"Production Inputs\"].json[\"caption_name\"] || \"English\",\n    made_for_kids: $node[\"Production Inputs\"].json[\"youtube_made_for_kids\"] === true,\n    dry_run: $node[\"Production Inputs\"].json[\"youtube_dry_run\"] === true,\n    upload_thumbnail: $node[\"Production Inputs\"].json[\"upload_thumbnail\"] === true,\n    upload_captions: $node[\"Production Inputs\"].json[\"upload_captions\"] === true,\n    timeout: 600\n  }) }}",
         "options": {
           "timeout": 900000,
           "allowUnauthorizedCerts": false,
@@ -741,6 +1350,17 @@
   ],
   "pinData": {},
   "connections": {
+    "Production Form": {
+      "main": [
+        [
+          {
+            "node": "Production Inputs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Manual Trigger": {
       "main": [
         [

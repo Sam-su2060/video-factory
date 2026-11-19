@@ -29,11 +29,22 @@ MAX_WAIT_SECS = 3600
 DEFAULT_POLL_INTERVAL = 15
 MIN_POLL_INTERVAL = 10
 _TTS_VOICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+THEME_PALETTES = {
+    "midnight-cyan", "teal-frost", "indigo-violet", "emerald-ops",
+    "purple-neon", "amber-incident", "rose-pulse",
+}
+ALLOWED_SCRIPT_MODELS = {
+    "openai/gpt-4o", "openai/gpt-4o-mini", "anthropic/claude-sonnet-4",
+    "google/gemini-2.5-pro", "google/gemini-2.5-flash",
+}
+VISUAL_FOCUS_VALUES = {"diagrams", "code", "motion", "tables"}
 CREATIVE_BRIEF_FIELDS = {
     "audience", "key_points", "tone", "draft", "background_music",
     "captions_enabled", "three_pilot_enabled", "visual_test_preset",
     "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds",
     "tts_voice", "tts_speed", "tts_provider", "call_to_action",
+    "presenter", "description_footer", "theme_palette", "script_model",
+    "research_enabled", "research_recency_days", "visual_focus",
 }
 
 
@@ -117,6 +128,24 @@ def _validated_brief(brief: dict[str, object] | None) -> dict[str, object]:
             valid = isinstance(value, str) and value.strip().lower() in {"", "kokoro", "openai", "edge-tts"}
         elif name == "call_to_action":
             valid = isinstance(value, str) and len(" ".join(value.split())) <= 120
+        elif name == "presenter":
+            valid = isinstance(value, str) and len(" ".join(value.split())) <= 80
+        elif name == "description_footer":
+            valid = isinstance(value, str) and len(
+                re.sub(r"\n{3,}", "\n\n", value.replace("\r\n", "\n").replace("\r", "\n").strip())
+            ) <= 600
+        elif name == "theme_palette":
+            valid = isinstance(value, str) and value.strip().lower() in {"", "auto", *THEME_PALETTES}
+        elif name == "script_model":
+            valid = isinstance(value, str) and (
+                value.strip().lower() in {"", "auto", "default"} or value.strip() in ALLOWED_SCRIPT_MODELS
+            )
+        elif name == "research_enabled":
+            valid = type(value) is bool or (isinstance(value, str) and value.strip().lower() in {"", "auto", "default"})
+        elif name == "research_recency_days":
+            valid = type(value) is int and (value == 0 or 1 <= value <= 365)
+        elif name == "visual_focus":
+            valid = isinstance(value, str) and value.strip().lower() in {"", "auto", *VISUAL_FOCUS_VALUES}
         elif name == "tts_speed":
             valid = (
                 not isinstance(value, bool)
@@ -161,11 +190,32 @@ def _canonical_reuse_brief(brief: dict[str, object] | None) -> dict[str, object]
         "tts_speed": None,
         "tts_provider": "",
         "call_to_action": "",
+        "presenter": "",
+        "description_footer": "",
+        "theme_palette": "",
+        "script_model": "",
+        "research_enabled": None,
+        "research_recency_days": 0,
+        "visual_focus": "",
         **normalized,
     }
     merged["tts_voice"] = str(merged.get("tts_voice") or "").strip()
     merged["tts_provider"] = str(merged.get("tts_provider") or "").strip().lower()
     merged["call_to_action"] = " ".join(str(merged.get("call_to_action") or "").split())
+    merged["presenter"] = " ".join(str(merged.get("presenter") or "").split())
+    merged["description_footer"] = re.sub(
+        r"\n{3,}", "\n\n", str(merged.get("description_footer") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    )
+    palette = str(merged.get("theme_palette") or "").strip().lower()
+    merged["theme_palette"] = "" if palette in {"", "auto"} else palette
+    model = str(merged.get("script_model") or "").strip()
+    merged["script_model"] = "" if model.lower() in {"", "auto", "default"} else model
+    res_enabled = merged.get("research_enabled")
+    merged["research_enabled"] = res_enabled if type(res_enabled) is bool else None
+    res_days = merged.get("research_recency_days")
+    merged["research_recency_days"] = int(res_days) if type(res_days) is int else 0
+    v_focus = str(merged.get("visual_focus") or "").strip().lower()
+    merged["visual_focus"] = "" if v_focus in {"", "auto"} else v_focus
     spd = merged.get("tts_speed")
     merged["tts_speed"] = None if spd is None or float(spd) == 0.0 else round(float(spd), 3)
     return merged

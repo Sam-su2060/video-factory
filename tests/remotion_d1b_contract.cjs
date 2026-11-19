@@ -228,6 +228,17 @@ if(data.check === 'b1_b2') {
   assert(layouts[0].includes('data-concept-layout="split-signals"'));
   assert(layouts[1].includes('data-concept-layout="spotlight-grid"'));
   assert(layouts[2].includes('data-concept-layout="step-timeline"'));
-  names.push('layered left-to-right topology', 'beat-animated diagram routing over static drawio', 'eof code window framing', 'multi-layout concept alternation');
+  const overrideTheme = composition.getTheme('Any Topic', 'emerald-ops');
+  assert.equal(overrideTheme.accent, '#34d399');
+  assert.deepEqual(composition.getTheme('Any Topic', 'auto'), composition.getTheme('Any Topic'));
+  const fullHtml = render(composition.AgentSkillsVideo, {
+    title: 'Custom Brand Test',
+    subtitle: 'Sub',
+    presenter: 'Cloud Ops Lab',
+    theme_palette: 'rose-pulse',
+    sections: [cBase],
+  });
+  assert(fullHtml.includes('Cloud Ops Lab'));
+  names.push('layered left-to-right topology', 'beat-animated diagram routing over static drawio', 'eof code window framing', 'multi-layout concept alternation', 'explicit theme_palette and presenter branding');
 }
 console.log(JSON.stringify({checks:names}));

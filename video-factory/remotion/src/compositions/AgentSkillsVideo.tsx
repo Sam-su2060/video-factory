@@ -71,6 +71,7 @@ export type AgentSkillsVideoProps = {
   subtitle?: string;
   presenter?: string;
   callToAction?: string;
+  theme_palette?: string;
   voiceoverFile?: string;
   sections?: AgentVideoSection[];
   total_duration_seconds?: number;
@@ -237,16 +238,22 @@ export const getAgentSkillsDurationInFrames = (sections: AgentVideoSection[] = [
   return resolved.total_duration_frames;
 };
 
-function getTheme(topic: string): VideoTheme {
-  const palettes: VideoTheme[] = [
-    { bg1: "#050a18", bg2: "#0f1e3a", accent: "#38bdf8" },
-    { bg1: "#060b19", bg2: "#102542", accent: "#22d3ee" },
-    { bg1: "#070b1a", bg2: "#171d42", accent: "#818cf8" },
-    { bg1: "#050d1a", bg2: "#0d2636", accent: "#34d399" },
-    { bg1: "#070c1b", bg2: "#1d1b3f", accent: "#a78bfa" },
-    { bg1: "#070c19", bg2: "#1e2038", accent: "#f59e0b" },
-    { bg1: "#080b19", bg2: "#211638", accent: "#f472b6" },
-  ];
+export const THEME_PALETTES: Record<string, VideoTheme> = {
+  "midnight-cyan": { bg1: "#050a18", bg2: "#0f1e3a", accent: "#38bdf8" },
+  "teal-frost": { bg1: "#060b19", bg2: "#102542", accent: "#22d3ee" },
+  "indigo-violet": { bg1: "#070b1a", bg2: "#171d42", accent: "#818cf8" },
+  "emerald-ops": { bg1: "#050d1a", bg2: "#0d2636", accent: "#34d399" },
+  "purple-neon": { bg1: "#070c1b", bg2: "#1d1b3f", accent: "#a78bfa" },
+  "amber-incident": { bg1: "#070c19", bg2: "#1e2038", accent: "#f59e0b" },
+  "rose-pulse": { bg1: "#080b19", bg2: "#211638", accent: "#f472b6" },
+};
+
+export function getTheme(topic: string, themePalette?: string): VideoTheme {
+  const override = (themePalette || "").trim().toLowerCase();
+  if (override && override !== "auto" && THEME_PALETTES[override]) {
+    return THEME_PALETTES[override];
+  }
+  const palettes = Object.values(THEME_PALETTES);
   const t = (topic || "").trim().toLowerCase();
   if (!t) {
     return palettes[0];
@@ -2497,17 +2504,33 @@ const OutroOverlay: React.FC<{ callToAction: string; theme: VideoTheme }> = ({ c
 
 const INTRO_SECONDS = 3;
 
-const IntroSequence: React.FC<{ title: string; subtitle?: string; theme: VideoTheme; duration?: number }> = ({ title, subtitle, theme, duration = frameFromSecond(INTRO_SECONDS) }) => {
+const IntroSequence: React.FC<{ title: string; subtitle?: string; presenter?: string; theme: VideoTheme; duration?: number }> = ({ title, subtitle, presenter, theme, duration = frameFromSecond(INTRO_SECONDS) }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const titleEnter = spring({ frame: Math.max(0, frame - 15), fps, config: { damping: 20, stiffness: 80, mass: 0.9 } });
   const subtitleEnter = spring({ frame: Math.max(0, frame - 35), fps, config: { damping: 22, stiffness: 90 } });
   const accentBar = spring({ frame: Math.max(0, frame - 5), fps, config: { damping: 30, stiffness: 120 } });
   const fadeOut = frame > duration - 20 ? interpolate(frame, [Math.max(0, duration - 20), duration], [1, 0], { extrapolateRight: "clamp" }) : 1;
+  const cleanPresenter = (presenter || "").trim();
   return (
     <AbsoluteFill style={{ justifyContent: "center", alignItems: "center", opacity: fadeOut }}>
       <AnimatedBackground theme={theme} />
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 28, zIndex: 10 }}>
+        {cleanPresenter ? (
+          <div style={{
+            padding: "8px 20px",
+            borderRadius: 999,
+            border: `1px solid ${theme.accent}55`,
+            background: "rgba(15, 23, 42, 0.72)",
+            color: theme.accent,
+            fontSize: 18,
+            fontWeight: 700,
+            letterSpacing: 2.2,
+            textTransform: "uppercase",
+            fontFamily: dmSansFontFamily,
+            opacity: accentBar,
+          }}>{cleanPresenter}</div>
+        ) : null}
         <div style={{ width: interpolate(accentBar, [0, 1], [0, 120]), height: 5, background: `linear-gradient(90deg, transparent, ${theme.accent})`, borderRadius: 3, boxShadow: `0 0 20px ${theme.accent}` }} />
         <h1 style={{ margin: 0, fontSize: 76, lineHeight: 1.08, letterSpacing: -1.5, fontWeight: 700, color: "#ffffff", fontFamily: dmSansFontFamily, transform: `translateY(${interpolate(titleEnter, [0, 1], [50, 0])}px)`, opacity: titleEnter, textShadow: "0 12px 40px rgba(0,0,0,0.6)", textAlign: "center", maxWidth: 1400 }}>
           {title}
@@ -2598,7 +2621,9 @@ const BottomProgressBar: React.FC<{ totalFrames: number; accent: string }> = ({ 
 export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
   title = "Generated Video",
   subtitle,
+  presenter = "Video Factory",
   callToAction = "Thanks for watching",
+  theme_palette,
   sections = [],
   total_duration_seconds,
   claim_catalog = [],
@@ -2630,17 +2655,17 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
 
   const timing = resolveRenderTiming(effective, render_timing);
   effective.forEach((section, index) => validateVisualBeats(section.beats, section, timing.sections[index]));
-  const theme = getTheme(title);
+  const theme = getTheme(title, theme_palette);
 
   return (
     <AbsoluteFill style={pageStyle}>
       <AnimatedBackground theme={theme} />
         {timing.intro.end_frame > timing.intro.start_frame ? <Sequence from={timing.intro.start_frame} durationInFrames={timing.intro.end_frame - timing.intro.start_frame}>
-          <IntroSequence title={title} subtitle={subtitle} theme={theme} duration={timing.intro.end_frame - timing.intro.start_frame} />
+          <IntroSequence title={title} subtitle={subtitle} presenter={presenter} theme={theme} duration={timing.intro.end_frame - timing.intro.start_frame} />
         </Sequence> : null}
         {timing.stinger && timing.stinger.end_frame > timing.stinger.start_frame ?
           <Sequence from={timing.stinger.start_frame} durationInFrames={timing.stinger.end_frame - timing.stinger.start_frame}>
-            <AbsoluteFill style={{ alignItems: "center", justifyContent: "center", fontSize: FONT_SIZE_HEADING }}>Video Factory</AbsoluteFill>
+            <AbsoluteFill style={{ alignItems: "center", justifyContent: "center", fontSize: FONT_SIZE_HEADING }}>{presenter}</AbsoluteFill>
           </Sequence> : null}
 
         {/* Sections dissolve in/out within their own padding; no full-screen crossfade */}

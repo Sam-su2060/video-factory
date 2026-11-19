@@ -580,6 +580,13 @@ class VideoRequest(BaseModel):
     tts_speed: Optional[Any] = None
     tts_provider: Optional[str] = None
     call_to_action: Optional[str] = None
+    presenter: Optional[str] = None
+    description_footer: Optional[str] = None
+    theme_palette: Optional[str] = None
+    script_model: Optional[str] = None
+    research_enabled: Optional[Any] = None
+    research_recency_days: Optional[Any] = None
+    visual_focus: Optional[str] = None
     three_pilot_enabled: StrictBool = False
     captions_enabled: Optional[StrictBool] = False
     visual_test_preset: Literal["", "lease-showcase-v1"] = ""
@@ -591,6 +598,45 @@ SPINE_TEMPLATES = {
     "comparison": "decision, evaluation criteria, supported evidence, trade-offs, recommendation",
     "release_explainer": "what changed, before and after, migration, limits, next action",
     "incident_analysis": "symptom, evidence, cause, remediation, prevention",
+}
+
+THEME_PALETTES = (
+    "midnight-cyan",
+    "teal-frost",
+    "indigo-violet",
+    "emerald-ops",
+    "purple-neon",
+    "amber-incident",
+    "rose-pulse",
+)
+
+ALLOWED_SCRIPT_MODELS = (
+    "openai/gpt-4o",
+    "openai/gpt-4o-mini",
+    "anthropic/claude-sonnet-4",
+    "google/gemini-2.5-pro",
+    "google/gemini-2.5-flash",
+)
+
+VISUAL_FOCUS_GUIDANCE = {
+    "diagrams": (
+        "VISUAL FOCUS (diagrams): Favor sleek architecture and workflow diagrams where spatial structure "
+        "teaches the concept (still respecting the non-adjacent diagram rule and keeping every diagram concrete "
+        "with 3-5 real labeled nodes). "
+    ),
+    "code": (
+        "VISUAL FOCUS (code): Favor syntax-highlighted code, config snippets, and terminal command "
+        "walkthroughs whenever grounded in the topic. "
+    ),
+    "motion": (
+        "VISUAL FOCUS (motion): Include at least two animated system-flow sections using visual_hint 'concept' "
+        "with 3-4 sequential flow key_points (avoiding redundant diagram_nodes on those sections) so kinetic "
+        "2D/3D motion architecture scenes trigger cleanly alongside crisp supporting visuals. "
+    ),
+    "tables": (
+        "VISUAL FOCUS (tables): Favor structured comparison cards and decision tables for trade-offs, "
+        "benchmarks, and criteria matrices. "
+    ),
 }
 
 
@@ -674,6 +720,94 @@ def normalize_call_to_action(value) -> str:
     if len(cleaned) > 120:
         raise HTTPException(status_code=422, detail="call_to_action is too long (max 120 chars)")
     return cleaned
+
+
+def normalize_presenter(value) -> str:
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise HTTPException(status_code=422, detail="Invalid presenter")
+    cleaned = " ".join(value.split())
+    if len(cleaned) > 80:
+        raise HTTPException(status_code=422, detail="presenter is too long (max 80 chars)")
+    return cleaned
+
+
+def normalize_description_footer(value) -> str:
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise HTTPException(status_code=422, detail="Invalid description_footer")
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+    normalized = re.sub(r"\n{3,}", "\n\n", normalized)
+    if len(normalized) > 600:
+        raise HTTPException(status_code=422, detail="description_footer is too long (max 600 chars)")
+    return normalized
+
+
+def normalize_theme_palette(value) -> str:
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise HTTPException(status_code=422, detail="Invalid theme_palette")
+    cleaned = value.strip().lower()
+    if cleaned in {"", "auto"}:
+        return ""
+    if cleaned not in THEME_PALETTES:
+        raise HTTPException(status_code=422, detail="Invalid theme_palette")
+    return cleaned
+
+
+def normalize_script_model(value) -> str:
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise HTTPException(status_code=422, detail="Invalid script_model")
+    cleaned = value.strip()
+    if cleaned.lower() in {"", "auto", "default"}:
+        return ""
+    allowed = set(ALLOWED_SCRIPT_MODELS) | {OPENROUTER_SCRIPT_MODEL}
+    if cleaned not in allowed:
+        raise HTTPException(status_code=422, detail="Invalid script_model")
+    return cleaned
+
+
+def normalize_research_enabled(value) -> Optional[bool]:
+    if value is None or value == "":
+        return None
+    if isinstance(value, str) and value.strip().lower() in {"", "auto", "default"}:
+        return None
+    if type(value) is bool:
+        return value
+    raise HTTPException(status_code=422, detail="Invalid research_enabled")
+
+
+def normalize_research_recency_days(value) -> int:
+    if value is None or value == "":
+        return 0
+    if isinstance(value, bool) or type(value) is not int:
+        raise HTTPException(status_code=422, detail="Invalid research_recency_days")
+    if value != 0 and not 1 <= value <= 365:
+        raise HTTPException(status_code=422, detail="research_recency_days must be 0 or 1-365")
+    return value
+
+
+def normalize_visual_focus(value) -> str:
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise HTTPException(status_code=422, detail="Invalid visual_focus")
+    cleaned = value.strip().lower()
+    if cleaned in {"", "auto"}:
+        return ""
+    if cleaned not in VISUAL_FOCUS_GUIDANCE:
+        raise HTTPException(status_code=422, detail="Invalid visual_focus")
+    return cleaned
+
+
+def _format_visual_focus(value) -> str:
+    name = normalize_visual_focus(value)
+    return VISUAL_FOCUS_GUIDANCE[name] if name else ""
 
 
 def _minutes_from_seconds(seconds: int):
@@ -853,6 +987,20 @@ def normalized_request_metadata(req: VideoRequest, topic: str, duration_minutes:
         payload["tts_provider"] = tts_provider
     if call_to_action := normalize_call_to_action(getattr(req, "call_to_action", None)):
         payload["call_to_action"] = call_to_action
+    if presenter := normalize_presenter(getattr(req, "presenter", None)):
+        payload["presenter"] = presenter
+    if description_footer := normalize_description_footer(getattr(req, "description_footer", None)):
+        payload["description_footer"] = description_footer
+    if theme_palette := normalize_theme_palette(getattr(req, "theme_palette", None)):
+        payload["theme_palette"] = theme_palette
+    if script_model := normalize_script_model(getattr(req, "script_model", None)):
+        payload["script_model"] = script_model
+    if (research_enabled := normalize_research_enabled(getattr(req, "research_enabled", None))) is not None:
+        payload["research_enabled"] = research_enabled
+    if research_recency_days := normalize_research_recency_days(getattr(req, "research_recency_days", None)):
+        payload["research_recency_days"] = research_recency_days
+    if visual_focus := normalize_visual_focus(getattr(req, "visual_focus", None)):
+        payload["visual_focus"] = visual_focus
     if getattr(req, "three_pilot_enabled", False) is True:
         payload["three_pilot_enabled"] = True
     if bool(getattr(req, "captions_enabled", False)):
@@ -1365,15 +1513,16 @@ def generate_thumbnail(job_dir: Path, output_mp4: Path, title: str, subtitle: st
         sub_txt.unlink(missing_ok=True)
     return None
 
-def _video_metadata_args(title: str, description: str, topic: str) -> list[str]:
+def _video_metadata_args(title: str, description: str, topic: str, presenter: str = "Video Factory") -> list[str]:
     safe_title = title[:200].replace("\\", "/")
     safe_desc = description[:500].replace("\\", "/")
     safe_topic = topic[:100].replace("\\", "/")
+    safe_presenter = (presenter or "Video Factory").strip()[:80].replace("\\", "/") or "Video Factory"
     return [
         "-metadata", f"title={safe_title}",
         "-metadata", f"description={safe_desc}",
-        "-metadata", f"comment=Generated by Video Factory - {safe_topic}",
-        "-metadata", "copyright=Video Factory",
+        "-metadata", f"comment=Generated by {safe_presenter} - {safe_topic}",
+        "-metadata", f"copyright={safe_presenter}",
         "-metadata", "encoder=Video Factory + Remotion",
     ]
 
@@ -1442,7 +1591,7 @@ def build_youtube_export_command(
     output_path: Path,
     *,
     audio_filter: Optional[str] = None,
-    metadata: Optional[tuple[str, str, str]] = None,
+    metadata: Optional[tuple[str, ...]] = None,
     copy_audio: bool = False,
 ) -> list[str]:
     cmd = ["ffmpeg", "-y", "-i", str(input_path), "-c:v", "libx264", "-b:v", YOUTUBE_BITRATE, "-preset", YOUTUBE_PRESET, "-pix_fmt", "yuv420p"]
@@ -1465,7 +1614,7 @@ def export_youtube_version(
     output_path: Path,
     *,
     audio_filter: Optional[str] = None,
-    metadata: Optional[tuple[str, str, str]] = None,
+    metadata: Optional[tuple[str, ...]] = None,
     copy_audio: bool = False,
 ) -> bool:
     if audio_filter is not None or metadata is not None or copy_audio:
@@ -1505,7 +1654,7 @@ def export_youtube_deliverable(
     premix_path: Path,
     *,
     audio_filter: Optional[str] = None,
-    metadata: Optional[tuple[str, str, str]] = None,
+    metadata: Optional[tuple[str, ...]] = None,
     copy_audio: bool = False,
 ) -> bool:
     try:
@@ -1538,16 +1687,29 @@ def mix_background_music(video_path: Path, output_path: Path, sections: list[dic
     except Exception:
         return False
 
-def build_metadata_embed_command(video_path: Path, tmp_path: Path, title: str, description: str, topic: str) -> list[str]:
+def build_metadata_embed_command(
+    video_path: Path,
+    tmp_path: Path,
+    title: str,
+    description: str,
+    topic: str,
+    presenter: str = "Video Factory",
+) -> list[str]:
     # This is the final pass on the delivered file, so it must re-assert +faststart
     # (a bare `-c copy` remux otherwise relocates the moov atom back to the end,
     # undoing the faststart applied by the YouTube export / compression steps).
-    return ["ffmpeg", "-y", "-i", str(video_path), *_video_metadata_args(title, description, topic), "-c", "copy", "-movflags", "+faststart", str(tmp_path)]
+    return ["ffmpeg", "-y", "-i", str(video_path), *_video_metadata_args(title, description, topic, presenter), "-c", "copy", "-movflags", "+faststart", str(tmp_path)]
 
 
-def embed_video_metadata(video_path: Path, title: str, description: str, topic: str) -> None:
+def embed_video_metadata(
+    video_path: Path,
+    title: str,
+    description: str,
+    topic: str,
+    presenter: str = "Video Factory",
+) -> None:
     tmp_path = video_path.with_suffix(".meta.mp4")
-    cmd = build_metadata_embed_command(video_path, tmp_path, title, description, topic)
+    cmd = build_metadata_embed_command(video_path, tmp_path, title, description, topic, presenter)
     result = run_subprocess(cmd, FFMPEG_TIMEOUT_SECONDS)
     if result.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
         tmp_path.replace(video_path)
@@ -1959,15 +2121,16 @@ def make_openrouter_client(api_key: str) -> OpenAI:
         },
     )
 
-def get_script_candidates(openai_api_key: str) -> list[tuple[OpenAI, str, str]]:
+def get_script_candidates(openai_api_key: str, model_override: str = "") -> list[tuple[OpenAI, str, str]]:
     """Return AI clients to try for script generation.
 
     OpenRouter is the sole provider for video scripts.
     """
     candidates: list[tuple[OpenAI, str, str]] = []
     api_key = (openai_api_key or "").strip() or OPENROUTER_API_KEY
+    selected_model = normalize_script_model(model_override) or OPENROUTER_SCRIPT_MODEL
     if api_key:
-        candidates.append((make_openrouter_client(api_key), OPENROUTER_SCRIPT_MODEL, "openrouter"))
+        candidates.append((make_openrouter_client(api_key), selected_model, "openrouter"))
     if not candidates:
         raise RuntimeError("No AI provider configured for script generation (need OPENROUTER_API_KEY or openai_api_key)")
     return candidates
@@ -2301,6 +2464,13 @@ def validate_request(req: VideoRequest) -> tuple[str, Optional[float]]:
     normalize_tts_speed(getattr(req, "tts_speed", None))
     normalize_tts_provider(getattr(req, "tts_provider", None))
     normalize_call_to_action(getattr(req, "call_to_action", None))
+    normalize_presenter(getattr(req, "presenter", None))
+    normalize_description_footer(getattr(req, "description_footer", None))
+    normalize_theme_palette(getattr(req, "theme_palette", None))
+    normalize_script_model(getattr(req, "script_model", None))
+    normalize_research_enabled(getattr(req, "research_enabled", None))
+    normalize_research_recency_days(getattr(req, "research_recency_days", None))
+    normalize_visual_focus(getattr(req, "visual_focus", None))
     if getattr(req, "visual_test_preset", "") == SHOWCASE_PRESET:
         if (seconds != 60 or getattr(req, "captions_enabled", False) is not True
                 or getattr(req, "three_pilot_enabled", False) is not True):
@@ -2641,7 +2811,13 @@ def fetch_source_snapshot(url: str, *, allowed_domains=None) -> dict[str, Any]:
     return snapshot
 
 
-def _distill_research(topic: str, documents: list[dict[str, Any]], openai_api_key: str) -> dict[str, Any]:
+def _distill_research(
+    topic: str,
+    documents: list[dict[str, Any]],
+    openai_api_key: str,
+    *,
+    model_override: str = "",
+) -> dict[str, Any]:
     """Ask the model to extract factual claims grounded ONLY in the supplied sources.
 
     The ledger checks source IDs and verbatim excerpts; this model is not a truth
@@ -2671,7 +2847,8 @@ def _distill_research(topic: str, documents: list[dict[str, Any]], openai_api_ke
         "{\"claims\":[{\"text\":\"one concise factual sentence\",\"supports\":["
         "{\"source_id\":\"src_...\",\"excerpt\":\"exact text from that source\"}]}]}."
     )
-    for client, model, _provider in get_script_candidates(openai_api_key):
+    candidates = get_script_candidates(openai_api_key, model_override=model_override) if model_override else get_script_candidates(openai_api_key)
+    for client, model, _provider in candidates:
         try:
             response = client.chat.completions.create(
                 model=model,
@@ -2728,7 +2905,9 @@ def _research_query(topic: str) -> str:
 
 def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list[str]] = None,
                     recency_days: Optional[int] = None, job_dir: Optional[Path] = None,
-                    seed_sources: Optional[list[str]] = None) -> Optional[dict[str, Any]]:
+                    seed_sources: Optional[list[str]] = None,
+                    enabled_override: Optional[bool] = None,
+                    model_override: str = "") -> Optional[dict[str, Any]]:
     """Snapshot fetched text and check exact-excerpt provenance, not semantic truth.
 
     Disabled returns None. Provider/format failures leave an explicit ungrounded
@@ -2737,10 +2916,11 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
     acquisition records observed redirects and is required for caller seeds;
     offline fixtures do not qualify production/browser egress.
     """
+    effective_enabled = RESEARCH_ENABLED if enabled_override is None else bool(enabled_override)
     seeds = normalize_seed_sources(seed_sources)
-    if seeds and not (RESEARCH_ENABLED and RESEARCH_STRICT_FETCH):
+    if seeds and not (effective_enabled and RESEARCH_STRICT_FETCH):
         raise RuntimeError("Seed sources require enabled strict research")
-    if not RESEARCH_ENABLED:
+    if not effective_enabled:
         return None
     domains = [domain.strip().lower().rstrip(".") for domain in (RESEARCH_ALLOWLIST if allowlist is None else allowlist)]
     days = RESEARCH_RECENCY_DAYS if recency_days is None else recency_days
@@ -2821,7 +3001,11 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
     if not documents:
         return finish([], {}, errors)
     try:
-        distilled = _distill_research(query, documents, openai_api_key)
+        distilled = (
+            _distill_research(query, documents, openai_api_key, model_override=model_override)
+            if model_override
+            else _distill_research(query, documents, openai_api_key)
+        )
     except Exception:
         distilled = {}
         errors.append("distillation_failed")
@@ -2837,9 +3021,17 @@ def _append_sources_to_description(description: str, sources: list[str]) -> str:
     return (description.rstrip() + "\n" + block).strip()
 
 
-def build_architect_prompt(topic: str, duration_minutes: Optional[float], audience: str = "", key_points: Any = None, tone: str = "", spine_template: str = "") -> str:
+def _append_footer_to_description(description: str, footer: str) -> str:
+    """Append operator-supplied links/disclaimer cleanly below chapters and sources."""
+    clean = normalize_description_footer(footer)
+    if not clean:
+        return description
+    return (description.rstrip() + "\n\n" + clean).strip() if description.strip() else clean
+
+
+def build_architect_prompt(topic: str, duration_minutes: Optional[float], audience: str = "", key_points: Any = None, tone: str = "", spine_template: str = "", visual_focus: str = "") -> str:
     """Storyboard/design pass: a director plans structure and visuals before any narration is written."""
-    brief = _format_brief(audience, key_points, tone) + _format_spine(spine_template)
+    brief = _format_brief(audience, key_points, tone) + _format_spine(spine_template) + _format_visual_focus(visual_focus)
     section_count = _target_section_count(duration_minutes or DEFAULT_AUTO_DURATION_MINUTES)
     max_diagrams = max(1, int(section_count * 0.4 + 0.5))
     if duration_minutes:
@@ -2966,13 +3158,16 @@ def generate_video_blueprint(
     key_points: Any = None,
     tone: str = "",
     spine_template: str = "",
+    visual_focus: str = "",
+    model_override: str = "",
 ) -> Optional[dict[str, Any]]:
     """Run the architect pass. Returns None (single-pass fallback) on any failure."""
     if not ARCHITECT_ENABLED:
         return None
     prompt = build_architect_prompt(topic, duration_minutes, audience=audience, key_points=key_points,
-                                    tone=tone, spine_template=spine_template)
-    for client, model, _provider in get_script_candidates(openai_api_key):
+                                    tone=tone, spine_template=spine_template, visual_focus=visual_focus)
+    candidates = get_script_candidates(openai_api_key, model_override=model_override) if model_override else get_script_candidates(openai_api_key)
+    for client, model, _provider in candidates:
         try:
             response = client.chat.completions.create(
                 model=model,
@@ -3041,6 +3236,7 @@ def build_prompt(
     blueprint: Optional[dict[str, Any]] = None,
     spine_template: str = "",
     claim_catalog=None,
+    visual_focus: str = "",
 ) -> str:
     catalog = compact_claim_catalog(claim_catalog)
     planned_sections = len(blueprint["sections"]) if blueprint and blueprint.get("sections") else 0
@@ -3052,7 +3248,7 @@ def build_prompt(
     max_section_words = max(min_section_words + 10, int(words_per_section * 1.2))
     section_seconds = max(8, target_seconds // max(1, section_count))
     section_range = f"exactly {section_count} sections" if planned_sections else f"{max(4, section_count - 1)}-{section_count} sections"
-    brief = _format_brief(audience, key_points, tone) + _format_spine(spine_template) + _format_blueprint_plan(
+    brief = _format_brief(audience, key_points, tone) + _format_spine(spine_template) + _format_visual_focus(visual_focus) + _format_blueprint_plan(
         blueprint, min_section_words, max_section_words
     )
     brief += (
@@ -4264,7 +4460,7 @@ def _expand_underfilled_narration(
     topic: str,
     duration_minutes: float,
     openai_api_key: str,
-    *, claim_catalog=None, rewrite_budget=None,
+    *, claim_catalog=None, rewrite_budget=None, model_override: str = "",
 ) -> tuple[list[dict], bool]:
     """One corrective pass when the script model underfills the word budget.
 
@@ -4306,7 +4502,7 @@ def _expand_underfilled_narration(
         f"Return ONLY valid JSON: {{\"sections\":[{{\"id\":\"...\",\"text\":\"...\"}}]}}"
     )
     try:
-        candidates = get_script_candidates(openai_api_key)
+        candidates = get_script_candidates(openai_api_key, model_override=model_override) if model_override else get_script_candidates(openai_api_key)
         if not candidates:
             return sections, False
         client, model, _provider = candidates[0]  # No fallback/retry loop for optional corrections.
@@ -4512,7 +4708,15 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
         requested_seconds = normalize_target_seconds(request_meta.get("target_duration_seconds"))
         if requested_seconds:
             duration_minutes = _minutes_from_seconds(requested_seconds)
-        if request_meta.get("seed_sources") and not (RESEARCH_ENABLED and RESEARCH_STRICT_FETCH):
+        requested_presenter = normalize_presenter(request_meta.get("presenter"))
+        requested_description_footer = normalize_description_footer(request_meta.get("description_footer"))
+        requested_theme_palette = normalize_theme_palette(request_meta.get("theme_palette"))
+        requested_script_model = normalize_script_model(request_meta.get("script_model"))
+        requested_research_enabled = normalize_research_enabled(request_meta.get("research_enabled"))
+        requested_research_recency_days = normalize_research_recency_days(request_meta.get("research_recency_days"))
+        requested_visual_focus = normalize_visual_focus(request_meta.get("visual_focus"))
+        effective_research_enabled = RESEARCH_ENABLED if requested_research_enabled is None else requested_research_enabled
+        if request_meta.get("seed_sources") and not (effective_research_enabled and RESEARCH_STRICT_FETCH):
             raise RuntimeError("Seed sources require enabled strict research")
         with PIPELINE_LOCK:
             prev_manifest = _read_json(job_dir / "checkpoint_manifest.json", default=None)
@@ -4574,11 +4778,20 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     extra={"topic": topic, "script_cached": True, "section_total": len(script_sections)},
                 )
             else:
-                if RESEARCH_ENABLED:
+                if effective_research_enabled:
                     stage = _enter_stage("research")
                     update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
-                    research_brief = gather_research(topic, openai_api_key, job_dir=job_dir,
-                                                     seed_sources=request_meta.get("seed_sources"))
+                    research_kwargs: dict[str, Any] = {
+                        "job_dir": job_dir,
+                        "seed_sources": request_meta.get("seed_sources"),
+                    }
+                    if requested_research_recency_days:
+                        research_kwargs["recency_days"] = requested_research_recency_days
+                    if requested_research_enabled is not None:
+                        research_kwargs["enabled_override"] = requested_research_enabled
+                    if requested_script_model:
+                        research_kwargs["model_override"] = requested_script_model
+                    research_brief = gather_research(topic, openai_api_key, **research_kwargs)
                     if research_brief:
                         # Grounded points join the user's brief so both the architect and
                         # the script are anchored to the gathered, cited material.
@@ -4604,37 +4817,54 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 claim_catalog = _claim_catalog_for_job(job_dir)
                 stage = _enter_stage("architect")
                 update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
+                blueprint_kwargs: dict[str, Any] = {
+                    "audience": str(request_meta.get("audience", "")),
+                    "key_points": request_meta.get("key_points"),
+                    "tone": str(request_meta.get("tone", "")),
+                    "spine_template": str(request_meta.get("spine_template", "")),
+                }
+                if requested_visual_focus:
+                    blueprint_kwargs["visual_focus"] = requested_visual_focus
+                if requested_script_model:
+                    blueprint_kwargs["model_override"] = requested_script_model
                 blueprint = generate_video_blueprint(
                     job_dir,
                     topic,
                     duration_minutes,
                     openai_api_key,
-                    audience=str(request_meta.get("audience", "")),
-                    key_points=request_meta.get("key_points"),
-                    tone=str(request_meta.get("tone", "")),
-                    spine_template=str(request_meta.get("spine_template", "")),
+                    **blueprint_kwargs,
                 )
 
                 if duration_minutes is None:
                     duration_minutes = _resolve_auto_duration(job_dir, blueprint, request_meta)
 
                 stage = _enter_stage("script")
+                prompt_kwargs: dict[str, Any] = {
+                    "audience": str(request_meta.get("audience", "")),
+                    "key_points": request_meta.get("key_points"),
+                    "tone": str(request_meta.get("tone", "")),
+                    "blueprint": blueprint,
+                    "spine_template": str(request_meta.get("spine_template", "")),
+                    "claim_catalog": claim_catalog,
+                }
+                if requested_visual_focus:
+                    prompt_kwargs["visual_focus"] = requested_visual_focus
                 prompt = build_prompt(
                     topic,
                     duration_minutes,
-                    audience=str(request_meta.get("audience", "")),
-                    key_points=request_meta.get("key_points"),
-                    tone=str(request_meta.get("tone", "")),
-                    blueprint=blueprint,
-                    spine_template=str(request_meta.get("spine_template", "")),
-                    claim_catalog=claim_catalog,
+                    **prompt_kwargs,
                 )
 
                 script_response = None
                 script_provider = ""
                 script_model = ""
                 script_errors: list[str] = []
-                for script_client, candidate_model, candidate_provider in get_script_candidates(openai_api_key):
+                script_candidates = (
+                    get_script_candidates(openai_api_key, model_override=requested_script_model)
+                    if requested_script_model
+                    else get_script_candidates(openai_api_key)
+                )
+                for script_client, candidate_model, candidate_provider in script_candidates:
                     update_status(
                         job_dir,
                         status="running",
@@ -4688,9 +4918,14 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                                                 os.environ.get("VIDEO_FACTORY_REWRITE_MODEL_PRICES", "{}"))
                 script_sections = normalize_sections(script_data.get("sections", []), duration_minutes,
                                                        topic=topic, claim_catalog=claim_catalog, fit_history=fit_history)
+                expand_kwargs: dict[str, Any] = {
+                    "claim_catalog": claim_catalog,
+                    "rewrite_budget": rewrite_budget,
+                }
+                if requested_script_model:
+                    expand_kwargs["model_override"] = requested_script_model
                 script_sections, narration_expanded = _expand_underfilled_narration(
-                    script_sections, topic, duration_minutes, openai_api_key, claim_catalog=claim_catalog,
-                    rewrite_budget=rewrite_budget,
+                    script_sections, topic, duration_minutes, openai_api_key, **expand_kwargs,
                 )
                 script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes, fit_history=fit_history, phase="expansion")
                 script_data["sections"] = script_sections
@@ -4781,6 +5016,10 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 "total_duration_seconds": 0,
                 "claim_catalog": claim_catalog,
             }
+            if requested_presenter:
+                composition_data["presenter"] = requested_presenter
+            if requested_theme_palette:
+                composition_data["theme_palette"] = requested_theme_palette
             if claim_linkage == "tracked":
                 composition_data["claim_schema_version"] = CLAIM_SCHEMA_VERSION
 
@@ -5301,6 +5540,10 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     str(seo_metadata.get("youtube_description", "")), research_sources
                 )
                 seo_metadata["research_sources"] = research_sources
+            if requested_description_footer:
+                seo_metadata["youtube_description"] = _append_footer_to_description(
+                    str(seo_metadata.get("youtube_description", "")), requested_description_footer
+                )
             _atomic_write_json(job_dir / "seo.json", seo_metadata)
 
             stage = _enter_stage("text_checks")
@@ -5401,29 +5644,48 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     )
                     yt_copy_audio = bool(program_audio_normalized and not music_applied and yt_audio_filter is None)
                     yt_inline_metadata = True
+                    yt_meta = (yt_title, yt_desc, topic, requested_presenter) if requested_presenter else (yt_title, yt_desc, topic)
                     youtube_exported = export_youtube_deliverable(
                         youtube_export_source,
                         youtube_output,
                         youtube_premix,
                         audio_filter=yt_audio_filter,
-                        metadata=(yt_title, yt_desc, topic),
+                        metadata=yt_meta,
                         copy_audio=yt_copy_audio,
                     )
 
                 # Embed MP4 metadata
-                embed_video_metadata(
-                    selected_output,
-                    yt_title,
-                    yt_desc,
-                    topic,
-                )
+                if requested_presenter:
+                    embed_video_metadata(
+                        selected_output,
+                        yt_title,
+                        yt_desc,
+                        topic,
+                        presenter=requested_presenter,
+                    )
+                else:
+                    embed_video_metadata(
+                        selected_output,
+                        yt_title,
+                        yt_desc,
+                        topic,
+                    )
             if youtube_exported and youtube_output.exists() and not yt_inline_metadata:
-                embed_video_metadata(
-                    youtube_output,
-                    yt_title,
-                    yt_desc,
-                    topic,
-                )
+                if requested_presenter:
+                    embed_video_metadata(
+                        youtube_output,
+                        yt_title,
+                        yt_desc,
+                        topic,
+                        presenter=requested_presenter,
+                    )
+                else:
+                    embed_video_metadata(
+                        youtube_output,
+                        yt_title,
+                        yt_desc,
+                        topic,
+                    )
 
             stage = _enter_stage("finalize")
             try:
@@ -5593,7 +5855,8 @@ def _submit_video(req: VideoRequest):
                     raise StateError("Job status is missing; operator reconciliation required")
                 if job_dir and job_dir.exists() and any(p.name not in {"submission.json", "request.json", "delivery.json"} for p in job_dir.iterdir()):
                     raise StateError("Job has artifacts but no lifecycle state; operator reconciliation required")
-                if brief["seed_sources"] and not (RESEARCH_ENABLED and RESEARCH_STRICT_FETCH):
+                effective_research_enabled = brief["research_enabled"] if "research_enabled" in brief else RESEARCH_ENABLED
+                if brief["seed_sources"] and not (effective_research_enabled and RESEARCH_STRICT_FETCH):
                     raise HTTPException(status_code=422, detail="seed_sources require enabled strict research")
                 ensure_admission()
                 ensure_generation_credentials(req)

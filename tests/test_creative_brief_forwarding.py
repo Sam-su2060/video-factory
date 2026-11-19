@@ -131,6 +131,69 @@ class CreativeBriefTransportTest(unittest.TestCase):
             )
         )
 
+    def test_high_value_brief_overrides_validation_and_reuse_scope(self):
+        high_value = {
+            **BRIEF,
+            "presenter": "Cloud Ops Lab",
+            "description_footer": "More guides at https://example.com\nSubscribe for updates",
+            "theme_palette": "emerald-ops",
+            "script_model": "anthropic/claude-sonnet-4",
+            "research_enabled": True,
+            "research_recency_days": 30,
+            "visual_focus": "diagrams",
+        }
+        for command in ("start", "run"):
+            with self.subTest(command=command):
+                builder = getattr(self.bridge, f"_build_videojob_{command}")
+                args = self.cli.build_parser().parse_args(builder({"topic": "Fixture", **high_value})[1:])
+                brief = self.cli._brief_from_args(args)
+                for field in (
+                    "presenter", "description_footer", "theme_palette",
+                    "script_model", "research_enabled", "research_recency_days", "visual_focus",
+                ):
+                    self.assertEqual(high_value[field], brief[field])
+
+        for bad in (
+            {"presenter": "x" * 81},
+            {"description_footer": "y" * 601},
+            {"theme_palette": "neon-rainbow"},
+            {"script_model": "unlisted/model"},
+            {"research_enabled": "yes"},
+            {"research_recency_days": True},
+            {"research_recency_days": 366},
+            {"visual_focus": "3d-only"},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.bridge._build_videojob_start({"topic": "Fixture", **bad})
+            with self.subTest(bad_cli=bad), self.assertRaises(ValueError):
+                self.cli._validated_brief(bad)
+
+        legacy = {"topic": "Fixture", "duration": 0, "brief": {}}
+        self.assertTrue(
+            self.cli._same_reuse_scope(
+                legacy,
+                "Fixture",
+                0,
+                "",
+                False,
+                "",
+                brief={
+                    "presenter": "",
+                    "description_footer": "",
+                    "theme_palette": "auto",
+                    "script_model": "default",
+                    "research_enabled": None,
+                    "research_recency_days": 0,
+                    "visual_focus": "auto",
+                },
+            )
+        )
+        self.assertFalse(
+            self.cli._same_reuse_scope(
+                legacy, "Fixture", 0, "", False, "", brief={"theme_palette": "rose-pulse"}
+            )
+        )
+
     def test_invalid_visual_options_are_rejected_before_helpers_or_requests(self):
         invalid_flags = (None, "true", "false", 1, 0, [], {})
         invalid_fields = {

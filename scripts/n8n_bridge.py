@@ -396,6 +396,8 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
         "captions_enabled", "three_pilot_enabled", "visual_test_preset",
         "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds",
         "tts_voice", "tts_speed", "tts_provider", "call_to_action",
+        "presenter", "description_footer", "theme_palette", "script_model",
+        "research_enabled", "research_recency_days", "visual_focus",
     )
     brief = {name: body[name] for name in fields if name in body}
     for name in ("captions_enabled", "three_pilot_enabled"):
@@ -403,7 +405,7 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
             raise ValueError(f"invalid creative brief type for {name}")
     if brief.get("visual_test_preset", "") not in ("", "lease-showcase-v1"):
         raise ValueError("invalid visual_test_preset")
-    for name in ("tts_voice", "tts_provider", "call_to_action"):
+    for name in ("tts_voice", "tts_provider", "call_to_action", "presenter", "description_footer", "theme_palette", "script_model", "visual_focus"):
         if name in brief and brief[name] is not None and not isinstance(brief[name], str):
             raise ValueError(f"invalid creative brief type for {name}")
     if "tts_voice" in brief and brief["tts_voice"]:
@@ -415,6 +417,38 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
             raise ValueError("invalid creative brief value for tts_provider")
     if "call_to_action" in brief and brief["call_to_action"] and len(" ".join(brief["call_to_action"].split())) > 120:
         raise ValueError("invalid creative brief value for call_to_action")
+    if "presenter" in brief and brief["presenter"] and len(" ".join(brief["presenter"].split())) > 80:
+        raise ValueError("invalid creative brief value for presenter")
+    if "description_footer" in brief and brief["description_footer"]:
+        cleaned_footer = re.sub(
+            r"\n{3,}", "\n\n", brief["description_footer"].replace("\r\n", "\n").replace("\r", "\n").strip()
+        )
+        if len(cleaned_footer) > 600:
+            raise ValueError("invalid creative brief value for description_footer")
+    if "theme_palette" in brief and brief["theme_palette"]:
+        if brief["theme_palette"].strip().lower() not in {
+            "auto", "midnight-cyan", "teal-frost", "indigo-violet", "emerald-ops",
+            "purple-neon", "amber-incident", "rose-pulse",
+        }:
+            raise ValueError("invalid creative brief value for theme_palette")
+    if "script_model" in brief and brief["script_model"]:
+        cleaned_model = brief["script_model"].strip()
+        if cleaned_model.lower() not in {"auto", "default"} and cleaned_model not in {
+            "openai/gpt-4o", "openai/gpt-4o-mini", "anthropic/claude-sonnet-4",
+            "google/gemini-2.5-pro", "google/gemini-2.5-flash",
+        }:
+            raise ValueError("invalid creative brief value for script_model")
+    if "research_enabled" in brief and brief["research_enabled"] is not None:
+        re_val = brief["research_enabled"]
+        if type(re_val) is not bool and not (isinstance(re_val, str) and re_val.strip().lower() in {"", "auto", "default"}):
+            raise ValueError("invalid creative brief value for research_enabled")
+    if "research_recency_days" in brief and brief["research_recency_days"] is not None:
+        days_val = brief["research_recency_days"]
+        if isinstance(days_val, bool) or type(days_val) is not int or (days_val != 0 and not 1 <= days_val <= 365):
+            raise ValueError("invalid creative brief value for research_recency_days")
+    if "visual_focus" in brief and brief["visual_focus"]:
+        if brief["visual_focus"].strip().lower() not in {"auto", "diagrams", "code", "motion", "tables"}:
+            raise ValueError("invalid creative brief value for visual_focus")
     if "tts_speed" in brief and brief["tts_speed"] is not None:
         spd = brief["tts_speed"]
         if isinstance(spd, bool) or not isinstance(spd, (int, float)) or not math.isfinite(spd):
@@ -589,6 +623,11 @@ def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tu
     if not title:
         raise ValueError("title is required")
 
+    raw_category = body.get("category_id")
+    category_id = "28" if raw_category in (None, "") else str(raw_category).strip()
+    if isinstance(raw_category, bool) or not re.fullmatch(r"\d{1,2}", category_id) or not 1 <= int(category_id) <= 99:
+        raise BridgeRequestError("invalid category_id", 400)
+
     cmd = [
         YOUTUBE_UPLOAD_BIN,
         "--file",
@@ -600,7 +639,7 @@ def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tu
         "--privacy-status",
         privacy,
         "--category-id",
-        str(body.get("category_id", "28")),
+        category_id,
         "--timeout",
         str(body.get("timeout", 120)),
     ]
@@ -639,7 +678,7 @@ def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tu
         if not (isinstance(existing, dict) and existing.get("video_id")):
             tag_values = [tag.strip() for tag in str(tags).split(",") if tag.strip()]
             snippet = {"title": title, "description": str(body.get("description") or seo.get("youtube_description") or ""),
-                       "categoryId": str(body.get("category_id", "28"))}
+                       "categoryId": category_id}
             if tag_values:
                 snippet["tags"] = tag_values
             metadata = {"snippet": snippet, "status": {"privacyStatus": privacy,
