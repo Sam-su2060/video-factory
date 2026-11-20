@@ -63,6 +63,14 @@ class ProductionWorkflowTest(unittest.TestCase):
         form_node = self.nodes["Production Form"]
         self.assertEqual("n8n-nodes-base.formTrigger", form_node["type"])
         self.assertEqual(2.5, form_node["typeVersion"])
+        form_options = form_node["parameters"]["options"]
+        self.assertEqual("video-factory", form_options["path"])
+        respond_vals = form_options["respondWithOptions"]["values"]
+        self.assertEqual("text", respond_vals["respondWith"])
+        self.assertTrue(respond_vals["formSubmittedText"].strip())
+        inputs_notes = self.nodes["Production Inputs"]["notes"]
+        self.assertIn("NOT 'Execute step'", inputs_notes)
+        self.assertNotIn("Use Production Form ('Execute step')", inputs_notes)
         form_fields = {f["fieldName"]: f for f in form_node["parameters"]["formFields"]["values"]}
         self.assertEqual("dropdown", form_fields["tts_voice"]["fieldType"])
         self.assertEqual("dropdown", form_fields["tts_speed"]["fieldType"])

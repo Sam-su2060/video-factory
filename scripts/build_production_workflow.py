@@ -662,8 +662,15 @@ def build_workflow() -> dict:
                 "formFields": {"values": form_fields},
                 "responseMode": "onReceived",
                 "options": {
+                    "path": "video-factory",
                     "buttonLabel": "Start Video Job",
                     "appendAttribution": False,
+                    "respondWithOptions": {
+                        "values": {
+                            "respondWith": "text",
+                            "formSubmittedText": "Video job submitted! Track progress and preview/download in n8n Executions.",
+                        }
+                    },
                 },
             },
             "id": _uid("Production Form"),
@@ -689,8 +696,9 @@ def build_workflow() -> dict:
             "typeVersion": 3.4,
             "position": [540, 300],
             "notes": (
-                "Hardened production workflow (inactive by default; upload_to_youtube defaults false, private-only, bounded 85m poll limit). "
-                "Use Production Form ('Execute step') for interactive dropdowns, or click 'Execute workflow' via Manual Trigger. "
+                "Hardened production workflow (inactive template; upload_to_youtube defaults false, private-only, bounded 85m poll limit). "
+                "If Published/Active: open https://clawsrv.tail6629b1.ts.net:51443/form/video-factory directly (no timeout, runs full workflow). "
+                "If Inactive (test mode): use canvas bottom button 'Execute workflow' -> 'from Production Form' (NOT 'Execute step', which stops after the form node) and submit within 2 min (n8n test-webhook timeout). "
                 "Voice Gallery: https://clawsrv.tail6629b1.ts.net:50493/"
             ),
             "notesInFlow": True,
