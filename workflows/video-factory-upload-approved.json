@@ -1,0 +1,268 @@
+{
+  "id": "82d97287-e3a0-5bb1-88fe-3f4dcaf57846",
+  "name": "Video Factory - Upload Approved",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "video-factory-upload",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a94afce3-ad84-5c99-8059-0ba35ed55214",
+      "name": "Upload Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "f9d99b4f-eb73-5b1b-82d1-91dac1807c4e"
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "12b5aa0a-64ec-5e6b-9a18-9c9af58e7cb8",
+              "name": "job_id",
+              "type": "string",
+              "value": "={{ (() => { const raw = String(($json.body ?? $json).job_id ?? '').trim(); return /^job_[0-9a-f]{8}$/.test(raw) ? raw : ''; })() }}"
+            },
+            {
+              "id": "10777d17-0d1f-5ea4-b222-1308800e2d92",
+              "name": "confirm",
+              "type": "boolean",
+              "value": "={{ ($json.body ?? $json).confirm === true }}"
+            },
+            {
+              "id": "e2886a68-c463-5af7-acc3-97de67d062a6",
+              "name": "valid",
+              "type": "boolean",
+              "value": "={{ /^job_[0-9a-f]{8}$/.test(String(($json.body ?? $json).job_id ?? '').trim()) && ($json.body ?? $json).confirm === true }}"
+            },
+            {
+              "id": "55a4bd91-1bbd-5b93-80d6-991ee952e1cf",
+              "name": "privacy_status",
+              "type": "string",
+              "value": "private"
+            },
+            {
+              "id": "b5c5ace5-1e36-5918-a2b9-c483a2776fb2",
+              "name": "category_id",
+              "type": "string",
+              "value": "={{ (() => { const raw = String(($json.body ?? $json).category_id ?? '').trim(); return /^\\d{1,2}$/.test(raw) && Number(raw) >= 1 && Number(raw) <= 99 ? String(Number(raw)) : '28'; })() }}"
+            },
+            {
+              "id": "40e3e693-52f3-534c-aebb-3f35ca552a72",
+              "name": "caption_language",
+              "type": "string",
+              "value": "={{ (() => { const raw = String(($json.body ?? $json).caption_language ?? '').trim(); return /^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{2,8})?$/.test(raw) ? raw : 'en'; })() }}"
+            },
+            {
+              "id": "43db53ca-0c31-5219-9fe8-535bf757a5a9",
+              "name": "caption_name",
+              "type": "string",
+              "value": "={{ String(($json.body ?? $json).caption_name ?? '').trim().slice(0, 100) || 'English' }}"
+            },
+            {
+              "id": "f1c205fd-9ff5-53c8-9420-49753c27e74c",
+              "name": "upload_thumbnail",
+              "type": "boolean",
+              "value": "={{ ($json.body ?? $json).upload_thumbnail !== false }}"
+            },
+            {
+              "id": "bb2a2115-d6c3-5cae-8704-7ac4be332038",
+              "name": "upload_captions",
+              "type": "boolean",
+              "value": "={{ ($json.body ?? $json).upload_captions !== false }}"
+            },
+            {
+              "id": "0eae6577-8a63-54f4-a674-554b362e0351",
+              "name": "dry_run",
+              "type": "boolean",
+              "value": "={{ ($json.body ?? $json).dry_run === true }}"
+            }
+          ]
+        }
+      },
+      "id": "cba65516-f4b0-5290-bc91-99a3cc74e96f",
+      "name": "Validate Upload Request",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        460,
+        300
+      ],
+      "notes": "Decoupled private-only upload workflow triggered by Video Factory Studio after operator preview. Requires valid job_id and confirm=true; privacy_status is locked to private and bridge/uploader enforce upload QC.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.valid === true }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "f31d2f4a-96fe-5b1f-8ac6-9d2529834aa4",
+      "name": "Is Valid Upload Request?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        700,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: \"invalid_upload_request\" }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "9ad08521-5724-560a-a799-00566284e3c6",
+      "name": "Respond Invalid Request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.2.2:50092/youtube/upload",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "youTubeOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n    job_id: $json.job_id,\n    privacy_status: \"private\",\n    category_id: $json.category_id,\n    caption_language: $json.caption_language,\n    caption_name: $json.caption_name,\n    made_for_kids: false,\n    dry_run: $json.dry_run === true,\n    upload_thumbnail: $json.upload_thumbnail === true,\n    upload_captions: $json.upload_captions === true,\n    timeout: 600\n  }) }}",
+        "options": {
+          "timeout": 900000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "fa4c7a11-0435-5ca1-86f2-a4d71bebbb48",
+      "name": "Upload to YouTube",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        200
+      ],
+      "retryOnFail": false,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "youTubeOAuth2Api": {
+          "id": "uM1kJq7q9N4HB3yG",
+          "name": "YouTube account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify((() => {\n    const code = typeof $json.statusCode === 'number' ? $json.statusCode : 502;\n    const raw = $json.body;\n    if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;\n    if (typeof raw === 'string') {\n      try {\n        const parsed = JSON.parse(raw);\n        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;\n      } catch {}\n    }\n    return { ok: code >= 200 && code < 300, statusCode: code };\n  })()) }}",
+        "options": {
+          "responseCode": "={{ typeof $json.statusCode === 'number' && $json.statusCode >= 200 && $json.statusCode < 600 ? $json.statusCode : 502 }}"
+        }
+      },
+      "id": "f79de90f-09fb-5cd7-97d3-a13d3c4b74fb",
+      "name": "Respond Upload Result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1220,
+        200
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Upload Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Upload Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Upload Request": {
+      "main": [
+        [
+          {
+            "node": "Is Valid Upload Request?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid Upload Request?": {
+      "main": [
+        [
+          {
+            "node": "Upload to YouTube",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Invalid Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload to YouTube": {
+      "main": [
+        [
+          {
+            "node": "Respond Upload Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionTimeout": 1200,
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}

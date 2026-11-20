@@ -1,0 +1,35 @@
+[Unit]
+Description=Video Factory Studio Tailnet UI and Outbound Notifier
+After=network-online.target n8n-bridge.service video-factory-secrets.service
+Wants=network-online.target video-factory-secrets.service
+
+[Service]
+Type=simple
+User=openclawsvc
+Group=openclawsvc
+EnvironmentFile=-/run/zeroclaw/zeroclaw.env
+EnvironmentFile=-/etc/n8n/n8n.env
+EnvironmentFile=-/run/video-factory/telegram.env
+Environment=STUDIO_HOST=127.0.0.1
+Environment=STUDIO_PORT=50094
+Environment=STUDIO_UI_ENABLED=true
+Environment=STUDIO_PUBLIC_URL=https://clawsrv.tail6629b1.ts.net:50494
+Environment=STUDIO_DEFAULTS_PATH=/var/lib/video-factory-studio/defaults.json
+Environment=VIDEO_FACTORY_DATA_ROOT=/home/user3/n8n_srv/video-factory/data
+Environment=STUDIO_KOKORO_URL=http://127.0.0.1:50093
+Environment=STUDIO_KOKORO_GALLERY_URL=https://clawsrv.tail6629b1.ts.net:50493/
+Environment=STUDIO_N8N_CREATE_WEBHOOK_URL=http://127.0.0.1:5678/webhook/video-factory-studio
+Environment=STUDIO_N8N_UPLOAD_WEBHOOK_URL=http://127.0.0.1:5678/webhook/video-factory-upload
+ExecStart=/usr/bin/python3 /var/lib/video-factory/current/helpers/video_factory_studio.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+StateDirectory=video-factory-studio
+ReadWritePaths=/var/lib/video-factory-studio
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

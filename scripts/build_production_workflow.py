@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
 
@@ -19,6 +18,9 @@ JOB_ID_JS = (
     "&& /^job_[0-9a-f]{8}$/.test($node[\"Check Status\"].json.job_id) "
     "? $node[\"Check Status\"].json.job_id : ''"
 )
+SRC_JS = "(typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.trigger_source) || 'manual'"
+INP_JS = "(typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.payload != null ? $node['Capture Trigger Input'].json.payload : $json)"
+DEF_JS = "($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {})"
 
 
 def _uid(key: str) -> str:
@@ -34,10 +36,10 @@ def _assignment(node_name: str, field_name: str, field_type: str, value) -> dict
     }
 
 
-def _http_options(*, timeout: int, response_format: str | None = None) -> dict:
-    response = {"neverError": False}
+def _http_options(*, timeout: int, response_format: str | None = None, never_error: bool = False) -> dict:
+    response: dict[str, object] = {"neverError": never_error}
     if response_format == "file":
-        response = {"responseFormat": "file", "outputPropertyName": "data", "neverError": False}
+        response = {"responseFormat": "file", "outputPropertyName": "data", "neverError": never_error}
     return {
         "timeout": timeout,
         "allowUnauthorizedCerts": False,
@@ -86,134 +88,159 @@ def _form_dropdown_field(
     }
 
 
-def _bool_dropdown_expr(field_name: str, *, default_true: bool = False) -> str:
-    if default_true:
-        return (
-            f"={{{{ typeof $json.{field_name} === 'boolean' ? $json.{field_name} "
-            f": ($json.{field_name} == null || String($json.{field_name}).trim() === '' "
-            f"? true : String($json.{field_name}).trim().split(/\\s+/)[0].toLowerCase() === 'true') }}}}"
-        )
+def _coalesce_string_expr(field_name: str) -> str:
     return (
-        f"={{{{ typeof $json.{field_name} === 'boolean' ? $json.{field_name} "
-        f": String($json.{field_name} ?? '').trim().split(/\\s+/)[0].toLowerCase() === 'true' }}}}"
+        f"={{{{ (() => {{ const src = {SRC_JS}; const inp = {INP_JS}; const defs = {DEF_JS}; "
+        f"if (src === 'studio_webhook' && inp.{field_name} !== undefined) return String(inp.{field_name} ?? '').trim(); "
+        f"const raw = String(inp.{field_name} ?? '').trim(); "
+        f"return raw || String(defs.{field_name} ?? '').trim(); }})() }}}}"
+    )
+
+
+def _coalesce_token_expr(field_name: str, *, lowercase: bool = True, auto_words: tuple[str, ...] = ("auto", "default")) -> str:
+    norm = ".toLowerCase()" if lowercase else ""
+    auto_checks = " && ".join(f"tok.toLowerCase() !== '{word}'" for word in auto_words)
+    def_checks = " && ".join(f"dtok.toLowerCase() !== '{word}'" for word in auto_words)
+    return (
+        f"={{{{ (() => {{ const src = {SRC_JS}; const inp = {INP_JS}; const defs = {DEF_JS}; "
+        f"const tok = String(inp.{field_name} ?? '').trim().split(/\\s+/)[0]{norm}; "
+        f"if (src === 'studio_webhook' && inp.{field_name} !== undefined) return tok && {auto_checks} ? tok : ''; "
+        f"if (tok && {auto_checks}) return tok; "
+        f"const dtok = String(defs.{field_name} ?? '').trim().split(/\\s+/)[0]{norm}; "
+        f"return dtok && {def_checks} ? dtok : ''; }})() }}}}"
+    )
+
+
+def _coalesce_bool_expr(field_name: str, *, default_true: bool = False) -> str:
+    fallback = "true" if default_true else "false"
+    return (
+        f"={{{{ (() => {{ const inp = {INP_JS}; const defs = {DEF_JS}; "
+        f"const raw = inp.{field_name}; "
+        f"if (typeof raw === 'boolean') return raw; "
+        f"const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); "
+        f"if (tok === 'true') return true; "
+        f"if (tok === 'false') return false; "
+        f"if (typeof defs.{field_name} === 'boolean') return defs.{field_name}; "
+        f"return {fallback}; }})() }}}}"
     )
 
 
 def build_workflow() -> dict:
+    capture_assignments = [
+        _assignment(
+            "Capture Trigger Input",
+            "trigger_source",
+            "string",
+            "={{ ($json && typeof $json.body === 'object' && $json.body !== null && ('headers' in $json || 'webhookUrl' in $json || $json.body._source === 'video_factory_studio')) ? 'studio_webhook' : (($json && ('formMode' in $json || 'submittedAt' in $json || 'target_duration_seconds' in $json || 'topic' in $json)) ? 'production_form' : 'manual') }}",
+        ),
+        _assignment(
+            "Capture Trigger Input",
+            "payload",
+            "object",
+            "={{ ($json && typeof $json.body === 'object' && $json.body !== null && ('headers' in $json || 'webhookUrl' in $json || $json.body._source === 'video_factory_studio')) ? $json.body : ($json || {}) }}",
+        ),
+    ]
+
     inputs_assignments = [
+        _assignment(
+            "Production Inputs",
+            "_from_studio_webhook",
+            "boolean",
+            f"={{{{ ({SRC_JS}) === 'studio_webhook' }}}}",
+        ),
         _assignment(
             "Production Inputs",
             "topic",
             "string",
-            '={{ $json.topic != null && String($json.topic).trim() ? String($json.topic).trim() : "AI Agents in Production: From Demo Magic to Reliable Systems" }}',
+            f'={{{{ (() => {{ const inp = {INP_JS}; return inp.topic != null && String(inp.topic).trim() ? String(inp.topic).trim() : "AI Agents in Production: From Demo Magic to Reliable Systems"; }})() }}}}',
         ),
         _assignment(
             "Production Inputs",
             "target_duration_seconds",
             "number",
-            "={{ (() => { const raw = $json.target_duration_seconds; if (typeof raw === 'number' && Number.isFinite(raw)) return raw; const m = String(raw ?? '').trim().match(/^(\\d+)/); return m ? Number(m[1]) : 60; })() }}",
+            f"={{{{ (() => {{ const inp = {INP_JS}; const defs = {DEF_JS}; const raw = inp.target_duration_seconds; if (typeof raw === 'number' && Number.isFinite(raw)) return raw; const m = String(raw ?? '').trim().match(/^(\\d+)/); if (m) return Number(m[1]); if (typeof defs.target_duration_seconds === 'number' && Number.isFinite(defs.target_duration_seconds)) return defs.target_duration_seconds; return 60; }})() }}}}",
         ),
         _assignment(
             "Production Inputs",
             "duration_minutes",
             "number",
-            "={{ typeof $json.duration_minutes === 'number' && Number.isFinite($json.duration_minutes) ? $json.duration_minutes : 0 }}",
+            f"={{{{ (() => {{ const inp = {INP_JS}; return typeof inp.duration_minutes === 'number' && Number.isFinite(inp.duration_minutes) ? inp.duration_minutes : 0; }})() }}}}",
         ),
-        _assignment(
-            "Production Inputs",
-            "spine_template",
-            "string",
-            "={{ (() => { const tok = String($json.spine_template ?? '').trim().split(/\\s+/)[0].toLowerCase(); return !tok || tok === 'auto' || tok === 'default' ? '' : tok; })() }}",
-        ),
-        _assignment(
-            "Production Inputs",
-            "visual_focus",
-            "string",
-            "={{ (() => { const tok = String($json.visual_focus ?? '').trim().split(/\\s+/)[0].toLowerCase(); return !tok || tok === 'auto' ? '' : tok; })() }}",
-        ),
-        _assignment(
-            "Production Inputs",
-            "theme_palette",
-            "string",
-            "={{ (() => { const tok = String($json.theme_palette ?? '').trim().split(/\\s+/)[0].toLowerCase(); return !tok || tok === 'auto' ? '' : tok; })() }}",
-        ),
-        _assignment(
-            "Production Inputs",
-            "script_model",
-            "string",
-            "={{ (() => { const tok = String($json.script_model ?? '').trim().split(/\\s+/)[0]; return !tok || tok === 'default' || tok === 'auto' ? '' : tok; })() }}",
-        ),
+        _assignment("Production Inputs", "spine_template", "string", _coalesce_token_expr("spine_template")),
+        _assignment("Production Inputs", "visual_focus", "string", _coalesce_token_expr("visual_focus", auto_words=("auto",))),
+        _assignment("Production Inputs", "theme_palette", "string", _coalesce_token_expr("theme_palette", auto_words=("auto",))),
+        _assignment("Production Inputs", "script_model", "string", _coalesce_token_expr("script_model", lowercase=False)),
         _assignment(
             "Production Inputs",
             "research_enabled",
             "string",
-            "={{ (() => { if (typeof $json.research_enabled === 'boolean') return String($json.research_enabled); const tok = String($json.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'off') return 'false'; if (tok.startsWith('on_')) return 'true'; return ''; })() }}",
+            f"={{{{ (() => {{ const src = {SRC_JS}; const inp = {INP_JS}; const defs = {DEF_JS}; if (typeof inp.research_enabled === 'boolean') return String(inp.research_enabled); const rawEnabled = String(inp.research_enabled ?? '').trim().toLowerCase(); if (rawEnabled === 'true' || rawEnabled === 'false') return rawEnabled; const tok = String(inp.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'off') return 'false'; if (tok.startsWith('on_')) return 'true'; if (src === 'studio_webhook' && (inp.research_mode !== undefined || inp.research_enabled !== undefined)) return ''; const dtok = String(defs.research_mode ?? '').trim().toLowerCase(); if (dtok === 'off') return 'false'; if (dtok.startsWith('on_')) return 'true'; return ''; }})() }}}}",
         ),
         _assignment(
             "Production Inputs",
             "research_recency_days",
             "number",
-            "={{ (() => { if (typeof $json.research_recency_days === 'number' && Number.isInteger($json.research_recency_days)) return $json.research_recency_days; const tok = String($json.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); const m = tok.match(/^on_(\\d+)d$/); return m ? Number(m[1]) : 0; })() }}",
+            f"={{{{ (() => {{ const src = {SRC_JS}; const inp = {INP_JS}; const defs = {DEF_JS}; if (typeof inp.research_recency_days === 'number' && Number.isInteger(inp.research_recency_days) && inp.research_recency_days >= 0) return inp.research_recency_days; const tok = String(inp.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); const m = tok.match(/^on_(\\d+)d$/); if (m) return Number(m[1]); if (src === 'studio_webhook' && inp.research_mode !== undefined) return 0; const dtok = String(defs.research_mode ?? '').trim().toLowerCase(); const dm = dtok.match(/^on_(\\d+)d$/); return dm ? Number(dm[1]) : 0; }})() }}}}",
         ),
-        _assignment("Production Inputs", "audience", "string", "={{ String($json.audience ?? '').trim() }}"),
+        _assignment("Production Inputs", "audience", "string", _coalesce_string_expr("audience")),
         _assignment(
             "Production Inputs",
             "key_points",
             "array",
-            "={{ Array.isArray($json.key_points) ? $json.key_points : ($json.key_points ? String($json.key_points).split(/\\r?\\n|;/).map(s => s.trim()).filter(Boolean) : []) }}",
+            f"={{{{ (() => {{ const inp = {INP_JS}; return Array.isArray(inp.key_points) ? inp.key_points : (inp.key_points ? String(inp.key_points).split(/\\r?\\n|;/).map(s => s.trim()).filter(Boolean) : []); }})() }}}}",
         ),
-        _assignment("Production Inputs", "tone", "string", "={{ String($json.tone ?? '').trim() }}"),
+        _assignment("Production Inputs", "tone", "string", _coalesce_string_expr("tone")),
         _assignment(
             "Production Inputs",
             "tts_voice",
             "string",
-            "={{ (() => { const custom = String($json.tts_voice_custom ?? '').trim(); if (custom) return custom; const raw = String($json.tts_voice ?? '').trim(); if (!raw) return 'am_liam'; const tok = raw.split(/\\s+/)[0]; return tok === 'server_default' ? '' : tok; })() }}",
+            f"={{{{ (() => {{ const src = {SRC_JS}; const inp = {INP_JS}; const defs = {DEF_JS}; const custom = String(inp.tts_voice_custom ?? '').trim(); if (custom) return custom; const raw = String(inp.tts_voice ?? '').trim(); if (src === 'studio_webhook' && inp.tts_voice !== undefined) {{ const tok = raw.split(/\\s+/)[0]; return !tok || tok === 'server_default' ? '' : tok; }} if (raw) {{ const tok = raw.split(/\\s+/)[0]; return tok === 'server_default' ? '' : tok; }} if (defs.tts_voice !== undefined) {{ const dv = String(defs.tts_voice ?? '').trim().split(/\\s+/)[0]; return dv === 'server_default' ? '' : dv; }} return 'am_liam'; }})() }}}}",
         ),
         _assignment(
             "Production Inputs",
             "tts_speed",
             "number",
-            "={{ (() => { const raw = $json.tts_speed; if (typeof raw === 'number' && Number.isFinite(raw)) return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0]; const n = tok ? Number(tok) : NaN; return Number.isFinite(n) ? n : 1.1; })() }}",
+            f"={{{{ (() => {{ const inp = {INP_JS}; const defs = {DEF_JS}; const raw = inp.tts_speed; if (typeof raw === 'number' && Number.isFinite(raw)) return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0]; const n = tok ? Number(tok) : NaN; if (Number.isFinite(n)) return n; if (typeof defs.tts_speed === 'number' && Number.isFinite(defs.tts_speed)) return defs.tts_speed; return 1.1; }})() }}}}",
         ),
-        _assignment(
-            "Production Inputs",
-            "tts_provider",
-            "string",
-            "={{ (() => { const tok = String($json.tts_provider ?? '').trim().split(/\\s+/)[0].toLowerCase(); return !tok || tok === 'auto' ? '' : tok; })() }}",
-        ),
-        _assignment("Production Inputs", "presenter", "string", "={{ String($json.presenter ?? '').trim() }}"),
-        _assignment("Production Inputs", "call_to_action", "string", "={{ String($json.call_to_action ?? '').trim() }}"),
-        _assignment("Production Inputs", "description_footer", "string", "={{ String($json.description_footer ?? '').trim() }}"),
+        _assignment("Production Inputs", "tts_provider", "string", _coalesce_token_expr("tts_provider", auto_words=("auto",))),
+        _assignment("Production Inputs", "presenter", "string", _coalesce_string_expr("presenter")),
+        _assignment("Production Inputs", "call_to_action", "string", _coalesce_string_expr("call_to_action")),
+        _assignment("Production Inputs", "description_footer", "string", _coalesce_string_expr("description_footer")),
         _assignment("Production Inputs", "seed_sources", "array", []),
-        _assignment("Production Inputs", "draft", "boolean", _bool_dropdown_expr("draft")),
-        _assignment("Production Inputs", "background_music", "boolean", _bool_dropdown_expr("background_music")),
-        _assignment("Production Inputs", "captions_enabled", "boolean", _bool_dropdown_expr("captions_enabled", default_true=True)),
-        _assignment("Production Inputs", "three_pilot_enabled", "boolean", _bool_dropdown_expr("three_pilot_enabled")),
-        _assignment("Production Inputs", "render_drawio_diagrams", "boolean", _bool_dropdown_expr("render_drawio_diagrams")),
+        _assignment("Production Inputs", "draft", "boolean", _coalesce_bool_expr("draft")),
+        _assignment("Production Inputs", "background_music", "boolean", _coalesce_bool_expr("background_music")),
+        _assignment("Production Inputs", "captions_enabled", "boolean", _coalesce_bool_expr("captions_enabled", default_true=True)),
+        _assignment("Production Inputs", "three_pilot_enabled", "boolean", _coalesce_bool_expr("three_pilot_enabled")),
+        _assignment("Production Inputs", "render_drawio_diagrams", "boolean", _coalesce_bool_expr("render_drawio_diagrams")),
         _assignment("Production Inputs", "delivery_targets", "array", []),
         _assignment("Production Inputs", "telegram_chat_id", "string", ""),
         _assignment("Production Inputs", "download_mp4", "boolean", True),
-        _assignment("Production Inputs", "upload_to_youtube", "boolean", _bool_dropdown_expr("upload_to_youtube")),
-        _assignment("Production Inputs", "upload_thumbnail", "boolean", True),
-        _assignment("Production Inputs", "upload_captions", "boolean", True),
+        _assignment(
+            "Production Inputs",
+            "upload_to_youtube",
+            "boolean",
+            f"={{{{ (() => {{ const src = {SRC_JS}; const inp = {INP_JS}; if (src !== 'production_form') return false; return typeof inp.upload_to_youtube === 'boolean' ? inp.upload_to_youtube : String(inp.upload_to_youtube ?? '').trim().split(/\\s+/)[0].toLowerCase() === 'true'; }})() }}}}",
+        ),
+        _assignment("Production Inputs", "upload_thumbnail", "boolean", _coalesce_bool_expr("upload_thumbnail", default_true=True)),
+        _assignment("Production Inputs", "upload_captions", "boolean", _coalesce_bool_expr("upload_captions", default_true=True)),
         _assignment("Production Inputs", "youtube_privacy_status", "string", "private"),
         _assignment(
             "Production Inputs",
             "youtube_category_id",
             "string",
-            "={{ (() => { const tok = String($json.youtube_category_id ?? '').trim().split(/\\s+/)[0]; return /^\\d{1,2}$/.test(tok) ? tok : '28'; })() }}",
+            f"={{{{ (() => {{ const inp = {INP_JS}; const defs = {DEF_JS}; const tok = String(inp.youtube_category_id ?? '').trim().split(/\\s+/)[0]; if (/^\\d{{1,2}}$/.test(tok)) return tok; const dtok = String(defs.youtube_category_id ?? '').trim().split(/\\s+/)[0]; return /^\\d{{1,2}}$/.test(dtok) ? dtok : '28'; }})() }}}}",
         ),
         _assignment(
             "Production Inputs",
             "caption_language",
             "string",
-            "={{ (() => { const tok = String($json.caption_language ?? '').trim().split(/\\s+/)[0]; return tok || 'en'; })() }}",
+            f"={{{{ (() => {{ const inp = {INP_JS}; const defs = {DEF_JS}; const tok = String(inp.caption_language ?? '').trim().split(/\\s+/)[0]; if (tok) return tok; const dtok = String(defs.caption_language ?? '').trim().split(/\\s+/)[0]; return dtok || 'en'; }})() }}}}",
         ),
         _assignment(
             "Production Inputs",
             "caption_name",
             "string",
-            "={{ (() => { const explicit = String($json.caption_name ?? '').trim(); if (explicit) return explicit; const rawLang = String($json.caption_language ?? '').trim(); const m = rawLang.match(/\\(([^)]+)\\)/); return m ? m[1].trim() : 'English'; })() }}",
+            f"={{{{ (() => {{ const inp = {INP_JS}; const defs = {DEF_JS}; const explicit = String(inp.caption_name ?? '').trim(); if (explicit) return explicit; const rawLang = String(inp.caption_language ?? '').trim(); const m = rawLang.match(/\\(([^)]+)\\)/); if (m) return m[1].trim(); const dname = String(defs.caption_name ?? '').trim(); return dname || 'English'; }})() }}}}",
         ),
         _assignment("Production Inputs", "youtube_made_for_kids", "boolean", False),
         _assignment("Production Inputs", "youtube_dry_run", "boolean", False),
@@ -492,6 +519,29 @@ def build_workflow() -> dict:
     timeout: 600
   }) }}"""
 
+    notify_success_body = """={{ JSON.stringify({
+    event: "completed",
+    job_id: $json.job_id,
+    stage: $json.stage,
+    outcome: $json.outcome,
+    requested_duration_seconds: $json.requested_duration_seconds,
+    measured_duration_seconds: $json.measured_duration_seconds,
+    total_elapsed_seconds: $json.total_elapsed_seconds,
+    qc: {
+      quality_diagnostic_status: $json.quality_diagnostic_status,
+      mix_diagnostic_status: $json.mix_diagnostic_status,
+      final_text_check_status: $json.final_text_check_status,
+      upload_qc_status: $json.upload_qc_status
+    }
+  }) }}"""
+
+    notify_failure_body = """={{ JSON.stringify({
+    event: "failed",
+    job_id: $json.job_id,
+    stage: $json.stage,
+    outcome: $json.outcome
+  }) }}"""
+
     summary_assignments = [
         _assignment("Production Summary", "preview_ready", "boolean", "={{ !!$binary?.data }}"),
         _assignment("Production Summary", "job_id", "string", f"={{{{ {JOB_ID_JS} }}}}"),
@@ -653,6 +703,20 @@ def build_workflow() -> dict:
     nodes = [
         {
             "parameters": {
+                "httpMethod": "POST",
+                "path": "video-factory-studio",
+                "responseMode": "responseNode",
+                "options": {},
+            },
+            "id": _uid("Studio Webhook"),
+            "name": "Studio Webhook",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 2,
+            "position": [-80, -100],
+            "webhookId": _uid("Studio Webhook/webhook"),
+        },
+        {
+            "parameters": {
                 "authentication": "none",
                 "formTitle": "Video Factory — Create Production Video",
                 "formDescription": (
@@ -677,7 +741,7 @@ def build_workflow() -> dict:
             "name": "Production Form",
             "type": "n8n-nodes-base.formTrigger",
             "typeVersion": 2.5,
-            "position": [220, 140],
+            "position": [-80, 140],
             "webhookId": _uid("Production Form/webhook"),
         },
         {
@@ -686,7 +750,30 @@ def build_workflow() -> dict:
             "name": "Manual Trigger",
             "type": "n8n-nodes-base.manualTrigger",
             "typeVersion": 1,
-            "position": [220, 420],
+            "position": [-80, 420],
+        },
+        {
+            "parameters": {"options": {}, "assignments": {"assignments": capture_assignments}},
+            "id": _uid("Capture Trigger Input"),
+            "name": "Capture Trigger Input",
+            "type": "n8n-nodes-base.set",
+            "typeVersion": 3.4,
+            "position": [160, 180],
+        },
+        {
+            "parameters": {
+                "method": "GET",
+                "url": "http://10.0.2.2:50094/api/defaults",
+                "sendHeaders": True,
+                "headerParameters": bridge_headers,
+                "options": _http_options(timeout=5000, never_error=True),
+            },
+            "id": _uid("Fetch Saved Defaults"),
+            "name": "Fetch Saved Defaults",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [360, 180],
+            "onError": "continueRegularOutput",
         },
         {
             "parameters": {"options": {}, "assignments": {"assignments": inputs_assignments}},
@@ -694,10 +781,10 @@ def build_workflow() -> dict:
             "name": "Production Inputs",
             "type": "n8n-nodes-base.set",
             "typeVersion": 3.4,
-            "position": [540, 300],
+            "position": [560, 300],
             "notes": (
                 "Hardened production workflow (inactive template; upload_to_youtube defaults false, private-only, bounded 85m poll limit). "
-                "If Published/Active: open https://clawsrv.tail6629b1.ts.net:51443/form/video-factory directly (no timeout, runs full workflow). "
+                "Supports Studio Webhook (Tailnet UI :50494), Production Form (/form/video-factory), and Manual Trigger, coalescing saved Studio defaults. "
                 "If Inactive (test mode): use canvas bottom button 'Execute workflow' -> 'from Production Form' (NOT 'Execute step', which stops after the form node) and submit within 2 min (n8n test-webhook timeout). "
                 "Voice Gallery: https://clawsrv.tail6629b1.ts.net:50493/"
             ),
@@ -722,12 +809,39 @@ def build_workflow() -> dict:
             "retryOnFail": False,
         },
         {
+            "parameters": {
+                "conditions": {
+                    "boolean": [{
+                        "value1": '={{ $node["Production Inputs"].json["_from_studio_webhook"] === true }}',
+                        "value2": True,
+                    }],
+                },
+            },
+            "id": _uid("From Studio Webhook?"),
+            "name": "From Studio Webhook?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [950, 300],
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": '={{ JSON.stringify({ ok: true, job_id: $node["Start Video Job"].json.job_id || "", status: $node["Start Video Job"].json.status || "queued", preview_url: "https://clawsrv.tail6629b1.ts.net:50494/jobs/" + ($node["Start Video Job"].json.job_id || "") }) }}',
+                "options": {"responseCode": 200},
+            },
+            "id": _uid("Respond to Studio"),
+            "name": "Respond to Studio",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1.1,
+            "position": [1080, 140],
+        },
+        {
             "parameters": {"amount": 90, "unit": "seconds"},
             "id": _uid("Wait"),
             "name": "Wait",
             "type": "n8n-nodes-base.wait",
             "typeVersion": 1,
-            "position": [1080, 300],
+            "position": [1200, 300],
         },
         {
             "parameters": {
@@ -741,7 +855,7 @@ def build_workflow() -> dict:
             "name": "Check Status",
             "type": "n8n-nodes-base.httpRequest",
             "typeVersion": 4.2,
-            "position": [1340, 300],
+            "position": [1420, 300],
             "retryOnFail": True,
             "maxTries": 2,
             "waitBetweenTries": 2000,
@@ -756,7 +870,7 @@ def build_workflow() -> dict:
             "name": "Is Done?",
             "type": "n8n-nodes-base.if",
             "typeVersion": 1,
-            "position": [1600, 300],
+            "position": [1640, 300],
         },
         {
             "parameters": {
@@ -779,7 +893,26 @@ def build_workflow() -> dict:
             "name": "Job Failed",
             "type": "n8n-nodes-base.set",
             "typeVersion": 3.4,
-            "position": [2160, 500],
+            "position": [2140, 500],
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "http://10.0.2.2:50094/internal/notify/telegram",
+                "sendHeaders": True,
+                "headerParameters": bridge_headers,
+                "sendBody": True,
+                "specifyBody": "json",
+                "jsonBody": notify_failure_body,
+                "options": _http_options(timeout=15000, never_error=True),
+            },
+            "id": _uid("Notify Telegram Failure"),
+            "name": "Notify Telegram Failure",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [2340, 500],
+            "retryOnFail": False,
+            "onError": "continueRegularOutput",
         },
         {
             "parameters": {
@@ -789,7 +922,7 @@ def build_workflow() -> dict:
             "name": "Stop Failed Production",
             "type": "n8n-nodes-base.stopAndError",
             "typeVersion": 1,
-            "position": [2400, 500],
+            "position": [2540, 500],
         },
         {
             "parameters": {
@@ -804,7 +937,7 @@ def build_workflow() -> dict:
             "name": "Should Download MP4?",
             "type": "n8n-nodes-base.if",
             "typeVersion": 1,
-            "position": [1740, 180],
+            "position": [1780, 180],
         },
         {
             "parameters": {
@@ -817,7 +950,7 @@ def build_workflow() -> dict:
             "name": "Download MP4",
             "type": "n8n-nodes-base.httpRequest",
             "typeVersion": 4.2,
-            "position": [1880, 300],
+            "position": [1940, 300],
             "retryOnFail": True,
             "maxTries": 3,
             "waitBetweenTries": 2000,
@@ -834,7 +967,26 @@ def build_workflow() -> dict:
             "name": "Production Summary",
             "type": "n8n-nodes-base.set",
             "typeVersion": 3.4,
-            "position": [2160, 300],
+            "position": [2180, 300],
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "http://10.0.2.2:50094/internal/notify/telegram",
+                "sendHeaders": True,
+                "headerParameters": bridge_headers,
+                "sendBody": True,
+                "specifyBody": "json",
+                "jsonBody": notify_success_body,
+                "options": _http_options(timeout=15000, never_error=True),
+            },
+            "id": _uid("Notify Telegram"),
+            "name": "Notify Telegram",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [2440, 120],
+            "retryOnFail": False,
+            "onError": "continueRegularOutput",
         },
         {
             "parameters": {
@@ -898,10 +1050,20 @@ def build_workflow() -> dict:
     ]
 
     connections = {
-        "Production Form": {"main": [[{"node": "Production Inputs", "type": "main", "index": 0}]]},
-        "Manual Trigger": {"main": [[{"node": "Production Inputs", "type": "main", "index": 0}]]},
+        "Studio Webhook": {"main": [[{"node": "Capture Trigger Input", "type": "main", "index": 0}]]},
+        "Production Form": {"main": [[{"node": "Capture Trigger Input", "type": "main", "index": 0}]]},
+        "Manual Trigger": {"main": [[{"node": "Capture Trigger Input", "type": "main", "index": 0}]]},
+        "Capture Trigger Input": {"main": [[{"node": "Fetch Saved Defaults", "type": "main", "index": 0}]]},
+        "Fetch Saved Defaults": {"main": [[{"node": "Production Inputs", "type": "main", "index": 0}]]},
         "Production Inputs": {"main": [[{"node": "Start Video Job", "type": "main", "index": 0}]]},
-        "Start Video Job": {"main": [[{"node": "Wait", "type": "main", "index": 0}]]},
+        "Start Video Job": {"main": [[{"node": "From Studio Webhook?", "type": "main", "index": 0}]]},
+        "From Studio Webhook?": {
+            "main": [
+                [{"node": "Respond to Studio", "type": "main", "index": 0}],
+                [{"node": "Wait", "type": "main", "index": 0}],
+            ]
+        },
+        "Respond to Studio": {"main": [[{"node": "Wait", "type": "main", "index": 0}]]},
         "Wait": {"main": [[{"node": "Check Status", "type": "main", "index": 0}]]},
         "Check Status": {"main": [[{"node": "Is Done?", "type": "main", "index": 0}]]},
         "Is Done?": {
@@ -916,7 +1078,8 @@ def build_workflow() -> dict:
                 [{"node": "Job Failed", "type": "main", "index": 0}],
             ]
         },
-        "Job Failed": {"main": [[{"node": "Stop Failed Production", "type": "main", "index": 0}]]},
+        "Job Failed": {"main": [[{"node": "Notify Telegram Failure", "type": "main", "index": 0}]]},
+        "Notify Telegram Failure": {"main": [[{"node": "Stop Failed Production", "type": "main", "index": 0}]]},
         "Should Download MP4?": {
             "main": [
                 [{"node": "Download MP4", "type": "main", "index": 0}],
@@ -924,7 +1087,12 @@ def build_workflow() -> dict:
             ]
         },
         "Download MP4": {"main": [[{"node": "Production Summary", "type": "main", "index": 0}]]},
-        "Production Summary": {"main": [[{"node": "Should Upload to YouTube?", "type": "main", "index": 0}]]},
+        "Production Summary": {
+            "main": [[
+                {"node": "Should Upload to YouTube?", "type": "main", "index": 0},
+                {"node": "Notify Telegram", "type": "main", "index": 0},
+            ]]
+        },
         "Should Upload to YouTube?": {"main": [[{"node": "Upload to YouTube", "type": "main", "index": 0}], []]},
         "Upload to YouTube": {"main": [[{"node": "Upload Summary", "type": "main", "index": 0}]]},
     }

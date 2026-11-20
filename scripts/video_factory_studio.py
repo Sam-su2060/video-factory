@@ -1,0 +1,2091 @@
+#!/usr/bin/env python3
+"""Tailnet-only Video Factory Studio UI, persistent defaults, media preview, and outbound Telegram notifier."""
+
+from __future__ import annotations
+
+import argparse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hmac
+import html
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sys
+import urllib.error
+import urllib.request
+from urllib.parse import urlsplit
+import uuid
+from typing import Any
+
+_source_root = Path(__file__).resolve().parents[1]
+for _app in (_source_root / "video-factory/app", _source_root / "app"):
+    if _app.is_dir():
+        sys.path.insert(0, str(_app))
+        break
+from video_factory.state import StateError, atomic_write_json, file_lock, read_json, utc_now
+
+
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 50094
+DEFAULT_PUBLIC_URL = "https://clawsrv.tail6629b1.ts.net:50494"
+DEFAULT_DEFAULTS_PATH = "/var/lib/video-factory-studio/defaults.json"
+DEFAULT_DATA_ROOT = "/home/user3/n8n_srv/video-factory/data"
+DEFAULT_KOKORO_URL = "http://127.0.0.1:50093"
+DEFAULT_KOKORO_GALLERY_URL = "https://clawsrv.tail6629b1.ts.net:50493/"
+DEFAULT_CREATE_WEBHOOK_URL = "http://127.0.0.1:5678/webhook/video-factory-studio"
+DEFAULT_UPLOAD_WEBHOOK_URL = "http://127.0.0.1:5678/webhook/video-factory-upload"
+
+MAX_JSON_BODY_BYTES = 1024 * 1024
+MAX_SUBTITLE_BYTES = 2 * 1024 * 1024
+MAX_TELEGRAM_PHOTO_BYTES = 10 * 1024 * 1024
+MEDIA_CHUNK_BYTES = 256 * 1024
+DEFAULT_JOB_LIST_LIMIT = 50
+
+JOB_ID_RE = re.compile(r"job_[0-9a-f]{8}")
+VOICE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+CAPTION_LANGUAGE_RE = re.compile(r"[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{2,8})?")
+SRT_TS_RE = re.compile(r"(\d{2}:\d{2}:\d{2}),(\d{3})")
+
+ALLOWED_TTS_PROVIDERS = ("", "kokoro", "openai", "edge-tts")
+ALLOWED_SPINE_TEMPLATES = (
+    "",
+    "how_it_works",
+    "walkthrough",
+    "comparison",
+    "release_explainer",
+    "incident_analysis",
+)
+ALLOWED_VISUAL_FOCUS = ("", "diagrams", "code", "motion", "tables")
+ALLOWED_THEME_PALETTES = (
+    "",
+    "midnight-cyan",
+    "teal-frost",
+    "indigo-violet",
+    "emerald-ops",
+    "purple-neon",
+    "amber-incident",
+    "rose-pulse",
+)
+ALLOWED_SCRIPT_MODELS = (
+    "",
+    "openai/gpt-4o",
+    "openai/gpt-4o-mini",
+    "anthropic/claude-sonnet-4",
+    "google/gemini-2.5-pro",
+    "google/gemini-2.5-flash",
+)
+ALLOWED_RESEARCH_MODES = ("auto", "on_all", "on_7d", "on_30d", "on_90d", "off")
+FORBIDDEN_DEFAULT_KEYS = frozenset({"upload_to_youtube", "youtube_privacy_status"})
+
+FALLBACK_KOKORO_VOICES = [
+    "am_liam",
+    "am_michael",
+    "am_adam",
+    "am_echo",
+    "am_eric",
+    "af_heart",
+    "af_bella",
+    "af_nova",
+    "af_sky",
+    "bm_george",
+    "bm_daniel",
+    "bm_lewis",
+    "bf_emma",
+    "bf_alice",
+]
+
+FACTORY_DEFAULTS: dict[str, Any] = {
+    "target_duration_seconds": 60,
+    "tts_voice": "am_liam",
+    "tts_speed": 1.1,
+    "tts_provider": "",
+    "spine_template": "",
+    "visual_focus": "",
+    "theme_palette": "",
+    "script_model": "",
+    "research_mode": "auto",
+    "audience": "",
+    "tone": "",
+    "presenter": "",
+    "call_to_action": "",
+    "description_footer": "",
+    "captions_enabled": True,
+    "three_pilot_enabled": False,
+    "render_drawio_diagrams": False,
+    "draft": False,
+    "background_music": False,
+    "youtube_category_id": "28",
+    "caption_language": "en",
+    "caption_name": "English",
+    "upload_thumbnail": True,
+    "upload_captions": True,
+}
+
+PREVIEW_STAGES = {
+    "queue",
+    "research",
+    "architect",
+    "script",
+    "polish",
+    "text_checks",
+    "audio",
+    "diagram",
+    "render",
+    "compress",
+    "enhance",
+    "mix_diagnostics",
+    "visual_qc",
+    "finalize",
+}
+PREVIEW_STATUSES = {"queued", "processing", "running", "completed", "failed"}
+DIAGNOSTIC_STATUSES = {"pass", "fail", "unknown", "not_run"}
+
+
+class RequestValidationError(ValueError):
+    """Structured HTTP validation error with safe status code and reason."""
+
+    def __init__(self, status: int | HTTPStatus, reason: str) -> None:
+        super().__init__(reason)
+        self.status = int(status)
+        self.reason = reason
+
+
+class RangeNotSatisfiableError(ValueError):
+    """Raised when an HTTP Range header cannot be satisfied for the file size."""
+
+    def __init__(self, total_size: int) -> None:
+        super().__init__("range_not_satisfiable")
+        self.total_size = total_size
+
+
+def _truthy(value: str | None) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes"}
+
+
+def _clean_single_line(value: str, max_len: int, field: str) -> str:
+    cleaned = " ".join(value.split())
+    if len(cleaned) > max_len:
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"value_too_long:{field}")
+    return cleaned
+
+
+def _clean_multiline(value: str, max_len: int, field: str) -> str:
+    cleaned = re.sub(r"\n{3,}", "\n\n", value.replace("\r\n", "\n").replace("\r", "\n").strip())
+    if len(cleaned) > max_len:
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"value_too_long:{field}")
+    return cleaned
+
+
+def validate_default_value(key: str, value: Any) -> Any:
+    """Validate and normalize one persistent defaults field."""
+    if key in FORBIDDEN_DEFAULT_KEYS:
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"forbidden_default_key:{key}")
+    if key not in FACTORY_DEFAULTS:
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"unknown_default_key:{key}")
+
+    if key == "target_duration_seconds":
+        if type(value) is not int or (value != 0 and not 60 <= value <= 600):
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
+        return value
+
+    if key == "tts_speed":
+        if isinstance(value, bool) or type(value) not in (int, float) or not math.isfinite(float(value)):
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
+        num = float(value)
+        if num != 0.0 and not 0.75 <= num <= 1.35:
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
+        return 0.0 if num == 0.0 else round(num, 3)
+
+    if key in {
+        "captions_enabled",
+        "three_pilot_enabled",
+        "render_drawio_diagrams",
+        "draft",
+        "background_music",
+        "upload_thumbnail",
+        "upload_captions",
+    }:
+        if type(value) is not bool:
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
+        return value
+
+    if not isinstance(value, str):
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
+    raw = value.strip()
+
+    if key == "tts_voice":
+        if raw in {"", "server_default"}:
+            return ""
+        if VOICE_ID_RE.fullmatch(raw) is None:
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
+        return raw
+
+    enum_map: dict[str, tuple[str, ...]] = {
+        "tts_provider": ALLOWED_TTS_PROVIDERS,
+        "spine_template": ALLOWED_SPINE_TEMPLATES,
+        "visual_focus": ALLOWED_VISUAL_FOCUS,
+        "theme_palette": ALLOWED_THEME_PALETTES,
+        "script_model": ALLOWED_SCRIPT_MODELS,
+        "research_mode": ALLOWED_RESEARCH_MODES,
+    }
+    if key in enum_map:
+        normalized = raw.lower() if key != "script_model" else raw
+        if key != "research_mode" and normalized.lower() in {"auto", "default"}:
+            normalized = ""
+        if normalized not in enum_map[key]:
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
+        return normalized
+
+    if key == "youtube_category_id":
+        if not re.fullmatch(r"\d{1,2}", raw) or not 1 <= int(raw) <= 99:
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
+        return str(int(raw))
+
+    if key == "caption_language":
+        if CAPTION_LANGUAGE_RE.fullmatch(raw) is None:
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
+        return raw
+
+    if key == "caption_name":
+        cleaned = _clean_single_line(raw, 100, key)
+        return cleaned or "English"
+
+    if key == "presenter":
+        return _clean_single_line(raw, 80, key)
+
+    if key == "call_to_action":
+        return _clean_single_line(raw, 120, key)
+
+    if key == "description_footer":
+        return _clean_multiline(value, 600, key)
+
+    if key in {"audience", "tone"}:
+        return _clean_multiline(value, 600, key)
+
+    raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"unknown_default_key:{key}")
+
+
+def validate_defaults_patch(patch: Any) -> dict[str, Any]:
+    """Validate a partial or full defaults dictionary."""
+    if not isinstance(patch, dict):
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, "defaults_must_be_object")
+    return {key: validate_default_value(key, val) for key, val in patch.items()}
+
+
+class DefaultsStore:
+    """Thread- and process-safe atomic persistence for Studio defaults."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+
+    def _ensure_parent_dir(self) -> None:
+        parent = self.path.parent
+        if parent.is_symlink():
+            raise StateError("Defaults directory symlink is not allowed")
+        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.chmod(parent, 0o700)
+        except OSError:
+            pass
+
+    def _lock(self):
+        self._ensure_parent_dir()
+        return file_lock(self.path.parent / ".defaults.lock")
+
+    def _coerce_loaded(self, stored: dict[str, Any]) -> dict[str, Any]:
+        merged = dict(FACTORY_DEFAULTS)
+        raw_defaults = stored.get("defaults")
+        if not isinstance(raw_defaults, dict):
+            return merged
+        for key, val in raw_defaults.items():
+            if key in FACTORY_DEFAULTS:
+                try:
+                    merged[key] = validate_default_value(key, val)
+                except RequestValidationError:
+                    continue
+        return merged
+
+    def load(self) -> dict[str, Any]:
+        if not self.path.exists() and not self.path.is_symlink():
+            return {"schema_version": 1, "updated_at": None, "defaults": dict(FACTORY_DEFAULTS)}
+        stored = read_json(self.path, default={})
+        updated_at = stored.get("updated_at")
+        return {
+            "schema_version": 1,
+            "updated_at": updated_at if isinstance(updated_at, str) else None,
+            "defaults": self._coerce_loaded(stored),
+        }
+
+    def update(self, patch: dict[str, Any]) -> dict[str, Any]:
+        validated = validate_defaults_patch(patch)
+        with self._lock():
+            current = self.load()["defaults"]
+            merged = {**current, **validated}
+            record = {
+                "schema_version": 1,
+                "updated_at": utc_now(),
+                "defaults": merged,
+            }
+            atomic_write_json(self.path, record)
+            os.chmod(self.path, 0o600)
+            return record
+
+    def reset(self) -> dict[str, Any]:
+        with self._lock():
+            record = {
+                "schema_version": 1,
+                "updated_at": utc_now(),
+                "defaults": dict(FACTORY_DEFAULTS),
+            }
+            atomic_write_json(self.path, record)
+            os.chmod(self.path, 0o600)
+            return record
+
+
+def _normalize_key_points(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        parts = [line.strip() for line in re.split(r"\r?\n|;", raw) if line.strip()]
+    elif isinstance(raw, list):
+        parts = []
+        for item in raw:
+            if not isinstance(item, str):
+                raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_key_points")
+            cleaned = item.strip()
+            if cleaned:
+                parts.append(cleaned)
+    else:
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_key_points")
+    if len(parts) > 30:
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, "too_many_key_points")
+    for item in parts:
+        if len(item) > 300:
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, "key_point_too_long")
+    return parts
+
+
+def _research_fields_from_mode(mode: str) -> dict[str, Any]:
+    if mode == "off":
+        return {"research_enabled": False, "research_recency_days": 0}
+    if mode == "on_all":
+        return {"research_enabled": True, "research_recency_days": 0}
+    match = re.fullmatch(r"on_(\d+)d", mode)
+    if match:
+        return {"research_enabled": True, "research_recency_days": int(match.group(1))}
+    return {"research_enabled": "", "research_recency_days": 0}
+
+
+def build_start_payload(
+    *,
+    topic: Any,
+    defaults: dict[str, Any],
+    overrides: Any = None,
+    key_points: Any = None,
+) -> dict[str, Any]:
+    """Build a sanitized n8n creation webhook payload from saved defaults + per-run overrides."""
+    if not isinstance(topic, str):
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_topic")
+    cleaned_topic = topic.strip()
+    if not cleaned_topic:
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, "topic_required")
+    if len(cleaned_topic) > 2000:
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, "topic_too_long")
+
+    validated_overrides = validate_defaults_patch(overrides) if overrides is not None else {}
+    effective = {**defaults, **validated_overrides}
+    points = _normalize_key_points(key_points)
+    research_fields = _research_fields_from_mode(str(effective.get("research_mode", "auto")))
+
+    return {
+        "_source": "video_factory_studio",
+        "topic": cleaned_topic,
+        "duration_minutes": 0,
+        "target_duration_seconds": effective["target_duration_seconds"],
+        "tts_voice": effective["tts_voice"],
+        "tts_speed": effective["tts_speed"],
+        "tts_provider": effective["tts_provider"],
+        "spine_template": effective["spine_template"],
+        "visual_focus": effective["visual_focus"],
+        "theme_palette": effective["theme_palette"],
+        "script_model": effective["script_model"],
+        "research_mode": effective["research_mode"],
+        **research_fields,
+        "audience": effective["audience"],
+        "tone": effective["tone"],
+        "key_points": points,
+        "presenter": effective["presenter"],
+        "call_to_action": effective["call_to_action"],
+        "description_footer": effective["description_footer"],
+        "captions_enabled": effective["captions_enabled"],
+        "three_pilot_enabled": effective["three_pilot_enabled"],
+        "render_drawio_diagrams": effective["render_drawio_diagrams"],
+        "draft": effective["draft"],
+        "background_music": effective["background_music"],
+        "youtube_category_id": effective["youtube_category_id"],
+        "caption_language": effective["caption_language"],
+        "caption_name": effective["caption_name"],
+        "upload_thumbnail": effective["upload_thumbnail"],
+        "upload_captions": effective["upload_captions"],
+        "upload_to_youtube": False,
+    }
+
+
+def fetch_kokoro_voices(kokoro_url: str, *, timeout: float = 1.5) -> list[str]:
+    """Fetch available Kokoro voices without exposing errors when Kokoro is unreachable."""
+    target = f"{kokoro_url.rstrip('/')}/api/gallery"
+    req = urllib.request.Request(target, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        voices = payload.get("voices")
+        if isinstance(voices, list):
+            cleaned = [str(v).strip() for v in voices if isinstance(v, str) and VOICE_ID_RE.fullmatch(v.strip())]
+            if cleaned:
+                return cleaned
+    except Exception:
+        pass
+    return list(FALLBACK_KOKORO_VOICES)
+
+
+def parse_byte_range(range_header: str | None, total_size: int) -> tuple[int, int] | None:
+    """Parse a single HTTP byte range header or raise RangeNotSatisfiableError."""
+    if not range_header:
+        return None
+    raw = range_header.strip()
+    if not raw:
+        return None
+    if not raw.lower().startswith("bytes=") or "," in raw:
+        raise RangeNotSatisfiableError(total_size)
+    spec = raw[6:].strip()
+    if "-" not in spec or total_size <= 0:
+        raise RangeNotSatisfiableError(total_size)
+    start_s, end_s = spec.split("-", 1)
+    start_s = start_s.strip()
+    end_s = end_s.strip()
+    try:
+        if not start_s:
+            if not end_s:
+                raise RangeNotSatisfiableError(total_size)
+            suffix = int(end_s)
+            if suffix <= 0:
+                raise RangeNotSatisfiableError(total_size)
+            start = max(0, total_size - suffix)
+            return start, total_size - 1
+        start = int(start_s)
+        if start < 0 or start >= total_size:
+            raise RangeNotSatisfiableError(total_size)
+        if not end_s:
+            return start, total_size - 1
+        end = int(end_s)
+        if end < start:
+            raise RangeNotSatisfiableError(total_size)
+        return start, min(end, total_size - 1)
+    except ValueError as exc:
+        if isinstance(exc, RangeNotSatisfiableError):
+            raise
+        raise RangeNotSatisfiableError(total_size) from None
+
+
+def srt_to_webvtt(srt_text: str) -> str:
+    """Convert SRT subtitle text to WebVTT for HTML5 <track> playback."""
+    cleaned = srt_text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    converted = SRT_TS_RE.sub(r"\1.\2", cleaned).strip()
+    if not converted:
+        return "WEBVTT\n\n"
+    return f"WEBVTT\n\n{converted}\n"
+
+
+def _bounded_number(val: Any, *, max_val: float) -> int | float | None:
+    if isinstance(val, bool) or type(val) not in (int, float):
+        return None
+    num = float(val)
+    if not math.isfinite(num) or num <= 0 or num > max_val:
+        return None
+    return val
+
+
+def _bounded_nonneg_number(val: Any, *, max_val: float) -> int | float | None:
+    if isinstance(val, bool) or type(val) not in (int, float):
+        return None
+    num = float(val)
+    if not math.isfinite(num) or num < 0 or num > max_val:
+        return None
+    return val
+
+
+class JobReader:
+    """Read-only, symlink-safe job projection and media resolution."""
+
+    def __init__(self, data_root: str | Path, *, public_url: str = DEFAULT_PUBLIC_URL) -> None:
+        self.data_root = Path(data_root)
+        self.public_url = public_url.rstrip("/")
+
+    def safe_job_dir(self, job_id: str) -> Path:
+        if JOB_ID_RE.fullmatch(job_id) is None:
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_job_id")
+        root = self.data_root.resolve()
+        candidate = root / job_id
+        if candidate.is_symlink():
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, "job_symlink_forbidden")
+        resolved = candidate.resolve()
+        if resolved.parent != root or not resolved.is_dir():
+            raise RequestValidationError(HTTPStatus.NOT_FOUND, "job_not_found")
+        return resolved
+
+    def safe_job_file(self, job_dir: Path, filename: str) -> Path | None:
+        candidate = job_dir / filename
+        if candidate.is_symlink():
+            return None
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            return None
+        if resolved.parent != job_dir or not resolved.is_file():
+            return None
+        return resolved
+
+    def _read_optional_json(self, path: Path) -> dict[str, Any]:
+        if not path.exists() and not path.is_symlink():
+            return {}
+        try:
+            return read_json(path, default={})
+        except StateError:
+            return {}
+
+    def _resolve_master_video(self, job_dir: Path, status: dict[str, Any]) -> Path | None:
+        candidates: list[str] = ["output.mp4"]
+        selected_raw = str(status.get("selected_output_path") or "").strip()
+        if selected_raw:
+            selected_name = Path(selected_raw).name
+            if selected_name and selected_name not in candidates:
+                candidates.append(selected_name)
+        candidates.append("output_compressed.mp4")
+        for name in candidates:
+            target = self.safe_job_file(job_dir, name)
+            if target is not None:
+                return target
+        return None
+
+    def _project_job(self, job_dir: Path, *, include_detail: bool) -> dict[str, Any]:
+        job_id = job_dir.name
+        status_data = self._read_optional_json(job_dir / "status.json")
+        if not status_data:
+            raise RequestValidationError(HTTPStatus.NOT_FOUND, "job_status_missing")
+        request_data = self._read_optional_json(job_dir / "request.json")
+        seo_data = self._read_optional_json(job_dir / "seo.json")
+        if not seo_data and isinstance(status_data.get("seo"), dict):
+            seo_data = status_data["seo"]
+        delivery_data = self._read_optional_json(job_dir / "delivery.json")
+
+        raw_status = str(status_data.get("status") or "").strip()
+        status_val = raw_status if raw_status in PREVIEW_STATUSES else "unknown"
+        raw_stage = str(status_data.get("stage") or "").strip()
+        stage_val = raw_stage if raw_stage in PREVIEW_STAGES else "unknown"
+        expired = status_data.get("artifacts_expired") is True
+        if expired:
+            outcome = "expired"
+        elif status_val == "completed":
+            outcome = "completed"
+        elif status_val == "failed":
+            outcome = "failed"
+        elif status_val in {"queued", "processing", "running"}:
+            outcome = "in_progress"
+        else:
+            outcome = "unknown"
+
+        sec_done = status_data.get("section_completed")
+        sec_total = status_data.get("section_total")
+        if type(sec_done) is not int or type(sec_total) is not int or not (0 <= sec_done <= sec_total <= 64):
+            sec_done = None
+            sec_total = None
+
+        stage_durs = status_data.get("stage_durations_seconds")
+        total_elapsed = None
+        render_seconds = None
+        if isinstance(stage_durs, dict):
+            valid_durs = [
+                float(v)
+                for k, v in stage_durs.items()
+                if k in PREVIEW_STAGES and not isinstance(v, bool) and type(v) in (int, float)
+                and math.isfinite(float(v)) and 0 <= float(v) <= 86400
+            ]
+            if valid_durs:
+                total_elapsed = round(sum(valid_durs), 3)
+            render_seconds = _bounded_nonneg_number(stage_durs.get("render"), max_val=86400)
+
+        def _enum_qc(field: str, allowed: set[str]) -> str:
+            val = status_data.get(field)
+            return val if isinstance(val, str) and val in allowed else "unknown"
+
+        qc = {
+            "assessment": "reported_unverified",
+            "upload_qc_status": _enum_qc("upload_qc_status", {"blocked", "pass", "unknown"}),
+            "quality_status": _enum_qc("quality_status", DIAGNOSTIC_STATUSES),
+            "quality_diagnostic_status": _enum_qc("quality_diagnostic_status", DIAGNOSTIC_STATUSES),
+            "mix_diagnostic_status": _enum_qc("mix_diagnostic_status", DIAGNOSTIC_STATUSES),
+            "final_text_check_status": _enum_qc("final_text_check_status", DIAGNOSTIC_STATUSES),
+            "upload_eligible": status_data.get("upload_eligible") is True,
+        }
+
+        video_file = self._resolve_master_video(job_dir, status_data) if status_val == "completed" and not expired else None
+        yt_file = self.safe_job_file(job_dir, "output_youtube.mp4") if status_val == "completed" and not expired else None
+        thumb_file = self.safe_job_file(job_dir, "thumbnail.png") if status_val == "completed" and not expired else None
+        srt_file = self.safe_job_file(job_dir, "subtitles.srt") if status_val == "completed" and not expired else None
+
+        yt_delivery = delivery_data.get("youtube") if isinstance(delivery_data.get("youtube"), dict) else {}
+        yt_video_id = str(yt_delivery.get("video_id") or "").strip()
+        youtube_info = None
+        if yt_video_id:
+            youtube_info = {
+                "video_id": yt_video_id,
+                "url": str(yt_delivery.get("url") or f"https://www.youtube.com/watch?v={yt_video_id}"),
+                "privacy_status": str(yt_delivery.get("privacy_status") or "private"),
+            }
+
+        topic = str(request_data.get("topic") or status_data.get("topic") or "").strip()
+        updated_at = status_data.get("updated_at") or request_data.get("created_at")
+        summary: dict[str, Any] = {
+            "job_id": job_id,
+            "topic": topic[:300],
+            "status": status_val,
+            "stage": stage_val,
+            "outcome": outcome,
+            "updated_at": updated_at if isinstance(updated_at, str) else None,
+            "requested_duration_seconds": _bounded_number(status_data.get("requested_duration_seconds"), max_val=3600),
+            "measured_duration_seconds": _bounded_number(status_data.get("measured_duration_seconds"), max_val=3600),
+            "render_seconds": render_seconds,
+            "total_elapsed_seconds": total_elapsed,
+            "progress": {"section_completed": sec_done, "section_total": sec_total},
+            "qc": qc,
+            "artifacts": {
+                "video_ready": video_file is not None,
+                "video_size_bytes": video_file.stat().st_size if video_file is not None else None,
+                "youtube_video_ready": yt_file is not None,
+                "youtube_video_size_bytes": yt_file.stat().st_size if yt_file is not None else None,
+                "thumbnail_ready": thumb_file is not None,
+                "subtitles_ready": srt_file is not None,
+            },
+            "delivery": {"youtube": youtube_info},
+            "preview_url": f"{self.public_url}/jobs/{job_id}",
+        }
+        if include_detail:
+            raw_tags = seo_data.get("youtube_tags")
+            if isinstance(raw_tags, list):
+                tags = [str(t).strip() for t in raw_tags if isinstance(t, str) and t.strip()]
+            elif isinstance(raw_tags, str):
+                tags = [t.strip() for t in raw_tags.split(",") if t.strip()]
+            else:
+                tags = []
+            summary["seo"] = {
+                "youtube_title": str(seo_data.get("youtube_title") or "").strip(),
+                "youtube_description": str(seo_data.get("youtube_description") or "").strip(),
+                "youtube_tags": tags,
+                "thumbnail_text": str(seo_data.get("thumbnail_text") or "").strip(),
+                "pinned_comment": str(seo_data.get("pinned_comment") or "").strip(),
+            }
+            summary["tts_provider"] = str(status_data.get("tts_provider") or request_data.get("tts_provider") or "").strip()
+            summary["tts_voice"] = str(status_data.get("tts_voice") or request_data.get("tts_voice") or "").strip()
+        return summary
+
+    def list_jobs(self, *, limit: int = DEFAULT_JOB_LIST_LIMIT) -> list[dict[str, Any]]:
+        root = self.data_root
+        if not root.exists() or not root.is_dir():
+            return []
+        resolved_root = root.resolve()
+        entries: list[tuple[int, Path]] = []
+        for child in resolved_root.iterdir():
+            if child.is_symlink() or not child.is_dir() or JOB_ID_RE.fullmatch(child.name) is None:
+                continue
+            status_path = child / "status.json"
+            if status_path.is_symlink() or not status_path.is_file():
+                continue
+            try:
+                mtime = status_path.stat().st_mtime_ns
+            except OSError:
+                continue
+            entries.append((mtime, child))
+        entries.sort(key=lambda item: item[0], reverse=True)
+        jobs: list[dict[str, Any]] = []
+        for _, child in entries[:limit]:
+            try:
+                jobs.append(self._project_job(child, include_detail=False))
+            except RequestValidationError:
+                continue
+        return jobs
+
+    def get_job(self, job_id: str) -> dict[str, Any]:
+        job_dir = self.safe_job_dir(job_id)
+        return self._project_job(job_dir, include_detail=True)
+
+    def resolve_media(self, job_id: str, media_name: str, *, variant: str = "") -> tuple[Path, str]:
+        job_dir = self.safe_job_dir(job_id)
+        status_data = self._read_optional_json(job_dir / "status.json")
+        if not status_data:
+            raise RequestValidationError(HTTPStatus.NOT_FOUND, "job_not_found")
+        if status_data.get("artifacts_expired") is True:
+            raise RequestValidationError(HTTPStatus.GONE, "artifacts_expired")
+        if str(status_data.get("status") or "").strip() != "completed":
+            raise RequestValidationError(HTTPStatus.CONFLICT, "job_not_completed")
+
+        if media_name == "video.mp4":
+            if variant == "youtube":
+                target = self.safe_job_file(job_dir, "output_youtube.mp4")
+            elif variant == "":
+                target = self._resolve_master_video(job_dir, status_data)
+            else:
+                raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_media_variant")
+            if target is None:
+                raise RequestValidationError(HTTPStatus.NOT_FOUND, "video_not_found")
+            return target, "video/mp4"
+
+        if media_name == "thumbnail.png":
+            target = self.safe_job_file(job_dir, "thumbnail.png")
+            if target is None:
+                raise RequestValidationError(HTTPStatus.NOT_FOUND, "thumbnail_not_found")
+            return target, "image/png"
+
+        if media_name in {"subtitles.srt", "subtitles.vtt"}:
+            target = self.safe_job_file(job_dir, "subtitles.srt")
+            if target is None:
+                raise RequestValidationError(HTTPStatus.NOT_FOUND, "subtitles_not_found")
+            return target, "text/vtt; charset=utf-8" if media_name == "subtitles.vtt" else "text/plain; charset=utf-8"
+
+        raise RequestValidationError(HTTPStatus.NOT_FOUND, "media_not_found")
+
+
+def _format_duration_label(seconds: Any) -> str:
+    val = _bounded_number(seconds, max_val=86400)
+    if val is None:
+        return "unknown"
+    rounded = int(round(float(val)))
+    mins, secs = divmod(rounded, 60)
+    return f"{mins}m {secs:02d}s" if mins else f"{secs}s"
+
+
+def _build_telegram_caption(
+    payload: dict[str, Any],
+    *,
+    job_reader: JobReader,
+    public_url: str,
+) -> tuple[str, str]:
+    event = str(payload.get("event") or "completed").strip().lower()
+    if event not in {"completed", "failed"}:
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_telegram_event")
+    job_id = str(payload.get("job_id") or "").strip()
+    if job_id and JOB_ID_RE.fullmatch(job_id) is None:
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_job_id")
+
+    preview_url = f"{public_url.rstrip('/')}/jobs/{job_id}" if job_id else public_url.rstrip("/")
+    title = ""
+    if job_id:
+        try:
+            detail = job_reader.get_job(job_id)
+            title = str(detail.get("seo", {}).get("youtube_title") or detail.get("topic") or "").strip()
+        except RequestValidationError:
+            title = ""
+
+    if event == "failed":
+        stage = str(payload.get("stage") or "unknown").strip() or "unknown"
+        outcome = str(payload.get("outcome") or "failed").strip() or "failed"
+        lines = ["<b>Video Factory: Job Failed</b>"]
+        if title:
+            lines.append(f"<b>Topic:</b> {html.escape(title[:180])}")
+        if job_id:
+            lines.append(f"<b>Job:</b> <code>{html.escape(job_id)}</code>")
+        lines.append(f"<b>Stage:</b> {html.escape(stage[:60])} ({html.escape(outcome[:40])})")
+        lines.append(f'<a href="{html.escape(preview_url, quote=True)}">Open Tailnet Studio</a>')
+        return "\n".join(lines)[:900], preview_url
+
+    measured = _format_duration_label(payload.get("measured_duration_seconds"))
+    requested = _format_duration_label(payload.get("requested_duration_seconds"))
+    elapsed = _format_duration_label(payload.get("total_elapsed_seconds"))
+    qc = payload.get("qc") if isinstance(payload.get("qc"), dict) else {}
+    vis = str(qc.get("quality_diagnostic_status") or "unknown")
+    mix = str(qc.get("mix_diagnostic_status") or "unknown")
+    txt = str(qc.get("final_text_check_status") or "unknown")
+    uqc = str(qc.get("upload_qc_status") or "unknown")
+
+    lines = ["<b>Video Ready for Tailnet Preview</b>"]
+    if title:
+        lines.append(f"<b>Title:</b> {html.escape(title[:200])}")
+    if job_id:
+        lines.append(f"<b>Job:</b> <code>{html.escape(job_id)}</code>")
+    lines.append(f"<b>Length:</b> {html.escape(measured)} (target {html.escape(requested)}) · <b>Render:</b> {html.escape(elapsed)}")
+    lines.append(
+        "<b>QC:</b> "
+        f"visual={html.escape(vis[:16])}, "
+        f"mix={html.escape(mix[:16])}, "
+        f"text={html.escape(txt[:16])}, "
+        f"upload_qc={html.escape(uqc[:16])}"
+    )
+    lines.append(f'<a href="{html.escape(preview_url, quote=True)}">Open Tailnet Preview</a>')
+    return "\n".join(lines)[:900], preview_url
+
+
+def _encode_multipart_form(fields: dict[str, str], file_field: str, filename: str, content_type: str, data: bytes) -> tuple[bytes, str]:
+    boundary = f"----vfStudio{uuid.uuid4().hex}"
+    chunks: list[bytes] = []
+    for name, value in fields.items():
+        chunks.append(f"--{boundary}\r\n".encode("ascii"))
+        chunks.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("ascii"))
+        chunks.append(value.encode("utf-8"))
+        chunks.append(b"\r\n")
+    chunks.append(f"--{boundary}\r\n".encode("ascii"))
+    chunks.append(
+        f'Content-Disposition: form-data; name="{file_field}"; filename="{filename}"\r\n'
+        f"Content-Type: {content_type}\r\n\r\n".encode("ascii")
+    )
+    chunks.append(data)
+    chunks.append(f"\r\n--{boundary}--\r\n".encode("ascii"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def _telegram_api_post(
+    *,
+    bot_token: str,
+    method: str,
+    body: bytes,
+    content_type: str,
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    url = f"https://api.telegram.org/bot{bot_token}/{method}"
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": content_type},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            parsed = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        code = exc.code
+        exc.close()
+        raise RuntimeError(f"telegram_http_{code}") from None
+    except Exception:
+        raise RuntimeError("telegram_request_failed") from None
+    if not isinstance(parsed, dict) or parsed.get("ok") is not True:
+        raise RuntimeError("telegram_api_rejected")
+    return parsed
+
+
+def send_telegram_notification(
+    *,
+    bot_token: str,
+    chat_id: str,
+    text_html: str,
+    preview_url: str,
+    thumbnail_path: Path | None = None,
+    button_text: str = "Open Tailnet Preview",
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """Send an outbound-only Telegram notification with optional thumbnail photo and button fallback."""
+    if not bot_token or not chat_id:
+        return {"ok": True, "sent": False, "reason": "telegram_not_configured"}
+
+    markup = json.dumps({"inline_keyboard": [[{"text": button_text, "url": preview_url}]]}, ensure_ascii=True)
+    if thumbnail_path is not None:
+        try:
+            stat_res = thumbnail_path.stat()
+            if 0 < stat_res.st_size <= MAX_TELEGRAM_PHOTO_BYTES:
+                photo_bytes = thumbnail_path.read_bytes()
+                body, content_type = _encode_multipart_form(
+                    {
+                        "chat_id": chat_id,
+                        "caption": text_html,
+                        "parse_mode": "HTML",
+                        "reply_markup": markup,
+                    },
+                    "photo",
+                    "thumbnail.png",
+                    "image/png",
+                    photo_bytes,
+                )
+                _telegram_api_post(bot_token=bot_token, method="sendPhoto", body=body, content_type=content_type, timeout=timeout)
+                return {"ok": True, "sent": True, "method": "sendPhoto", "with_button": True}
+        except Exception:
+            pass
+
+    for include_markup in (True, False):
+        msg_payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": text_html,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        if include_markup:
+            msg_payload["reply_markup"] = {"inline_keyboard": [[{"text": button_text, "url": preview_url}]]}
+        try:
+            _telegram_api_post(
+                bot_token=bot_token,
+                method="sendMessage",
+                body=json.dumps(msg_payload, ensure_ascii=True).encode("utf-8"),
+                content_type="application/json",
+                timeout=timeout,
+            )
+            return {"ok": True, "sent": True, "method": "sendMessage", "with_button": include_markup}
+        except RuntimeError as exc:
+            if include_markup and exc.args and str(exc.args[0]).startswith("telegram_http_400"):
+                continue
+            return {"ok": True, "sent": False, "reason": str(exc.args[0]) if exc.args else "telegram_failed"}
+    return {"ok": True, "sent": False, "reason": "telegram_failed"}
+
+
+def _post_loopback_webhook(url: str, payload: dict[str, Any], *, timeout: float) -> tuple[int, dict[str, Any]]:
+    """POST JSON to a local n8n webhook without ever forwarding N8N_BRIDGE_TOKEN."""
+    body = json.dumps(payload, ensure_ascii=True).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw) if raw.strip() else {}
+            return resp.status, parsed if isinstance(parsed, dict) else {"ok": True}
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        exc.close()
+        try:
+            parsed = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            parsed = {}
+        if not isinstance(parsed, dict):
+            parsed = {}
+        return exc.code, parsed
+    except Exception:
+        return HTTPStatus.BAD_GATEWAY, {"ok": False, "error": "n8n_webhook_unavailable"}
+
+
+STUDIO_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Video Factory Studio</title>
+<style>
+  :root {
+    --bg: #050a18;
+    --panel: rgba(11, 20, 40, 0.94);
+    --card: rgba(15, 23, 42, 0.95);
+    --border: rgba(56, 189, 248, 0.25);
+    --text: #f8fafc;
+    --muted: #94a3b8;
+    --cyan: #38bdf8;
+    --emerald: #34d399;
+    --amber: #f59e0b;
+    --rose: #fb7185;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(circle at 18% 10%, #0f1f3d 0%, var(--bg) 60%);
+    color: var(--text);
+    min-height: 100vh;
+  }
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 24px 18px 64px; display: grid; gap: 18px; }
+  .header, .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 18px 22px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.42);
+  }
+  .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px; }
+  .title { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
+  .subtitle { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .badge {
+    padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 700;
+    background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.4); color: #7dd3fc;
+    text-decoration: none;
+  }
+  .badge.ok { background: rgba(52, 211, 153, 0.16); border-color: rgba(52, 211, 153, 0.45); color: #6ee7b7; }
+  .badge.warn { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.45); color: #fcd34d; }
+  .badge.err { background: rgba(251, 113, 133, 0.16); border-color: rgba(251, 113, 133, 0.45); color: #fda4af; }
+  .layout { display: grid; grid-template-columns: 1.05fr 1.25fr; gap: 18px; align-items: start; }
+  @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
+  .section-title { margin: 0 0 12px; font-size: 17px; font-weight: 700; }
+  label { display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 6px; }
+  input[type="text"], textarea, select {
+    width: 100%; background: #060d1f; color: var(--text);
+    border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 10px;
+    padding: 9px 12px; font-size: 14px; font-family: inherit;
+  }
+  textarea { min-height: 76px; resize: vertical; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
+  .btn {
+    cursor: pointer; border: 1px solid rgba(56, 189, 248, 0.5); border-radius: 10px;
+    background: rgba(56, 189, 248, 0.18); color: #e0f2fe; font-weight: 700; font-size: 13px;
+    padding: 9px 15px; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn:hover { background: rgba(56, 189, 248, 0.3); }
+  .btn.primary { background: linear-gradient(135deg, #0284c7, #2563eb); border-color: #38bdf8; color: #fff; }
+  .btn.good { background: rgba(16, 185, 129, 0.2); border-color: rgba(52, 211, 153, 0.55); color: #a7f3d0; }
+  .btn.secondary { background: rgba(30, 41, 59, 0.78); border-color: rgba(148, 163, 184, 0.32); color: #cbd5e1; }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 14px; }
+  .pill {
+    font-size: 12px; padding: 4px 10px; border-radius: 999px;
+    background: rgba(15, 23, 42, 0.9); border: 1px solid rgba(148, 163, 184, 0.25); color: #cbd5e1;
+  }
+  .drawer { margin-top: 14px; padding-top: 14px; border-top: 1px solid rgba(148, 163, 184, 0.18); display: grid; gap: 12px; }
+  .hidden { display: none !important; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #e2e8f0; cursor: pointer; text-transform: none; letter-spacing: 0; font-weight: 500; }
+  .check input { width: auto; }
+  .status-msg { font-size: 13px; color: #7dd3fc; min-height: 18px; }
+  .job-list { display: grid; gap: 8px; max-height: 360px; overflow-y: auto; margin-top: 10px; }
+  .job-item {
+    cursor: pointer; padding: 11px 13px; border-radius: 12px;
+    background: var(--card); border: 1px solid rgba(148, 163, 184, 0.2);
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  }
+  .job-item.active { border-color: var(--cyan); box-shadow: 0 0 18px rgba(56, 189, 248, 0.2); }
+  .job-id { font-family: ui-monospace, monospace; font-size: 12px; color: #93c5fd; }
+  video { width: 100%; border-radius: 12px; background: #000; max-height: 460px; }
+  .thumb { width: 100%; max-width: 340px; border-radius: 12px; border: 1px solid rgba(148, 163, 184, 0.25); }
+  .seo-box { background: #060d1f; border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 10px; padding: 10px 12px; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header">
+    <div>
+      <h1 class="title">Video Factory Studio</h1>
+      <div class="subtitle" id="studio-meta">Tailnet control plane · Topic-first creation, persistent defaults, full-res preview & private YouTube upload</div>
+    </div>
+    <div class="badges">
+      <span class="badge" id="defaults-badge">Defaults: loading</span>
+      <span class="badge warn" id="tg-badge">Telegram: checking</span>
+      <a class="badge" id="kokoro-link" href="#" target="_blank" rel="noopener">Kokoro Voice Gallery</a>
+      <button type="button" class="btn secondary" id="btn-tg-test">Test Telegram</button>
+    </div>
+  </div>
+
+  <div class="layout">
+    <div style="display:grid;gap:18px;">
+      <div class="card">
+        <h2 class="section-title">Create Video</h2>
+        <div style="display:grid;gap:12px;">
+          <div>
+            <label for="topic-input">Video Topic / Prompt</label>
+            <textarea id="topic-input" placeholder="Enter the topic you want turned into a video..."></textarea>
+          </div>
+          <div>
+            <label for="keypoints-input">Key Points (optional, one per line)</label>
+            <textarea id="keypoints-input" style="min-height:54px;" placeholder="Optional points to cover..."></textarea>
+          </div>
+        </div>
+        <div class="pills" id="defaults-summary"></div>
+        <div class="row">
+          <button type="button" class="btn primary" id="btn-generate">Generate Video</button>
+          <button type="button" class="btn secondary" id="btn-toggle-defaults">Edit Persistent Defaults</button>
+          <label class="check"><input type="checkbox" id="chk-save-on-run"> Save edits as new defaults</label>
+        </div>
+        <div class="status-msg" id="create-status" style="margin-top:8px;"></div>
+
+        <div class="drawer hidden" id="defaults-drawer">
+          <div class="grid-2" id="defaults-fields"></div>
+          <div class="row">
+            <button type="button" class="btn good" id="btn-save-defaults">Save Defaults</button>
+            <button type="button" class="btn secondary" id="btn-reset-defaults">Reset Built-in Defaults</button>
+            <span class="status-msg" id="defaults-status"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="justify-content:space-between;">
+          <h2 class="section-title" style="margin:0;">Recent Jobs</h2>
+          <button type="button" class="btn secondary" id="btn-refresh-jobs">Refresh</button>
+        </div>
+        <div class="job-list" id="job-list"></div>
+      </div>
+    </div>
+
+    <div class="card" id="preview-panel">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+        <div>
+          <h2 class="section-title" style="margin:0;" id="preview-title">Select or Generate a Job</h2>
+          <div class="subtitle" id="preview-subtitle">Full-resolution Tailnet preview and private YouTube upload live here.</div>
+        </div>
+        <div class="badges" id="preview-badges"></div>
+      </div>
+
+      <div id="preview-body" class="hidden" style="display:grid;gap:14px;">
+        <div class="row" id="media-controls">
+          <button type="button" class="btn secondary" id="btn-variant-std">Standard MP4</button>
+          <button type="button" class="btn secondary" id="btn-variant-yt">YouTube Export MP4</button>
+          <a class="btn secondary" id="link-dl-mp4" href="#" download>Download MP4</a>
+          <a class="btn secondary" id="link-dl-thumb" href="#" download>Thumbnail PNG</a>
+          <a class="btn secondary" id="link-dl-srt" href="#" download>Subtitles SRT</a>
+        </div>
+        <video id="video-player" controls playsinline preload="metadata"></video>
+        <div class="row" style="align-items:flex-start;">
+          <img id="thumb-img" class="thumb hidden" alt="Job thumbnail">
+          <div style="flex:1;min-width:240px;display:grid;gap:8px;">
+            <div class="pills" id="qc-pills"></div>
+            <div class="row">
+              <button type="button" class="btn good" id="btn-upload-yt">Upload to YouTube (Private)</button>
+              <label class="check"><input type="checkbox" id="chk-dry-run"> Dry Run</label>
+            </div>
+            <div class="status-msg" id="upload-status"></div>
+          </div>
+        </div>
+        <div>
+          <label>Generated SEO Title</label>
+          <div class="seo-box" id="seo-title"></div>
+        </div>
+        <div>
+          <label>Generated Description & Chapters</label>
+          <div class="seo-box" id="seo-desc"></div>
+        </div>
+        <div>
+          <label>Tags & Pinned Comment</label>
+          <div class="seo-box" id="seo-tags"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const STUDIO_HEADERS = { "Content-Type": "application/json", "X-Video-Factory-Studio": "1" };
+let defaultsData = {};
+let optionsData = {};
+let selectedJobId = "";
+let activeVariant = "std";
+let pollTimer = null;
+
+function el(tag, props, text) {
+  const node = document.createElement(tag);
+  if (props) Object.assign(node, props);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function parseJobIdFromPath() {
+  const m = window.location.pathname.match(/^\\/jobs\\/(job_[0-9a-f]{8})\\/?$/);
+  return m ? m[1] : "";
+}
+
+function buildFieldControl(spec, value) {
+  const wrap = el("div");
+  const lbl = el("label", { htmlFor: "def_" + spec.key }, spec.label);
+  let ctrl;
+  if (spec.type === "bool") {
+    ctrl = el("select", { id: "def_" + spec.key });
+    ctrl.append(el("option", { value: "true" }, "true"), el("option", { value: "false" }, "false"));
+    ctrl.value = value ? "true" : "false";
+  } else if (spec.type === "select") {
+    ctrl = el("select", { id: "def_" + spec.key });
+    for (const opt of spec.options) {
+      ctrl.append(el("option", { value: String(opt.value) }, opt.label));
+    }
+    ctrl.value = String(value ?? "");
+    if (ctrl.value !== String(value ?? "") && String(value ?? "")) {
+      ctrl.append(el("option", { value: String(value) }, String(value)));
+      ctrl.value = String(value);
+    }
+  } else if (spec.type === "textarea") {
+    ctrl = el("textarea", { id: "def_" + spec.key, style: "min-height:56px;" });
+    ctrl.value = String(value ?? "");
+  } else {
+    ctrl = el("input", { type: "text", id: "def_" + spec.key });
+    ctrl.value = String(value ?? "");
+  }
+  wrap.append(lbl, ctrl);
+  return wrap;
+}
+
+function fieldSpecs() {
+  const voices = (optionsData.voices || []).map(v => ({ value: v, label: v }));
+  return [
+    { key: "target_duration_seconds", label: "Target Duration", type: "select", num: true, options: [
+      { value: 0, label: "0 (Auto)" }, { value: 60, label: "60s (1 min)" }, { value: 90, label: "90s (1.5 min)" },
+      { value: 120, label: "120s (2 min)" }, { value: 180, label: "180s (3 min)" }, { value: 240, label: "240s (4 min)" },
+      { value: 300, label: "300s (5 min)" }, { value: 420, label: "420s (7 min)" }, { value: 600, label: "600s (10 min)" }
+    ]},
+    { key: "tts_voice", label: "Kokoro Voice", type: "select", options: [{ value: "", label: "Server default" }, ...voices] },
+    { key: "tts_speed", label: "Narration Speed", type: "select", floatNum: true, options: [
+      { value: 0, label: "0 (Server default)" }, { value: 0.85, label: "0.85x (Slow)" }, { value: 0.95, label: "0.95x (Relaxed)" },
+      { value: 1.0, label: "1.0x (Natural)" }, { value: 1.1, label: "1.1x (Crisp)" }, { value: 1.2, label: "1.2x (Energetic)" },
+      { value: 1.3, label: "1.3x (Fast)" }
+    ]},
+    { key: "tts_provider", label: "TTS Provider", type: "select", options: [
+      { value: "", label: "auto (Kokoro)" }, { value: "kokoro", label: "kokoro" },
+      { value: "openai", label: "openai" }, { value: "edge-tts", label: "edge-tts" }
+    ]},
+    { key: "spine_template", label: "Narrative Spine", type: "select", options: (optionsData.spine_templates || []).map(v => ({ value: v, label: v || "auto" })) },
+    { key: "visual_focus", label: "Visual Focus", type: "select", options: (optionsData.visual_focus || []).map(v => ({ value: v, label: v || "auto" })) },
+    { key: "theme_palette", label: "Theme Palette", type: "select", options: (optionsData.theme_palettes || []).map(v => ({ value: v, label: v || "auto" })) },
+    { key: "script_model", label: "Script LLM Model", type: "select", options: (optionsData.script_models || []).map(v => ({ value: v, label: v || "default (GPT-4o)" })) },
+    { key: "research_mode", label: "Web Research", type: "select", options: (optionsData.research_modes || []).map(v => ({ value: v, label: v })) },
+    { key: "captions_enabled", label: "Burned-in Captions", type: "bool" },
+    { key: "background_music", label: "Background Music", type: "bool" },
+    { key: "draft", label: "Fast Draft Mode", type: "bool" },
+    { key: "three_pilot_enabled", label: "3D Scenes (Experimental)", type: "bool" },
+    { key: "render_drawio_diagrams", label: "Static Draw.io Diagrams", type: "bool" },
+    { key: "youtube_category_id", label: "YouTube Category ID", type: "select", options: [
+      { value: "28", label: "28 (Science & Tech)" }, { value: "27", label: "27 (Education)" },
+      { value: "26", label: "26 (Howto & Style)" }, { value: "25", label: "25 (News & Politics)" }, { value: "22", label: "22 (People & Blogs)" }
+    ]},
+    { key: "caption_language", label: "Subtitle Language", type: "text" },
+    { key: "caption_name", label: "Subtitle Label", type: "text" },
+    { key: "upload_thumbnail", label: "Upload Thumbnail", type: "bool" },
+    { key: "upload_captions", label: "Upload Captions", type: "bool" },
+    { key: "audience", label: "Target Audience", type: "text" },
+    { key: "tone", label: "Brand Tone", type: "text" },
+    { key: "presenter", label: "Presenter / Channel", type: "text" },
+    { key: "call_to_action", label: "Outro CTA", type: "text" },
+    { key: "description_footer", label: "Description Footer", type: "textarea" }
+  ];
+}
+
+function collectDefaultsForm() {
+  const out = {};
+  for (const spec of fieldSpecs()) {
+    const input = document.getElementById("def_" + spec.key);
+    if (!input) continue;
+    if (spec.type === "bool") out[spec.key] = input.value === "true";
+    else if (spec.num) out[spec.key] = Number(input.value);
+    else if (spec.floatNum) out[spec.key] = Number(input.value);
+    else out[spec.key] = input.value;
+  }
+  return out;
+}
+
+function renderDefaults() {
+  const pills = document.getElementById("defaults-summary");
+  pills.replaceChildren();
+  const items = [
+    `Duration: ${defaultsData.target_duration_seconds || "auto"}s`,
+    `Voice: ${defaultsData.tts_voice || "default"} (${defaultsData.tts_speed || "default"}x)`,
+    `Focus: ${defaultsData.visual_focus || "auto"}`,
+    `Theme: ${defaultsData.theme_palette || "auto"}`,
+    `Research: ${defaultsData.research_mode || "auto"}`,
+    `Captions: ${defaultsData.captions_enabled ? "on" : "off"}`
+  ];
+  for (const txt of items) pills.appendChild(el("span", { className: "pill" }, txt));
+
+  const host = document.getElementById("defaults-fields");
+  host.replaceChildren();
+  for (const spec of fieldSpecs()) host.appendChild(buildFieldControl(spec, defaultsData[spec.key]));
+}
+
+async function loadDefaults() {
+  const resp = await fetch("/api/defaults");
+  const data = await resp.json();
+  defaultsData = data.defaults || {};
+  optionsData = data.options || {};
+  document.getElementById("defaults-badge").textContent = data.updated_at ? "Defaults: saved" : "Defaults: built-in";
+  const tg = document.getElementById("tg-badge");
+  tg.textContent = data.telegram_configured ? "Telegram: ready" : "Telegram: not configured";
+  tg.className = "badge " + (data.telegram_configured ? "ok" : "warn");
+  const kLink = document.getElementById("kokoro-link");
+  kLink.href = data.kokoro_gallery_url || "#";
+  renderDefaults();
+}
+
+function renderJobList(jobs) {
+  const host = document.getElementById("job-list");
+  host.replaceChildren();
+  if (!jobs.length) {
+    host.appendChild(el("div", { className: "subtitle" }, "No jobs found yet."));
+    return;
+  }
+  for (const job of jobs) {
+    const row = el("div", { className: "job-item" + (job.job_id === selectedJobId ? " active" : "") });
+    const left = el("div");
+    left.append(
+      el("div", { style: "font-weight:600;font-size:14px;" }, job.topic || "(Untitled)"),
+      el("div", { className: "job-id" }, `${job.job_id} · stage=${job.stage}`)
+    );
+    const pillClass = job.status === "completed" ? "badge ok" : (job.status === "failed" ? "badge err" : "badge warn");
+    row.append(left, el("span", { className: pillClass }, job.status));
+    row.onclick = () => selectJob(job.job_id);
+    host.appendChild(row);
+  }
+}
+
+async function refreshJobs() {
+  const resp = await fetch("/api/jobs");
+  const data = await resp.json();
+  const jobs = data.jobs || [];
+  renderJobList(jobs);
+  if (!selectedJobId && jobs.length) {
+    await selectJob(jobs[0].job_id, false);
+  }
+}
+
+async function selectJob(jobId, updateUrl = true) {
+  selectedJobId = jobId;
+  if (updateUrl && window.history && window.history.replaceState) {
+    window.history.replaceState(null, "", "/jobs/" + jobId);
+  }
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+  const resp = await fetch("/api/jobs/" + encodeURIComponent(jobId));
+  if (!resp.ok) {
+    document.getElementById("preview-title").textContent = "Job Not Found";
+    document.getElementById("preview-body").classList.add("hidden");
+    return;
+  }
+  const data = await resp.json();
+  const job = data.job;
+  document.getElementById("preview-title").textContent = job.topic || job.job_id;
+  document.getElementById("preview-subtitle").textContent =
+    `${job.job_id} · status=${job.status} · stage=${job.stage} · measured=${job.measured_duration_seconds || "?"}s / target=${job.requested_duration_seconds || "auto"}s`;
+
+  const badges = document.getElementById("preview-badges");
+  badges.replaceChildren(el("span", {
+    className: "badge " + (job.status === "completed" ? "ok" : (job.status === "failed" ? "err" : "warn"))
+  }, job.status));
+  if (job.delivery && job.delivery.youtube && job.delivery.youtube.video_id) {
+    badges.appendChild(el("a", {
+      className: "badge ok",
+      href: job.delivery.youtube.url,
+      target: "_blank",
+      rel: "noopener"
+    }, "YouTube: " + job.delivery.youtube.video_id));
+  }
+
+  document.getElementById("preview-body").classList.remove("hidden");
+  const qcPills = document.getElementById("qc-pills");
+  qcPills.replaceChildren(
+    el("span", { className: "pill" }, "visual: " + job.qc.quality_diagnostic_status),
+    el("span", { className: "pill" }, "mix: " + job.qc.mix_diagnostic_status),
+    el("span", { className: "pill" }, "text: " + job.qc.final_text_check_status),
+    el("span", { className: "pill" }, "upload_qc: " + job.qc.upload_qc_status)
+  );
+
+  const seo = job.seo || {};
+  document.getElementById("seo-title").textContent = seo.youtube_title || "(pending)";
+  document.getElementById("seo-desc").textContent = seo.youtube_description || "(pending)";
+  document.getElementById("seo-tags").textContent =
+    ((seo.youtube_tags || []).join(", ") || "(no tags)") + (seo.pinned_comment ? "\\n\\nPinned comment: " + seo.pinned_comment : "");
+
+  const player = document.getElementById("video-player");
+  const thumb = document.getElementById("thumb-img");
+  const dlMp4 = document.getElementById("link-dl-mp4");
+  const dlThumb = document.getElementById("link-dl-thumb");
+  const dlSrt = document.getElementById("link-dl-srt");
+
+  if (job.status === "completed" && job.artifacts.video_ready) {
+    const suffix = activeVariant === "yt" && job.artifacts.youtube_video_ready ? "?variant=youtube" : "";
+    const srcUrl = `/media/${job.job_id}/video.mp4${suffix}`;
+    if (!player.dataset.loaded || player.dataset.loaded !== srcUrl) {
+      player.replaceChildren();
+      player.src = srcUrl;
+      if (job.artifacts.subtitles_ready) {
+        const track = el("track", {
+          kind: "subtitles",
+          srclang: defaultsData.caption_language || "en",
+          label: defaultsData.caption_name || "Subtitles",
+          src: `/media/${job.job_id}/subtitles.vtt`,
+          default: true
+        });
+        player.appendChild(track);
+      }
+      player.dataset.loaded = srcUrl;
+    }
+    dlMp4.href = srcUrl;
+    dlMp4.classList.remove("hidden");
+  } else {
+    player.removeAttribute("src");
+    player.dataset.loaded = "";
+    dlMp4.classList.add("hidden");
+  }
+
+  if (job.status === "completed" && job.artifacts.thumbnail_ready) {
+    thumb.src = `/media/${job.job_id}/thumbnail.png`;
+    thumb.classList.remove("hidden");
+    dlThumb.href = `/media/${job.job_id}/thumbnail.png`;
+    dlThumb.classList.remove("hidden");
+  } else {
+    thumb.classList.add("hidden");
+    dlThumb.classList.add("hidden");
+  }
+
+  if (job.status === "completed" && job.artifacts.subtitles_ready) {
+    dlSrt.href = `/media/${job.job_id}/subtitles.srt`;
+    dlSrt.classList.remove("hidden");
+  } else {
+    dlSrt.classList.add("hidden");
+  }
+
+  document.getElementById("btn-variant-yt").disabled = !(job.status === "completed" && job.artifacts.youtube_video_ready);
+  document.getElementById("btn-upload-yt").disabled = job.status !== "completed";
+
+  if (["queued", "processing", "running"].includes(job.status)) {
+    pollTimer = setTimeout(() => { selectJob(jobId, false).catch(() => {}); refreshJobs().catch(() => {}); }, 5000);
+  }
+}
+
+document.getElementById("btn-toggle-defaults").onclick = () => {
+  document.getElementById("defaults-drawer").classList.toggle("hidden");
+};
+document.getElementById("btn-save-defaults").onclick = async () => {
+  const statusEl = document.getElementById("defaults-status");
+  statusEl.textContent = "Saving...";
+  const resp = await fetch("/api/defaults", { method: "PUT", headers: STUDIO_HEADERS, body: JSON.stringify(collectDefaultsForm()) });
+  const data = await resp.json();
+  if (!resp.ok) { statusEl.textContent = "Error: " + (data.error || resp.status); return; }
+  defaultsData = data.defaults || {};
+  renderDefaults();
+  document.getElementById("defaults-badge").textContent = "Defaults: saved";
+  statusEl.textContent = "Saved!";
+};
+document.getElementById("btn-reset-defaults").onclick = async () => {
+  const statusEl = document.getElementById("defaults-status");
+  const resp = await fetch("/api/defaults/reset", { method: "POST", headers: STUDIO_HEADERS, body: "{}" });
+  const data = await resp.json();
+  if (!resp.ok) { statusEl.textContent = "Error: " + (data.error || resp.status); return; }
+  defaultsData = data.defaults || {};
+  renderDefaults();
+  statusEl.textContent = "Reset to built-in defaults";
+};
+document.getElementById("btn-generate").onclick = async () => {
+  const statusEl = document.getElementById("create-status");
+  const topic = document.getElementById("topic-input").value.trim();
+  if (!topic) { statusEl.textContent = "Enter a video topic first."; return; }
+  statusEl.textContent = "Starting job via n8n...";
+  const payload = {
+    topic,
+    key_points: document.getElementById("keypoints-input").value,
+    overrides: document.getElementById("defaults-drawer").classList.contains("hidden") ? {} : collectDefaultsForm(),
+    save_as_defaults: document.getElementById("chk-save-on-run").checked
+  };
+  const resp = await fetch("/api/jobs/start", { method: "POST", headers: STUDIO_HEADERS, body: JSON.stringify(payload) });
+  const data = await resp.json();
+  if (!resp.ok) { statusEl.textContent = "Start failed: " + (data.error || resp.status); return; }
+  if (data.saved_defaults) await loadDefaults();
+  statusEl.textContent = `Started ${data.job_id || "job"}!`;
+  await refreshJobs();
+  if (data.job_id) await selectJob(data.job_id);
+};
+document.getElementById("btn-upload-yt").onclick = async () => {
+  if (!selectedJobId) return;
+  const dryRun = document.getElementById("chk-dry-run").checked;
+  if (!window.confirm(`Upload ${selectedJobId} to YouTube as PRIVATE${dryRun ? " (dry run)" : ""}?`)) return;
+  const statusEl = document.getElementById("upload-status");
+  statusEl.textContent = "Submitting upload via n8n...";
+  const resp = await fetch(`/api/jobs/${encodeURIComponent(selectedJobId)}/upload`, {
+    method: "POST",
+    headers: STUDIO_HEADERS,
+    body: JSON.stringify({ confirm: true, dry_run: dryRun })
+  });
+  const data = await resp.json();
+  if (!resp.ok) {
+    statusEl.textContent = `Upload blocked (${resp.status}): ${data.error || data.detail || "unknown"}`;
+    return;
+  }
+  statusEl.textContent = data.video_id ? `Uploaded Private: ${data.url}` : "Upload request completed.";
+  await selectJob(selectedJobId, false);
+};
+document.getElementById("btn-tg-test").onclick = async () => {
+  const statusEl = document.getElementById("create-status");
+  const resp = await fetch("/api/telegram/test", { method: "POST", headers: STUDIO_HEADERS, body: "{}" });
+  const data = await resp.json();
+  statusEl.textContent = resp.ok && data.sent ? "Telegram test message sent!" : `Telegram test: ${data.error || data.reason || resp.status}`;
+};
+document.getElementById("btn-variant-std").onclick = () => { activeVariant = "std"; if (selectedJobId) selectJob(selectedJobId, false); };
+document.getElementById("btn-variant-yt").onclick = () => { activeVariant = "yt"; if (selectedJobId) selectJob(selectedJobId, false); };
+document.getElementById("btn-refresh-jobs").onclick = () => refreshJobs().catch(() => {});
+
+(async function boot() {
+  await loadDefaults();
+  const initialJob = parseJobIdFromPath();
+  if (initialJob) selectedJobId = initialJob;
+  await refreshJobs();
+  if (initialJob) await selectJob(initialJob, false);
+})().catch(() => { document.getElementById("studio-meta").textContent = "Failed to load Studio API"; });
+</script>
+</body>
+</html>
+"""
+
+
+class StudioHTTPServer(ThreadingHTTPServer):
+    """Threaded HTTP server carrying Video Factory Studio configuration and state."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler_cls: type[BaseHTTPRequestHandler],
+        *,
+        defaults_store: DefaultsStore,
+        job_reader: JobReader,
+        bridge_token: str,
+        allow_insecure: bool = False,
+        ui_enabled: bool = False,
+        public_url: str = DEFAULT_PUBLIC_URL,
+        kokoro_url: str = DEFAULT_KOKORO_URL,
+        kokoro_gallery_url: str = DEFAULT_KOKORO_GALLERY_URL,
+        create_webhook_url: str = DEFAULT_CREATE_WEBHOOK_URL,
+        upload_webhook_url: str = DEFAULT_UPLOAD_WEBHOOK_URL,
+        telegram_bot_token: str = "",
+        telegram_chat_id: str = "",
+    ) -> None:
+        super().__init__(server_address, handler_cls)
+        self.defaults_store = defaults_store
+        self.job_reader = job_reader
+        self.bridge_token = bridge_token
+        self.allow_insecure = allow_insecure
+        self.ui_enabled = bool(ui_enabled)
+        self.public_url = public_url.rstrip("/")
+        self.kokoro_url = kokoro_url.rstrip("/")
+        self.kokoro_gallery_url = kokoro_gallery_url
+        self.create_webhook_url = create_webhook_url
+        self.upload_webhook_url = upload_webhook_url
+        self.telegram_bot_token = telegram_bot_token
+        self.telegram_chat_id = telegram_chat_id
+
+
+class StudioHandler(BaseHTTPRequestHandler):
+    """HTTP handler for Video Factory Studio UI, APIs, media Range streaming, and Telegram notify."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def _send_json(self, status: int | HTTPStatus, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+        self.send_response(int(status))
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_html(self, html_text: str) -> None:
+        body = html_text.encode("utf-8")
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _require_bridge_token(self) -> bool:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        if not srv.bridge_token:
+            if srv.allow_insecure:
+                return True
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "bridge_token_not_configured"})
+            return False
+        provided = (self.headers.get("X-N8N-Bridge-Token") or "").strip()
+        if hmac.compare_digest(provided, srv.bridge_token):
+            return True
+        self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
+        return False
+
+    def _require_ui_or_token(self) -> bool:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        if srv.ui_enabled:
+            return True
+        return self._require_bridge_token()
+
+    def _require_csrf(self) -> bool:
+        origin = self.headers.get("Origin")
+        if origin is not None:
+            parsed = urlsplit(origin.strip())
+            host_hdr = (self.headers.get("Host") or "").strip().lower()
+            if parsed.scheme not in {"http", "https"} or not host_hdr or parsed.netloc.lower() != host_hdr:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "forbidden_origin"})
+                return False
+        if (self.headers.get("X-Video-Factory-Studio") or "").strip() != "1":
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "missing_csrf_header"})
+            return False
+        return True
+
+    def _read_json_body(self, *, allow_empty: bool = False) -> dict[str, Any]:
+        raw_len = (self.headers.get("Content-Length") or "").strip()
+        if not raw_len:
+            if allow_empty:
+                return {}
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, "missing_content_length")
+        try:
+            length = int(raw_len)
+        except ValueError:
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_content_length") from None
+        if length < 0:
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_content_length")
+        if length > MAX_JSON_BODY_BYTES:
+            raise RequestValidationError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "payload_too_large")
+        raw = self.rfile.read(length) if length > 0 else b""
+        if not raw:
+            if allow_empty:
+                return {}
+            return {}
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_json") from None
+        if not isinstance(parsed, dict):
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, "json_must_be_object")
+        return parsed
+
+    def _serve_media(self, job_id: str, media_name: str, query: str, *, head_only: bool) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        variant = ""
+        if query:
+            for pair in query.split("&"):
+                if pair.startswith("variant="):
+                    variant = pair[8:].strip()
+        try:
+            target, content_type = srv.job_reader.resolve_media(job_id, media_name, variant=variant)
+        except RequestValidationError as exc:
+            self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+
+        if media_name == "subtitles.vtt":
+            if target.stat().st_size > MAX_SUBTITLE_BYTES:
+                self._send_json(HTTPStatus.PAYLOAD_TOO_LARGE, {"ok": False, "error": "subtitles_too_large"})
+                return
+            vtt_bytes = srt_to_webvtt(target.read_text(encoding="utf-8", errors="replace")).encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(vtt_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if not head_only:
+                self.wfile.write(vtt_bytes)
+            return
+
+        total_size = target.stat().st_size
+        try:
+            byte_range = parse_byte_range(self.headers.get("Range"), total_size)
+        except RangeNotSatisfiableError:
+            self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+            self.send_header("Content-Range", f"bytes */{total_size}")
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+
+        if byte_range is not None:
+            start, end = byte_range
+            length = end - start + 1
+            self.send_response(HTTPStatus.PARTIAL_CONTENT)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{total_size}")
+        else:
+            start, length = 0, total_size
+            self.send_response(HTTPStatus.OK)
+
+        self.send_header("Content-Type", content_type)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if head_only or length == 0:
+            return
+        try:
+            with target.open("rb") as stream:
+                if start:
+                    stream.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = stream.read(min(MEDIA_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
+    def _handle_get_head(self, *, head_only: bool) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        parsed = urlsplit(self.path)
+        path = parsed.path
+
+        if path == "/health":
+            payload = {
+                "ok": True,
+                "service": "video-factory-studio",
+                "ui_enabled": srv.ui_enabled,
+                "telegram_configured": bool(srv.telegram_bot_token and srv.telegram_chat_id),
+                "telegram_bot_configured": bool(srv.telegram_bot_token),
+                "telegram_chat_configured": bool(srv.telegram_chat_id),
+                "defaults_path": str(srv.defaults_store.path),
+                "data_root": str(srv.job_reader.data_root),
+            }
+            if head_only:
+                body = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                return
+            self._send_json(HTTPStatus.OK, payload)
+            return
+
+        if path == "/" or re.fullmatch(r"/jobs/job_[0-9a-f]{8}/?", path):
+            if not srv.ui_enabled:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "studio_ui_disabled"})
+                return
+            if head_only:
+                body = STUDIO_HTML.encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                return
+            self._send_html(STUDIO_HTML)
+            return
+
+        if not self._require_ui_or_token():
+            return
+
+        if path == "/api/defaults":
+            record = srv.defaults_store.load()
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    **record,
+                    "telegram_configured": bool(srv.telegram_bot_token and srv.telegram_chat_id),
+                    "kokoro_gallery_url": srv.kokoro_gallery_url,
+                    "options": {
+                        "voices": fetch_kokoro_voices(srv.kokoro_url),
+                        "tts_providers": list(ALLOWED_TTS_PROVIDERS),
+                        "spine_templates": list(ALLOWED_SPINE_TEMPLATES),
+                        "visual_focus": list(ALLOWED_VISUAL_FOCUS),
+                        "theme_palettes": list(ALLOWED_THEME_PALETTES),
+                        "script_models": list(ALLOWED_SCRIPT_MODELS),
+                        "research_modes": list(ALLOWED_RESEARCH_MODES),
+                    },
+                },
+            )
+            return
+
+        if path == "/api/jobs":
+            self._send_json(HTTPStatus.OK, {"ok": True, "jobs": srv.job_reader.list_jobs()})
+            return
+
+        if path.startswith("/api/jobs/"):
+            job_id = path.removeprefix("/api/jobs/").strip("/")
+            try:
+                detail = srv.job_reader.get_job(job_id)
+            except RequestValidationError as exc:
+                self._send_json(exc.status, {"ok": False, "error": exc.reason})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, "job": detail})
+            return
+
+        media_match = re.fullmatch(r"/media/(job_[0-9a-f]{8})/(video\.mp4|thumbnail\.png|subtitles\.srt|subtitles\.vtt)", path)
+        if media_match:
+            self._serve_media(media_match.group(1), media_match.group(2), parsed.query, head_only=head_only)
+            return
+        if path.startswith("/media/"):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_media_request"})
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
+
+    def do_GET(self) -> None:
+        self._handle_get_head(head_only=False)
+
+    def do_HEAD(self) -> None:
+        self._handle_get_head(head_only=True)
+
+    def _handle_defaults_update(self, body: dict[str, Any]) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        patch = body.get("defaults") if ("defaults" in body and len(body) == 1 and isinstance(body["defaults"], dict)) else body
+        try:
+            record = srv.defaults_store.update(patch)
+        except RequestValidationError as exc:
+            self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+        self._send_json(HTTPStatus.OK, {"ok": True, **record})
+
+    def _handle_job_start(self, body: dict[str, Any]) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        save_flag = body.get("save_as_defaults", False)
+        if type(save_flag) is not bool:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_save_as_defaults"})
+            return
+        overrides = body.get("overrides")
+        try:
+            current_defaults = srv.defaults_store.load()["defaults"]
+            payload = build_start_payload(
+                topic=body.get("topic"),
+                defaults=current_defaults,
+                overrides=overrides,
+                key_points=body.get("key_points"),
+            )
+            saved_defaults = False
+            if save_flag and isinstance(overrides, dict) and overrides:
+                srv.defaults_store.update(overrides)
+                saved_defaults = True
+        except RequestValidationError as exc:
+            self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+
+        status_code, resp_payload = _post_loopback_webhook(srv.create_webhook_url, payload, timeout=30.0)
+        if status_code < 200 or status_code >= 300:
+            err = str(resp_payload.get("error") or resp_payload.get("message") or "n8n_create_failed")
+            self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": err[:200]})
+            return
+        job_id = str(resp_payload.get("job_id") or "").strip()
+        if job_id and JOB_ID_RE.fullmatch(job_id) is None:
+            job_id = ""
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "job_id": job_id,
+                "status": str(resp_payload.get("status") or "queued"),
+                "preview_url": f"{srv.public_url}/jobs/{job_id}" if job_id else srv.public_url,
+                "saved_defaults": saved_defaults,
+            },
+        )
+
+    def _handle_job_upload(self, job_id: str, body: dict[str, Any]) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        if body.get("confirm") is not True:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "upload_confirmation_required"})
+            return
+        dry_run = body.get("dry_run", False)
+        if type(dry_run) is not bool:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_dry_run"})
+            return
+        try:
+            detail = srv.job_reader.get_job(job_id)
+        except RequestValidationError as exc:
+            self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+        if detail["status"] != "completed":
+            self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "job_not_completed"})
+            return
+
+        defaults = srv.defaults_store.load()["defaults"]
+        upload_payload = {
+            "job_id": job_id,
+            "confirm": True,
+            "privacy_status": "private",
+            "category_id": defaults["youtube_category_id"],
+            "caption_language": defaults["caption_language"],
+            "caption_name": defaults["caption_name"],
+            "upload_thumbnail": defaults["upload_thumbnail"],
+            "upload_captions": defaults["upload_captions"],
+            "dry_run": dry_run,
+        }
+        status_code, resp_payload = _post_loopback_webhook(srv.upload_webhook_url, upload_payload, timeout=900.0)
+        self._send_json(status_code, resp_payload)
+
+    def _handle_internal_notify_telegram(self, body: dict[str, Any]) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        try:
+            text_html, preview_url = _build_telegram_caption(
+                body,
+                job_reader=srv.job_reader,
+                public_url=srv.public_url,
+            )
+        except RequestValidationError as exc:
+            self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+
+        thumb_path: Path | None = None
+        job_id = str(body.get("job_id") or "").strip()
+        if str(body.get("event") or "completed").strip().lower() == "completed" and job_id:
+            try:
+                job_dir = srv.job_reader.safe_job_dir(job_id)
+                thumb_path = srv.job_reader.safe_job_file(job_dir, "thumbnail.png")
+            except RequestValidationError:
+                thumb_path = None
+
+        result = send_telegram_notification(
+            bot_token=srv.telegram_bot_token,
+            chat_id=srv.telegram_chat_id,
+            text_html=text_html,
+            preview_url=preview_url,
+            thumbnail_path=thumb_path,
+        )
+        self._send_json(HTTPStatus.OK, result)
+
+    def _handle_telegram_test(self) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        if not srv.telegram_bot_token or not srv.telegram_chat_id:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "sent": False, "error": "telegram_not_configured"})
+            return
+        text_html = (
+            "<b>Video Factory Studio Telegram test OK</b>\n"
+            f'<a href="{html.escape(srv.public_url, quote=True)}">Open Video Factory Studio</a>'
+        )
+        result = send_telegram_notification(
+            bot_token=srv.telegram_bot_token,
+            chat_id=srv.telegram_chat_id,
+            text_html=text_html,
+            preview_url=srv.public_url,
+            button_text="Open Video Factory Studio",
+        )
+        self._send_json(HTTPStatus.OK if result.get("sent") else HTTPStatus.BAD_GATEWAY, result)
+
+    def do_PUT(self) -> None:
+        path = urlsplit(self.path).path
+        if path != "/api/defaults":
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
+            return
+        if not self._require_ui_or_token():
+            return
+        if not self._require_csrf():
+            return
+        try:
+            body = self._read_json_body()
+        except RequestValidationError as exc:
+            self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+        self._handle_defaults_update(body)
+
+    def do_POST(self) -> None:
+        path = urlsplit(self.path).path
+        if path == "/internal/notify/telegram":
+            if not self._require_bridge_token():
+                return
+            try:
+                body = self._read_json_body()
+            except RequestValidationError as exc:
+                self._send_json(exc.status, {"ok": False, "error": exc.reason})
+                return
+            self._handle_internal_notify_telegram(body)
+            return
+
+        if not self._require_ui_or_token():
+            return
+        if not self._require_csrf():
+            return
+
+        allow_empty = path in {"/api/defaults/reset", "/api/telegram/test"}
+        try:
+            body = self._read_json_body(allow_empty=allow_empty)
+        except RequestValidationError as exc:
+            self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+
+        if path == "/api/defaults":
+            self._handle_defaults_update(body)
+            return
+        if path == "/api/defaults/reset":
+            srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+            record = srv.defaults_store.reset()
+            self._send_json(HTTPStatus.OK, {"ok": True, **record})
+            return
+        if path == "/api/jobs/start":
+            self._handle_job_start(body)
+            return
+        if path == "/api/telegram/test":
+            self._handle_telegram_test()
+            return
+
+        upload_match = re.fullmatch(r"/api/jobs/(job_[0-9a-f]{8})/upload", path)
+        if upload_match:
+            self._handle_job_upload(upload_match.group(1), body)
+            return
+        if path.startswith("/api/jobs/") and path.endswith("/upload"):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_job_id"})
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
+
+
+def create_server(
+    host: str,
+    port: int,
+    *,
+    defaults_store: DefaultsStore,
+    job_reader: JobReader,
+    bridge_token: str,
+    allow_insecure: bool = False,
+    ui_enabled: bool = False,
+    public_url: str = DEFAULT_PUBLIC_URL,
+    kokoro_url: str = DEFAULT_KOKORO_URL,
+    kokoro_gallery_url: str = DEFAULT_KOKORO_GALLERY_URL,
+    create_webhook_url: str = DEFAULT_CREATE_WEBHOOK_URL,
+    upload_webhook_url: str = DEFAULT_UPLOAD_WEBHOOK_URL,
+    telegram_bot_token: str = "",
+    telegram_chat_id: str = "",
+) -> StudioHTTPServer:
+    """Create a configured Video Factory Studio HTTP server instance."""
+    return StudioHTTPServer(
+        (host, port),
+        StudioHandler,
+        defaults_store=defaults_store,
+        job_reader=job_reader,
+        bridge_token=bridge_token,
+        allow_insecure=allow_insecure,
+        ui_enabled=ui_enabled,
+        public_url=public_url,
+        kokoro_url=kokoro_url,
+        kokoro_gallery_url=kokoro_gallery_url,
+        create_webhook_url=create_webhook_url,
+        upload_webhook_url=upload_webhook_url,
+        telegram_bot_token=telegram_bot_token,
+        telegram_chat_id=telegram_chat_id,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", default=os.environ.get("STUDIO_HOST", DEFAULT_HOST))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("STUDIO_PORT", str(DEFAULT_PORT))))
+    parser.add_argument("--defaults-path", default=os.environ.get("STUDIO_DEFAULTS_PATH", DEFAULT_DEFAULTS_PATH))
+    parser.add_argument("--data-root", default=os.environ.get("VIDEO_FACTORY_DATA_ROOT", DEFAULT_DATA_ROOT))
+    parser.add_argument("--public-url", default=os.environ.get("STUDIO_PUBLIC_URL", DEFAULT_PUBLIC_URL))
+    parser.add_argument("--create-webhook-url", default=os.environ.get("STUDIO_N8N_CREATE_WEBHOOK_URL", DEFAULT_CREATE_WEBHOOK_URL))
+    parser.add_argument("--upload-webhook-url", default=os.environ.get("STUDIO_N8N_UPLOAD_WEBHOOK_URL", DEFAULT_UPLOAD_WEBHOOK_URL))
+    parser.add_argument("--kokoro-url", default=os.environ.get("STUDIO_KOKORO_URL", DEFAULT_KOKORO_URL))
+    parser.add_argument("--kokoro-gallery-url", default=os.environ.get("STUDIO_KOKORO_GALLERY_URL", DEFAULT_KOKORO_GALLERY_URL))
+    args = parser.parse_args(argv)
+
+    bridge_token = os.environ.get("N8N_BRIDGE_TOKEN", "").strip()
+    allow_insecure = _truthy(os.environ.get("STUDIO_ALLOW_INSECURE"))
+    ui_enabled = _truthy(os.environ.get("STUDIO_UI_ENABLED"))
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    tg_chat_id = (os.environ.get("TELEGRAM_CHAT_ID") or os.environ.get("ZEROCLAW_TELEGRAM_CHAT_ID") or "").strip()
+
+    store = DefaultsStore(args.defaults_path)
+    reader = JobReader(args.data_root, public_url=args.public_url)
+    server = create_server(
+        args.host,
+        args.port,
+        defaults_store=store,
+        job_reader=reader,
+        bridge_token=bridge_token,
+        allow_insecure=allow_insecure,
+        ui_enabled=ui_enabled,
+        public_url=args.public_url,
+        kokoro_url=args.kokoro_url,
+        kokoro_gallery_url=args.kokoro_gallery_url,
+        create_webhook_url=args.create_webhook_url,
+        upload_webhook_url=args.upload_webhook_url,
+        telegram_bot_token=tg_token,
+        telegram_chat_id=tg_chat_id,
+    )
+    print(
+        f"video-factory-studio ready on http://{args.host}:{args.port} "
+        f"(ui={'on' if ui_enabled else 'off'}, telegram={'on' if (tg_token and tg_chat_id) else 'off'})",
+        flush=True,
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

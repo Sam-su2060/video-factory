@@ -6,6 +6,7 @@ if [[ "${EUID}" -ne 0 ]]; then echo "run as root" >&2; exit 1; fi
 BWS_BIN="/usr/local/bin/bws"
 RUN_DIR="/run/video-factory"
 ENV_FILE="${RUN_DIR}/video-factory.env"
+TG_ENV_FILE="${RUN_DIR}/telegram.env"
 
 [[ -x "${BWS_BIN}" ]] || { echo "${BWS_BIN} missing" >&2; exit 1; }
 [[ -n "${CREDENTIALS_DIRECTORY:-}" ]] || { echo "CREDENTIALS_DIRECTORY not set" >&2; exit 1; }
@@ -17,7 +18,8 @@ mkdir -p "${RUN_DIR}"
 RAW_FILE="$(mktemp "${RUN_DIR}/vf.raw.XXXXXX")"
 BWS_STATE_DIR="$(mktemp -d "${RUN_DIR}/bws-state.XXXXXX")"
 TMP_ENV="$(mktemp "${RUN_DIR}/vf.env.XXXXXX")"
-trap 'rm -f "${RAW_FILE}" "${RAW_FILE}.err" "${TMP_ENV}"; rm -rf "${BWS_STATE_DIR}"' EXIT
+TMP_TG_ENV="$(mktemp "${RUN_DIR}/tg.env.XXXXXX")"
+trap 'rm -f "${RAW_FILE}" "${RAW_FILE}.err" "${TMP_ENV}" "${TMP_TG_ENV}"; rm -rf "${BWS_STATE_DIR}"' EXIT
 
 umask 077
 TOKEN=$(cat "${TOKEN_FILE}")
@@ -45,6 +47,9 @@ fi
 OPENROUTER_API_KEY=""
 OPENAI_API_KEY=""
 TAVILY_API_KEY=""
+TELEGRAM_BOT_TOKEN=""
+TELEGRAM_CHAT_ID=""
+ZEROCLAW_TELEGRAM_CHAT_ID=""
 while IFS= read -r line; do
   key="${line%%=*}"; value="${line#*=}"
   if [[ "${value}" == \"*\" && "${value}" == *\" ]]; then value="${value:1:-1}"; fi
@@ -52,6 +57,9 @@ while IFS= read -r line; do
     OPENROUTER_API_KEY) OPENROUTER_API_KEY="${value}" ;;
     OPENAI_API_KEY) OPENAI_API_KEY="${value}" ;;
     TAVILY_API_KEY) TAVILY_API_KEY="${value}" ;;
+    TELEGRAM_BOT_TOKEN) TELEGRAM_BOT_TOKEN="${value}" ;;
+    TELEGRAM_CHAT_ID) TELEGRAM_CHAT_ID="${value}" ;;
+    ZEROCLAW_TELEGRAM_CHAT_ID) ZEROCLAW_TELEGRAM_CHAT_ID="${value}" ;;
   esac
 done < "${RAW_FILE}"
 
@@ -74,3 +82,22 @@ mv "${TMP_ENV}" "${ENV_FILE}"
 chmod 640 "${ENV_FILE}"
 chown root:openclawsvc "${ENV_FILE}"
 echo "video-factory env written to ${ENV_FILE}"
+
+if [[ -n "${TELEGRAM_BOT_TOKEN}" || -n "${TELEGRAM_CHAT_ID}" || -n "${ZEROCLAW_TELEGRAM_CHAT_ID}" ]]; then
+  : > "${TMP_TG_ENV}"
+  if [[ -n "${TELEGRAM_BOT_TOKEN}" ]]; then
+    printf 'TELEGRAM_BOT_TOKEN=%s\n' "${TELEGRAM_BOT_TOKEN}" >> "${TMP_TG_ENV}"
+  fi
+  if [[ -n "${TELEGRAM_CHAT_ID}" ]]; then
+    printf 'TELEGRAM_CHAT_ID=%s\n' "${TELEGRAM_CHAT_ID}" >> "${TMP_TG_ENV}"
+  fi
+  if [[ -n "${ZEROCLAW_TELEGRAM_CHAT_ID}" ]]; then
+    printf 'ZEROCLAW_TELEGRAM_CHAT_ID=%s\n' "${ZEROCLAW_TELEGRAM_CHAT_ID}" >> "${TMP_TG_ENV}"
+  fi
+  mv "${TMP_TG_ENV}" "${TG_ENV_FILE}"
+  chmod 640 "${TG_ENV_FILE}"
+  chown root:openclawsvc "${TG_ENV_FILE}"
+  echo "telegram env written to ${TG_ENV_FILE}"
+else
+  rm -f "${TG_ENV_FILE}"
+fi

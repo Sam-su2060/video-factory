@@ -1,0 +1,596 @@
+"""Offline unit and HTTP contract tests for scripts/video_factory_studio.py."""
+
+from __future__ import annotations
+
+from http.client import HTTPConnection
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from urllib.parse import urlsplit
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+STUDIO_PATH = ROOT / "scripts" / "video_factory_studio.py"
+
+spec = importlib.util.spec_from_file_location("video_factory_studio", STUDIO_PATH)
+assert spec is not None and spec.loader is not None
+studio = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(studio)
+
+
+def _http_request(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    body: bytes | None = None,
+):
+    parsed = urlsplit(url)
+    path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+    conn = HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+    try:
+        conn.request(method, path, body=body, headers=headers or {})
+        resp = conn.getresponse()
+        return resp.status, dict(resp.getheaders()), resp.read()
+    finally:
+        conn.close()
+
+
+def _write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+class VideoFactoryStudioTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory(dir="/tmp/opencode"))
+        self.root = Path(self.tmp)
+        self.defaults_path = self.root / "state" / "defaults.json"
+        self.data_root = self.root / "data"
+        self.data_root.mkdir()
+        self.token = "studio-test-bridge-token"
+        self.store = studio.DefaultsStore(self.defaults_path)
+        self.reader = studio.JobReader(self.data_root, public_url="https://clawsrv.tail6629b1.ts.net:50494")
+        self.httpd = studio.create_server(
+            "127.0.0.1",
+            0,
+            defaults_store=self.store,
+            job_reader=self.reader,
+            bridge_token=self.token,
+            ui_enabled=True,
+            public_url="https://clawsrv.tail6629b1.ts.net:50494",
+            kokoro_url="http://127.0.0.1:1",
+            create_webhook_url="http://127.0.0.1:5678/webhook/video-factory-studio",
+            upload_webhook_url="http://127.0.0.1:5678/webhook/video-factory-upload",
+            telegram_bot_token="123456:TEST_BOT_TOKEN_SECRET",
+            telegram_chat_id="99887766",
+        )
+        self.port = self.httpd.server_address[1]
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self.csrf_headers = {
+            "Content-Type": "application/json",
+            "X-Video-Factory-Studio": "1",
+        }
+        thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+
+    def _create_sample_job(
+        self,
+        job_id: str = "job_1122aabb",
+        *,
+        status: str = "completed",
+        expired: bool = False,
+        with_thumb: bool = True,
+        with_srt: bool = True,
+        with_yt_mp4: bool = True,
+        video_bytes: bytes = b"0123456789ABCDEFVIDEO",
+    ) -> Path:
+        job_dir = self.data_root / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+        _write_json(
+            job_dir / "request.json",
+            {
+                "job_id": job_id,
+                "topic": "Zero-Trust Service Mesh <Demo>",
+                "created_at": "2026-11-20T12:00:00Z",
+                "tts_provider": "kokoro",
+                "tts_voice": "am_liam",
+            },
+        )
+        _write_json(
+            job_dir / "seo.json",
+            {
+                "youtube_title": "Zero-Trust Mesh & Policy <Live>",
+                "youtube_description": "00:00 Intro\n00:15 Architecture",
+                "youtube_tags": ["kubernetes", "security"],
+                "thumbnail_text": "ZERO TRUST",
+                "pinned_comment": "Docs linked above.",
+            },
+        )
+        _write_json(
+            job_dir / "delivery.json",
+            {
+                "telegram": {"enabled": False},
+                "youtube": {"video_id": None, "url": None, "last_error": None},
+            },
+        )
+        if status == "completed" and not expired:
+            (job_dir / "output.mp4").write_bytes(video_bytes)
+            if with_yt_mp4:
+                (job_dir / "output_youtube.mp4").write_bytes(b"YOUTUBE-" + video_bytes)
+            if with_thumb:
+                (job_dir / "thumbnail.png").write_bytes(b"\x89PNG\r\n\x1a\nFAKEPNG")
+            if with_srt:
+                (job_dir / "subtitles.srt").write_text(
+                    "1\n00:00:00,000 --> 00:00:02,500\nHello world\n",
+                    encoding="utf-8",
+                )
+        _write_json(
+            job_dir / "status.json",
+            {
+                "job_id": job_id,
+                "status": status,
+                "stage": "finalize" if status == "completed" else "render",
+                "artifacts_expired": expired,
+                "selected_output_path": "output.mp4",
+                "requested_duration_seconds": 60,
+                "measured_duration_seconds": 54.2,
+                "stage_durations_seconds": {"script": 4.5, "render": 20.0},
+                "quality_status": "pass",
+                "quality_diagnostic_status": "pass",
+                "mix_diagnostic_status": "pass",
+                "final_text_check_status": "pass",
+                "upload_qc_status": "blocked",
+                "upload_eligible": False,
+                "output_path": "/secret/container/path/output.mp4",
+                "error": "internal /secret/trace",
+            },
+        )
+        return job_dir
+
+    def test_cli_help_runs_with_site_packages_disabled(self):
+        proc = subprocess.run(
+            [sys.executable, "-S", str(STUDIO_PATH), "--help"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env={"PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertIn("--defaults-path", proc.stdout)
+
+    def test_health_and_ui_disabled_gates(self):
+        code, _, raw = _http_request(f"{self.base_url}/health")
+        self.assertEqual(200, code)
+        health = json.loads(raw)
+        self.assertTrue(health["ok"])
+        self.assertTrue(health["ui_enabled"])
+        self.assertTrue(health["telegram_configured"])
+        self.assertTrue(health["telegram_bot_configured"])
+        self.assertTrue(health["telegram_chat_configured"])
+        self.assertNotIn("TEST_BOT_TOKEN_SECRET", raw.decode())
+
+        self.httpd.telegram_chat_id = ""
+        _, _, h2_raw = _http_request(f"{self.base_url}/health")
+        h2 = json.loads(h2_raw)
+        self.assertFalse(h2["telegram_configured"])
+        self.assertTrue(h2["telegram_bot_configured"])
+        self.assertFalse(h2["telegram_chat_configured"])
+        self.httpd.telegram_chat_id = "99887766"
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "TELEGRAM_BOT_TOKEN": "123:tok",
+                    "TELEGRAM_CHAT_ID": "",
+                    "ZEROCLAW_TELEGRAM_CHAT_ID": "77665544",
+                    "N8N_BRIDGE_TOKEN": "t",
+                },
+                clear=False,
+            ),
+            patch.object(studio, "create_server") as mock_create,
+        ):
+            mock_srv = mock_create.return_value
+            mock_srv.serve_forever.return_value = None
+            rc = studio.main(["--defaults-path", str(self.defaults_path), "--data-root", str(self.data_root)])
+        self.assertEqual(0, rc)
+        self.assertEqual("123:tok", mock_create.call_args.kwargs["telegram_bot_token"])
+        self.assertEqual("77665544", mock_create.call_args.kwargs["telegram_chat_id"])
+
+        self.httpd.ui_enabled = False
+        self.assertEqual(404, _http_request(f"{self.base_url}/")[0])
+        self.assertEqual(404, _http_request(f"{self.base_url}/jobs/job_1122aabb")[0])
+        self.assertEqual(401, _http_request(f"{self.base_url}/api/defaults")[0])
+        ok_code, _, _ = _http_request(
+            f"{self.base_url}/api/defaults",
+            headers={"X-N8N-Bridge-Token": self.token},
+        )
+        self.assertEqual(200, ok_code)
+
+    def test_persistent_defaults_crud_validation_and_restart_survival(self):
+        code, _, raw = _http_request(f"{self.base_url}/api/defaults")
+        self.assertEqual(200, code)
+        initial = json.loads(raw)
+        self.assertEqual(60, initial["defaults"]["target_duration_seconds"])
+        self.assertEqual("am_liam", initial["defaults"]["tts_voice"])
+        self.assertEqual(studio.FALLBACK_KOKORO_VOICES, initial["options"]["voices"])
+
+        put_code, _, put_raw = _http_request(
+            f"{self.base_url}/api/defaults",
+            method="PUT",
+            headers=self.csrf_headers,
+            body=json.dumps({
+                "target_duration_seconds": 180,
+                "tts_voice": "bm_george",
+                "tts_speed": 0.95,
+                "visual_focus": "diagrams",
+                "research_mode": "on_30d",
+                "presenter": "Platform Ops",
+                "background_music": True,
+            }).encode("utf-8"),
+        )
+        self.assertEqual(200, put_code, put_raw)
+        updated = json.loads(put_raw)
+        self.assertEqual(180, updated["defaults"]["target_duration_seconds"])
+        self.assertEqual("bm_george", updated["defaults"]["tts_voice"])
+        self.assertTrue(updated["defaults"]["background_music"])
+
+        # Survives fresh DefaultsStore reload ("restart").
+        reloaded = studio.DefaultsStore(self.defaults_path).load()
+        self.assertEqual(180, reloaded["defaults"]["target_duration_seconds"])
+        self.assertEqual("bm_george", reloaded["defaults"]["tts_voice"])
+        self.assertEqual("on_30d", reloaded["defaults"]["research_mode"])
+        self.assertEqual(0o600, self.defaults_path.stat().st_mode & 0o777)
+
+        # Forbidden and unknown keys fail closed without mutating persisted state.
+        for bad_patch in (
+            {"upload_to_youtube": True},
+            {"youtube_privacy_status": "public"},
+            {"unknown_field": "x"},
+            {"target_duration_seconds": 45},
+            {"tts_speed": True},
+            {"youtube_category_id": "100"},
+        ):
+            bad_code, _, _ = _http_request(
+                f"{self.base_url}/api/defaults",
+                method="PUT",
+                headers=self.csrf_headers,
+                body=json.dumps(bad_patch).encode("utf-8"),
+            )
+            self.assertEqual(400, bad_code, bad_patch)
+        self.assertEqual("bm_george", studio.DefaultsStore(self.defaults_path).load()["defaults"]["tts_voice"])
+
+        # Reset restores factory defaults.
+        reset_code, _, reset_raw = _http_request(
+            f"{self.base_url}/api/defaults/reset",
+            method="POST",
+            headers=self.csrf_headers,
+            body=b"{}",
+        )
+        self.assertEqual(200, reset_code)
+        self.assertEqual(60, json.loads(reset_raw)["defaults"]["target_duration_seconds"])
+        self.assertEqual("am_liam", studio.DefaultsStore(self.defaults_path).load()["defaults"]["tts_voice"])
+
+    def test_csrf_enforcement_and_no_wildcard_cors(self):
+        # Missing CSRF header.
+        code, hdrs, _ = _http_request(
+            f"{self.base_url}/api/defaults",
+            method="PUT",
+            headers={"Content-Type": "application/json"},
+            body=b'{"presenter":"Test"}',
+        )
+        self.assertEqual(403, code)
+        self.assertNotIn("Access-Control-Allow-Origin", hdrs)
+
+        # Cross-origin rejected even when header is supplied.
+        bad_origin_code, _, _ = _http_request(
+            f"{self.base_url}/api/defaults",
+            method="PUT",
+            headers={**self.csrf_headers, "Origin": "https://evil.example"},
+            body=b'{"presenter":"Test"}',
+        )
+        self.assertEqual(403, bad_origin_code)
+
+        # Same-origin succeeds.
+        ok_code, ok_hdrs, _ = _http_request(
+            f"{self.base_url}/api/defaults",
+            method="PUT",
+            headers={**self.csrf_headers, "Origin": self.base_url},
+            body=b'{"presenter":"Test"}',
+        )
+        self.assertEqual(200, ok_code)
+        self.assertNotIn("Access-Control-Allow-Origin", ok_hdrs)
+
+    def test_job_listing_detail_symlink_refusal_and_range_media_streaming(self):
+        self._create_sample_job("job_1122aabb", video_bytes=b"0123456789ABCDEF")
+        self._create_sample_job("job_3344ccdd", status="running")
+
+        # Symlinked job dir is never exposed or served.
+        outside = self.root / "outside"
+        outside.mkdir()
+        (self.data_root / "job_deadbeef").symlink_to(outside)
+
+        list_code, _, list_raw = _http_request(f"{self.base_url}/api/jobs")
+        self.assertEqual(200, list_code)
+        listed_ids = {item["job_id"] for item in json.loads(list_raw)["jobs"]}
+        self.assertEqual({"job_1122aabb", "job_3344ccdd"}, listed_ids)
+        self.assertNotIn("/secret/", list_raw.decode())
+
+        detail_code, _, detail_raw = _http_request(f"{self.base_url}/api/jobs/job_1122aabb")
+        self.assertEqual(200, detail_code)
+        detail = json.loads(detail_raw)["job"]
+        self.assertEqual("Zero-Trust Mesh & Policy <Live>", detail["seo"]["youtube_title"])
+        self.assertIs(False, detail["qc"]["upload_eligible"])
+        self.assertNotIn("/secret/", detail_raw.decode())
+
+        self.assertEqual(400, _http_request(f"{self.base_url}/api/jobs/job_deadbeef")[0])
+        self.assertEqual(400, _http_request(f"{self.base_url}/api/jobs/not-a-job")[0])
+
+        # Full MP4 + HEAD + Range requests + invalid Range 416.
+        c_full, h_full, b_full = _http_request(f"{self.base_url}/media/job_1122aabb/video.mp4")
+        self.assertEqual(200, c_full)
+        self.assertEqual(b"0123456789ABCDEF", b_full)
+        self.assertEqual("bytes", h_full["Accept-Ranges"])
+
+        c_yt, _, b_yt = _http_request(f"{self.base_url}/media/job_1122aabb/video.mp4?variant=youtube")
+        self.assertEqual(200, c_yt)
+        self.assertEqual(b"YOUTUBE-0123456789ABCDEF", b_yt)
+
+        c_head, h_head, b_head = _http_request(f"{self.base_url}/media/job_1122aabb/video.mp4", method="HEAD")
+        self.assertEqual(200, c_head)
+        self.assertEqual("16", h_head["Content-Length"])
+        self.assertEqual(b"", b_head)
+
+        for r_hdr, expected_range, expected_bytes in (
+            ("bytes=0-7", "bytes 0-7/16", b"01234567"),
+            ("bytes=8-", "bytes 8-15/16", b"89ABCDEF"),
+            ("bytes=-4", "bytes 12-15/16", b"CDEF"),
+        ):
+            rc, rh, rb = _http_request(
+                f"{self.base_url}/media/job_1122aabb/video.mp4",
+                headers={"Range": r_hdr},
+            )
+            self.assertEqual(206, rc, r_hdr)
+            self.assertEqual(expected_range, rh["Content-Range"])
+            self.assertEqual(expected_bytes, rb)
+
+        self.assertEqual(
+            416,
+            _http_request(f"{self.base_url}/media/job_1122aabb/video.mp4", headers={"Range": "bytes=99-100"})[0],
+        )
+        # Running / expired gates.
+        self.assertEqual(409, _http_request(f"{self.base_url}/media/job_3344ccdd/video.mp4")[0])
+        self._create_sample_job("job_5566eeff", expired=True)
+        self.assertEqual(410, _http_request(f"{self.base_url}/media/job_5566eeff/video.mp4")[0])
+
+        # Thumbnail, SRT, and WebVTT conversion.
+        tc, th, tb = _http_request(f"{self.base_url}/media/job_1122aabb/thumbnail.png")
+        self.assertEqual((200, "image/png"), (tc, th["Content-Type"]))
+        self.assertTrue(tb.startswith(b"\x89PNG"))
+
+        sc, sh, sb = _http_request(f"{self.base_url}/media/job_1122aabb/subtitles.srt")
+        self.assertEqual(200, sc)
+        self.assertIn("00:00:02,500", sb.decode())
+
+        vc, vh, vb = _http_request(f"{self.base_url}/media/job_1122aabb/subtitles.vtt")
+        self.assertEqual((200, "text/vtt; charset=utf-8"), (vc, vh["Content-Type"]))
+        self.assertTrue(vb.decode().startswith("WEBVTT\n\n"))
+        self.assertIn("00:00:02.500", vb.decode())
+
+    def test_job_start_and_decoupled_upload_webhook_proxies(self):
+        self.store.update({"tts_voice": "bm_daniel", "visual_focus": "code", "research_mode": "on_7d"})
+        captured: list[tuple[str, dict, dict]] = []
+
+        def fake_urlopen(req, timeout=5):
+            captured.append((req.full_url, dict(req.header_items()), json.loads(req.data.decode("utf-8"))))
+            if req.full_url.endswith("/video-factory-studio"):
+                body = json.dumps({"ok": True, "job_id": "job_abcdef01", "status": "queued"}).encode("utf-8")
+                return type("Resp", (), {
+                    "status": 200,
+                    "read": lambda self: body,
+                    "__enter__": lambda self: self,
+                    "__exit__": lambda self, *a: False,
+                })()
+            raise AssertionError(f"unexpected url: {req.full_url}")
+
+        with patch.object(studio.urllib.request, "urlopen", side_effect=fake_urlopen):
+            code, _, raw = _http_request(
+                f"{self.base_url}/api/jobs/start",
+                method="POST",
+                headers=self.csrf_headers,
+                body=json.dumps({
+                    "topic": "Linux cgroups v2 explained",
+                    "key_points": "CPU weights\nMemory high",
+                    "overrides": {"theme_palette": "emerald-ops"},
+                    "save_as_defaults": True,
+                }).encode("utf-8"),
+            )
+        self.assertEqual(200, code, raw)
+        res = json.loads(raw)
+        self.assertEqual("job_abcdef01", res["job_id"])
+        self.assertTrue(res["saved_defaults"])
+        self.assertEqual("emerald-ops", self.store.load()["defaults"]["theme_palette"])
+        self.assertEqual(1, len(captured))
+        wh_url, wh_headers, wh_body = captured[0]
+        self.assertEqual("http://127.0.0.1:5678/webhook/video-factory-studio", wh_url)
+        # Never leak bridge token to incoming n8n webhooks.
+        self.assertFalse(any(k.lower() == "x-n8n-bridge-token" for k in wh_headers))
+        self.assertEqual("bm_daniel", wh_body["tts_voice"])
+        self.assertEqual("code", wh_body["visual_focus"])
+        self.assertIs(True, wh_body["research_enabled"])
+        self.assertEqual(7, wh_body["research_recency_days"])
+        self.assertIs(False, wh_body["upload_to_youtube"])
+        self.assertEqual(["CPU weights", "Memory high"], wh_body["key_points"])
+
+        # Blank topic rejected before calling webhook.
+        self.assertEqual(
+            400,
+            _http_request(
+                f"{self.base_url}/api/jobs/start",
+                method="POST",
+                headers=self.csrf_headers,
+                body=json.dumps({"topic": "   "}).encode("utf-8"),
+            )[0],
+        )
+
+        # Decoupled upload proxy requires confirm=true, completed job, locks privacy, forwards 409 QC block.
+        self._create_sample_job("job_1122aabb")
+        self.assertEqual(
+            400,
+            _http_request(
+                f"{self.base_url}/api/jobs/job_1122aabb/upload",
+                method="POST",
+                headers=self.csrf_headers,
+                body=json.dumps({"confirm": False}).encode("utf-8"),
+            )[0],
+        )
+
+        def fake_upload_409(req, timeout=5):
+            payload = json.loads(req.data.decode("utf-8"))
+            self.assertEqual("private", payload["privacy_status"])
+            self.assertIs(True, payload["confirm"])
+            self.assertFalse(any(k.lower() == "x-n8n-bridge-token" for k in dict(req.header_items())))
+            raise urllib.error.HTTPError(
+                req.full_url,
+                409,
+                "Conflict",
+                hdrs=None,
+                fp=io.BytesIO(json.dumps({"ok": False, "error": "qc_record_not_passed"}).encode("utf-8")),
+            )
+
+        with patch.object(studio.urllib.request, "urlopen", side_effect=fake_upload_409):
+            ucode, _, uraw = _http_request(
+                f"{self.base_url}/api/jobs/job_1122aabb/upload",
+                method="POST",
+                headers=self.csrf_headers,
+                body=json.dumps({"confirm": True, "dry_run": False}).encode("utf-8"),
+            )
+        self.assertEqual(409, ucode)
+        self.assertEqual("qc_record_not_passed", json.loads(uraw)["error"])
+
+    def test_internal_telegram_notification_auth_sendphoto_and_fallbacks(self):
+        self._create_sample_job("job_1122aabb", with_thumb=True)
+        # Missing/wrong bridge token fails closed.
+        self.assertEqual(
+            401,
+            _http_request(
+                f"{self.base_url}/internal/notify/telegram",
+                method="POST",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps({"event": "completed", "job_id": "job_1122aabb"}).encode("utf-8"),
+            )[0],
+        )
+
+        # Unconfigured Telegram returns safe no-op.
+        self.httpd.telegram_bot_token = ""
+        noop_code, _, noop_raw = _http_request(
+            f"{self.base_url}/internal/notify/telegram",
+            method="POST",
+            headers={"Content-Type": "application/json", "X-N8N-Bridge-Token": self.token},
+            body=json.dumps({"event": "completed", "job_id": "job_1122aabb"}).encode("utf-8"),
+        )
+        self.assertEqual(200, noop_code)
+        self.assertEqual({"ok": True, "sent": False, "reason": "telegram_not_configured"}, json.loads(noop_raw))
+
+        # Configured Telegram uses sendPhoto with thumbnail.png, HTML escaping, and Tailnet button.
+        self.httpd.telegram_bot_token = "123456:TEST_BOT_TOKEN_SECRET"
+        calls: list[tuple[str, bytes, str]] = []
+
+        def fake_tg_sendphoto(req, timeout=15):
+            calls.append((req.full_url, req.data, req.headers.get("Content-type", "")))
+            body = json.dumps({"ok": True, "result": {"message_id": 42}}).encode("utf-8")
+            return type("Resp", (), {
+                "status": 200,
+                "read": lambda self: body,
+                "__enter__": lambda self: self,
+                "__exit__": lambda self, *a: False,
+            })()
+
+        with patch.object(studio.urllib.request, "urlopen", side_effect=fake_tg_sendphoto):
+            code, _, raw = _http_request(
+                f"{self.base_url}/internal/notify/telegram",
+                method="POST",
+                headers={"Content-Type": "application/json", "X-N8N-Bridge-Token": self.token},
+                body=json.dumps({
+                    "event": "completed",
+                    "job_id": "job_1122aabb",
+                    "measured_duration_seconds": 54.2,
+                    "requested_duration_seconds": 60,
+                    "total_elapsed_seconds": 125.0,
+                    "qc": {"quality_diagnostic_status": "pass", "mix_diagnostic_status": "pass", "final_text_check_status": "pass", "upload_qc_status": "blocked"},
+                }).encode("utf-8"),
+            )
+        self.assertEqual(200, code)
+        self.assertEqual("sendPhoto", json.loads(raw)["method"])
+        tg_url, tg_body, tg_ct = calls[0]
+        self.assertTrue(tg_url.endswith("/sendPhoto"))
+        self.assertIn("multipart/form-data", tg_ct)
+        self.assertIn(b"Zero-Trust Mesh &amp; Policy &lt;Live&gt;", tg_body)
+        self.assertIn(b"https://clawsrv.tail6629b1.ts.net:50494/jobs/job_1122aabb", tg_body)
+        self.assertIn(b"FAKEPNG", tg_body)
+
+        # Fallback: sendPhoto HTTP error -> sendMessage; failed event -> sendMessage; markup 400 -> retry plain message.
+        calls.clear()
+
+        def fake_tg_fallback(req, timeout=15):
+            calls.append((req.full_url, req.data, req.headers.get("Content-type", "")))
+            if req.full_url.endswith("/sendPhoto"):
+                raise urllib.error.HTTPError(req.full_url, 400, "Bad", hdrs=None, fp=io.BytesIO(b"{}"))
+            parsed = json.loads(req.data.decode("utf-8"))
+            if "reply_markup" in parsed:
+                raise urllib.error.HTTPError(req.full_url, 400, "Bad button", hdrs=None, fp=io.BytesIO(b"{}"))
+            body = json.dumps({"ok": True, "result": {"message_id": 43}}).encode("utf-8")
+            return type("Resp", (), {
+                "status": 200,
+                "read": lambda self: body,
+                "__enter__": lambda self: self,
+                "__exit__": lambda self, *a: False,
+            })()
+
+        with patch.object(studio.urllib.request, "urlopen", side_effect=fake_tg_fallback):
+            fb_code, _, fb_raw = _http_request(
+                f"{self.base_url}/internal/notify/telegram",
+                method="POST",
+                headers={"Content-Type": "application/json", "X-N8N-Bridge-Token": self.token},
+                body=json.dumps({"event": "completed", "job_id": "job_1122aabb"}).encode("utf-8"),
+            )
+            self.assertEqual(200, fb_code)
+            self.assertEqual({"ok": True, "sent": True, "method": "sendMessage", "with_button": False}, json.loads(fb_raw))
+
+            fail_code, _, fail_raw = _http_request(
+                f"{self.base_url}/internal/notify/telegram",
+                method="POST",
+                headers={"Content-Type": "application/json", "X-N8N-Bridge-Token": self.token},
+                body=json.dumps({"event": "failed", "job_id": "job_1122aabb", "stage": "render", "outcome": "failed"}).encode("utf-8"),
+            )
+            self.assertEqual(200, fail_code)
+            self.assertTrue(json.loads(fail_raw)["sent"])
+
+        # CSRF-protected test endpoint sends test message without exposing bot token.
+        with patch.object(studio.urllib.request, "urlopen", side_effect=fake_tg_sendphoto):
+            tcode, _, traw = _http_request(
+                f"{self.base_url}/api/telegram/test",
+                method="POST",
+                headers=self.csrf_headers,
+                body=b"{}",
+            )
+        self.assertEqual(200, tcode)
+        self.assertTrue(json.loads(traw)["sent"])
+        self.assertNotIn("TEST_BOT_TOKEN_SECRET", traw.decode())
+
+
+if __name__ == "__main__":
+    unittest.main()
