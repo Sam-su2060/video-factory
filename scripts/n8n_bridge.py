@@ -397,6 +397,7 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
         "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds",
         "tts_voice", "tts_speed", "tts_provider", "call_to_action",
         "presenter", "description_footer", "theme_palette", "script_model",
+        "reasoning_effort", "frame_color",
         "research_enabled", "research_recency_days", "visual_focus",
     )
     brief = {name: body[name] for name in fields if name in body}
@@ -405,7 +406,11 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
             raise ValueError(f"invalid creative brief type for {name}")
     if brief.get("visual_test_preset", "") not in ("", "lease-showcase-v1"):
         raise ValueError("invalid visual_test_preset")
-    for name in ("tts_voice", "tts_provider", "call_to_action", "presenter", "description_footer", "theme_palette", "script_model", "visual_focus"):
+    for name in (
+        "tts_voice", "tts_provider", "call_to_action", "presenter",
+        "description_footer", "theme_palette", "script_model",
+        "reasoning_effort", "frame_color", "visual_focus",
+    ):
         if name in brief and brief[name] is not None and not isinstance(brief[name], str):
             raise ValueError(f"invalid creative brief type for {name}")
     if "tts_voice" in brief and brief["tts_voice"]:
@@ -433,11 +438,22 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
             raise ValueError("invalid creative brief value for theme_palette")
     if "script_model" in brief and brief["script_model"]:
         cleaned_model = brief["script_model"].strip()
-        if cleaned_model.lower() not in {"auto", "default"} and cleaned_model not in {
-            "openai/gpt-4o", "openai/gpt-4o-mini", "anthropic/claude-sonnet-4",
-            "google/gemini-2.5-pro", "google/gemini-2.5-flash",
-        }:
+        if cleaned_model.lower() not in {"auto", "default"} and (
+            len(cleaned_model) > 120
+            or ".." in cleaned_model
+            or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,40}/[a-z0-9][a-z0-9._:-]{0,80}", cleaned_model)
+        ):
             raise ValueError("invalid creative brief value for script_model")
+    if "reasoning_effort" in brief and brief["reasoning_effort"]:
+        if brief["reasoning_effort"].strip().lower() not in {
+            "auto", "default", "none", "minimal", "low", "medium", "high", "xhigh",
+        }:
+            raise ValueError("invalid creative brief value for reasoning_effort")
+    if "frame_color" in brief and brief["frame_color"]:
+        if brief["frame_color"].strip().lower() not in {
+            "auto", "default", "purple", "cyan", "emerald", "blue", "amber", "rose", "theme", "none",
+        }:
+            raise ValueError("invalid creative brief value for frame_color")
     if "research_enabled" in brief and brief["research_enabled"] is not None:
         re_val = brief["research_enabled"]
         if type(re_val) is not bool and not (isinstance(re_val, str) and re_val.strip().lower() in {"", "auto", "default"}):

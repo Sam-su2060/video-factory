@@ -69,14 +69,24 @@ ALLOWED_THEME_PALETTES = (
     "amber-incident",
     "rose-pulse",
 )
+OPENROUTER_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,40}/[a-z0-9][a-z0-9._:-]{0,80}")
 ALLOWED_SCRIPT_MODELS = (
     "",
+    "google/gemini-3.8-flash",
+    "google/gemini-4-hydrogen",
+    "google/gemini-4-argon",
+    "google/gemini-4-neon",
+    "google/gemini-2.5-flash",
+    "google/gemini-2.5-pro",
+    "anthropic/claude-sonnet-4.5",
+    "anthropic/claude-sonnet-4",
+    "openai/gpt-4.1",
     "openai/gpt-4o",
     "openai/gpt-4o-mini",
-    "anthropic/claude-sonnet-4",
-    "google/gemini-2.5-pro",
-    "google/gemini-2.5-flash",
+    "deepseek/deepseek-chat",
 )
+ALLOWED_REASONING_EFFORTS = ("", "none", "minimal", "low", "medium", "high", "xhigh")
+ALLOWED_FRAME_COLORS = ("purple", "cyan", "emerald", "blue", "amber", "rose", "theme", "none")
 ALLOWED_RESEARCH_MODES = ("auto", "on_all", "on_7d", "on_30d", "on_90d", "off")
 FORBIDDEN_DEFAULT_KEYS = frozenset({"upload_to_youtube", "youtube_privacy_status"})
 
@@ -105,14 +115,16 @@ FACTORY_DEFAULTS: dict[str, Any] = {
     "spine_template": "",
     "visual_focus": "",
     "theme_palette": "",
-    "script_model": "",
+    "frame_color": "purple",
+    "script_model": "google/gemini-3.8-flash",
+    "reasoning_effort": "low",
     "research_mode": "auto",
     "audience": "",
     "tone": "",
     "presenter": "",
     "call_to_action": "",
     "description_footer": "",
-    "captions_enabled": True,
+    "captions_enabled": False,
     "three_pilot_enabled": False,
     "render_drawio_diagrams": False,
     "draft": False,
@@ -223,17 +235,32 @@ def validate_default_value(key: str, value: Any) -> Any:
             raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
         return raw
 
+    if key == "script_model":
+        if raw.lower() in {"", "auto", "default"}:
+            return ""
+        if len(raw) > 120 or ".." in raw or OPENROUTER_MODEL_RE.fullmatch(raw) is None:
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
+        return raw
+
+    if key == "frame_color":
+        normalized_fc = raw.lower()
+        if normalized_fc in {"", "auto", "default"}:
+            return "purple"
+        if normalized_fc not in ALLOWED_FRAME_COLORS:
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
+        return normalized_fc
+
     enum_map: dict[str, tuple[str, ...]] = {
         "tts_provider": ALLOWED_TTS_PROVIDERS,
         "spine_template": ALLOWED_SPINE_TEMPLATES,
         "visual_focus": ALLOWED_VISUAL_FOCUS,
         "theme_palette": ALLOWED_THEME_PALETTES,
-        "script_model": ALLOWED_SCRIPT_MODELS,
+        "reasoning_effort": ALLOWED_REASONING_EFFORTS,
         "research_mode": ALLOWED_RESEARCH_MODES,
     }
     if key in enum_map:
-        normalized = raw.lower() if key != "script_model" else raw
-        if key != "research_mode" and normalized.lower() in {"auto", "default"}:
+        normalized = raw.lower()
+        if key != "research_mode" and normalized in {"auto", "default"}:
             normalized = ""
         if normalized not in enum_map[key]:
             raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
@@ -411,7 +438,9 @@ def build_start_payload(
         "spine_template": effective["spine_template"],
         "visual_focus": effective["visual_focus"],
         "theme_palette": effective["theme_palette"],
+        "frame_color": effective["frame_color"],
         "script_model": effective["script_model"],
+        "reasoning_effort": effective["reasoning_effort"],
         "research_mode": effective["research_mode"],
         **research_fields,
         "audience": effective["audience"],
@@ -689,6 +718,10 @@ class JobReader:
             }
             summary["tts_provider"] = str(status_data.get("tts_provider") or request_data.get("tts_provider") or "").strip()
             summary["tts_voice"] = str(status_data.get("tts_voice") or request_data.get("tts_voice") or "").strip()
+            summary["script_model"] = str(status_data.get("script_model") or request_data.get("script_model") or "").strip()
+            summary["reasoning_effort"] = str(status_data.get("reasoning_effort") or request_data.get("reasoning_effort") or "").strip()
+            summary["frame_color"] = str(request_data.get("frame_color") or "purple").strip()
+            summary["captions_enabled"] = bool(request_data.get("captions_enabled", False))
         return summary
 
     def list_jobs(self, *, limit: int = DEFAULT_JOB_LIST_LIMIT) -> list[dict[str, Any]]:
@@ -1185,6 +1218,34 @@ function buildFieldControl(spec, value) {
     ctrl = el("select", { id: "def_" + spec.key });
     ctrl.append(el("option", { value: "true" }, "true"), el("option", { value: "false" }, "false"));
     ctrl.value = value ? "true" : "false";
+  } else if (spec.type === "model_select") {
+    ctrl = el("select", { id: "def_" + spec.key });
+    const known = new Set();
+    for (const opt of spec.options) {
+      known.add(String(opt.value));
+      ctrl.append(el("option", { value: String(opt.value) }, opt.label));
+    }
+    ctrl.append(el("option", { value: "__custom__" }, "Custom OpenRouter ID..."));
+    const strVal = String(value ?? "");
+    const customInput = el("input", {
+      type: "text",
+      id: "def_" + spec.key + "_custom",
+      placeholder: "provider/model-slug (e.g. google/gemini-3.8-flash)",
+      style: "margin-top:6px;",
+    });
+    if (known.has(strVal)) {
+      ctrl.value = strVal;
+      customInput.classList.add("hidden");
+    } else {
+      ctrl.value = "__custom__";
+      customInput.value = strVal;
+    }
+    ctrl.onchange = () => {
+      if (ctrl.value === "__custom__") customInput.classList.remove("hidden");
+      else customInput.classList.add("hidden");
+    };
+    wrap.append(lbl, ctrl, customInput);
+    return wrap;
   } else if (spec.type === "select") {
     ctrl = el("select", { id: "def_" + spec.key });
     for (const opt of spec.options) {
@@ -1208,6 +1269,8 @@ function buildFieldControl(spec, value) {
 
 function fieldSpecs() {
   const voices = (optionsData.voices || []).map(v => ({ value: v, label: v }));
+  const frameColors = optionsData.frame_colors || ["purple", "cyan", "emerald", "blue", "amber", "rose", "theme", "none"];
+  const efforts = optionsData.reasoning_efforts || ["", "minimal", "low", "medium", "high", "none", "xhigh"];
   return [
     { key: "target_duration_seconds", label: "Target Duration", type: "select", num: true, options: [
       { value: 0, label: "0 (Auto)" }, { value: 60, label: "60s (1 min)" }, { value: 90, label: "90s (1.5 min)" },
@@ -1227,9 +1290,11 @@ function fieldSpecs() {
     { key: "spine_template", label: "Narrative Spine", type: "select", options: (optionsData.spine_templates || []).map(v => ({ value: v, label: v || "auto" })) },
     { key: "visual_focus", label: "Visual Focus", type: "select", options: (optionsData.visual_focus || []).map(v => ({ value: v, label: v || "auto" })) },
     { key: "theme_palette", label: "Theme Palette", type: "select", options: (optionsData.theme_palettes || []).map(v => ({ value: v, label: v || "auto" })) },
-    { key: "script_model", label: "Script LLM Model", type: "select", options: (optionsData.script_models || []).map(v => ({ value: v, label: v || "default (GPT-4o)" })) },
+    { key: "frame_color", label: "Video Frame Color", type: "select", options: frameColors.map(v => ({ value: v, label: v === "purple" ? "purple (default)" : v })) },
+    { key: "script_model", label: "Script LLM Model", type: "model_select", options: (optionsData.script_models || []).map(v => ({ value: v, label: v || "server default (google/gemini-3.8-flash)" })) },
+    { key: "reasoning_effort", label: "Reasoning Effort", type: "select", options: efforts.map(v => ({ value: v, label: v || "auto (low)" })) },
     { key: "research_mode", label: "Web Research", type: "select", options: (optionsData.research_modes || []).map(v => ({ value: v, label: v })) },
-    { key: "captions_enabled", label: "Burned-in Captions", type: "bool" },
+    { key: "captions_enabled", label: "Burned-in Captions (video pixels)", type: "bool" },
     { key: "background_music", label: "Background Music", type: "bool" },
     { key: "draft", label: "Fast Draft Mode", type: "bool" },
     { key: "three_pilot_enabled", label: "3D Scenes (Experimental)", type: "bool" },
@@ -1241,7 +1306,7 @@ function fieldSpecs() {
     { key: "caption_language", label: "Subtitle Language", type: "text" },
     { key: "caption_name", label: "Subtitle Label", type: "text" },
     { key: "upload_thumbnail", label: "Upload Thumbnail", type: "bool" },
-    { key: "upload_captions", label: "Upload Captions", type: "bool" },
+    { key: "upload_captions", label: "Upload YouTube CC (.srt)", type: "bool" },
     { key: "audience", label: "Target Audience", type: "text" },
     { key: "tone", label: "Brand Tone", type: "text" },
     { key: "presenter", label: "Presenter / Channel", type: "text" },
@@ -1256,6 +1321,14 @@ function collectDefaultsForm() {
     const input = document.getElementById("def_" + spec.key);
     if (!input) continue;
     if (spec.type === "bool") out[spec.key] = input.value === "true";
+    else if (spec.type === "model_select") {
+      if (input.value === "__custom__") {
+        const customEl = document.getElementById("def_" + spec.key + "_custom");
+        out[spec.key] = customEl ? customEl.value.trim() : "";
+      } else {
+        out[spec.key] = input.value;
+      }
+    }
     else if (spec.num) out[spec.key] = Number(input.value);
     else if (spec.floatNum) out[spec.key] = Number(input.value);
     else out[spec.key] = input.value;
@@ -1269,10 +1342,11 @@ function renderDefaults() {
   const items = [
     `Duration: ${defaultsData.target_duration_seconds || "auto"}s`,
     `Voice: ${defaultsData.tts_voice || "default"} (${defaultsData.tts_speed || "default"}x)`,
+    `Model: ${defaultsData.script_model || "gemini-3.8-flash"} (${defaultsData.reasoning_effort || "low"})`,
+    `Frame: ${defaultsData.frame_color || "purple"}`,
     `Focus: ${defaultsData.visual_focus || "auto"}`,
     `Theme: ${defaultsData.theme_palette || "auto"}`,
-    `Research: ${defaultsData.research_mode || "auto"}`,
-    `Captions: ${defaultsData.captions_enabled ? "on" : "off"}`
+    `Burned-in CC: ${defaultsData.captions_enabled ? "on" : "off (YouTube CC only)"}`
   ];
   for (const txt of items) pills.appendChild(el("span", { className: "pill" }, txt));
 
@@ -1363,8 +1437,14 @@ async function selectJob(jobId, updateUrl = true) {
     el("span", { className: "pill" }, "visual: " + job.qc.quality_diagnostic_status),
     el("span", { className: "pill" }, "mix: " + job.qc.mix_diagnostic_status),
     el("span", { className: "pill" }, "text: " + job.qc.final_text_check_status),
-    el("span", { className: "pill" }, "upload_qc: " + job.qc.upload_qc_status)
+    el("span", { className: "pill" }, "upload_qc: " + job.qc.upload_qc_status),
+    el("span", { className: "pill" }, "burned-in: " + (job.captions_enabled ? "on" : "off")),
+    el("span", { className: "pill" }, "cc_srt: " + (job.artifacts.subtitles_ready ? "ready" : "none")),
+    el("span", { className: "pill" }, "frame: " + (job.frame_color || "purple"))
   );
+  if (job.script_model) {
+    qcPills.appendChild(el("span", { className: "pill" }, "model: " + job.script_model + (job.reasoning_effort ? " (" + job.reasoning_effort + ")" : "")));
+  }
 
   const seo = job.seo || {};
   document.getElementById("seo-title").textContent = seo.youtube_title || "(pending)";
@@ -1390,9 +1470,16 @@ async function selectJob(jobId, updateUrl = true) {
           srclang: defaultsData.caption_language || "en",
           label: defaultsData.caption_name || "Subtitles",
           src: `/media/${job.job_id}/subtitles.vtt`,
-          default: true
+          default: false
         });
         player.appendChild(track);
+        const disableTracks = () => {
+          for (const t of Array.from(player.textTracks || [])) {
+            t.mode = "disabled";
+          }
+        };
+        disableTracks();
+        player.addEventListener("loadedmetadata", disableTracks, { once: true });
       }
       player.dataset.loaded = srcUrl;
     }
@@ -1763,7 +1850,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                         "spine_templates": list(ALLOWED_SPINE_TEMPLATES),
                         "visual_focus": list(ALLOWED_VISUAL_FOCUS),
                         "theme_palettes": list(ALLOWED_THEME_PALETTES),
+                        "frame_colors": list(ALLOWED_FRAME_COLORS),
                         "script_models": list(ALLOWED_SCRIPT_MODELS),
+                        "reasoning_efforts": list(ALLOWED_REASONING_EFFORTS),
                         "research_modes": list(ALLOWED_RESEARCH_MODES),
                     },
                 },

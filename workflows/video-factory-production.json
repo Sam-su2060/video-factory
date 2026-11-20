@@ -281,14 +281,76 @@
               "requiredField": false
             },
             {
-              "fieldName": "script_model",
-              "fieldLabel": "Script LLM Model",
+              "fieldName": "frame_color",
+              "fieldLabel": "Video Outer Frame Color",
               "fieldType": "dropdown",
-              "defaultValue": "default (Server default - GPT-4o)",
+              "defaultValue": "purple (Electric Purple - Default)",
               "fieldOptions": {
                 "values": [
                   {
-                    "option": "default (Server default - GPT-4o)"
+                    "option": "purple (Electric Purple - Default)"
+                  },
+                  {
+                    "option": "cyan (Neon Cyan)"
+                  },
+                  {
+                    "option": "emerald (Emerald Green)"
+                  },
+                  {
+                    "option": "blue (Cobalt Blue)"
+                  },
+                  {
+                    "option": "amber (Warm Amber)"
+                  },
+                  {
+                    "option": "rose (Rose Pink)"
+                  },
+                  {
+                    "option": "theme (Match Video Theme)"
+                  },
+                  {
+                    "option": "none (No Frame)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "script_model",
+              "fieldLabel": "Script LLM Model",
+              "fieldType": "dropdown",
+              "defaultValue": "default (Server default - Gemini 3.8 Flash)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "default (Server default - Gemini 3.8 Flash)"
+                  },
+                  {
+                    "option": "google/gemini-3.8-flash"
+                  },
+                  {
+                    "option": "google/gemini-4-hydrogen"
+                  },
+                  {
+                    "option": "google/gemini-4-argon"
+                  },
+                  {
+                    "option": "google/gemini-4-neon"
+                  },
+                  {
+                    "option": "google/gemini-2.5-flash"
+                  },
+                  {
+                    "option": "google/gemini-2.5-pro"
+                  },
+                  {
+                    "option": "anthropic/claude-sonnet-4.5"
+                  },
+                  {
+                    "option": "anthropic/claude-sonnet-4"
+                  },
+                  {
+                    "option": "openai/gpt-4.1"
                   },
                   {
                     "option": "openai/gpt-4o"
@@ -297,13 +359,39 @@
                     "option": "openai/gpt-4o-mini"
                   },
                   {
-                    "option": "anthropic/claude-sonnet-4"
+                    "option": "deepseek/deepseek-chat"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "reasoning_effort",
+              "fieldLabel": "LLM Reasoning Effort",
+              "fieldType": "dropdown",
+              "defaultValue": "default (Server default - low)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "default (Server default - low)"
                   },
                   {
-                    "option": "google/gemini-2.5-pro"
+                    "option": "minimal (Lowest thinking cost)"
                   },
                   {
-                    "option": "google/gemini-2.5-flash"
+                    "option": "low (Recommended - fast & low cost)"
+                  },
+                  {
+                    "option": "medium (Balanced reasoning)"
+                  },
+                  {
+                    "option": "high (Deep reasoning)"
+                  },
+                  {
+                    "option": "none (Disable reasoning)"
+                  },
+                  {
+                    "option": "xhigh (Maximum reasoning)"
                   }
                 ]
               },
@@ -384,14 +472,14 @@
               "fieldName": "captions_enabled",
               "fieldLabel": "Burned-in Captions",
               "fieldType": "dropdown",
-              "defaultValue": "true (On - Burned-in captions)",
+              "defaultValue": "false (Off - YouTube CC track only, default)",
               "fieldOptions": {
                 "values": [
                   {
-                    "option": "true (On - Burned-in captions)"
+                    "option": "false (Off - YouTube CC track only, default)"
                   },
                   {
-                    "option": "false (Off)"
+                    "option": "true (On - Burned-in captions)"
                   }
                 ]
               },
@@ -701,10 +789,22 @@
               "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.payload != null ? $node['Capture Trigger Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.theme_palette ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.theme_palette !== undefined) return tok && tok.toLowerCase() !== 'auto' ? tok : ''; if (tok && tok.toLowerCase() !== 'auto') return tok; const dtok = String(defs.theme_palette ?? '').trim().split(/\\s+/)[0].toLowerCase(); return dtok && dtok.toLowerCase() !== 'auto' ? dtok : ''; })() }}"
             },
             {
+              "id": "ab9a7a1b-608d-5511-a75a-6e34324673ec",
+              "name": "frame_color",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.payload != null ? $node['Capture Trigger Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.frame_color ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.frame_color !== undefined) return tok && tok.toLowerCase() !== 'auto' && tok.toLowerCase() !== 'default' ? tok : ''; if (tok && tok.toLowerCase() !== 'auto' && tok.toLowerCase() !== 'default') return tok; const dtok = String(defs.frame_color ?? '').trim().split(/\\s+/)[0].toLowerCase(); return dtok && dtok.toLowerCase() !== 'auto' && dtok.toLowerCase() !== 'default' ? dtok : ''; })() }}"
+            },
+            {
               "id": "c919f2e3-b404-5670-814e-f33326b8a74d",
               "name": "script_model",
               "type": "string",
               "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.payload != null ? $node['Capture Trigger Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.script_model ?? '').trim().split(/\\s+/)[0]; if (src === 'studio_webhook' && inp.script_model !== undefined) return tok && tok.toLowerCase() !== 'auto' && tok.toLowerCase() !== 'default' ? tok : ''; if (tok && tok.toLowerCase() !== 'auto' && tok.toLowerCase() !== 'default') return tok; const dtok = String(defs.script_model ?? '').trim().split(/\\s+/)[0]; return dtok && dtok.toLowerCase() !== 'auto' && dtok.toLowerCase() !== 'default' ? dtok : ''; })() }}"
+            },
+            {
+              "id": "a691c394-b4f3-5f5a-bccf-5a68aa65f7aa",
+              "name": "reasoning_effort",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.payload != null ? $node['Capture Trigger Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.reasoning_effort ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.reasoning_effort !== undefined) return tok && tok.toLowerCase() !== 'auto' && tok.toLowerCase() !== 'default' ? tok : ''; if (tok && tok.toLowerCase() !== 'auto' && tok.toLowerCase() !== 'default') return tok; const dtok = String(defs.reasoning_effort ?? '').trim().split(/\\s+/)[0].toLowerCase(); return dtok && dtok.toLowerCase() !== 'auto' && dtok.toLowerCase() !== 'default' ? dtok : ''; })() }}"
             },
             {
               "id": "0a466b7c-72c5-5c16-992d-340130fac3a9",
@@ -794,7 +894,7 @@
               "id": "a9364ab3-2c82-53ed-ae53-e02154736cda",
               "name": "captions_enabled",
               "type": "boolean",
-              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.payload != null ? $node['Capture Trigger Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.captions_enabled; if (typeof raw === 'boolean') return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'true') return true; if (tok === 'false') return false; if (typeof defs.captions_enabled === 'boolean') return defs.captions_enabled; return true; })() }}"
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.payload != null ? $node['Capture Trigger Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.captions_enabled; if (typeof raw === 'boolean') return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'true') return true; if (tok === 'false') return false; if (typeof defs.captions_enabled === 'boolean') return defs.captions_enabled; return false; })() }}"
             },
             {
               "id": "5543ec1b-2be5-5196-bf2a-3914138b86a7",
@@ -915,7 +1015,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify($execution?.id && $workflow?.id ? {\n    topic: $json.topic,\n    duration_minutes: $json.duration_minutes,\n    target_duration_seconds: $json.target_duration_seconds,\n    spine_template: $json.spine_template,\n    audience: $json.audience,\n    key_points: $json.key_points,\n    tone: $json.tone,\n    ...($json.tts_voice && String($json.tts_voice).trim() ? { tts_voice: String($json.tts_voice).trim() } : {}),\n    ...(typeof $json.tts_speed === 'number' && Number.isFinite($json.tts_speed) && $json.tts_speed > 0 ? { tts_speed: $json.tts_speed } : {}),\n    ...($json.tts_provider && String($json.tts_provider).trim() ? { tts_provider: String($json.tts_provider).trim().toLowerCase() } : {}),\n    ...($json.call_to_action && String($json.call_to_action).trim() ? { call_to_action: String($json.call_to_action).trim() } : {}),\n    ...($json.presenter && String($json.presenter).trim() ? { presenter: String($json.presenter).trim() } : {}),\n    ...($json.description_footer && String($json.description_footer).trim() ? { description_footer: String($json.description_footer).trim() } : {}),\n    ...($json.theme_palette && String($json.theme_palette).trim() && String($json.theme_palette).trim().toLowerCase() !== 'auto' ? { theme_palette: String($json.theme_palette).trim().toLowerCase() } : {}),\n    ...($json.script_model && String($json.script_model).trim() && !['auto', 'default'].includes(String($json.script_model).trim().toLowerCase()) ? { script_model: String($json.script_model).trim() } : {}),\n    ...($json.research_enabled === true || String($json.research_enabled ?? '').trim().toLowerCase() === 'true' ? { research_enabled: true } : ($json.research_enabled === false || String($json.research_enabled ?? '').trim().toLowerCase() === 'false' ? { research_enabled: false } : {})),\n    ...(typeof $json.research_recency_days === 'number' && Number.isInteger($json.research_recency_days) && $json.research_recency_days > 0 ? { research_recency_days: $json.research_recency_days } : {}),\n    ...($json.visual_focus && String($json.visual_focus).trim() && String($json.visual_focus).trim().toLowerCase() !== 'auto' ? { visual_focus: String($json.visual_focus).trim().toLowerCase() } : {}),\n    seed_sources: $json.seed_sources,\n    draft: $json.draft === true,\n    background_music: $json.background_music === true,\n    captions_enabled: $json.captions_enabled === true,\n    three_pilot_enabled: $json.three_pilot_enabled === true,\n    render_drawio_diagrams: $json.render_drawio_diagrams === true,\n    delivery_targets: $json.delivery_targets,\n    telegram_chat_id: $json.telegram_chat_id,\n    n8n_execution_id: String($execution.id),\n    n8n_workflow_id: $workflow.id\n  } : {}) }}",
+        "jsonBody": "={{ JSON.stringify($execution?.id && $workflow?.id ? {\n    topic: $json.topic,\n    duration_minutes: $json.duration_minutes,\n    target_duration_seconds: $json.target_duration_seconds,\n    spine_template: $json.spine_template,\n    audience: $json.audience,\n    key_points: $json.key_points,\n    tone: $json.tone,\n    ...($json.tts_voice && String($json.tts_voice).trim() ? { tts_voice: String($json.tts_voice).trim() } : {}),\n    ...(typeof $json.tts_speed === 'number' && Number.isFinite($json.tts_speed) && $json.tts_speed > 0 ? { tts_speed: $json.tts_speed } : {}),\n    ...($json.tts_provider && String($json.tts_provider).trim() ? { tts_provider: String($json.tts_provider).trim().toLowerCase() } : {}),\n    ...($json.call_to_action && String($json.call_to_action).trim() ? { call_to_action: String($json.call_to_action).trim() } : {}),\n    ...($json.presenter && String($json.presenter).trim() ? { presenter: String($json.presenter).trim() } : {}),\n    ...($json.description_footer && String($json.description_footer).trim() ? { description_footer: String($json.description_footer).trim() } : {}),\n    ...($json.theme_palette && String($json.theme_palette).trim() && String($json.theme_palette).trim().toLowerCase() !== 'auto' ? { theme_palette: String($json.theme_palette).trim().toLowerCase() } : {}),\n    ...($json.frame_color && String($json.frame_color).trim() && !['auto', 'default'].includes(String($json.frame_color).trim().toLowerCase()) ? { frame_color: String($json.frame_color).trim().toLowerCase() } : {}),\n    ...($json.script_model && String($json.script_model).trim() && !['auto', 'default'].includes(String($json.script_model).trim().toLowerCase()) ? { script_model: String($json.script_model).trim() } : {}),\n    ...($json.reasoning_effort && String($json.reasoning_effort).trim() && !['auto', 'default'].includes(String($json.reasoning_effort).trim().toLowerCase()) ? { reasoning_effort: String($json.reasoning_effort).trim().toLowerCase() } : {}),\n    ...($json.research_enabled === true || String($json.research_enabled ?? '').trim().toLowerCase() === 'true' ? { research_enabled: true } : ($json.research_enabled === false || String($json.research_enabled ?? '').trim().toLowerCase() === 'false' ? { research_enabled: false } : {})),\n    ...(typeof $json.research_recency_days === 'number' && Number.isInteger($json.research_recency_days) && $json.research_recency_days > 0 ? { research_recency_days: $json.research_recency_days } : {}),\n    ...($json.visual_focus && String($json.visual_focus).trim() && String($json.visual_focus).trim().toLowerCase() !== 'auto' ? { visual_focus: String($json.visual_focus).trim().toLowerCase() } : {}),\n    seed_sources: $json.seed_sources,\n    draft: $json.draft === true,\n    background_music: $json.background_music === true,\n    captions_enabled: $json.captions_enabled === true,\n    three_pilot_enabled: $json.three_pilot_enabled === true,\n    render_drawio_diagrams: $json.render_drawio_diagrams === true,\n    delivery_targets: $json.delivery_targets,\n    telegram_chat_id: $json.telegram_chat_id,\n    n8n_execution_id: String($execution.id),\n    n8n_workflow_id: $workflow.id\n  } : {}) }}",
         "options": {
           "timeout": 30000,
           "allowUnauthorizedCerts": false,

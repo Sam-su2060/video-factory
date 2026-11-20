@@ -137,7 +137,9 @@ class CreativeBriefTransportTest(unittest.TestCase):
             "presenter": "Cloud Ops Lab",
             "description_footer": "More guides at https://example.com\nSubscribe for updates",
             "theme_palette": "emerald-ops",
-            "script_model": "anthropic/claude-sonnet-4",
+            "frame_color": "purple",
+            "script_model": "google/gemini-3.8-flash",
+            "reasoning_effort": "low",
             "research_enabled": True,
             "research_recency_days": 30,
             "visual_focus": "diagrams",
@@ -148,8 +150,8 @@ class CreativeBriefTransportTest(unittest.TestCase):
                 args = self.cli.build_parser().parse_args(builder({"topic": "Fixture", **high_value})[1:])
                 brief = self.cli._brief_from_args(args)
                 for field in (
-                    "presenter", "description_footer", "theme_palette",
-                    "script_model", "research_enabled", "research_recency_days", "visual_focus",
+                    "presenter", "description_footer", "theme_palette", "frame_color",
+                    "script_model", "reasoning_effort", "research_enabled", "research_recency_days", "visual_focus",
                 ):
                     self.assertEqual(high_value[field], brief[field])
 
@@ -157,7 +159,10 @@ class CreativeBriefTransportTest(unittest.TestCase):
             {"presenter": "x" * 81},
             {"description_footer": "y" * 601},
             {"theme_palette": "neon-rainbow"},
-            {"script_model": "unlisted/model"},
+            {"frame_color": "chartreuse"},
+            {"script_model": "not-a-provider-slug"},
+            {"script_model": "../evil/model"},
+            {"reasoning_effort": "turbo"},
             {"research_enabled": "yes"},
             {"research_recency_days": True},
             {"research_recency_days": 366},
@@ -181,7 +186,9 @@ class CreativeBriefTransportTest(unittest.TestCase):
                     "presenter": "",
                     "description_footer": "",
                     "theme_palette": "auto",
+                    "frame_color": "default",
                     "script_model": "default",
+                    "reasoning_effort": "default",
                     "research_enabled": None,
                     "research_recency_days": 0,
                     "visual_focus": "auto",
@@ -191,6 +198,16 @@ class CreativeBriefTransportTest(unittest.TestCase):
         self.assertFalse(
             self.cli._same_reuse_scope(
                 legacy, "Fixture", 0, "", False, "", brief={"theme_palette": "rose-pulse"}
+            )
+        )
+        self.assertFalse(
+            self.cli._same_reuse_scope(
+                legacy, "Fixture", 0, "", False, "", brief={"frame_color": "cyan"}
+            )
+        )
+        self.assertFalse(
+            self.cli._same_reuse_scope(
+                legacy, "Fixture", 0, "", False, "", brief={"reasoning_effort": "minimal"}
             )
         )
 

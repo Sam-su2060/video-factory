@@ -181,8 +181,10 @@ REMOTION_DIR = Path(os.environ.get("VIDEO_FACTORY_REMOTION_DIR", "/app/remotion"
 REQUEST_TIMEOUT = 90.0
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
-OPENROUTER_SCRIPT_MODEL = os.environ.get("VIDEO_FACTORY_OPENROUTER_MODEL", "openai/gpt-4o")
-OPENROUTER_POLISH_MODEL = os.environ.get("VIDEO_FACTORY_POLISH_MODEL", "openai/gpt-4o-mini")
+OPENROUTER_SCRIPT_MODEL = os.environ.get("VIDEO_FACTORY_OPENROUTER_MODEL", "google/gemini-3.8-flash")
+OPENROUTER_POLISH_MODEL = os.environ.get("VIDEO_FACTORY_POLISH_MODEL", "google/gemini-3.8-flash")
+OPENROUTER_REASONING_EFFORT = os.environ.get("VIDEO_FACTORY_OPENROUTER_REASONING_EFFORT", "low").strip().lower()
+OPENROUTER_POLISH_REASONING_EFFORT = os.environ.get("VIDEO_FACTORY_POLISH_REASONING_EFFORT", "minimal").strip().lower()
 RENDER_CONCURRENCY = os.environ.get("VIDEO_FACTORY_RENDER_CONCURRENCY", "2")
 RENDER_GL_MODE = os.environ.get("VIDEO_FACTORY_RENDER_GL", "swiftshader")
 RENDER_SCALE = os.environ.get("VIDEO_FACTORY_RENDER_SCALE", str(4 / 3))
@@ -584,6 +586,8 @@ class VideoRequest(BaseModel):
     description_footer: Optional[str] = None
     theme_palette: Optional[str] = None
     script_model: Optional[str] = None
+    reasoning_effort: Optional[str] = None
+    frame_color: Optional[str] = None
     research_enabled: Optional[Any] = None
     research_recency_days: Optional[Any] = None
     visual_focus: Optional[str] = None
@@ -611,11 +615,37 @@ THEME_PALETTES = (
 )
 
 ALLOWED_SCRIPT_MODELS = (
+    "google/gemini-3.8-flash",
+    "google/gemini-4-hydrogen",
+    "google/gemini-4-argon",
+    "google/gemini-4-neon",
+    "google/gemini-2.5-flash",
+    "google/gemini-2.5-pro",
+    "anthropic/claude-sonnet-4.5",
+    "anthropic/claude-sonnet-4",
+    "openai/gpt-4.1",
     "openai/gpt-4o",
     "openai/gpt-4o-mini",
-    "anthropic/claude-sonnet-4",
-    "google/gemini-2.5-pro",
-    "google/gemini-2.5-flash",
+    "deepseek/deepseek-chat",
+)
+_OPENROUTER_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}/[a-z0-9][a-z0-9._:-]{0,80}$")
+ALLOWED_REASONING_EFFORTS = (
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+)
+FRAME_COLORS = (
+    "purple",
+    "cyan",
+    "emerald",
+    "blue",
+    "amber",
+    "rose",
+    "theme",
+    "none",
 )
 
 VISUAL_FOCUS_GUIDANCE = {
@@ -767,9 +797,61 @@ def normalize_script_model(value) -> str:
     if cleaned.lower() in {"", "auto", "default"}:
         return ""
     allowed = set(ALLOWED_SCRIPT_MODELS) | {OPENROUTER_SCRIPT_MODEL}
-    if cleaned not in allowed:
+    if cleaned in allowed:
+        return cleaned
+    if len(cleaned) > 120 or ".." in cleaned or not _OPENROUTER_MODEL_RE.fullmatch(cleaned):
         raise HTTPException(status_code=422, detail="Invalid script_model")
     return cleaned
+
+
+def normalize_reasoning_effort(value) -> str:
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise HTTPException(status_code=422, detail="Invalid reasoning_effort")
+    cleaned = value.strip().lower()
+    if cleaned in {"", "auto", "default"}:
+        return ""
+    if cleaned not in ALLOWED_REASONING_EFFORTS:
+        raise HTTPException(status_code=422, detail="Invalid reasoning_effort")
+    return cleaned
+
+
+def normalize_frame_color(value) -> str:
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise HTTPException(status_code=422, detail="Invalid frame_color")
+    cleaned = value.strip().lower()
+    if cleaned in {"", "auto", "default"}:
+        return ""
+    if cleaned not in FRAME_COLORS:
+        raise HTTPException(status_code=422, detail="Invalid frame_color")
+    return cleaned
+
+
+def _openrouter_reasoning_kwargs(value) -> dict[str, Any]:
+    try:
+        effort = normalize_reasoning_effort(value)
+    except HTTPException:
+        effort = ""
+    if not effort:
+        return {}
+    return {"extra_body": {"reasoning": {"effort": effort}}}
+
+
+def _create_openrouter_completion(client, *, reasoning_effort: str = "", **kwargs):
+    extra = _openrouter_reasoning_kwargs(reasoning_effort)
+    if not extra:
+        return client.chat.completions.create(**kwargs)
+    try:
+        return client.chat.completions.create(**kwargs, **extra)
+    except Exception as exc:
+        status_code = getattr(exc, "status_code", None)
+        msg = str(exc).lower()
+        if (status_code == 400 or "400" in msg or "badrequest" in type(exc).__name__.lower()) and "reasoning" in msg:
+            return client.chat.completions.create(**kwargs)
+        raise
 
 
 def normalize_research_enabled(value) -> Optional[bool]:
@@ -995,6 +1077,10 @@ def normalized_request_metadata(req: VideoRequest, topic: str, duration_minutes:
         payload["theme_palette"] = theme_palette
     if script_model := normalize_script_model(getattr(req, "script_model", None)):
         payload["script_model"] = script_model
+    if reasoning_effort := normalize_reasoning_effort(getattr(req, "reasoning_effort", None)):
+        payload["reasoning_effort"] = reasoning_effort
+    if frame_color := normalize_frame_color(getattr(req, "frame_color", None)):
+        payload["frame_color"] = frame_color
     if (research_enabled := normalize_research_enabled(getattr(req, "research_enabled", None))) is not None:
         payload["research_enabled"] = research_enabled
     if research_recency_days := normalize_research_recency_days(getattr(req, "research_recency_days", None)):
@@ -1281,15 +1367,17 @@ def _llm_seo_overrides(script_data: dict[str, Any], topic: str, duration_minutes
         '{"youtube_title": "compelling, keyword-front-loaded, max 70 chars", '
         '"youtube_description": "2-3 sentence value hook, no chapter list", '
         '"youtube_tags": ["8-15 lowercase search tags"], '
-        '"thumbnail_text": "2-4 punchy words"}'
+        '"thumbnail_text": "2-4 punchy uppercase-friendly ASCII words, max 36 chars, high CTR"}'
     )
     try:
         client = make_openrouter_client(api_key)
-        response = client.chat.completions.create(
+        response = _create_openrouter_completion(
+            client,
             model=OPENROUTER_POLISH_MODEL,
             response_format={"type": "json_object"},
             messages=[{"role": "user", "content": prompt}],
             timeout=REQUEST_TIMEOUT,
+            reasoning_effort=OPENROUTER_POLISH_REASONING_EFFORT,
         )
         _record_active_llm_call(
             stage="seo",
@@ -1430,6 +1518,27 @@ def coerce_thumbnail_props(title: str, subtitle: str) -> dict[str, str]:
         "title": _fit_ascii_lines(title, columns=16, rows=3, fallback="Video Summary"),
         "subtitle": _fit_ascii_lines(subtitle, columns=32, rows=2, fallback=""),
     }
+
+
+def select_thumbnail_copy(
+    seo_metadata: Optional[dict[str, Any]],
+    composition_data: Optional[dict[str, Any]],
+    topic: str,
+) -> tuple[str, str]:
+    """Select punchy thumbnail headline (preferring seo_metadata.thumbnail_text) and descriptor subtitle."""
+    seo = seo_metadata if isinstance(seo_metadata, dict) else {}
+    comp = composition_data if isinstance(composition_data, dict) else {}
+    comp_title = str(comp.get("title") or topic or "").strip()
+    comp_sub = str(comp.get("subtitle") or "").strip()
+    yt_title = str(seo.get("youtube_title") or "").strip()
+    raw_hook = str(seo.get("thumbnail_text") or "").strip()
+    fitted_hook = _fit_ascii_lines(raw_hook, columns=16, rows=3, fallback="")
+    if fitted_hook:
+        sub_candidate = comp_title if comp_title and comp_title.lower() != raw_hook.lower() else (yt_title or comp_sub)
+        if sub_candidate.lower() == raw_hook.lower():
+            sub_candidate = comp_sub
+        return raw_hook, sub_candidate
+    return comp_title or str(topic or "").strip(), comp_sub
 
 
 def compute_thumbnail_sha256(thumbnail_path: Optional[Path]) -> Optional[str]:
@@ -2468,6 +2577,8 @@ def validate_request(req: VideoRequest) -> tuple[str, Optional[float]]:
     normalize_description_footer(getattr(req, "description_footer", None))
     normalize_theme_palette(getattr(req, "theme_palette", None))
     normalize_script_model(getattr(req, "script_model", None))
+    normalize_reasoning_effort(getattr(req, "reasoning_effort", None))
+    normalize_frame_color(getattr(req, "frame_color", None))
     normalize_research_enabled(getattr(req, "research_enabled", None))
     normalize_research_recency_days(getattr(req, "research_recency_days", None))
     normalize_visual_focus(getattr(req, "visual_focus", None))
@@ -2817,6 +2928,7 @@ def _distill_research(
     openai_api_key: str,
     *,
     model_override: str = "",
+    reasoning_effort: str = "",
 ) -> dict[str, Any]:
     """Ask the model to extract factual claims grounded ONLY in the supplied sources.
 
@@ -2850,11 +2962,13 @@ def _distill_research(
     candidates = get_script_candidates(openai_api_key, model_override=model_override) if model_override else get_script_candidates(openai_api_key)
     for client, model, _provider in candidates:
         try:
-            response = client.chat.completions.create(
+            response = _create_openrouter_completion(
+                client,
                 model=model,
                 response_format={"type": "json_object"},
                 messages=[{"role": "user", "content": prompt}],
                 timeout=REQUEST_TIMEOUT,
+                reasoning_effort=reasoning_effort,
             )
             _record_active_llm_call(
                 stage="research",
@@ -2907,7 +3021,8 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
                     recency_days: Optional[int] = None, job_dir: Optional[Path] = None,
                     seed_sources: Optional[list[str]] = None,
                     enabled_override: Optional[bool] = None,
-                    model_override: str = "") -> Optional[dict[str, Any]]:
+                    model_override: str = "",
+                    reasoning_effort: str = "") -> Optional[dict[str, Any]]:
     """Snapshot fetched text and check exact-excerpt provenance, not semantic truth.
 
     Disabled returns None. Provider/format failures leave an explicit ungrounded
@@ -3001,11 +3116,12 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
     if not documents:
         return finish([], {}, errors)
     try:
-        distilled = (
-            _distill_research(query, documents, openai_api_key, model_override=model_override)
-            if model_override
-            else _distill_research(query, documents, openai_api_key)
-        )
+        distill_kwargs: dict[str, Any] = {}
+        if model_override:
+            distill_kwargs["model_override"] = model_override
+        if reasoning_effort:
+            distill_kwargs["reasoning_effort"] = reasoning_effort
+        distilled = _distill_research(query, documents, openai_api_key, **distill_kwargs)
     except Exception:
         distilled = {}
         errors.append("distillation_failed")
@@ -3160,6 +3276,7 @@ def generate_video_blueprint(
     spine_template: str = "",
     visual_focus: str = "",
     model_override: str = "",
+    reasoning_effort: str = "",
 ) -> Optional[dict[str, Any]]:
     """Run the architect pass. Returns None (single-pass fallback) on any failure."""
     if not ARCHITECT_ENABLED:
@@ -3169,11 +3286,13 @@ def generate_video_blueprint(
     candidates = get_script_candidates(openai_api_key, model_override=model_override) if model_override else get_script_candidates(openai_api_key)
     for client, model, _provider in candidates:
         try:
-            response = client.chat.completions.create(
+            response = _create_openrouter_completion(
+                client,
                 model=model,
                 response_format={"type": "json_object"},
                 messages=[{"role": "user", "content": prompt}],
                 timeout=REQUEST_TIMEOUT,
+                reasoning_effort=reasoning_effort,
             )
             _record_active_llm_call(
                 stage="architect",
@@ -4712,6 +4831,9 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
         requested_description_footer = normalize_description_footer(request_meta.get("description_footer"))
         requested_theme_palette = normalize_theme_palette(request_meta.get("theme_palette"))
         requested_script_model = normalize_script_model(request_meta.get("script_model"))
+        requested_reasoning_effort = normalize_reasoning_effort(request_meta.get("reasoning_effort"))
+        effective_reasoning_effort = requested_reasoning_effort or normalize_reasoning_effort(OPENROUTER_REASONING_EFFORT)
+        requested_frame_color = normalize_frame_color(request_meta.get("frame_color"))
         requested_research_enabled = normalize_research_enabled(request_meta.get("research_enabled"))
         requested_research_recency_days = normalize_research_recency_days(request_meta.get("research_recency_days"))
         requested_visual_focus = normalize_visual_focus(request_meta.get("visual_focus"))
@@ -4791,6 +4913,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         research_kwargs["enabled_override"] = requested_research_enabled
                     if requested_script_model:
                         research_kwargs["model_override"] = requested_script_model
+                    if effective_reasoning_effort:
+                        research_kwargs["reasoning_effort"] = effective_reasoning_effort
                     research_brief = gather_research(topic, openai_api_key, **research_kwargs)
                     if research_brief:
                         # Grounded points join the user's brief so both the architect and
@@ -4827,6 +4951,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     blueprint_kwargs["visual_focus"] = requested_visual_focus
                 if requested_script_model:
                     blueprint_kwargs["model_override"] = requested_script_model
+                if effective_reasoning_effort:
+                    blueprint_kwargs["reasoning_effort"] = effective_reasoning_effort
                 blueprint = generate_video_blueprint(
                     job_dir,
                     topic,
@@ -4873,15 +4999,18 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                             "topic": topic,
                             "script_provider": candidate_provider,
                             "script_model": candidate_model,
+                            "reasoning_effort": effective_reasoning_effort,
                             "architect_planned": bool(blueprint),
                         },
                     )
                     try:
-                        script_response = script_client.chat.completions.create(
+                        script_response = _create_openrouter_completion(
+                            script_client,
                             model=candidate_model,
                             response_format={"type": "json_object"},
                             messages=[{"role": "user", "content": prompt}],
                             timeout=REQUEST_TIMEOUT,
+                            reasoning_effort=effective_reasoning_effort,
                         )
                         _record_active_llm_call(
                             stage="script",
@@ -5020,6 +5149,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 composition_data["presenter"] = requested_presenter
             if requested_theme_palette:
                 composition_data["theme_palette"] = requested_theme_palette
+            if requested_frame_color:
+                composition_data["frame_color"] = requested_frame_color
             if claim_linkage == "tracked":
                 composition_data["claim_schema_version"] = CLAIM_SCHEMA_VERSION
 
@@ -5627,10 +5758,11 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 )
 
                 # Thumbnail generation
+                thumb_title, thumb_subtitle = select_thumbnail_copy(seo_metadata, composition_data, topic)
                 thumbnail_path = generate_thumbnail(
                     job_dir, selected_output,
-                    str(composition_data.get("title", topic)),
-                    str(composition_data.get("subtitle", "")),
+                    thumb_title,
+                    thumb_subtitle,
                 )
 
                 # YouTube-specific export (higher quality, faststart, color grade, inline loudness + metadata)

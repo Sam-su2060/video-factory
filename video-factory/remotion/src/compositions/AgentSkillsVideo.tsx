@@ -72,6 +72,7 @@ export type AgentSkillsVideoProps = {
   presenter?: string;
   callToAction?: string;
   theme_palette?: string;
+  frame_color?: string;
   voiceoverFile?: string;
   sections?: AgentVideoSection[];
   total_duration_seconds?: number;
@@ -2618,12 +2619,106 @@ const BottomProgressBar: React.FC<{ totalFrames: number; accent: string }> = ({ 
   );
 };
 
+const VIDEO_FRAME_COLORS: Record<string, { border: string; glow: string; innerGlow: string; hairline: string }> = {
+  purple: {
+    border: "rgba(192, 132, 252, 0.92)",
+    glow: "rgba(168, 85, 247, 0.55)",
+    innerGlow: "rgba(168, 85, 247, 0.20)",
+    hairline: "rgba(233, 213, 255, 0.26)",
+  },
+  cyan: {
+    border: "rgba(103, 232, 249, 0.90)",
+    glow: "rgba(34, 211, 238, 0.52)",
+    innerGlow: "rgba(34, 211, 238, 0.18)",
+    hairline: "rgba(207, 250, 254, 0.24)",
+  },
+  emerald: {
+    border: "rgba(110, 231, 183, 0.90)",
+    glow: "rgba(16, 185, 129, 0.52)",
+    innerGlow: "rgba(16, 185, 129, 0.18)",
+    hairline: "rgba(209, 250, 229, 0.24)",
+  },
+  blue: {
+    border: "rgba(147, 197, 253, 0.90)",
+    glow: "rgba(59, 130, 246, 0.52)",
+    innerGlow: "rgba(59, 130, 246, 0.18)",
+    hairline: "rgba(219, 234, 254, 0.24)",
+  },
+  amber: {
+    border: "rgba(252, 211, 77, 0.90)",
+    glow: "rgba(245, 158, 11, 0.52)",
+    innerGlow: "rgba(245, 158, 11, 0.18)",
+    hairline: "rgba(254, 243, 199, 0.24)",
+  },
+  rose: {
+    border: "rgba(253, 164, 175, 0.90)",
+    glow: "rgba(244, 63, 94, 0.52)",
+    innerGlow: "rgba(244, 63, 94, 0.18)",
+    hairline: "rgba(255, 228, 230, 0.24)",
+  },
+};
+
+const VideoFrameOverlay: React.FC<{ frameColor?: string; themeAccent: string }> = ({ frameColor, themeAccent }) => {
+  const raw = (frameColor || "").trim().toLowerCase();
+  if (raw === "none") {
+    return null;
+  }
+  const resolvedName = !raw || raw === "default" || raw === "auto" ? "purple" : raw;
+  const preset =
+    resolvedName === "theme"
+      ? {
+          border: themeAccent,
+          glow: `${themeAccent}88`,
+          innerGlow: `${themeAccent}33`,
+          hairline: "rgba(255, 255, 255, 0.22)",
+        }
+      : VIDEO_FRAME_COLORS[resolvedName] || VIDEO_FRAME_COLORS.purple;
+  const tag = resolvedName === "theme" || VIDEO_FRAME_COLORS[resolvedName] ? resolvedName : "purple";
+
+  return (
+    <div
+      data-video-frame={tag}
+      style={{
+        position: "absolute",
+        inset: 0,
+        pointerEvents: "none",
+        zIndex: 115,
+      }}
+    >
+      <div
+        style={{
+          position: "absolute",
+          top: 10,
+          left: 10,
+          right: 10,
+          bottom: 12,
+          borderRadius: 18,
+          border: `3px solid ${preset.border}`,
+          boxShadow: `0 0 20px ${preset.glow}, inset 0 0 16px ${preset.innerGlow}`,
+        }}
+      />
+      <div
+        style={{
+          position: "absolute",
+          top: 15,
+          left: 15,
+          right: 15,
+          bottom: 17,
+          borderRadius: 14,
+          border: `1px solid ${preset.hairline}`,
+        }}
+      />
+    </div>
+  );
+};
+
 export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
   title = "Generated Video",
   subtitle,
   presenter = "Video Factory",
   callToAction = "Thanks for watching",
   theme_palette,
+  frame_color,
   sections = [],
   total_duration_seconds,
   claim_catalog = [],
@@ -2698,6 +2793,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
         <Sequence from={timing.outro.start_frame} durationInFrames={timing.outro.end_frame - timing.outro.start_frame}>
           <EndScreenWithSubscribe callToAction={callToAction} theme={theme} />
         </Sequence>
+        <VideoFrameOverlay frameColor={frame_color} themeAccent={theme.accent} />
         <CaptionBar enabled={captions_enabled} cues={caption_cues} timingMode={caption_timing_mode} fontFamily={dmSansFontFamily} />
         <BottomProgressBar totalFrames={timing.total_duration_frames} accent={theme.accent} />
     </AbsoluteFill>

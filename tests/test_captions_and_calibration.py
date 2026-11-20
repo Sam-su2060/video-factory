@@ -112,11 +112,17 @@ const baseProps = {
   caption_timing_mode: 'estimated',
 };
 
-// Default (captions_enabled omitted / false): no caption overlay emitted.
+// Default (captions_enabled omitted / false): no caption overlay emitted, default purple video frame is active.
 frame = 105; // 3.5s
 const offHtml = renderToStaticMarkup(React.createElement(comp.AgentSkillsVideo, baseProps));
 assert(!offHtml.includes('data-caption-bar="true"'));
 assert(!offHtml.includes('Estimated phrase captions appear cleanly.'));
+assert(offHtml.includes('data-video-frame="purple"'));
+
+const cyanFrameHtml = renderToStaticMarkup(React.createElement(comp.AgentSkillsVideo, {...baseProps, frame_color: 'cyan'}));
+assert(cyanFrameHtml.includes('data-video-frame="cyan"'));
+const noFrameHtml = renderToStaticMarkup(React.createElement(comp.AgentSkillsVideo, {...baseProps, frame_color: 'none'}));
+assert(!noFrameHtml.includes('data-video-frame='));
 
 // Opt-in captions_enabled=true renders active cue + explicit Estimated captions label identically across repeats.
 const onA = renderToStaticMarkup(React.createElement(comp.AgentSkillsVideo, {...baseProps, captions_enabled: true}));

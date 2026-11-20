@@ -33,10 +33,16 @@ THEME_PALETTES = {
     "midnight-cyan", "teal-frost", "indigo-violet", "emerald-ops",
     "purple-neon", "amber-incident", "rose-pulse",
 }
+_OPENROUTER_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}/[a-z0-9][a-z0-9._:-]{0,80}$")
 ALLOWED_SCRIPT_MODELS = {
-    "openai/gpt-4o", "openai/gpt-4o-mini", "anthropic/claude-sonnet-4",
-    "google/gemini-2.5-pro", "google/gemini-2.5-flash",
+    "google/gemini-3.8-flash", "google/gemini-4-hydrogen", "google/gemini-4-argon",
+    "google/gemini-4-neon", "google/gemini-2.5-flash", "google/gemini-2.5-pro",
+    "anthropic/claude-sonnet-4.5", "anthropic/claude-sonnet-4",
+    "openai/gpt-4.1", "openai/gpt-4o", "openai/gpt-4o-mini",
+    "deepseek/deepseek-chat",
 }
+ALLOWED_REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh"}
+FRAME_COLORS = {"purple", "cyan", "emerald", "blue", "amber", "rose", "theme", "none"}
 VISUAL_FOCUS_VALUES = {"diagrams", "code", "motion", "tables"}
 CREATIVE_BRIEF_FIELDS = {
     "audience", "key_points", "tone", "draft", "background_music",
@@ -44,8 +50,16 @@ CREATIVE_BRIEF_FIELDS = {
     "delivery_targets", "seed_sources", "spine_template", "target_duration_seconds",
     "tts_voice", "tts_speed", "tts_provider", "call_to_action",
     "presenter", "description_footer", "theme_palette", "script_model",
+    "reasoning_effort", "frame_color",
     "research_enabled", "research_recency_days", "visual_focus",
 }
+
+
+def _is_valid_script_model(value: str) -> bool:
+    cleaned = value.strip()
+    if cleaned.lower() in {"", "auto", "default"}:
+        return True
+    return len(cleaned) <= 120 and ".." not in cleaned and bool(_OPENROUTER_MODEL_RE.fullmatch(cleaned))
 
 
 def _build_request_headers() -> dict[str, str]:
@@ -137,9 +151,11 @@ def _validated_brief(brief: dict[str, object] | None) -> dict[str, object]:
         elif name == "theme_palette":
             valid = isinstance(value, str) and value.strip().lower() in {"", "auto", *THEME_PALETTES}
         elif name == "script_model":
-            valid = isinstance(value, str) and (
-                value.strip().lower() in {"", "auto", "default"} or value.strip() in ALLOWED_SCRIPT_MODELS
-            )
+            valid = isinstance(value, str) and _is_valid_script_model(value)
+        elif name == "reasoning_effort":
+            valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "default", *ALLOWED_REASONING_EFFORTS}
+        elif name == "frame_color":
+            valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "default", *FRAME_COLORS}
         elif name == "research_enabled":
             valid = type(value) is bool or (isinstance(value, str) and value.strip().lower() in {"", "auto", "default"})
         elif name == "research_recency_days":
@@ -194,6 +210,8 @@ def _canonical_reuse_brief(brief: dict[str, object] | None) -> dict[str, object]
         "description_footer": "",
         "theme_palette": "",
         "script_model": "",
+        "reasoning_effort": "",
+        "frame_color": "",
         "research_enabled": None,
         "research_recency_days": 0,
         "visual_focus": "",
@@ -210,6 +228,10 @@ def _canonical_reuse_brief(brief: dict[str, object] | None) -> dict[str, object]
     merged["theme_palette"] = "" if palette in {"", "auto"} else palette
     model = str(merged.get("script_model") or "").strip()
     merged["script_model"] = "" if model.lower() in {"", "auto", "default"} else model
+    effort = str(merged.get("reasoning_effort") or "").strip().lower()
+    merged["reasoning_effort"] = "" if effort in {"", "auto", "default"} else effort
+    f_color = str(merged.get("frame_color") or "").strip().lower()
+    merged["frame_color"] = "" if f_color in {"", "auto", "default"} else f_color
     res_enabled = merged.get("research_enabled")
     merged["research_enabled"] = res_enabled if type(res_enabled) is bool else None
     res_days = merged.get("research_recency_days")

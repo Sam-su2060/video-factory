@@ -226,7 +226,16 @@ class VideoFactoryStudioTest(unittest.TestCase):
         initial = json.loads(raw)
         self.assertEqual(60, initial["defaults"]["target_duration_seconds"])
         self.assertEqual("am_liam", initial["defaults"]["tts_voice"])
+        self.assertEqual("google/gemini-3.8-flash", initial["defaults"]["script_model"])
+        self.assertEqual("low", initial["defaults"]["reasoning_effort"])
+        self.assertEqual("purple", initial["defaults"]["frame_color"])
+        self.assertIs(False, initial["defaults"]["captions_enabled"])
         self.assertEqual(studio.FALLBACK_KOKORO_VOICES, initial["options"]["voices"])
+        self.assertIn("google/gemini-4-hydrogen", initial["options"]["script_models"])
+        self.assertIn("low", initial["options"]["reasoning_efforts"])
+        self.assertIn("purple", initial["options"]["frame_colors"])
+        self.assertIn("default: false", studio.STUDIO_HTML)
+        self.assertNotIn("default: true", studio.STUDIO_HTML)
 
         put_code, _, put_raw = _http_request(
             f"{self.base_url}/api/defaults",
@@ -237,6 +246,9 @@ class VideoFactoryStudioTest(unittest.TestCase):
                 "tts_voice": "bm_george",
                 "tts_speed": 0.95,
                 "visual_focus": "diagrams",
+                "frame_color": "cyan",
+                "script_model": "google/gemini-4-hydrogen:batch",
+                "reasoning_effort": "minimal",
                 "research_mode": "on_30d",
                 "presenter": "Platform Ops",
                 "background_music": True,
@@ -246,12 +258,18 @@ class VideoFactoryStudioTest(unittest.TestCase):
         updated = json.loads(put_raw)
         self.assertEqual(180, updated["defaults"]["target_duration_seconds"])
         self.assertEqual("bm_george", updated["defaults"]["tts_voice"])
+        self.assertEqual("cyan", updated["defaults"]["frame_color"])
+        self.assertEqual("google/gemini-4-hydrogen:batch", updated["defaults"]["script_model"])
+        self.assertEqual("minimal", updated["defaults"]["reasoning_effort"])
         self.assertTrue(updated["defaults"]["background_music"])
 
         # Survives fresh DefaultsStore reload ("restart").
         reloaded = studio.DefaultsStore(self.defaults_path).load()
         self.assertEqual(180, reloaded["defaults"]["target_duration_seconds"])
         self.assertEqual("bm_george", reloaded["defaults"]["tts_voice"])
+        self.assertEqual("cyan", reloaded["defaults"]["frame_color"])
+        self.assertEqual("google/gemini-4-hydrogen:batch", reloaded["defaults"]["script_model"])
+        self.assertEqual("minimal", reloaded["defaults"]["reasoning_effort"])
         self.assertEqual("on_30d", reloaded["defaults"]["research_mode"])
         self.assertEqual(0o600, self.defaults_path.stat().st_mode & 0o777)
 
@@ -263,6 +281,10 @@ class VideoFactoryStudioTest(unittest.TestCase):
             {"target_duration_seconds": 45},
             {"tts_speed": True},
             {"youtube_category_id": "100"},
+            {"script_model": "not-a-provider-slug"},
+            {"script_model": "../evil/model"},
+            {"reasoning_effort": "turbo"},
+            {"frame_color": "chartreuse"},
         ):
             bad_code, _, _ = _http_request(
                 f"{self.base_url}/api/defaults",

@@ -26,7 +26,14 @@ STUBBED_MODULES = (
 
 def approved_rewrite_environment():
     """Synthetic ceilings for offline stubs only, never actual provider prices."""
-    models = ("fixture", "fake-model", "openai/gpt-4o", "openai/gpt-4o-mini")
+    models = (
+        "fixture",
+        "fake-model",
+        "google/gemini-3.8-flash",
+        "google/gemini-4-hydrogen",
+        "openai/gpt-4o",
+        "openai/gpt-4o-mini",
+    )
     return {"VIDEO_FACTORY_REWRITE_BUDGET_USD": "1", "VIDEO_FACTORY_REWRITE_MODEL_PRICES": json.dumps({
         model: {"input_per_million": "0.01", "output_per_million": "0.01"} for model in models
     })}

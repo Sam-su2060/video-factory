@@ -97,7 +97,9 @@ class ProductionWorkflowTest(unittest.TestCase):
         self.assertEqual("dropdown", form_fields["tts_speed"]["fieldType"])
         self.assertEqual("dropdown", form_fields["visual_focus"]["fieldType"])
         self.assertEqual("dropdown", form_fields["theme_palette"]["fieldType"])
+        self.assertEqual("dropdown", form_fields["frame_color"]["fieldType"])
         self.assertEqual("dropdown", form_fields["script_model"]["fieldType"])
+        self.assertEqual("dropdown", form_fields["reasoning_effort"]["fieldType"])
         self.assertEqual("dropdown", form_fields["research_mode"]["fieldType"])
         self.assertEqual("dropdown", form_fields["youtube_category_id"]["fieldType"])
         self.assertEqual("dropdown", form_fields["caption_language"]["fieldType"])
@@ -354,14 +356,16 @@ const savedDefaults = {
     spine_template: 'how_it_works',
     visual_focus: 'code',
     theme_palette: 'teal-frost',
-    script_model: 'openai/gpt-4o',
+    frame_color: 'purple',
+    script_model: 'google/gemini-3.8-flash',
+    reasoning_effort: 'low',
     research_mode: 'on_7d',
     audience: 'Infra Engineers',
     tone: 'Concise',
     presenter: 'Saved Channel',
     call_to_action: 'Saved CTA',
     description_footer: 'Saved Footer',
-    captions_enabled: true,
+    captions_enabled: false,
     three_pilot_enabled: false,
     render_drawio_diagrams: false,
     draft: false,
@@ -385,7 +389,9 @@ const formPayload = {
   spine_template: 'walkthrough (Goal -> Steps -> Verify -> Rollback)',
   visual_focus: 'diagrams (Favor architecture & workflow diagrams)',
   theme_palette: 'emerald-ops (Dark Slate + Emerald)',
-  script_model: 'anthropic/claude-sonnet-4',
+  frame_color: 'cyan (Neon Cyan)',
+  script_model: 'google/gemini-4-hydrogen',
+  reasoning_effort: 'minimal (Lowest thinking cost)',
   research_mode: 'on_30d (Enable - Last 30 days)',
   audience: 'SRE teams',
   tone: 'Clear and direct',
@@ -441,13 +447,17 @@ process.stdout.write(JSON.stringify({
         # Manual trigger without Studio falls back cleanly to original defaults.
         manual_inputs = out["manualOutage"]["inputs"]
         self.assertIs(False, manual_inputs["upload_to_youtube"])
+        self.assertIs(False, manual_inputs["captions_enabled"])
         self.assertIs(False, manual_inputs["_from_studio_webhook"])
         self.assertEqual("am_liam", manual_inputs["tts_voice"])
         self.assertEqual(1.1, manual_inputs["tts_speed"])
         self.assertEqual("28", manual_inputs["youtube_category_id"])
         self.assertEqual("en", manual_inputs["caption_language"])
         self.assertEqual("English", manual_inputs["caption_name"])
-        for omitted in ("presenter", "description_footer", "theme_palette", "script_model", "research_enabled", "research_recency_days", "visual_focus"):
+        for omitted in (
+            "presenter", "description_footer", "theme_palette", "frame_color",
+            "script_model", "reasoning_effort", "research_enabled", "research_recency_days", "visual_focus",
+        ):
             self.assertNotIn(omitted, out["manualOutage"]["start"])
 
         # Manual trigger WITH saved Studio defaults inherits them.
@@ -456,6 +466,10 @@ process.stdout.write(JSON.stringify({
         self.assertEqual("bf_emma", m_saved["tts_voice"])
         self.assertEqual("code", m_saved["visual_focus"])
         self.assertEqual("teal-frost", m_saved["theme_palette"])
+        self.assertEqual("purple", m_saved["frame_color"])
+        self.assertEqual("google/gemini-3.8-flash", m_saved["script_model"])
+        self.assertEqual("low", m_saved["reasoning_effort"])
+        self.assertIs(False, m_saved["captions_enabled"])
         self.assertIs(True, m_saved["research_enabled"])
         self.assertEqual(7, m_saved["research_recency_days"])
         self.assertEqual("Saved Channel", m_saved["presenter"])
@@ -470,7 +484,10 @@ process.stdout.write(JSON.stringify({
         self.assertEqual("walkthrough", form_start["spine_template"])
         self.assertEqual("diagrams", form_start["visual_focus"])
         self.assertEqual("emerald-ops", form_start["theme_palette"])
-        self.assertEqual("anthropic/claude-sonnet-4", form_start["script_model"])
+        self.assertEqual("cyan", form_start["frame_color"])
+        self.assertEqual("google/gemini-4-hydrogen", form_start["script_model"])
+        self.assertEqual("minimal", form_start["reasoning_effort"])
+        self.assertIs(True, form_start["captions_enabled"])
         self.assertIs(True, form_start["research_enabled"])
         self.assertEqual(30, form_start["research_recency_days"])
         self.assertEqual("Saved Channel", form_start["presenter"])

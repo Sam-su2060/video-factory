@@ -865,7 +865,9 @@ class HighValueOverridesTest(unittest.TestCase):
                 presenter="",
                 description_footer="",
                 theme_palette="auto",
+                frame_color="default",
                 script_model="default",
+                reasoning_effort="default",
                 research_enabled=None,
                 research_recency_days=0,
                 visual_focus="auto",
@@ -883,7 +885,9 @@ class HighValueOverridesTest(unittest.TestCase):
                 presenter="  Cloud   Lab ",
                 description_footer="Line 1\r\n\r\n\r\nLine 2\n",
                 theme_palette="Emerald-Ops",
-                script_model="anthropic/claude-sonnet-4",
+                frame_color="Purple",
+                script_model="google/gemini-3.8-flash",
+                reasoning_effort="Low",
                 research_enabled=False,
                 research_recency_days=30,
                 visual_focus="Diagrams",
@@ -894,7 +898,9 @@ class HighValueOverridesTest(unittest.TestCase):
         self.assertEqual("Cloud Lab", rich["presenter"])
         self.assertEqual("Line 1\n\nLine 2", rich["description_footer"])
         self.assertEqual("emerald-ops", rich["theme_palette"])
-        self.assertEqual("anthropic/claude-sonnet-4", rich["script_model"])
+        self.assertEqual("purple", rich["frame_color"])
+        self.assertEqual("google/gemini-3.8-flash", rich["script_model"])
+        self.assertEqual("low", rich["reasoning_effort"])
         self.assertIs(False, rich["research_enabled"])
         self.assertEqual(30, rich["research_recency_days"])
         self.assertEqual("diagrams", rich["visual_focus"])
@@ -903,7 +909,11 @@ class HighValueOverridesTest(unittest.TestCase):
             {"presenter": "x" * 81},
             {"description_footer": "y" * 601},
             {"theme_palette": "invalid-palette"},
-            {"script_model": "evil/model"},
+            {"frame_color": "gold-leaf"},
+            {"script_model": "not-a-provider-slug"},
+            {"script_model": "../evil/model"},
+            {"script_model": "google/bad model"},
+            {"reasoning_effort": "turbo"},
             {"research_enabled": "true"},
             {"research_enabled": 1},
             {"research_recency_days": True},
@@ -915,12 +925,57 @@ class HighValueOverridesTest(unittest.TestCase):
             self.assertEqual(422, ctx.exception.status_code)
 
     def test_script_model_footer_visual_focus_presenter_and_research_override(self):
-        from unittest.mock import patch
+        from unittest.mock import MagicMock, patch
         server = load_server_module()
 
-        with patch.object(server, "make_openrouter_client", return_value="mock-client"):
-            candidates = server.get_script_candidates("test-key", model_override="google/gemini-2.5-pro")
-        self.assertEqual("google/gemini-2.5-pro", candidates[0][1])
+        for slug in ("google/gemini-3.8-flash", "google/gemini-4-hydrogen", "google/gemini-4-hydrogen:batch"):
+            with patch.object(server, "make_openrouter_client", return_value="mock-client"):
+                candidates = server.get_script_candidates("test-key", model_override=slug)
+            self.assertEqual(slug, candidates[0][1])
+
+        mock_client = MagicMock()
+        mock_client.chat.completions.create.return_value = "ok-resp"
+        res = server._create_openrouter_completion(
+            mock_client,
+            model="google/gemini-3.8-flash",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort="low",
+        )
+        self.assertEqual("ok-resp", res)
+        self.assertEqual(
+            {"reasoning": {"effort": "low"}},
+            mock_client.chat.completions.create.call_args.kwargs["extra_body"],
+        )
+
+        # Fallback retry without extra_body if provider returns 400 mentioning reasoning.
+        flaky_client = MagicMock()
+        err_400 = RuntimeError("Error code: 400 - reasoning parameter is not supported for this model")
+        flaky_client.chat.completions.create.side_effect = [err_400, "fallback-ok"]
+        self.assertEqual(
+            "fallback-ok",
+            server._create_openrouter_completion(
+                flaky_client,
+                model="deepseek/deepseek-chat",
+                messages=[{"role": "user", "content": "hi"}],
+                reasoning_effort="low",
+            ),
+        )
+        self.assertEqual(2, flaky_client.chat.completions.create.call_count)
+        self.assertNotIn("extra_body", flaky_client.chat.completions.create.call_args.kwargs)
+
+        t_title, t_sub = server.select_thumbnail_copy(
+            {"thumbnail_text": "ZERO TRUST MESH", "youtube_title": "Zero Trust Service Mesh Explained"},
+            {"title": "Service Mesh Deep Dive", "subtitle": "5-minute explainer"},
+            "Service mesh",
+        )
+        self.assertEqual("ZERO TRUST MESH", t_title)
+        self.assertEqual("Service Mesh Deep Dive", t_sub)
+        fb_title, fb_sub = server.select_thumbnail_copy(
+            {"thumbnail_text": ""},
+            {"title": "Fallback Title", "subtitle": "Fallback Subtitle"},
+            "Topic",
+        )
+        self.assertEqual(("Fallback Title", "Fallback Subtitle"), (fb_title, fb_sub))
 
         desc = server._append_footer_to_description("Summary.\n\nChapters\n0:00 Intro", "Docs: https://example.com\nSub!")
         self.assertTrue(desc.endswith("Summary.\n\nChapters\n0:00 Intro\n\nDocs: https://example.com\nSub!"))
