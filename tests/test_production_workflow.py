@@ -412,7 +412,7 @@ const formPayload = {
 const formRun = runPipeline(formPayload, savedDefaults);
 
 const studioWebhookRun = runPipeline({
-  headers: {'content-type': 'application/json'},
+  headers: {'content-type': 'application/json', 'x-video-factory-studio': '1'},
   body: {
     _source: 'video_factory_studio',
     topic: 'Cilium eBPF Datapath',
@@ -422,12 +422,29 @@ const studioWebhookRun = runPipeline({
   },
 }, savedDefaults);
 
-const uploadValid = evalSet(input.validateAssignments, {json: {body: {job_id: 'job_aabb1122', confirm: true, dry_run: true}}});
-const uploadBad = evalSet(input.validateAssignments, {json: {body: {job_id: '../evil', confirm: true}}});
+const studioWebhookMissingHeader = runPipeline({
+  headers: {'content-type': 'application/json'},
+  body: {_source: 'video_factory_studio', topic: 'Forged Cross-Origin Job'},
+}, savedDefaults);
+
+const studioWebhookBrowserOrigin = runPipeline({
+  headers: {'content-type': 'application/json', 'x-video-factory-studio': '1', 'origin': 'https://evil.example', 'sec-fetch-site': 'cross-site'},
+  body: {_source: 'video_factory_studio', topic: 'Forged Origin Job'},
+}, savedDefaults);
+
+const uploadValid = evalSet(input.validateAssignments, {
+  json: {headers: {'content-type': 'application/json', 'x-video-factory-studio': '1'}, body: {job_id: 'job_aabb1122', confirm: true, dry_run: true}},
+});
+const uploadBad = evalSet(input.validateAssignments, {
+  json: {headers: {'content-type': 'application/json', 'x-video-factory-studio': '1'}, body: {job_id: '../evil', confirm: true}},
+});
+const uploadMissingHeader = evalSet(input.validateAssignments, {
+  json: {headers: {'content-type': 'text/plain', 'origin': 'https://evil.example', 'sec-fetch-site': 'cross-site'}, body: {job_id: 'job_aabb1122', confirm: true}},
+});
 const uploadResp = JSON.parse(evalExpr(input.respondExpr, {json: {statusCode: 409, body: {ok: false, error: 'qc_record_not_passed'}}}));
 
 process.stdout.write(JSON.stringify({
-  manualOutage, manualWithDefaults, formRun, studioWebhookRun, uploadValid, uploadBad, uploadResp
+  manualOutage, manualWithDefaults, formRun, studioWebhookRun, studioWebhookMissingHeader, studioWebhookBrowserOrigin, uploadValid, uploadBad, uploadMissingHeader, uploadResp
 }));
 """
         res = subprocess.run(
@@ -500,16 +517,24 @@ process.stdout.write(JSON.stringify({
         st_in = out["studioWebhookRun"]["inputs"]
         st_start = out["studioWebhookRun"]["start"]
         self.assertIs(True, st_in["_from_studio_webhook"])
+        self.assertIs(False, st_in["_unauthorized_webhook"])
         self.assertIs(False, st_in["upload_to_youtube"])
         self.assertEqual("Cilium eBPF Datapath", st_start["topic"])
         self.assertEqual("bf_emma", st_start["tts_voice"])
         self.assertNotIn("theme_palette", st_start)
         self.assertEqual(["XDP fast path", "Socket LB"], st_start["key_points"])
 
+        # Unauthorized or cross-origin Studio Webhook requests are blocked before starting any job.
+        self.assertIs(True, out["studioWebhookMissingHeader"]["inputs"]["_unauthorized_webhook"])
+        self.assertEqual({"topic": ""}, out["studioWebhookMissingHeader"]["start"])
+        self.assertIs(True, out["studioWebhookBrowserOrigin"]["inputs"]["_unauthorized_webhook"])
+        self.assertEqual({"topic": ""}, out["studioWebhookBrowserOrigin"]["start"])
+
         # Upload webhook validation.
         self.assertIs(True, out["uploadValid"]["valid"])
         self.assertEqual("private", out["uploadValid"]["privacy_status"])
         self.assertIs(False, out["uploadBad"]["valid"])
+        self.assertIs(False, out["uploadMissingHeader"]["valid"])
         self.assertEqual({"ok": False, "error": "qc_record_not_passed"}, out["uploadResp"])
 
 

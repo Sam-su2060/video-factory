@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -388,6 +389,7 @@ class CredentialPreferenceTest(unittest.TestCase):
 
 
 class WorkflowBriefTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node required to evaluate workflow expression")
     def test_workflow_inputs_and_json_expressions_preserve_false_and_empty_arrays(self):
         expected = {**BRIEF, "spine_template": "", "target_duration_seconds": 0, "captions_enabled": False}
         for name in ("video-factory-start-render.json", "video-factory-run-and-preview.json"):
@@ -409,6 +411,7 @@ process.stdout.write(result);
             self.assertEqual(expected, {field: payload[field] for field in expected}, name)
             self.assertFalse(nodes["Start Video Job"].get("retryOnFail"))
 
+    @unittest.skipUnless(shutil.which("node"), "Node required to evaluate workflow expression")
     def test_workflow_captions_require_literal_true_even_with_legacy_pinned_inputs(self):
         source = """
 const assert = require('node:assert/strict');
@@ -434,6 +437,7 @@ for (const flag of [true,false,'true','false',1,0,null,undefined,[],{}]) {
                 subprocess.run(["node", "-e", source], text=True, capture_output=True, check=True,
                                input=(ROOT / "workflows" / name).read_text(), timeout=20)
 
+    @unittest.skipUnless(shutil.which("node"), "Node required to evaluate workflow expression")
     def test_start_video_job_prefers_live_execution_id_when_video_inputs_are_pinned(self):
         for name in ("video-factory-start-render.json", "video-factory-run-and-preview.json"):
             workflow = json.loads((ROOT / "workflows" / name).read_text())

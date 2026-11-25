@@ -461,6 +461,65 @@ class HouseStyleAndBeatsTest(unittest.TestCase):
         focused_slice = code_lines[last_focus["start_line"] - 1 : last_focus["end_line"]]
         self.assertTrue(any(line.strip() not in {"", "}"} for line in focused_slice), focused_slice)
 
+    def test_three_pilot_enabled_promotes_concept_or_motion_section_without_narrow_keyword_match(self):
+        long_text = " ".join(f"token{i}" for i in range(44))
+        sections = [
+            {
+                "id": "s1",
+                "visual_hint": "concept",
+                "section_title": "The Recursive Tool Trap",
+                "duration_seconds": 14.0,
+                "text": long_text,
+                "key_points": ["Ambiguous payload", "Unbounded retries", "Mutation cascade"],
+                "claim_ids": [],
+            },
+            {
+                "id": "s2",
+                "visual_hint": "code",
+                "section_title": "Tracing the Failure Path",
+                "duration_seconds": 14.0,
+                "text": long_text,
+                "code": "def trace():\n    return True",
+                "claim_ids": [],
+            },
+            {
+                "id": "s3",
+                "visual_hint": "workflow",
+                "section_title": "Deterministic Policy Routing",
+                "duration_seconds": 14.0,
+                "text": long_text,
+                "diagram_nodes": [
+                    {"id": "n1", "label": "Agent Core", "kind": "model"},
+                    {"id": "n2", "label": "Policy Graph", "kind": "decision"},
+                    {"id": "n3", "label": "Service API", "kind": "api"},
+                ],
+                "diagram_edges": [
+                    {"from": "n1", "to": "n2", "label": "request"},
+                    {"from": "n2", "to": "n3", "label": "allow"},
+                ],
+                "claim_ids": [],
+            },
+            {
+                "id": "s4",
+                "visual_hint": "concept",
+                "section_title": "Resilient Execution Lifecycle",
+                "duration_seconds": 20.0,
+                "text": "Production stability depends on layered runtime constraints outside inference.",
+                "key_points": ["Hard execution budgets", "Deterministic checks", "Human escalation queues"],
+                "claim_ids": [],
+            },
+        ]
+        sheet = plan_beat_sheet(
+            {"title": "AI Agents in Production", "sections": sections},
+            build_prepared_tts(sections),
+            three_pilot_enabled=True,
+        )
+        three_sections = [sec for sec in sheet["sections"] if sec.get("three_pilot_enabled") is True]
+        self.assertEqual(1, len(three_sections))
+        self.assertEqual("s4", three_sections[0]["section_id"])
+        self.assertEqual("motion-three-architecture", three_sections[0].get("motion_scene"))
+        self.assertTrue(all(b["scene"] == "motion-three-architecture" for b in three_sections[0]["beats"]))
+
 
 if __name__ == "__main__":
     unittest.main()

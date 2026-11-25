@@ -185,6 +185,7 @@ OPENROUTER_SCRIPT_MODEL = os.environ.get("VIDEO_FACTORY_OPENROUTER_MODEL", "goog
 OPENROUTER_POLISH_MODEL = os.environ.get("VIDEO_FACTORY_POLISH_MODEL", "google/gemini-3.8-flash")
 OPENROUTER_REASONING_EFFORT = os.environ.get("VIDEO_FACTORY_OPENROUTER_REASONING_EFFORT", "low").strip().lower()
 OPENROUTER_POLISH_REASONING_EFFORT = os.environ.get("VIDEO_FACTORY_POLISH_REASONING_EFFORT", "minimal").strip().lower()
+OPENROUTER_ALLOW_CUSTOM_MODELS = os.environ.get("VIDEO_FACTORY_ALLOW_CUSTOM_MODELS", "true").strip().lower() in ("1", "true", "yes")
 RENDER_CONCURRENCY = os.environ.get("VIDEO_FACTORY_RENDER_CONCURRENCY", "2")
 RENDER_GL_MODE = os.environ.get("VIDEO_FACTORY_RENDER_GL", "swiftshader")
 RENDER_SCALE = os.environ.get("VIDEO_FACTORY_RENDER_SCALE", str(4 / 3))
@@ -481,6 +482,7 @@ VALID_VISUAL_HINTS = {
     "architecture",
     "terminal",
     "concept",
+    "motion",
     "comparison",
     "list",
     "demo",
@@ -551,6 +553,8 @@ def _visual_family(hint: str) -> str:
         return "table"
     if value == "comparison":
         return "comparison"
+    if value == "motion":
+        return "motion"
     return "concept"
 
 
@@ -659,9 +663,10 @@ VISUAL_FOCUS_GUIDANCE = {
         "walkthroughs whenever grounded in the topic. "
     ),
     "motion": (
-        "VISUAL FOCUS (motion): Include at least two animated system-flow sections using visual_hint 'concept' "
-        "with 3-4 sequential flow key_points (avoiding redundant diagram_nodes on those sections) so kinetic "
-        "2D/3D motion architecture scenes trigger cleanly alongside crisp supporting visuals. "
+        "VISUAL FOCUS (motion): Include at least two animated system-flow sections using visual_hint 'motion' "
+        "or 'concept' with 3-4 sequential flow key_points (and NO code, config_snippet, command_list, or "
+        "diagram_nodes on those sections) so kinetic 2D/3D motion architecture scenes trigger cleanly alongside "
+        "crisp supporting visuals. "
     ),
     "tables": (
         "VISUAL FOCUS (tables): Favor structured comparison cards and decision tables for trade-offs, "
@@ -799,6 +804,8 @@ def normalize_script_model(value) -> str:
     allowed = set(ALLOWED_SCRIPT_MODELS) | {OPENROUTER_SCRIPT_MODEL}
     if cleaned in allowed:
         return cleaned
+    if not OPENROUTER_ALLOW_CUSTOM_MODELS:
+        raise HTTPException(status_code=422, detail="Custom script_model is disabled")
     if len(cleaned) > 120 or ".." in cleaned or not _OPENROUTER_MODEL_RE.fullmatch(cleaned):
         raise HTTPException(status_code=422, detail="Invalid script_model")
     return cleaned
@@ -3145,9 +3152,31 @@ def _append_footer_to_description(description: str, footer: str) -> str:
     return (description.rstrip() + "\n\n" + clean).strip() if description.strip() else clean
 
 
-def build_architect_prompt(topic: str, duration_minutes: Optional[float], audience: str = "", key_points: Any = None, tone: str = "", spine_template: str = "", visual_focus: str = "") -> str:
+def _format_three_pilot_guidance(three_pilot_enabled: bool) -> str:
+    if not three_pilot_enabled:
+        return ""
+    return (
+        "3D ARCHITECTURE PILOT ENABLED: Include at least one system-flow section using visual_hint 'motion' "
+        "(with 3-4 sequential architectural stage key_points and NO code, config_snippet, command_list, or "
+        "diagram_nodes) so the 3D architecture scene renders cleanly. "
+    )
+
+
+def _section_word_range(words_per_section: int) -> tuple[int, int]:
+    """Align prompt word targets with fit_narration() so normal prose is not truncated."""
+    max_words = max(24, int(words_per_section))
+    min_words = max(20, min(max_words - 4, int(math.ceil(max_words * 0.86))))
+    return min_words, max_words
+
+
+def build_architect_prompt(topic: str, duration_minutes: Optional[float], audience: str = "", key_points: Any = None, tone: str = "", spine_template: str = "", visual_focus: str = "", three_pilot_enabled: bool = False) -> str:
     """Storyboard/design pass: a director plans structure and visuals before any narration is written."""
-    brief = _format_brief(audience, key_points, tone) + _format_spine(spine_template) + _format_visual_focus(visual_focus)
+    brief = (
+        _format_brief(audience, key_points, tone)
+        + _format_spine(spine_template)
+        + _format_visual_focus(visual_focus)
+        + _format_three_pilot_guidance(three_pilot_enabled)
+    )
     section_count = _target_section_count(duration_minutes or DEFAULT_AUTO_DURATION_MINUTES)
     max_diagrams = max(1, int(section_count * 0.4 + 0.5))
     if duration_minutes:
@@ -3175,7 +3204,7 @@ def build_architect_prompt(topic: str, duration_minutes: Optional[float], audien
         "or a conceptual visual, never invented monitoring-tool/dashboard commands. "
         f"Return ONLY valid JSON: {{\"title\":\"...\",\"subtitle\":\"...\",\"narrative_arc\":\"one-sentence story spine\","
         "\"sections\":[{\"section_title\":\"2-5 words\",\"objective\":\"one sentence: what the viewer learns\","
-        "\"visual_hint\":\"diagram|architecture|workflow|terminal|config|code|table|comparison|concept\","
+        "\"visual_hint\":\"diagram|architecture|workflow|terminal|config|code|table|comparison|motion|concept\","
         "\"visual_reason\":\"why this visual teaches this section best\","
         "\"diagram_archetype\":\"layered-architecture|request-flow|pipeline|feedback-loop|hub-and-spoke\"}]}. "
         f"Plan exactly {max(4, section_count - 1)}-{section_count} sections. "
@@ -3275,6 +3304,7 @@ def generate_video_blueprint(
     tone: str = "",
     spine_template: str = "",
     visual_focus: str = "",
+    three_pilot_enabled: bool = False,
     model_override: str = "",
     reasoning_effort: str = "",
 ) -> Optional[dict[str, Any]]:
@@ -3282,7 +3312,8 @@ def generate_video_blueprint(
     if not ARCHITECT_ENABLED:
         return None
     prompt = build_architect_prompt(topic, duration_minutes, audience=audience, key_points=key_points,
-                                    tone=tone, spine_template=spine_template, visual_focus=visual_focus)
+                                    tone=tone, spine_template=spine_template, visual_focus=visual_focus,
+                                    three_pilot_enabled=three_pilot_enabled)
     candidates = get_script_candidates(openai_api_key, model_override=model_override) if model_override else get_script_candidates(openai_api_key)
     for client, model, _provider in candidates:
         try:
@@ -3356,6 +3387,7 @@ def build_prompt(
     spine_template: str = "",
     claim_catalog=None,
     visual_focus: str = "",
+    three_pilot_enabled: bool = False,
 ) -> str:
     catalog = compact_claim_catalog(claim_catalog)
     planned_sections = len(blueprint["sections"]) if blueprint and blueprint.get("sections") else 0
@@ -3363,12 +3395,15 @@ def build_prompt(
     target_seconds = _target_narration_seconds(duration_minutes)
     target_words = int(target_seconds * effective_narration_wps())
     words_per_section = max(24, target_words // max(1, section_count))
-    min_section_words = max(24, int(words_per_section * 0.9))
-    max_section_words = max(min_section_words + 10, int(words_per_section * 1.2))
+    min_section_words, max_section_words = _section_word_range(words_per_section)
     section_seconds = max(8, target_seconds // max(1, section_count))
     section_range = f"exactly {section_count} sections" if planned_sections else f"{max(4, section_count - 1)}-{section_count} sections"
-    brief = _format_brief(audience, key_points, tone) + _format_spine(spine_template) + _format_visual_focus(visual_focus) + _format_blueprint_plan(
-        blueprint, min_section_words, max_section_words
+    brief = (
+        _format_brief(audience, key_points, tone)
+        + _format_spine(spine_template)
+        + _format_visual_focus(visual_focus)
+        + _format_three_pilot_guidance(three_pilot_enabled)
+        + _format_blueprint_plan(blueprint, min_section_words, max_section_words)
     )
     brief += (
         f"CLAIM CATALOG (immutable reference metadata): {json.dumps(catalog, ensure_ascii=True)}. "
@@ -3422,7 +3457,7 @@ def build_prompt(
         f"If the topic is non-technical, omit the 'code' field. Do not force code snippets if they aren't relevant. "
         f"VISUAL FIELDS (REQUIRED for every section): "
         f"- 'section_title': A short 2-5 word title for this section (displayed on screen while narrator speaks). "
-        f"- 'visual_hint': One of: 'code', 'diagram', 'architecture', 'terminal', 'concept', 'comparison', 'list', 'demo', 'workflow', 'config', 'timeline', 'table'. "
+        f"- 'visual_hint': One of: 'code', 'diagram', 'architecture', 'terminal', 'concept', 'motion', 'comparison', 'list', 'demo', 'workflow', 'config', 'timeline', 'table'. "
         f"  Choose the most fitting hint for each section and vary hints across sections instead of repeating one style. "
         f"  Use 'architecture' or 'diagram' when explaining systems/components, 'workflow' for step-by-step flows, 'terminal' for commands, 'config' for YAML/JSON/TOML snippets. "
         f"PROFESSIONAL VISUAL MIX (MANDATORY): Use at least 3 different visual_hint values across the video. "
@@ -4140,12 +4175,21 @@ def _enforce_visual_family_diversity(sections: list[dict]) -> list[dict]:
     return sections
 
 
-def _apply_professional_visual_balance(sections: list[dict], topic: str) -> list[dict]:
+def _apply_professional_visual_balance(
+    sections: list[dict],
+    topic: str,
+    *,
+    visual_focus: str = "",
+    three_pilot_enabled: bool = False,
+) -> list[dict]:
     if len(sections) < 3:
         return sections
 
     for section in sections:
         hint = str(section.get("visual_hint", "concept"))
+        if hint == "motion":
+            _clear_visual_payload(section)
+            continue
         if hint in {"diagram", "architecture", "workflow"} and (
             len(section.get("diagram_nodes", [])) < 3
             or validate_diagram_topology(section, topic=topic)["status"] == "fail"
@@ -4162,26 +4206,34 @@ def _apply_professional_visual_balance(sections: list[dict], topic: str) -> list
         if hint == "comparison" and len(section.get("comparison_items", [])) < 2:
             section["visual_hint"] = "concept"
 
+    preserve_motion = (
+        normalize_visual_focus(visual_focus) == "motion"
+        or three_pilot_enabled is True
+        or any(str(s.get("visual_hint", "")).strip().lower() == "motion" for s in sections)
+    )
     technical = _is_technical_topic(topic)
     business = _is_business_topic(topic)
     used_replacements: set[int] = set()
+    for index, section in enumerate(sections):
+        if str(section.get("visual_hint", "")).strip().lower() == "motion":
+            used_replacements.add(index)
     concrete_hints = {"terminal", "config", "code"}
     existing_concrete = [s for s in sections if s.get("visual_hint") in concrete_hints]
-    if technical and len(existing_concrete) < 2:
+    if technical and not preserve_motion and len(existing_concrete) < 2:
         replacements = [s for index, s in enumerate(sections) if index not in used_replacements and s.get("visual_hint") == "concept"]
         if replacements:
             used_replacements.add(sections.index(replacements[0]))
             replacements[0]["visual_hint"] = "terminal"
             replacements[0]["visual_icon"] = "terminal"
-            replacements[0]["command_list"] = ["journalctl -u app.service --since 15m", "kubectl get events --sort-by=.lastTimestamp"]
+            replacements[0]["command_list"] = ["journalctl -u app.service --no-pager", "kubectl get events --sort-by=.lastTimestamp"]
         if len(replacements) > 1:
             used_replacements.add(sections.index(replacements[1]))
             replacements[1]["visual_hint"] = "config"
             replacements[1]["visual_icon"] = "settings"
-            replacements[1]["config_snippet"] = "policy:\n  review_required: true\n  rollback_window: 15m"
+            replacements[1]["config_snippet"] = "policy:\n  review_required: true\n  auto_rollback: enabled"
 
     if business and not any(s.get("visual_hint") == "table" for s in sections):
-        target = next((s for s in sections if s.get("visual_hint") == "concept"), None)
+        target = next((s for index, s in enumerate(sections) if index not in used_replacements and s.get("visual_hint") == "concept"), None)
         if target:
             used_replacements.add(sections.index(target))
             target["visual_hint"] = "table"
@@ -4198,7 +4250,7 @@ def _apply_professional_visual_balance(sections: list[dict], topic: str) -> list
         and not NON_SYSTEM_DIAGRAM_TOPIC_RE.search(topic or "")
         and not any(s.get("visual_hint") in {"diagram", "architecture", "workflow"} for s in sections)
     ):
-        _, target = _next_visual_replacement(sections, used_replacements, {"config", "code", "comparison", "table"})
+        _, target = _next_visual_replacement(sections, used_replacements, {"motion", "config", "code", "comparison", "table"})
         if target:
             _clear_visual_payload(target)
             target["visual_hint"] = "architecture"
@@ -4214,15 +4266,15 @@ def _apply_professional_visual_balance(sections: list[dict], topic: str) -> list
             ]
 
     if REQUESTS_CONFIG_RE.search(topic or "") and not any(s.get("visual_hint") in {"config", "code"} for s in sections):
-        _, target = _next_visual_replacement(sections, used_replacements, {"diagram", "architecture", "workflow", "comparison", "table"})
+        _, target = _next_visual_replacement(sections, used_replacements, {"motion", "diagram", "architecture", "workflow", "comparison", "table"})
         if target:
             _clear_visual_payload(target)
             target["visual_hint"] = "config"
             target["visual_icon"] = "settings"
-            target["config_snippet"] = "policy:\n  signal_correlation: enabled\n  rollback_window: 15m\n  human_approval: required"
+            target["config_snippet"] = "policy:\n  signal_correlation: enabled\n  auto_rollback: enabled\n  human_approval: required"
 
     if REQUESTS_COMPARISON_RE.search(topic or "") and not any(s.get("visual_hint") == "comparison" for s in sections):
-        _, target = _next_visual_replacement(sections, used_replacements, {"diagram", "architecture", "workflow", "config", "code", "table"})
+        _, target = _next_visual_replacement(sections, used_replacements, {"motion", "diagram", "architecture", "workflow", "config", "code", "table"})
         if target:
             _clear_visual_payload(target)
             target["visual_hint"] = "comparison"
@@ -4238,6 +4290,8 @@ def _apply_professional_visual_balance(sections: list[dict], topic: str) -> list
     if len({str(s.get("visual_hint", "concept")) for s in sections}) < target_unique_count:
         fallback_cycle = ["concept", "comparison", "terminal", "config"]
         for index, section in enumerate(sections):
+            if str(section.get("visual_hint", "")).strip().lower() == "motion":
+                continue
             if index < len(fallback_cycle):
                 section["visual_hint"] = fallback_cycle[index]
                 if section["visual_hint"] == "comparison":
@@ -4297,7 +4351,16 @@ def _normalize_snippet_text(value: str) -> str:
     return text.strip("\n")
 
 
-def normalize_sections(raw_sections: list[dict], target_minutes: float, topic: str = "", *, claim_catalog=None, fit_history=None) -> list[dict]:
+def normalize_sections(
+    raw_sections: list[dict],
+    target_minutes: float,
+    topic: str = "",
+    *,
+    claim_catalog=None,
+    fit_history=None,
+    visual_focus: str = "",
+    three_pilot_enabled: bool = False,
+) -> list[dict]:
     catalog = compact_claim_catalog(claim_catalog) if claim_catalog is not None else None
     sections = []
     for idx, section in enumerate(raw_sections):
@@ -4388,19 +4451,29 @@ def normalize_sections(raw_sections: list[dict], target_minutes: float, topic: s
         ]
 
     sections = _fit_sections_to_duration_budget(sections, target_minutes, fit_history=fit_history)
-    sections = _apply_professional_visual_balance(sections, topic)
+    sections = _apply_professional_visual_balance(
+        sections,
+        topic,
+        visual_focus=visual_focus,
+        three_pilot_enabled=three_pilot_enabled,
+    )
     validate_sections(sections, catalog, require_fields=catalog is not None)
     return sections
 
 
-def _bounded_narration_rewrite(client, model, prompt, operation, budget):
+def _bounded_narration_rewrite(client, model, prompt, operation, budget, *, reasoning_effort: str = ""):
     if budget is None or not budget.reserve(operation, prompt, model):
         return None
     try:
         configured = client.with_options(max_retries=0, timeout=REWRITE_TIMEOUT_SECONDS)
-        response = configured.chat.completions.create(
-            model=model, response_format={"type": "json_object"}, messages=[{"role": "user", "content": prompt}],
-            max_tokens=MAX_REWRITE_OUTPUT_TOKENS, timeout=REWRITE_TIMEOUT_SECONDS,
+        response = _create_openrouter_completion(
+            configured,
+            model=model,
+            response_format={"type": "json_object"},
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=MAX_REWRITE_OUTPUT_TOKENS,
+            timeout=REWRITE_TIMEOUT_SECONDS,
+            reasoning_effort=reasoning_effort,
         )
         _record_active_llm_call(
             stage="polish" if operation == "polish" else "script",
@@ -4480,7 +4553,14 @@ def _polish_narration(sections: list[dict], topic: str, api_key: str, *, claim_c
 
     try:
         client = make_openrouter_client(api_key)
-        polished_data = _bounded_narration_rewrite(client, OPENROUTER_POLISH_MODEL, polish_prompt, "polish", rewrite_budget)
+        polished_data = _bounded_narration_rewrite(
+            client,
+            OPENROUTER_POLISH_MODEL,
+            polish_prompt,
+            "polish",
+            rewrite_budget,
+            reasoning_effort=OPENROUTER_POLISH_REASONING_EFFORT,
+        )
         if polished_data is None:
             return sections
         if not isinstance(polished_data, dict):
@@ -4598,8 +4678,7 @@ def _expand_underfilled_narration(
         return sections, False
 
     per_section = max(24, target_words // max(1, len(sections)))
-    min_words = max(24, int(per_section * 0.9))
-    max_words = max(min_words + 10, int(per_section * 1.2))
+    min_words, max_words = _section_word_range(per_section)
     payload = [
         {"id": s["id"], "section_title": s.get("section_title", ""), "text": s.get("text", ""),
          "claim_ids": s.get("claim_ids", []), "content_kind": content_kind(s)}
@@ -4625,7 +4704,14 @@ def _expand_underfilled_narration(
         if not candidates:
             return sections, False
         client, model, _provider = candidates[0]  # No fallback/retry loop for optional corrections.
-        data = _bounded_narration_rewrite(client, model, prompt, "expansion", rewrite_budget)
+        data = _bounded_narration_rewrite(
+            client,
+            model,
+            prompt,
+            "expansion",
+            rewrite_budget,
+            reasoning_effort=OPENROUTER_POLISH_REASONING_EFFORT,
+        )
         items = data.get("sections") if isinstance(data, dict) else None
         if not isinstance(items, list):
             return sections, False
@@ -4949,6 +5035,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 }
                 if requested_visual_focus:
                     blueprint_kwargs["visual_focus"] = requested_visual_focus
+                if request_meta.get("three_pilot_enabled") is True:
+                    blueprint_kwargs["three_pilot_enabled"] = True
                 if requested_script_model:
                     blueprint_kwargs["model_override"] = requested_script_model
                 if effective_reasoning_effort:
@@ -4975,6 +5063,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 }
                 if requested_visual_focus:
                     prompt_kwargs["visual_focus"] = requested_visual_focus
+                if request_meta.get("three_pilot_enabled") is True:
+                    prompt_kwargs["three_pilot_enabled"] = True
                 prompt = build_prompt(
                     topic,
                     duration_minutes,
@@ -5045,8 +5135,15 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 fit_history = []
                 rewrite_budget = RewriteBudget(job_dir, os.environ.get("VIDEO_FACTORY_REWRITE_BUDGET_USD", "0"),
                                                 os.environ.get("VIDEO_FACTORY_REWRITE_MODEL_PRICES", "{}"))
-                script_sections = normalize_sections(script_data.get("sections", []), duration_minutes,
-                                                       topic=topic, claim_catalog=claim_catalog, fit_history=fit_history)
+                script_sections = normalize_sections(
+                    script_data.get("sections", []),
+                    duration_minutes,
+                    topic=topic,
+                    claim_catalog=claim_catalog,
+                    fit_history=fit_history,
+                    visual_focus=requested_visual_focus,
+                    three_pilot_enabled=(request_meta.get("three_pilot_enabled") is True),
+                )
                 expand_kwargs: dict[str, Any] = {
                     "claim_catalog": claim_catalog,
                     "rewrite_budget": rewrite_budget,

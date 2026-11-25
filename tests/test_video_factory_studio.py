@@ -107,6 +107,16 @@ class VideoFactoryStudioTest(unittest.TestCase):
                 "created_at": "2026-11-20T12:00:00Z",
                 "tts_provider": "kokoro",
                 "tts_voice": "am_liam",
+                "visual_focus": "motion",
+                "three_pilot_enabled": True,
+            },
+        )
+        _write_json(
+            job_dir / "props.json",
+            {
+                "sections": [
+                    {"id": "s1", "three_pilot_enabled": True, "beats": [{"scene": "motion-three-architecture"}]}
+                ]
             },
         )
         _write_json(
@@ -236,6 +246,8 @@ class VideoFactoryStudioTest(unittest.TestCase):
         self.assertIn("purple", initial["options"]["frame_colors"])
         self.assertIn("default: false", studio.STUDIO_HTML)
         self.assertNotIn("default: true", studio.STUDIO_HTML)
+        self.assertIn("collectChangedOverrides", studio.STUDIO_HTML)
+        self.assertIn("defaultsFormTouched", studio.STUDIO_HTML)
 
         put_code, _, put_raw = _http_request(
             f"{self.base_url}/api/defaults",
@@ -326,6 +338,22 @@ class VideoFactoryStudioTest(unittest.TestCase):
         )
         self.assertEqual(403, bad_origin_code)
 
+        # Cross-site Sec-Fetch-Site and cross-site Referer rejected.
+        bad_sfs_code, _, _ = _http_request(
+            f"{self.base_url}/api/defaults",
+            method="PUT",
+            headers={**self.csrf_headers, "Sec-Fetch-Site": "cross-site"},
+            body=b'{"presenter":"Test"}',
+        )
+        self.assertEqual(403, bad_sfs_code)
+        bad_ref_code, _, _ = _http_request(
+            f"{self.base_url}/api/defaults",
+            method="PUT",
+            headers={**self.csrf_headers, "Referer": "https://evil.example/page"},
+            body=b'{"presenter":"Test"}',
+        )
+        self.assertEqual(403, bad_ref_code)
+
         # Same-origin succeeds.
         ok_code, ok_hdrs, _ = _http_request(
             f"{self.base_url}/api/defaults",
@@ -355,6 +383,9 @@ class VideoFactoryStudioTest(unittest.TestCase):
         self.assertEqual(200, detail_code)
         detail = json.loads(detail_raw)["job"]
         self.assertEqual("Zero-Trust Mesh & Policy <Live>", detail["seo"]["youtube_title"])
+        self.assertEqual("motion", detail["visual_focus"])
+        self.assertIs(True, detail["three_pilot_enabled"])
+        self.assertIs(True, detail["three_scene_rendered"])
         self.assertIs(False, detail["qc"]["upload_eligible"])
         self.assertNotIn("/secret/", detail_raw.decode())
 
@@ -428,6 +459,7 @@ class VideoFactoryStudioTest(unittest.TestCase):
                 })()
             raise AssertionError(f"unexpected url: {req.full_url}")
 
+        self.httpd.webhook_token = "studio-wh-secret"
         with patch.object(studio.urllib.request, "urlopen", side_effect=fake_urlopen):
             code, _, raw = _http_request(
                 f"{self.base_url}/api/jobs/start",
@@ -448,8 +480,11 @@ class VideoFactoryStudioTest(unittest.TestCase):
         self.assertEqual(1, len(captured))
         wh_url, wh_headers, wh_body = captured[0]
         self.assertEqual("http://127.0.0.1:5678/webhook/video-factory-studio", wh_url)
-        # Never leak bridge token to incoming n8n webhooks.
+        # Never leak bridge token to incoming n8n webhooks; forward Studio CSRF/webhook headers.
         self.assertFalse(any(k.lower() == "x-n8n-bridge-token" for k in wh_headers))
+        lower_wh_headers = {k.lower(): v for k, v in wh_headers.items()}
+        self.assertEqual("1", lower_wh_headers.get("x-video-factory-studio"))
+        self.assertEqual("studio-wh-secret", lower_wh_headers.get("x-studio-webhook-token"))
         self.assertEqual("bm_daniel", wh_body["tts_voice"])
         self.assertEqual("code", wh_body["visual_focus"])
         self.assertIs(True, wh_body["research_enabled"])

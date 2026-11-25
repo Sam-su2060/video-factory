@@ -995,6 +995,106 @@ class HighValueOverridesTest(unittest.TestCase):
             self.assertIsNone(server.gather_research("Topic", "", enabled_override=False))
             search.assert_not_called()
 
+    def test_motion_and_three_pilot_preserve_concept_sections_and_word_budgets_align_with_fitter(self):
+        from unittest.mock import MagicMock, patch
+        from test_video_style_server import approved_rewrite_budget
+        server = load_server_module()
+
+        base_sections = [
+            {
+                "id": "s1",
+                "visual_hint": "concept",
+                "section_title": "Tool Loop",
+                "text": "Consider a hypothetical agent loop.",
+                "key_points": ["Ambiguous payload", "Retry loop", "Token burn"],
+            },
+            {
+                "id": "s2",
+                "visual_hint": "code",
+                "section_title": "Trace Span",
+                "text": "Traces expose divergence.",
+                "code": "span.set_attribute('ok', True)",
+            },
+            {
+                "id": "s3",
+                "visual_hint": "workflow",
+                "section_title": "Policy Graph",
+                "text": "Policy routing stops cascades.",
+                "diagram_nodes": [
+                    {"id": "a", "label": "Agent Core", "kind": "model"},
+                    {"id": "b", "label": "Policy Gate", "kind": "decision"},
+                    {"id": "c", "label": "Service API", "kind": "api"},
+                ],
+                "diagram_edges": [{"from": "a", "to": "b"}, {"from": "b", "to": "c"}],
+            },
+            {
+                "id": "s4",
+                "visual_hint": "motion",
+                "section_title": "Resilient Lifecycle",
+                "text": "Layered runtime constraints stabilize production.",
+                "key_points": ["Step counters", "Token budgets", "Escalation queues"],
+                "config_snippet": "stray: true",
+            },
+        ]
+        preserved = server._apply_professional_visual_balance(
+            [dict(s) for s in base_sections],
+            "AI Agents in Production",
+            visual_focus="motion",
+            three_pilot_enabled=True,
+        )
+        self.assertEqual("concept", preserved[0]["visual_hint"])
+        self.assertNotIn("command_list", preserved[0])
+        self.assertEqual("motion", preserved[3]["visual_hint"])
+        self.assertNotIn("config_snippet", preserved[3])
+
+        # Default technical balance uses digit-free snippets so numeric_membership does not fail on "15".
+        balanced_default = server._apply_professional_visual_balance(
+            [dict(base_sections[0]), dict(base_sections[1]), dict(base_sections[2]), {**base_sections[3], "visual_hint": "concept"}],
+            "AI Agents in Production",
+        )
+        self.assertNotIn("15m", " ".join(balanced_default[0].get("command_list", [])))
+        self.assertNotIn("15m", balanced_default[3].get("config_snippet", ""))
+
+        # Prompt word bounds stay <= fit_narration() per-section ceiling.
+        min_w, max_w = server._section_word_range(44)
+        self.assertLessEqual(max_w, 44)
+        self.assertGreaterEqual(min_w, 24)
+        prompt = server.build_prompt("AI Agents", 1.5, three_pilot_enabled=True)
+        self.assertIn("3D ARCHITECTURE PILOT ENABLED", prompt)
+        self.assertIn("'motion'", prompt)
+        self.assertIn(f"{min_w}-{max_w} words of narration", prompt)
+
+        # _bounded_narration_rewrite forwards reasoning_effort via _create_openrouter_completion.
+        mock_client = MagicMock()
+        configured = mock_client.with_options.return_value
+        configured.chat.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content='{"sections":[]}', refusal=None))],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        )
+        budget = approved_rewrite_budget(self)
+        with patch.object(server, "OPENROUTER_POLISH_MODEL", "google/gemini-3.8-flash"), \
+             patch.object(server, "OPENROUTER_POLISH_REASONING_EFFORT", "minimal"):
+            out = server._bounded_narration_rewrite(
+                mock_client,
+                "google/gemini-3.8-flash",
+                "polish prompt",
+                "polish",
+                budget,
+                reasoning_effort=server.OPENROUTER_POLISH_REASONING_EFFORT,
+            )
+        self.assertEqual({"sections": []}, out)
+        self.assertEqual(
+            {"reasoning": {"effort": "minimal"}},
+            configured.chat.completions.create.call_args.kwargs["extra_body"],
+        )
+
+        # Optional guardrail disables unallowlisted custom slugs when configured.
+        with patch.object(server, "OPENROUTER_ALLOW_CUSTOM_MODELS", False):
+            self.assertEqual("google/gemini-3.8-flash", server.normalize_script_model("google/gemini-3.8-flash"))
+            with self.assertRaises(server.HTTPException) as ctx:
+                server.normalize_script_model("custom/unlisted-expensive-model")
+            self.assertEqual(422, ctx.exception.status_code)
+
 
 if __name__ == "__main__":
     unittest.main()

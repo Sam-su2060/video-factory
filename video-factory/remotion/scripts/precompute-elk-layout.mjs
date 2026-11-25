@@ -17,7 +17,7 @@ const BOARD_HEIGHT = 700;
 const BOARD_MARGIN = 12;
 const FONT_SIZE_BODY = 36;
 const FONT_SIZE_SECONDARY = 28;
-const MIN_NODE_WIDTH = 250;
+const MIN_NODE_WIDTH = 224;
 const MAX_NODE_WIDTH = 460;
 const NODE_PADDING_X = 40;
 const MIN_NODE_GAP = 24;
@@ -132,7 +132,7 @@ function measureEdgeLabel(label, { allowTwoLine = false, forceTwoLine = false, m
     throw new Error(`elk_overdense_edge_label:${trimmed.slice(0, 40)}`);
   }
   const singleWidth = Math.max(84, Math.ceil(estimateTextWidthPx(trimmed, FONT_SIZE_SECONDARY) + 28));
-  if (forceTwoLine && singleWidth > 120) {
+  if (forceTwoLine) {
     const split = splitBalancedTwoLines(trimmed);
     if (split) {
       const twoLineWidth = Math.max(88, Math.ceil(split.maxWidthPx + 28));
@@ -221,6 +221,9 @@ function verifyLayoutGeometry(nodes, edges) {
           throw new Error(`elk_non_incident_edge_node_crossing:${edge.id}:${n.id}`);
         }
       }
+    }
+    if (String(edge.label || "").trim() && !edge.label_pos) {
+      throw new Error(`elk_missing_edge_label_pos:${edge.id}`);
     }
     if (edge.label_pos) {
       const lp = edge.label_pos;
@@ -428,7 +431,171 @@ function tryBuildSerpentineChainLayout(parsedNodes, rawEdges, topologyDigest) {
   };
 }
 
-async function runElkCandidate(elk, children, elkEdges, topologyDigest, { betweenLayers, nodeNode, edgeNodeBetweenLayers }) {
+function tryBuildSerpentineBranchLayout(parsedNodes, rawEdges, topologyDigest) {
+  if (parsedNodes.length !== 5 || rawEdges.length !== 4) return null;
+  const outMap = new Map(parsedNodes.map((node) => [node.id, []]));
+  const inMap = new Map(parsedNodes.map((node) => [node.id, []]));
+  for (const edge of rawEdges) {
+    outMap.get(String(edge?.from || "")).push(String(edge?.to || ""));
+    inMap.get(String(edge?.to || "")).push(String(edge?.from || ""));
+  }
+
+  let layoutSpec = null;
+  const roots = parsedNodes.filter((node) => inMap.get(node.id).length === 0).map((n) => n.id);
+  const sinks = parsedNodes.filter((node) => outMap.get(node.id).length === 0).map((n) => n.id);
+
+  // Fan-out: r0 -> r1 -> r2 -> {b0, b1}
+  if (roots.length === 1 && sinks.length === 2) {
+    const r0 = roots[0];
+    const r1 = outMap.get(r0)[0];
+    const r2 = r1 ? outMap.get(r1)[0] : "";
+    const branches = r2 ? outMap.get(r2) : [];
+    if (
+      r1 && r2 && branches.length === 2 &&
+      outMap.get(r0).length === 1 && inMap.get(r1).length === 1 &&
+      outMap.get(r1).length === 1 && inMap.get(r2).length === 1 &&
+      new Set([r0, r1, r2, branches[0], branches[1]]).size === 5 &&
+      inMap.get(branches[0]).length === 1 && inMap.get(branches[1]).length === 1
+    ) {
+      layoutSpec = { mode: "fan_out", stem: [r0, r1, r2], branches };
+    }
+  }
+
+  // Fan-in: {b0, b1} -> r0 -> r1 -> r2
+  if (!layoutSpec && roots.length === 2 && sinks.length === 1) {
+    const r2 = sinks[0];
+    const r1 = inMap.get(r2)[0];
+    const r0 = r1 ? inMap.get(r1)[0] : "";
+    const branches = r0 ? inMap.get(r0) : [];
+    if (
+      r1 && r0 && branches.length === 2 &&
+      inMap.get(r2).length === 1 && outMap.get(r1).length === 1 &&
+      inMap.get(r1).length === 1 && outMap.get(r0).length === 1 &&
+      new Set([r0, r1, r2, branches[0], branches[1]]).size === 5 &&
+      outMap.get(branches[0]).length === 1 && outMap.get(branches[1]).length === 1
+    ) {
+      layoutSpec = { mode: "fan_in", stem: [r0, r1, r2], branches };
+    }
+  }
+
+  if (!layoutSpec) return null;
+
+  const nodeById = new Map(parsedNodes.map((n) => [n.id, n]));
+  const [r0, r1, r2] = layoutSpec.stem;
+  const [b0, b1] = layoutSpec.branches;
+  const boxes = new Map(parsedNodes.map((n) => [n.id, measureNodeBox(n.label, 300, false)]));
+  const col0W = layoutSpec.mode === "fan_in"
+    ? Math.max(320, boxes.get(r0).width, boxes.get(b0).width)
+    : Math.max(320, boxes.get(r0).width);
+  const col1W = Math.max(320, boxes.get(r1).width, boxes.get(b1).width);
+  const col2W = layoutSpec.mode === "fan_out"
+    ? Math.max(320, boxes.get(r2).width, boxes.get(b0).width)
+    : Math.max(320, boxes.get(r2).width);
+  if (col0W > 368 || col1W > 368 || col2W > 368) return null;
+
+  const row0H = Math.max(boxes.get(r0).height, boxes.get(r1).height, boxes.get(r2).height);
+  const row1H = Math.max(boxes.get(b0).height, boxes.get(b1).height);
+  const col0X = 52;
+  const col2X = 1548 - col2W;
+  const col1X = Math.round((col0X + col0W + col2X - col1W) / 2);
+  const row0Y = 52;
+  const row1Y = 436;
+
+  const slotById = new Map([
+    [r0, { x: col0X, y: row0Y, width: col0W, height: row0H }],
+    [r1, { x: col1X, y: row0Y, width: col1W, height: row0H }],
+    [r2, { x: col2X, y: row0Y, width: col2W, height: row0H }],
+    [b0, { x: layoutSpec.mode === "fan_out" ? col2X : col0X, y: row1Y, width: layoutSpec.mode === "fan_out" ? col2W : col0W, height: row1H }],
+    [b1, { x: col1X, y: row1Y, width: col1W, height: row1H }],
+  ]);
+
+  const nodes = parsedNodes.map((node) => {
+    const s = slotById.get(node.id);
+    return {
+      id: node.id,
+      label: node.label,
+      ...(node.kind ? { kind: node.kind } : {}),
+      tone: node.tone,
+      x: s.x,
+      y: s.y,
+      width: s.width,
+      height: s.height,
+    };
+  });
+  const laidById = new Map(nodes.map((n) => [n.id, n]));
+  const midCorridorY = Math.round((row0Y + row0H + row1Y) / 2);
+
+  const edges = rawEdges.map((rawEdge, idx) => {
+    const fromId = String(rawEdge?.from || "");
+    const toId = String(rawEdge?.to || "");
+    const a = laidById.get(fromId);
+    const b = laidById.get(toId);
+    let points;
+    let labelCenter;
+    let maxPillW = MAX_EDGE_PILL_WIDTH;
+
+    if (Math.abs(a.y - b.y) < 12) {
+      const pStart = { x: a.x + a.width, y: Math.round(a.y + a.height / 2) };
+      const pEnd = { x: b.x, y: Math.round(b.y + b.height / 2) };
+      points = [pStart, pEnd];
+      maxPillW = Math.min(MAX_EDGE_PILL_WIDTH, Math.max(88, pEnd.x - pStart.x - 24));
+      labelCenter = { x: Math.round((pStart.x + pEnd.x) / 2), y: pStart.y };
+    } else if (Math.abs(a.x - b.x) < 12) {
+      const cx = Math.round(a.x + a.width / 2);
+      const down = b.y > a.y;
+      const pStart = { x: cx, y: down ? a.y + a.height : a.y };
+      const pEnd = { x: cx, y: down ? b.y : b.y + b.height };
+      points = [pStart, pEnd];
+      labelCenter = { x: cx, y: midCorridorY };
+    } else if (layoutSpec.mode === "fan_out") {
+      const startX = Math.round(a.x + a.width * 0.22);
+      const startY = a.y + a.height;
+      const endX = Math.round(b.x + b.width / 2);
+      const endY = b.y;
+      points = [{ x: startX, y: startY }, { x: startX, y: midCorridorY }, { x: endX, y: midCorridorY }, { x: endX, y: endY }];
+      labelCenter = { x: Math.round((startX + endX) / 2), y: midCorridorY };
+    } else {
+      const startX = Math.round(a.x + a.width / 2);
+      const startY = a.y;
+      const endX = Math.round(b.x + b.width * 0.78);
+      const endY = b.y + b.height;
+      points = [{ x: startX, y: startY }, { x: startX, y: midCorridorY }, { x: endX, y: midCorridorY }, { x: endX, y: endY }];
+      labelCenter = { x: Math.round((startX + endX) / 2), y: midCorridorY };
+    }
+
+    const labelMeta = measureEdgeLabel(rawEdge?.label || "", { allowTwoLine: true, maxPillWidth: maxPillW });
+    const labelPos = labelMeta
+      ? {
+          x: Math.round(labelCenter.x - labelMeta.width / 2),
+          y: Math.round(labelCenter.y - labelMeta.height / 2),
+          width: labelMeta.width,
+          height: labelMeta.height,
+        }
+      : undefined;
+    return {
+      id: `edge_${idx + 1}`,
+      from: fromId,
+      to: toId,
+      label: labelMeta ? labelMeta.text : "",
+      points,
+      ...(labelPos ? { label_pos: labelPos } : {}),
+    };
+  });
+
+  verifyLayoutGeometry(nodes, edges);
+  return {
+    schema_version: 1,
+    engine: "elkjs",
+    algorithm: "org.eclipse.elk.layered",
+    direction: "RIGHT",
+    board: { width: BOARD_WIDTH, height: BOARD_HEIGHT },
+    topology_sha256: topologyDigest,
+    nodes,
+    edges,
+  };
+}
+
+async function runElkCandidate(elk, children, elkEdges, topologyDigest, { betweenLayers, nodeNode, edgeNodeBetweenLayers, padding = 8 }) {
   const graph = {
     id: "root",
     layoutOptions: {
@@ -444,7 +611,7 @@ async function runElkCandidate(elk, children, elkEdges, topologyDigest, { betwee
       "elk.layered.spacing.edgeEdgeBetweenLayers": "16",
       "elk.layered.spacing.edgeNodeBetweenLayers": String(edgeNodeBetweenLayers),
       "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
-      "elk.padding": "[top=8,left=8,bottom=8,right=8]",
+      "elk.padding": `[top=${padding},left=${padding},bottom=${padding},right=${padding}]`,
     },
     children: children.map(({ id, width, height }) => ({ id, width, height })),
     edges: elkEdges,
@@ -574,50 +741,68 @@ async function computeOneLayout(elk, spec) {
   }
 
   const isMultiRow = parsedNodes.length >= 4;
-  const edgeNodeBetweenLayers = isMultiRow ? 14 : 24;
+  const widthModes = parsedNodes.length >= 4 && minWidth > MIN_NODE_WIDTH ? [minWidth, MIN_NODE_WIDTH] : [minWidth];
   const betweenCandidates = [148, 128, 104, 84, 56, 28, 14];
-  const nodeNodeCandidates = isMultiRow ? [56, 44] : [56, 44];
+  const nodeNodeCandidates = [56, 44];
   const heightModes = parsedNodes.length >= 5 ? [false, true] : [false];
 
   let lastErr = serpentineErr;
-  for (const forceTwoLine of [false, true]) {
-    let elkEdges;
-    try {
-      elkEdges = rawEdges.map((edge, idx) => {
-        const labelMeta = measureEdgeLabel(edge?.label || "", {
-          allowTwoLine: true,
-          forceTwoLine,
-        });
-        return {
-          id: `edge_${idx + 1}`,
-          sources: [String(edge?.from || "")],
-          targets: [String(edge?.to || "")],
-          ...(labelMeta ? { labels: [labelMeta] } : {}),
-        };
-      });
-    } catch (err) {
-      lastErr = err;
-      continue;
-    }
+  for (const baseMinWidth of widthModes) {
+    const sizedNodes =
+      baseMinWidth === minWidth
+        ? parsedNodes
+        : parsedNodes.map((n) => ({ ...n, ...measureNodeBox(n.label, baseMinWidth, false) }));
+    const edgeNodeCandidates = isMultiRow ? (baseMinWidth < minWidth ? [14, 10] : [14]) : [24];
+    const padding = baseMinWidth < minWidth ? 4 : 8;
 
-    for (const compactHeight of heightModes) {
-      const children = compactHeight
-        ? parsedNodes.map((n) => ({ ...n, ...measureNodeBox(n.label, minWidth, true) }))
-        : parsedNodes;
-      for (const betweenLayers of betweenCandidates) {
-        for (const nodeNode of nodeNodeCandidates) {
-          try {
-            return await runElkCandidate(elk, children, elkEdges, topologyDigest, {
-              betweenLayers,
-              nodeNode,
-              edgeNodeBetweenLayers,
-            });
-          } catch (err) {
-            lastErr = err;
+    for (const forceTwoLine of [false, true]) {
+      let elkEdges;
+      try {
+        elkEdges = rawEdges.map((edge, idx) => {
+          const labelMeta = measureEdgeLabel(edge?.label || "", {
+            allowTwoLine: true,
+            forceTwoLine,
+          });
+          return {
+            id: `edge_${idx + 1}`,
+            sources: [String(edge?.from || "")],
+            targets: [String(edge?.to || "")],
+            ...(labelMeta ? { labels: [labelMeta] } : {}),
+          };
+        });
+      } catch (err) {
+        lastErr = err;
+        continue;
+      }
+
+      for (const compactHeight of heightModes) {
+        const children = compactHeight
+          ? sizedNodes.map((n) => ({ ...n, ...measureNodeBox(n.label, baseMinWidth, true) }))
+          : sizedNodes;
+        for (const edgeNodeBetweenLayers of edgeNodeCandidates) {
+          for (const betweenLayers of betweenCandidates) {
+            for (const nodeNode of nodeNodeCandidates) {
+              try {
+                return await runElkCandidate(elk, children, elkEdges, topologyDigest, {
+                  betweenLayers,
+                  nodeNode,
+                  edgeNodeBetweenLayers,
+                  padding,
+                });
+              } catch (err) {
+                lastErr = err;
+              }
+            }
           }
         }
       }
     }
+  }
+  try {
+    const branchFallback = tryBuildSerpentineBranchLayout(parsedNodes, rawEdges, topologyDigest);
+    if (branchFallback) return branchFallback;
+  } catch (err) {
+    lastErr = err;
   }
   throw lastErr || new Error("elk_layout_failed");
 }

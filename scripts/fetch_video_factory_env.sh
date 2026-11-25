@@ -46,20 +46,24 @@ fi
 
 OPENROUTER_API_KEY=""
 OPENAI_API_KEY=""
+VIDEO_FACTORY_OPENAI_TTS_MODEL=""
 TAVILY_API_KEY=""
 TELEGRAM_BOT_TOKEN=""
 TELEGRAM_CHAT_ID=""
 ZEROCLAW_TELEGRAM_CHAT_ID=""
+STUDIO_WEBHOOK_TOKEN=""
 while IFS= read -r line; do
   key="${line%%=*}"; value="${line#*=}"
   if [[ "${value}" == \"*\" && "${value}" == *\" ]]; then value="${value:1:-1}"; fi
   case "${key}" in
     OPENROUTER_API_KEY) OPENROUTER_API_KEY="${value}" ;;
     OPENAI_API_KEY) OPENAI_API_KEY="${value}" ;;
+    VIDEO_FACTORY_OPENAI_TTS_MODEL) VIDEO_FACTORY_OPENAI_TTS_MODEL="${value}" ;;
     TAVILY_API_KEY) TAVILY_API_KEY="${value}" ;;
     TELEGRAM_BOT_TOKEN) TELEGRAM_BOT_TOKEN="${value}" ;;
     TELEGRAM_CHAT_ID) TELEGRAM_CHAT_ID="${value}" ;;
     ZEROCLAW_TELEGRAM_CHAT_ID) ZEROCLAW_TELEGRAM_CHAT_ID="${value}" ;;
+    STUDIO_WEBHOOK_TOKEN) STUDIO_WEBHOOK_TOKEN="${value}" ;;
   esac
 done < "${RAW_FILE}"
 
@@ -68,7 +72,11 @@ done < "${RAW_FILE}"
 printf 'OPENROUTER_API_KEY=%s\n' "${OPENROUTER_API_KEY}" > "${TMP_ENV}"
 if [[ -n "${OPENAI_API_KEY}" ]]; then
   printf 'OPENAI_API_KEY=%s\n' "${OPENAI_API_KEY}" >> "${TMP_ENV}"
-  printf 'VIDEO_FACTORY_OPENAI_TTS_MODEL=tts-1-hd\n' >> "${TMP_ENV}"
+  if [[ -n "${VIDEO_FACTORY_OPENAI_TTS_MODEL}" ]]; then
+    printf 'VIDEO_FACTORY_OPENAI_TTS_MODEL=%s\n' "${VIDEO_FACTORY_OPENAI_TTS_MODEL}" >> "${TMP_ENV}"
+  else
+    printf 'VIDEO_FACTORY_OPENAI_TTS_MODEL=tts-1-hd\n' >> "${TMP_ENV}"
+  fi
   printf 'VIDEO_FACTORY_OPENAI_TTS_VOICE=onyx\n' >> "${TMP_ENV}"
 fi
 # Source-grounding research stage: enable it exactly when its key is provisioned.
@@ -83,7 +91,7 @@ chmod 640 "${ENV_FILE}"
 chown root:openclawsvc "${ENV_FILE}"
 echo "video-factory env written to ${ENV_FILE}"
 
-if [[ -n "${TELEGRAM_BOT_TOKEN}" || -n "${TELEGRAM_CHAT_ID}" || -n "${ZEROCLAW_TELEGRAM_CHAT_ID}" ]]; then
+if [[ -n "${TELEGRAM_BOT_TOKEN}" || -n "${TELEGRAM_CHAT_ID}" || -n "${ZEROCLAW_TELEGRAM_CHAT_ID}" || -n "${STUDIO_WEBHOOK_TOKEN}" ]]; then
   : > "${TMP_TG_ENV}"
   if [[ -n "${TELEGRAM_BOT_TOKEN}" ]]; then
     printf 'TELEGRAM_BOT_TOKEN=%s\n' "${TELEGRAM_BOT_TOKEN}" >> "${TMP_TG_ENV}"
@@ -93,6 +101,9 @@ if [[ -n "${TELEGRAM_BOT_TOKEN}" || -n "${TELEGRAM_CHAT_ID}" || -n "${ZEROCLAW_T
   fi
   if [[ -n "${ZEROCLAW_TELEGRAM_CHAT_ID}" ]]; then
     printf 'ZEROCLAW_TELEGRAM_CHAT_ID=%s\n' "${ZEROCLAW_TELEGRAM_CHAT_ID}" >> "${TMP_TG_ENV}"
+  fi
+  if [[ -n "${STUDIO_WEBHOOK_TOKEN}" ]]; then
+    printf 'STUDIO_WEBHOOK_TOKEN=%s\n' "${STUDIO_WEBHOOK_TOKEN}" >> "${TMP_TG_ENV}"
   fi
   mv "${TMP_TG_ENV}" "${TG_ENV_FILE}"
   chmod 640 "${TG_ENV_FILE}"

@@ -661,9 +661,18 @@ def _write_fallback_svg(drawio_path: Path, svg_path: Path) -> None:
         max_y = float(model.get("pageHeight", "900"))
 
     top_extent = min_y
-    body: list[str] = []
+    edge_lines: list[str] = []
+    vertex_markup: list[str] = []
+    edge_label_markup: list[str] = []
 
     content_rects = [(v["x"], v["y"], v["width"], v["height"]) for v in content_vertices]
+    placed_label_rects: list[tuple[float, float, float, float]] = []
+
+    def _rect_overlaps_any(rx: float, ry: float, rw: float, rh: float, rects: list[tuple[float, float, float, float]], pad: float = 6.0) -> bool:
+        for ox, oy, ow, oh in rects:
+            if rx < ox + ow + pad and rx + rw + pad > ox and ry < oy + oh + pad and ry + rh + pad > oy:
+                return True
+        return False
 
     for edge in edges:
         source = vertices.get(str(edge["source"]))
@@ -683,24 +692,40 @@ def _write_fallback_svg(drawio_path: Path, svg_path: Path) -> None:
             ctrl_y = min(y1, y2) - 150
             apex_y = 0.25 * y1 + 0.5 * ctrl_y + 0.25 * y2
             top_extent = min(top_extent, apex_y)
-            body.append(
+            edge_lines.append(
                 f'<path d="M {x1:.1f} {y1:.1f} Q {mid_x:.1f} {ctrl_y:.1f} {x2:.1f} {y2:.1f}" fill="none" '
                 f'stroke="#38bdf8" stroke-width="5" marker-end="url(#arrow)" />'
             )
             label_y = apex_y - 14
         else:
-            body.append(
+            edge_lines.append(
                 f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
                 f'stroke="#38bdf8" stroke-width="5" marker-end="url(#arrow)" />'
             )
             label_y = (y1 + y2) / 2 - 12
         if edge["value"]:
-            top_extent = min(top_extent, label_y - 24)
+            label_lines = _split_svg_label(str(edge["value"]))
+            est_w = max(48.0, max((len(line) for line in label_lines), default=1) * 14.0 + 16.0)
+            est_h = max(28.0, len(label_lines) * 27.0 + 10.0)
+            chosen_y = label_y
+            for dy in (0.0, -32.0, 32.0, -60.0, 60.0, -90.0, 90.0):
+                cand_y = label_y + dy
+                cand_rect = (mid_x - est_w / 2.0, cand_y - est_h / 2.0 - 8.0, est_w, est_h)
+                if not _rect_overlaps_any(*cand_rect, content_rects) and not _rect_overlaps_any(*cand_rect, placed_label_rects):
+                    chosen_y = cand_y
+                    placed_label_rects.append(cand_rect)
+                    break
+            else:
+                placed_label_rects.append((mid_x - est_w / 2.0, chosen_y - est_h / 2.0 - 8.0, est_w, est_h))
+            top_extent = min(top_extent, chosen_y - est_h / 2.0 - 12.0)
+            max_y = max(max_y, chosen_y + est_h / 2.0)
+            min_x = min(min_x, mid_x - est_w / 2.0)
+            max_x = max(max_x, mid_x + est_w / 2.0)
             _append_svg_text(
-                _split_svg_label(str(edge["value"])),
-                body,
+                label_lines,
+                edge_label_markup,
                 x=mid_x,
-                y=label_y,
+                y=chosen_y,
                 fill="#bae6fd",
                 font_size=22,
                 font_weight=700,
@@ -714,20 +739,22 @@ def _write_fallback_svg(drawio_path: Path, svg_path: Path) -> None:
         w = vertex["width"]
         h = vertex["height"]
         shape = _fallback_shape_from_style(str(vertex["style"]))
-        body.extend(_fallback_node_markup(shape, x, y, w, h))
+        vertex_markup.extend(_fallback_node_markup(shape, x, y, w, h))
         label_y = y + h / 2 + 8
         if shape == "cylinder":
             # Drop the label below the top ellipse so it stays inside the body.
             label_y = y + h / 2 + min(18.0, h * 0.18) / 2 + 8
         _append_svg_text(
             label_lines,
-            body,
+            vertex_markup,
             x=x + w / 2,
             y=label_y,
             fill="#f8fafc",
             font_size=26,
             font_weight=700,
         )
+
+    body: list[str] = [*edge_lines, *vertex_markup, *edge_label_markup]
 
     # Anchor the title just above the diagram content so the exported image
     # stays tightly cropped instead of spanning the full page canvas.

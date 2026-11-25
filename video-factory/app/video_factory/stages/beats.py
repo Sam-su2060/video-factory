@@ -638,6 +638,7 @@ def _resolve_motion_scene_for_section(
             return "motion-request-flow"
         return explicit
 
+    kp_text = " ".join(str(k) for k in (section.get("key_points") or []) if isinstance(k, str))
     cue_text = f"{section.get('section_title', '')} {hint} {section.get('text', '')}"
     if hint in {"architecture", "motion"}:
         if three_enabled and section_index % 2 == 1:
@@ -646,7 +647,7 @@ def _resolve_motion_scene_for_section(
 
     if section_index > 0 and beat_index >= 0 and beat_count >= 2:
         key_points = section.get("key_points") if isinstance(section.get("key_points"), list) else []
-        lower = cue_text.lower()
+        lower = f"{cue_text} {kp_text}".lower()
         system_cues = (
             "architecture",
             "flow",
@@ -659,6 +660,16 @@ def _resolve_motion_scene_for_section(
             "recover",
             "failover",
             "routing",
+            "lifecycle",
+            "state",
+            "policy",
+            "guardrail",
+            "orchestrat",
+            "agent",
+            "escalation",
+            "cascade",
+            "stage",
+            "runtime",
         )
         if len(key_points) >= 2 and any(tok in lower for tok in system_cues):
             if three_enabled and section_index % 2 == 1:
@@ -1065,6 +1076,38 @@ def plan_beat_sheet(
             "diagram_topology": topology_report,
             "beats": beats,
         })
+
+    if three_enabled and not any(plan_sec.get("three_pilot_enabled") for plan_sec in section_plans):
+        eligible_scenes = {"concept-focus", "motion-request-flow", "motion-worker-scale", "motion-failure-recovery"}
+        candidates = [
+            (
+                0 if plan_sec.get("visual_hint") == "motion" else 1,
+                0 if plan_sec.get("section_index", 0) > 0 else 1,
+                plan_sec.get("section_index", 0),
+                plan_sec,
+            )
+            for plan_sec in section_plans
+            if any(b.get("beat_type") in eligible_scenes for b in plan_sec.get("beats", []))
+        ]
+        if candidates:
+            candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+            chosen = candidates[0][3]
+            src_section = script["sections"][chosen["section_index"]]
+            key_points = src_section.get("key_points") if isinstance(src_section.get("key_points"), list) else []
+            for b in chosen["beats"]:
+                if b.get("beat_type") in eligible_scenes:
+                    kp_idx = min(max(0, len(key_points) - 1), b.get("beat_index", 0)) if key_points else 0
+                    b["beat_type"] = THREE_PILOT_SCENE
+                    b["scene"] = THREE_PILOT_SCENE
+                    b["visual_intent"] = THREE_PILOT_SCENE
+                    b["focal_target"] = {
+                        "motion_variant": THREE_PILOT_SCENE,
+                        "three_pilot_enabled": True,
+                        "key_point_index": kp_idx,
+                        "total_key_points": len(key_points),
+                    }
+            chosen["three_pilot_enabled"] = True
+            chosen["motion_scene"] = THREE_PILOT_SCENE
 
     median_sec = round(float(statistics.median(all_beat_durations)), 6) if all_beat_durations else 0.0
     max_sec = round(max(all_beat_durations), 6) if all_beat_durations else 0.0

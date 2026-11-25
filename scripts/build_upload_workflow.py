@@ -43,7 +43,7 @@ def build_workflow() -> dict:
             "Validate Upload Request",
             "valid",
             "boolean",
-            "={{ /^job_[0-9a-f]{8}$/.test(String(($json.body ?? $json).job_id ?? '').trim()) && ($json.body ?? $json).confirm === true }}",
+            "={{ (() => { const raw = String(($json.body ?? $json).job_id ?? '').trim(); const bodyOk = /^job_[0-9a-f]{8}$/.test(raw) && ($json.body ?? $json).confirm === true; const h = $json.headers || {}; const studioHdr = String(h['x-video-factory-studio'] ?? '').trim() === '1'; const ctOk = String(h['content-type'] ?? '').toLowerCase().startsWith('application/json'); const noOrigin = !h['origin']; const sfs = String(h['sec-fetch-site'] ?? '').trim().toLowerCase(); const sfsOk = sfs === '' || sfs === 'none'; return bodyOk && studioHdr && ctOk && noOrigin && sfsOk; })() }}",
         ),
         _assignment(
             "Validate Upload Request",

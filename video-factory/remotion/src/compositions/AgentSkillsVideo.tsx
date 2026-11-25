@@ -3,7 +3,7 @@ import { validatePrecomputedCodeTokens, type PrecomputedCodeTokens } from "../co
 import { validatePrecomputedElkLayout, type PrecomputedElkLayout } from "../elkLayout";
 import { validatePrecomputedTerminalRecording, type PrecomputedTerminalRecording } from "../terminalRecording";
 import { validateClaimReferences, type ClaimCatalogEntry, type ContentKind } from "../claimReferences";
-import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, FONT_SIZE_HEADING, SAFE_FRAME, requireTextDensity, lineWindow } from "../theme/tokens";
+import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, FONT_SIZE_HEADING, SAFE_FRAME, requireTextDensity, validateTextDensity, lineWindow } from "../theme/tokens";
 import { MOTION_SCENES, activeVisualBeat, resolveRenderTiming, validateVisualBeats, validateVisualEvidence, findPreviewReceipt,
   type MotionSceneName, type VisualBeat, type RenderTiming, type VisualEvidence, type LogoBadge, type EvidenceShotReceipt } from "../visualBeats";
 import { CameraFrame } from "../components/CameraFrame";
@@ -551,8 +551,20 @@ const detectFallbackChainOrder = (
   return order;
 };
 
+const minCardWidthForLabel = (label: string, floorWidth: number): number => {
+  const trimmed = label.trim();
+  const floor = Math.max(224, floorWidth);
+  if (!trimmed) return floor;
+  for (let w = floor; w <= 460; w += 8) {
+    if (validateTextDensity(trimmed, w - 40, FONT_SIZE_BODY, 2).status === "pass") {
+      return w;
+    }
+  }
+  return 460;
+};
+
 const computeLayeredSlots = (
-  explicitNodes: Array<{ id: string }>,
+  explicitNodes: Array<{ id: string; label?: string }>,
   explicitEdges: Array<{ from: string; to: string }>,
 ): Array<{ x: number; y: number; width: number; height: number }> => {
   const serpentineOrder = detectFallbackChainOrder(explicitNodes, explicitEdges);
@@ -606,15 +618,65 @@ const computeLayeredSlots = (
 
   const boardW = 1600;
   const boardH = 700;
-  const marginX = 56;
-  const marginY = 56;
-  const gapX = numCols <= 2 ? 260 : numCols === 3 ? 180 : 72;
-  const nodeW = Math.min(460, Math.max(296, Math.floor((boardW - 2 * marginX - gapX * (numCols - 1)) / numCols)));
-  const totalUsedW = numCols * nodeW + (numCols - 1) * gapX;
+  const marginX = 32;
+  const marginY = 36;
+  const baseFloor = numCols <= 3 ? 296 : 232;
+  const colMinW = cols.map((nodeIndices) =>
+    Math.max(baseFloor, ...nodeIndices.map((idx) => minCardWidthForLabel(String(explicitNodes[idx]?.label || ""), baseFloor))),
+  );
+  const minGapX = numCols <= 2 ? 260 : numCols === 3 ? 180 : 168;
+  const minSingleRowW = colMinW.reduce((sum, w) => sum + w, 0) + (numCols - 1) * minGapX;
+
+  if (numCols >= 4 && minSingleRowW > boardW - 2 * marginX) {
+    // Fold dense 4+ column DAGs into 2 vertical bands so inter-column gaps stay wide enough for edge pills.
+    const topCount = Math.ceil(numCols / 2);
+    const botCount = numCols - topCount;
+    const bandCols = Math.max(topCount, botCount);
+    const gapX = bandCols <= 2 ? 360 : 220;
+    const nodeW = Math.min(440, Math.max(280, Math.floor((boardW - 2 * marginX - gapX * (bandCols - 1)) / bandCols)));
+    const slots: Array<{ x: number; y: number; width: number; height: number }> = new Array(count);
+
+    const placeBand = (bandIndices: number[], yStart: number, bandHeight: number, reverseX: boolean) => {
+      const len = bandIndices.length;
+      const totalW = len * nodeW + Math.max(0, len - 1) * gapX;
+      const startX = Math.round((boardW - totalW) / 2);
+      bandIndices.forEach((colIdx, pos) => {
+        const visualPos = reverseX ? len - 1 - pos : pos;
+        const nodeIndices = cols[colIdx];
+        const rows = nodeIndices.length;
+        const nodeH = rows >= 2 ? 132 : 168;
+        const gapY = 16;
+        const colH = rows * nodeH + Math.max(0, rows - 1) * gapY;
+        const baseY = yStart + Math.max(0, Math.round((bandHeight - colH) / 2));
+        nodeIndices.forEach((nIdx, rIdx) => {
+          slots[nIdx] = {
+            x: startX + visualPos * (nodeW + gapX),
+            y: baseY + rIdx * (nodeH + gapY),
+            width: Math.max(nodeW, colMinW[colIdx]),
+            height: nodeH,
+          };
+        });
+      });
+    };
+
+    const topIndices = Array.from({ length: topCount }, (_, i) => i);
+    const botIndices = Array.from({ length: botCount }, (_, i) => topCount + i);
+    placeBand(topIndices, 28, 280, false);
+    placeBand(botIndices, 392, 280, true);
+    return slots;
+  }
+
+  const slack = Math.max(0, boardW - 2 * marginX - minSingleRowW);
+  const gapX = numCols > 1 ? minGapX + Math.floor((slack * 0.55) / (numCols - 1)) : 0;
+  const extraWPerCol = Math.floor((slack * 0.45) / numCols);
+  const colWidths = colMinW.map((w) => Math.min(460, w + extraWPerCol));
+  const totalUsedW = colWidths.reduce((sum, w) => sum + w, 0) + Math.max(0, numCols - 1) * gapX;
   const startX = Math.round((boardW - totalUsedW) / 2);
 
   const slots: Array<{ x: number; y: number; width: number; height: number }> = new Array(count);
+  let curX = startX;
   cols.forEach((nodeIndices, cIdx) => {
+    const nodeW = colWidths[cIdx];
     const rows = nodeIndices.length;
     const nodeH = rows >= 3 ? 144 : 172;
     const gapY = rows >= 3 ? 48 : 72;
@@ -622,12 +684,13 @@ const computeLayeredSlots = (
     const startY = Math.max(marginY, Math.round((boardH - totalColH) / 2));
     nodeIndices.forEach((nIdx, rIdx) => {
       slots[nIdx] = {
-        x: startX + cIdx * (nodeW + gapX),
+        x: curX,
         y: startY + rIdx * (nodeH + gapY),
         width: nodeW,
         height: nodeH,
       };
     });
+    curX += nodeW + gapX;
   });
   return slots;
 };
@@ -1201,18 +1264,93 @@ const DIAGRAM_CORNER_TICKS = [
   "M 1562 682 L 1582 682 L 1582 662",
 ] as const;
 
+const estimatePillTextWidthPx = (text: string): number => {
+  let width = 0;
+  for (const ch of text) {
+    let factor = 0.62;
+    if ("ilI.,:;|!'` ".includes(ch)) factor = 0.38;
+    else if ("mwMW@%".includes(ch)) factor = 0.9;
+    else if (ch >= "A" && ch <= "Z") factor = 0.72;
+    else if ((ch.codePointAt(0) ?? 0) > 0x2fff) factor = 1.05;
+    width += factor * FONT_SIZE_SECONDARY;
+  }
+  return width;
+};
+
+const diagramBoxesOverlap = (
+  a: { x: number; y: number; width: number; height: number },
+  b: { x: number; y: number; width: number; height: number },
+  pad = 0,
+): boolean => (
+  a.x < b.x + b.width + pad &&
+  a.x + a.width + pad > b.x &&
+  a.y < b.y + b.height + pad &&
+  a.y + a.height + pad > b.y
+);
+
+const resolveNonOverlappingPillRect = (
+  anchors: Array<{ x: number; y: number }>,
+  width: number,
+  height: number,
+  nodes: DiagramNode[],
+  placed: Array<{ x: number; y: number; width: number; height: number }>,
+): { x: number; y: number; width: number; height: number } => {
+  const clampRect = (cx: number, cy: number) => ({
+    x: Math.max(12, Math.min(1600 - 12 - width, Math.round(cx - width / 2))),
+    y: Math.max(12, Math.min(700 - 12 - height, Math.round(cy - height / 2))),
+    width,
+    height,
+  });
+  const offsets: Array<[number, number]> = [
+    [0, 0],
+    [0, -34],
+    [0, 34],
+    [0, -66],
+    [0, 66],
+    [0, -98],
+    [0, 98],
+    [-32, 0],
+    [32, 0],
+    [-32, -48],
+    [32, -48],
+    [-32, 48],
+    [32, 48],
+    [0, -132],
+    [0, 132],
+  ];
+  let bestRect = clampRect(anchors[0].x, anchors[0].y);
+  let bestPenalty = Infinity;
+  for (const anchor of anchors) {
+    for (const [dx, dy] of offsets) {
+      const cand = clampRect(anchor.x + dx, anchor.y + dy);
+      const nodeHit = nodes.some((n) => diagramBoxesOverlap(cand, n, 6));
+      const labelHit = placed.some((p) => diagramBoxesOverlap(cand, p, 6));
+      if (!nodeHit && !labelHit) {
+        return cand;
+      }
+      const penalty =
+        nodes.reduce((acc, n) => acc + (diagramBoxesOverlap(cand, n, 6) ? 10 : 0), 0) +
+        placed.reduce((acc, p) => acc + (diagramBoxesOverlap(cand, p, 6) ? 5 : 0), 0);
+      if (penalty < bestPenalty) {
+        bestPenalty = penalty;
+        bestRect = cand;
+      }
+    }
+  }
+  return bestRect;
+};
+
 const splitEdgePillLines = (label: string, maxWidthPx: number, forceTwoLines: boolean): string[] => {
   const trimmed = label.trim().replace(/\s+/g, " ");
   if (!trimmed) return [];
-  const estCharPx = FONT_SIZE_SECONDARY * 0.6;
   const words = trimmed.split(/\s+/).filter(Boolean);
-  if (words.length >= 2 && (forceTwoLines || trimmed.length * estCharPx > maxWidthPx)) {
+  if (words.length >= 2 && (forceTwoLines || estimatePillTextWidthPx(trimmed) + 32 > maxWidthPx)) {
     let bestSplit = 1;
     let bestScore = Infinity;
     for (let i = 1; i < words.length; i++) {
       const l1 = words.slice(0, i).join(" ");
       const l2 = words.slice(i).join(" ");
-      const score = Math.max(l1.length, l2.length);
+      const score = Math.max(estimatePillTextWidthPx(l1), estimatePillTextWidthPx(l2));
       if (score < bestScore) {
         bestScore = score;
         bestSplit = i;
@@ -1280,6 +1418,7 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
     return segments.join(" ");
   };
 
+  const placedLabelRects: Array<{ x: number; y: number; width: number; height: number }> = [];
   const renderedEdges = edges.map((edge, index) => {
     const from = nodeMap[edge.from];
     const to = nodeMap[edge.to];
@@ -1290,7 +1429,8 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
     let basePath: string;
     let midX: number;
     let midY: number;
-    let fallbackMaxW = 280;
+    let fallbackAnchors: Array<{ x: number; y: number }> | null = null;
+    let fallbackMaxW = 260;
     if (edge.points && edge.points.length >= 2) {
       basePath = polylineToPath(trimPathEnd(edge.points, 4));
       if (edge.label_pos) {
@@ -1302,6 +1442,7 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
         const pb = edge.points[midIdx] ?? edge.points[edge.points.length - 1];
         midX = (pa.x + pb.x) / 2;
         midY = (pa.y + pb.y) / 2;
+        fallbackAnchors = [{ x: midX, y: midY }];
       }
     } else {
       const sameRow = to.y + to.height > from.y && to.y < from.y + from.height;
@@ -1316,7 +1457,8 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
         basePath = `M ${startX} ${startY} L ${endX} ${endY}`;
         midX = (startX + endX) / 2;
         midY = (startY + endY) / 2;
-        fallbackMaxW = Math.max(96, from.x - (to.x + to.width) - 24);
+        fallbackAnchors = [{ x: midX, y: midY }, { x: startX + (endX - startX) * 0.35, y: midY }, { x: startX + (endX - startX) * 0.65, y: midY }];
+        fallbackMaxW = Math.max(120, Math.min(260, from.x - (to.x + to.width) - 24));
       } else if (sameCol) {
         const down = to.y >= from.y;
         const alignedCenters = Math.abs(from.x + from.width / 2 - (to.x + to.width / 2)) <= 16;
@@ -1327,6 +1469,7 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
           basePath = `M ${cx} ${startY} L ${cx} ${endY}`;
           midX = cx;
           midY = (startY + endY) / 2;
+          fallbackAnchors = [{ x: midX, y: midY }, { x: midX, y: startY + (endY - startY) * 0.35 }, { x: midX, y: startY + (endY - startY) * 0.65 }];
         } else {
           const startX = from.x + from.width / 2;
           const startY = down ? from.y + from.height : from.y;
@@ -1336,6 +1479,7 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
           basePath = `M ${startX} ${startY} C ${curveX} ${startY + (endY - startY) * 0.35}, ${curveX} ${startY + (endY - startY) * 0.65}, ${endX} ${endY}`;
           midX = Math.min(1440, curveX + 14);
           midY = (startY + endY) / 2;
+          fallbackAnchors = [{ x: midX, y: midY }, { x: midX, y: startY + (endY - startY) * 0.35 }, { x: midX, y: startY + (endY - startY) * 0.65 }];
         }
       } else if (backward) {
         const startX = from.x + from.width / 2;
@@ -1346,6 +1490,7 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
         basePath = `M ${startX} ${startY} C ${startX} ${detourY}, ${endX} ${detourY}, ${endX} ${endY}`;
         midX = (startX + endX) / 2;
         midY = detourY - 10;
+        fallbackAnchors = [{ x: midX, y: midY }, { x: startX + (endX - startX) * 0.35, y: midY }, { x: startX + (endX - startX) * 0.65, y: midY }];
       } else {
         const startX = from.x + from.width;
         const startY = from.y + from.height / 2;
@@ -1356,7 +1501,8 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
         basePath = `M ${startX} ${startY} C ${startX + horizontal} ${startY - bend * 0.4}, ${endX - horizontal} ${endY - bend * 0.4}, ${endX} ${endY}`;
         midX = (startX + endX) / 2;
         midY = (startY + endY) / 2 - bend * 0.35;
-        fallbackMaxW = Math.max(96, to.x - (from.x + from.width) - 24);
+        fallbackAnchors = [{ x: midX, y: midY }, { x: startX + (endX - startX) * 0.35, y: midY }, { x: startX + (endX - startX) * 0.65, y: midY }];
+        fallbackMaxW = Math.max(120, Math.min(260, to.x - (from.x + from.width) - 24));
       }
     }
 
@@ -1394,23 +1540,36 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
     const pillLines = edge.label
       ? splitEdgePillLines(
           edge.label,
-          edge.label_pos ? Infinity : Math.max(76, Math.min(256, fallbackMaxW - 24)),
+          edge.label_pos ? Infinity : Math.max(88, Math.min(260, fallbackMaxW)),
           Boolean(edge.label_pos && edge.label_pos.height >= 64),
         )
       : [];
-    const pillRect = edge.label_pos
-      ? edge.label_pos
-      : (() => {
-          const longestLine = Math.max(4, ...pillLines.map((l) => l.length));
-          const w = Math.min(280, Math.min(fallbackMaxW, Math.max(88, Math.round(longestLine * 17 + 30))));
-          const h = pillLines.length > 1 ? 74 : 46;
-          return {
-            x: Math.round(midX - w / 2),
-            y: Math.round(midY - h / 2),
-            width: w,
-            height: h,
-          };
-        })();
+    const pillRect = (() => {
+      if (edge.label_pos) {
+        const cleanElRect =
+          !nodes.some((n) => diagramBoxesOverlap(edge.label_pos!, n, 4)) &&
+          !placedLabelRects.some((p) => diagramBoxesOverlap(edge.label_pos!, p, 4));
+        if (cleanElRect) {
+          placedLabelRects.push(edge.label_pos);
+          return edge.label_pos;
+        }
+      }
+      if (!edge.label || pillLines.length === 0) {
+        return { x: Math.round(midX - 44), y: Math.round(midY - 23), width: 88, height: 46 };
+      }
+      const maxLinePx = Math.max(40, ...pillLines.map((l) => estimatePillTextWidthPx(l)));
+      const w = Math.max(88, Math.ceil(maxLinePx + 32));
+      const h = pillLines.length > 1 ? 74 : 46;
+      const chosen = resolveNonOverlappingPillRect(
+        fallbackAnchors || [{ x: midX, y: midY }],
+        w,
+        h,
+        nodes,
+        placedLabelRects,
+      );
+      placedLabelRects.push(chosen);
+      return chosen;
+    })();
 
     return {
       edge,

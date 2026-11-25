@@ -722,6 +722,20 @@ class JobReader:
             summary["reasoning_effort"] = str(status_data.get("reasoning_effort") or request_data.get("reasoning_effort") or "").strip()
             summary["frame_color"] = str(request_data.get("frame_color") or "purple").strip()
             summary["captions_enabled"] = bool(request_data.get("captions_enabled", False))
+            summary["visual_focus"] = str(request_data.get("visual_focus") or "").strip()
+            summary["three_pilot_enabled"] = bool(request_data.get("three_pilot_enabled", False))
+            props_data = self._read_optional_json(job_dir / "props.json")
+            summary["three_scene_rendered"] = any(
+                isinstance(sec, dict)
+                and (
+                    sec.get("three_pilot_enabled") is True
+                    or any(
+                        isinstance(beat, dict) and beat.get("scene") == "motion-three-architecture"
+                        for beat in (sec.get("beats") or [])
+                    )
+                )
+                for sec in (props_data.get("sections") or [])
+            )
         return summary
 
     def list_jobs(self, *, limit: int = DEFAULT_JOB_LIST_LIMIT) -> list[dict[str, Any]]:
@@ -968,13 +982,25 @@ def send_telegram_notification(
     return {"ok": True, "sent": False, "reason": "telegram_failed"}
 
 
-def _post_loopback_webhook(url: str, payload: dict[str, Any], *, timeout: float) -> tuple[int, dict[str, Any]]:
+def _post_loopback_webhook(
+    url: str,
+    payload: dict[str, Any],
+    *,
+    timeout: float,
+    webhook_token: str = "",
+) -> tuple[int, dict[str, Any]]:
     """POST JSON to a local n8n webhook without ever forwarding N8N_BRIDGE_TOKEN."""
     body = json.dumps(payload, ensure_ascii=True).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "X-Video-Factory-Studio": "1",
+    }
+    if webhook_token:
+        headers["X-Studio-Webhook-Token"] = webhook_token
     req = urllib.request.Request(
         url,
         data=body,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:
@@ -1197,6 +1223,7 @@ let optionsData = {};
 let selectedJobId = "";
 let activeVariant = "std";
 let pollTimer = null;
+let defaultsFormTouched = false;
 
 function el(tag, props, text) {
   const node = document.createElement(tag);
@@ -1336,6 +1363,18 @@ function collectDefaultsForm() {
   return out;
 }
 
+function collectChangedOverrides() {
+  const drawer = document.getElementById("defaults-drawer");
+  if (!drawer.classList.contains("hidden")) return collectDefaultsForm();
+  if (!defaultsFormTouched) return {};
+  const form = collectDefaultsForm();
+  const changed = {};
+  for (const [key, val] of Object.entries(form)) {
+    if (defaultsData[key] !== val) changed[key] = val;
+  }
+  return changed;
+}
+
 function renderDefaults() {
   const pills = document.getElementById("defaults-summary");
   pills.replaceChildren();
@@ -1348,11 +1387,18 @@ function renderDefaults() {
     `Theme: ${defaultsData.theme_palette || "auto"}`,
     `Burned-in CC: ${defaultsData.captions_enabled ? "on" : "off (YouTube CC only)"}`
   ];
+  if (defaultsData.three_pilot_enabled) items.push("3D: on");
   for (const txt of items) pills.appendChild(el("span", { className: "pill" }, txt));
 
   const host = document.getElementById("defaults-fields");
   host.replaceChildren();
   for (const spec of fieldSpecs()) host.appendChild(buildFieldControl(spec, defaultsData[spec.key]));
+  defaultsFormTouched = false;
+  if (!host.dataset.dirtyBound) {
+    host.dataset.dirtyBound = "1";
+    host.addEventListener("input", () => { defaultsFormTouched = true; });
+    host.addEventListener("change", () => { defaultsFormTouched = true; });
+  }
 }
 
 async function loadDefaults() {
@@ -1440,8 +1486,12 @@ async function selectJob(jobId, updateUrl = true) {
     el("span", { className: "pill" }, "upload_qc: " + job.qc.upload_qc_status),
     el("span", { className: "pill" }, "burned-in: " + (job.captions_enabled ? "on" : "off")),
     el("span", { className: "pill" }, "cc_srt: " + (job.artifacts.subtitles_ready ? "ready" : "none")),
-    el("span", { className: "pill" }, "frame: " + (job.frame_color || "purple"))
+    el("span", { className: "pill" }, "frame: " + (job.frame_color || "purple")),
+    el("span", { className: "pill" }, "3d: " + (job.three_scene_rendered ? "rendered" : (job.three_pilot_enabled ? "requested (skipped)" : "off")))
   );
+  if (job.visual_focus) {
+    qcPills.appendChild(el("span", { className: "pill" }, "focus: " + job.visual_focus));
+  }
   if (job.script_model) {
     qcPills.appendChild(el("span", { className: "pill" }, "model: " + job.script_model + (job.reasoning_effort ? " (" + job.reasoning_effort + ")" : "")));
   }
@@ -1547,7 +1597,7 @@ document.getElementById("btn-generate").onclick = async () => {
   const payload = {
     topic,
     key_points: document.getElementById("keypoints-input").value,
-    overrides: document.getElementById("defaults-drawer").classList.contains("hidden") ? {} : collectDefaultsForm(),
+    overrides: collectChangedOverrides(),
     save_as_defaults: document.getElementById("chk-save-on-run").checked
   };
   const resp = await fetch("/api/jobs/start", { method: "POST", headers: STUDIO_HEADERS, body: JSON.stringify(payload) });
@@ -1623,6 +1673,7 @@ class StudioHTTPServer(ThreadingHTTPServer):
         upload_webhook_url: str = DEFAULT_UPLOAD_WEBHOOK_URL,
         telegram_bot_token: str = "",
         telegram_chat_id: str = "",
+        webhook_token: str = "",
     ) -> None:
         super().__init__(server_address, handler_cls)
         self.defaults_store = defaults_store
@@ -1637,6 +1688,7 @@ class StudioHTTPServer(ThreadingHTTPServer):
         self.upload_webhook_url = upload_webhook_url
         self.telegram_bot_token = telegram_bot_token
         self.telegram_chat_id = telegram_chat_id
+        self.webhook_token = webhook_token
 
 
 class StudioHandler(BaseHTTPRequestHandler):
@@ -1685,13 +1737,24 @@ class StudioHandler(BaseHTTPRequestHandler):
         return self._require_bridge_token()
 
     def _require_csrf(self) -> bool:
+        sec_fetch_site = self.headers.get("Sec-Fetch-Site")
+        if sec_fetch_site is not None and sec_fetch_site.strip().lower() not in {"same-origin", "none"}:
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "forbidden_fetch_site"})
+            return False
+        host_hdr = (self.headers.get("Host") or "").strip().lower()
         origin = self.headers.get("Origin")
         if origin is not None:
             parsed = urlsplit(origin.strip())
-            host_hdr = (self.headers.get("Host") or "").strip().lower()
             if parsed.scheme not in {"http", "https"} or not host_hdr or parsed.netloc.lower() != host_hdr:
                 self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "forbidden_origin"})
                 return False
+        else:
+            referer = self.headers.get("Referer")
+            if referer is not None:
+                parsed_ref = urlsplit(referer.strip())
+                if parsed_ref.scheme not in {"http", "https"} or not host_hdr or parsed_ref.netloc.lower() != host_hdr:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "forbidden_referer"})
+                    return False
         if (self.headers.get("X-Video-Factory-Studio") or "").strip() != "1":
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "missing_csrf_header"})
             return False
@@ -1922,7 +1985,12 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(exc.status, {"ok": False, "error": exc.reason})
             return
 
-        status_code, resp_payload = _post_loopback_webhook(srv.create_webhook_url, payload, timeout=30.0)
+        status_code, resp_payload = _post_loopback_webhook(
+            srv.create_webhook_url,
+            payload,
+            timeout=30.0,
+            webhook_token=srv.webhook_token,
+        )
         if status_code < 200 or status_code >= 300:
             err = str(resp_payload.get("error") or resp_payload.get("message") or "n8n_create_failed")
             self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": err[:200]})
@@ -1971,7 +2039,12 @@ class StudioHandler(BaseHTTPRequestHandler):
             "upload_captions": defaults["upload_captions"],
             "dry_run": dry_run,
         }
-        status_code, resp_payload = _post_loopback_webhook(srv.upload_webhook_url, upload_payload, timeout=900.0)
+        status_code, resp_payload = _post_loopback_webhook(
+            srv.upload_webhook_url,
+            upload_payload,
+            timeout=900.0,
+            webhook_token=srv.webhook_token,
+        )
         self._send_json(status_code, resp_payload)
 
     def _handle_internal_notify_telegram(self, body: dict[str, Any]) -> None:
@@ -2105,6 +2178,7 @@ def create_server(
     upload_webhook_url: str = DEFAULT_UPLOAD_WEBHOOK_URL,
     telegram_bot_token: str = "",
     telegram_chat_id: str = "",
+    webhook_token: str = "",
 ) -> StudioHTTPServer:
     """Create a configured Video Factory Studio HTTP server instance."""
     return StudioHTTPServer(
@@ -2122,6 +2196,7 @@ def create_server(
         upload_webhook_url=upload_webhook_url,
         telegram_bot_token=telegram_bot_token,
         telegram_chat_id=telegram_chat_id,
+        webhook_token=webhook_token,
     )
 
 
@@ -2143,6 +2218,7 @@ def main(argv: list[str] | None = None) -> int:
     ui_enabled = _truthy(os.environ.get("STUDIO_UI_ENABLED"))
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat_id = (os.environ.get("TELEGRAM_CHAT_ID") or os.environ.get("ZEROCLAW_TELEGRAM_CHAT_ID") or "").strip()
+    webhook_token = os.environ.get("STUDIO_WEBHOOK_TOKEN", "").strip()
 
     store = DefaultsStore(args.defaults_path)
     reader = JobReader(args.data_root, public_url=args.public_url)
@@ -2161,6 +2237,7 @@ def main(argv: list[str] | None = None) -> int:
         upload_webhook_url=args.upload_webhook_url,
         telegram_bot_token=tg_token,
         telegram_chat_id=tg_chat_id,
+        webhook_token=webhook_token,
     )
     print(
         f"video-factory-studio ready on http://{args.host}:{args.port} "

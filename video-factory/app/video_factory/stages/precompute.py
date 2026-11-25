@@ -280,6 +280,8 @@ def validate_elk_layout_artifact(
                         raise PrecomputeError("elk_edge_label_collision")
                 label_boxes.append(cleaned_lp)
                 entry["label_pos"] = cleaned_lp
+        if entry["label"].strip() and "label_pos" not in entry:
+            raise PrecomputeError("elk_missing_edge_label_pos")
         cleaned_edges.append(entry)
 
     return {

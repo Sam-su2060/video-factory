@@ -139,6 +139,12 @@ def build_workflow() -> dict:
             "object",
             "={{ ($json && typeof $json.body === 'object' && $json.body !== null && ('headers' in $json || 'webhookUrl' in $json || $json.body._source === 'video_factory_studio')) ? $json.body : ($json || {}) }}",
         ),
+        _assignment(
+            "Capture Trigger Input",
+            "_unauthorized_webhook",
+            "boolean",
+            "={{ (() => { const isWh = Boolean($json && typeof $json.body === 'object' && $json.body !== null && ('headers' in $json || 'webhookUrl' in $json || $json.body._source === 'video_factory_studio')); if (!isWh) return false; const h = $json.headers || {}; const studioHdr = String(h['x-video-factory-studio'] ?? '').trim() === '1'; const ctOk = String(h['content-type'] ?? '').toLowerCase().startsWith('application/json'); const noOrigin = !h['origin']; const sfs = String(h['sec-fetch-site'] ?? '').trim().toLowerCase(); const sfsOk = sfs === '' || sfs === 'none'; return !(studioHdr && ctOk && noOrigin && sfsOk); })() }}",
+        ),
     ]
 
     inputs_assignments = [
@@ -147,6 +153,12 @@ def build_workflow() -> dict:
             "_from_studio_webhook",
             "boolean",
             f"={{{{ ({SRC_JS}) === 'studio_webhook' }}}}",
+        ),
+        _assignment(
+            "Production Inputs",
+            "_unauthorized_webhook",
+            "boolean",
+            "={{ typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?._unauthorized_webhook === true }}",
         ),
         _assignment(
             "Production Inputs",
@@ -514,7 +526,7 @@ def build_workflow() -> dict:
         ),
     ]
 
-    start_body = """={{ JSON.stringify($execution?.id && $workflow?.id ? {
+    start_body = """={{ JSON.stringify($json._unauthorized_webhook === true ? { topic: "" } : ($execution?.id && $workflow?.id ? {
     topic: $json.topic,
     duration_minutes: $json.duration_minutes,
     target_duration_seconds: $json.target_duration_seconds,
@@ -545,7 +557,7 @@ def build_workflow() -> dict:
     telegram_chat_id: $json.telegram_chat_id,
     n8n_execution_id: String($execution.id),
     n8n_workflow_id: $workflow.id
-  } : {}) }}"""
+  } : {})) }}"""
 
     upload_body = """={{ JSON.stringify({
     job_id: $json.job_id,

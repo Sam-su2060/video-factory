@@ -149,6 +149,53 @@ JOB105_S4_GRAPH = {
 }
 
 
+JOB108_S3_BRANCH_GRAPH = {
+    "id": "s3",
+    "section_title": "Deterministic Policy Routing",
+    "text": "Mitigating cascade failures requires strict schema validation and bounded tool edges.",
+    "visual_hint": "workflow",
+    "visual_icon": "git-branch",
+    "duration_seconds": 13,
+    "audio_path": "",
+    "diagram_nodes": [
+        {"id": "prompt_gw", "kind": "model", "label": "Agent Core", "tone": "workload"},
+        {"id": "policy_ctrl", "kind": "decision", "label": "Policy Graph", "tone": "control"},
+        {"id": "schema_val", "kind": "gateway", "label": "Schema Validator", "tone": "control"},
+        {"id": "target_tool", "kind": "api", "label": "Service API", "tone": "infra"},
+        {"id": "fallback_q", "kind": "queue", "label": "Fallback Queue", "tone": "control"},
+    ],
+    "diagram_edges": [
+        {"from": "prompt_gw", "to": "policy_ctrl", "label": "Tool Request"},
+        {"from": "policy_ctrl", "to": "schema_val", "label": "Allowed Edge"},
+        {"from": "schema_val", "to": "target_tool", "label": "Valid Schema"},
+        {"from": "schema_val", "to": "fallback_q", "label": "On Mismatch"},
+    ],
+}
+
+WIDE_BRANCH_5_GRAPH = {
+    "id": "wide_branch5",
+    "section_title": "Wide Branching Pipeline",
+    "text": "Wide component labels exercise the 2-band serpentine branch fallback without collisions.",
+    "visual_hint": "architecture",
+    "visual_icon": "network",
+    "duration_seconds": 12,
+    "audio_path": "",
+    "diagram_nodes": [
+        {"id": "n1", "kind": "client", "label": "External API Gateway", "tone": "control"},
+        {"id": "n2", "kind": "control", "label": "Policy Evaluation Core", "tone": "control"},
+        {"id": "n3", "kind": "gateway", "label": "Deterministic Router", "tone": "infra"},
+        {"id": "n4", "kind": "service", "label": "Production Executor", "tone": "infra"},
+        {"id": "n5", "kind": "queue", "label": "Dead Letter Recovery", "tone": "workload"},
+    ],
+    "diagram_edges": [
+        {"from": "n1", "to": "n2", "label": "Ingress Payload"},
+        {"from": "n2", "to": "n3", "label": "Policy Check"},
+        {"from": "n3", "to": "n4", "label": "Valid Route"},
+        {"from": "n3", "to": "n5", "label": "Rejected Call"},
+    ],
+}
+
+
 def _boxes_overlap(a: dict, b: dict, pad: float = 0.0) -> bool:
     return (
         a["x"] < b["x"] + b["width"] + pad
@@ -180,6 +227,8 @@ class RealElkPrecomputeTest(unittest.TestCase):
             deepcopy(CHAIN_FIVE_GRAPH),
             deepcopy(JOB105_S2_GRAPH),
             deepcopy(JOB105_S4_GRAPH),
+            deepcopy(JOB108_S3_BRANCH_GRAPH),
+            deepcopy(WIDE_BRANCH_5_GRAPH),
         ]
         warnings = precompute_elk_layouts_for_sections(sections, remotion_dir=REMOTION)
         self.assertEqual([], warnings)
@@ -369,6 +418,69 @@ console.log('ELK_SSR_OK');
         )
         self.assertEqual(0, res.returncode, res.stderr)
         self.assertIn("ELK_SSR_OK", res.stdout)
+
+    def test_fallback_diagram_board_prevents_pill_overlap_and_text_overflow(self) -> None:
+        node_script = """
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+const assert = require('node:assert/strict');
+const localRequire = Module.createRequire(path.resolve('package.json'));
+const ts = localRequire('typescript');
+const React = localRequire('react');
+const {renderToStaticMarkup} = localRequire('react-dom/server');
+const realRemotion = localRequire('remotion');
+const Div = ({children, ...props}) => React.createElement('div', props, children);
+const originalLoad = Module._load;
+Module._load = function(id, parent, main) {
+  if (id === 'remotion') {
+    return {...realRemotion, useCurrentFrame: () => 240, useVideoConfig: () => ({fps:30, width:1920, height:1080, durationInFrames:600}), AbsoluteFill: Div, Sequence: Div, Img: props => React.createElement('img', props), staticFile: v => v};
+  }
+  return originalLoad.call(this, id, parent, main);
+};
+for (const ext of ['.ts', '.tsx']) Module._extensions[ext] = (m, filename) => {
+  m._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {compilerOptions: {module:ts.ModuleKind.CommonJS, jsx:ts.JsxEmit.React, esModuleInterop:true}}).outputText, filename);
+};
+Module._extensions['.woff2'] = (m, filename) => { m.exports = filename; };
+const comp = localRequire(path.resolve('src/compositions/AgentSkillsVideo.tsx'));
+const theme = {bg1:'#0a0f1a', bg2:'#141e30', accent:'#60a5fa'};
+const sections = JSON.parse(fs.readFileSync(0, 'utf8'));
+function overlap(a, b, pad = 0) {
+  return a.x < b.x + b.width + pad && a.x + a.width + pad > b.x && a.y < b.y + b.height + pad && a.y + a.height + pad > b.y;
+}
+for (const sec of sections) {
+  const plan = comp.buildDiagramPlan(sec);
+  assert.equal(sec.diagram_nodes.length, plan.nodes.length);
+  const html = renderToStaticMarkup(React.createElement(comp.SectionVisual, {section: {...sec, diagram_mode: 'animated_graph'}, theme, topic: 'AI Agents', sectionStartFrame: 0, evidence: []}));
+  assert(html.includes('data-diagram-engine="layered-fallback"'), sec.id);
+  const overlay = html.split('data-diagram-labels-overlay="true"')[1] || '';
+  const rects = [...overlay.matchAll(/<rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/g)].map(m => ({
+    x: Number(m[1]), y: Number(m[2]), width: Number(m[3]), height: Number(m[4]),
+  }));
+  assert.equal(sec.diagram_edges.length, rects.length, sec.id);
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i];
+    assert(r.x >= 0 && r.y >= 0 && r.x + r.width <= 1600 && r.y + r.height <= 700, JSON.stringify(r));
+    for (const n of plan.nodes) {
+      assert(!overlap(r, n, 4), `${sec.id} pill ${i} overlaps node ${n.id}: ${JSON.stringify(r)} vs ${JSON.stringify(n)}`);
+    }
+    for (let j = i + 1; j < rects.length; j++) {
+      assert(!overlap(r, rects[j], 4), `${sec.id} pill ${i} overlaps pill ${j}`);
+    }
+  }
+}
+console.log('FALLBACK_NO_OVERLAP_OK');
+"""
+        res = subprocess.run(
+            ["node", "-e", node_script],
+            cwd=REMOTION,
+            input=json.dumps([JOB108_S3_BRANCH_GRAPH, WIDE_BRANCH_5_GRAPH]),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(0, res.returncode, res.stderr)
+        self.assertIn("FALLBACK_NO_OVERLAP_OK", res.stdout)
 
 
 if __name__ == "__main__":

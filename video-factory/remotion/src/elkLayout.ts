@@ -40,8 +40,14 @@ const BOARD_HEIGHT = 700;
 function boxesOverlap(
   a: { x: number; y: number; width: number; height: number },
   b: { x: number; y: number; width: number; height: number },
+  pad = 0,
 ): boolean {
-  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+  return (
+    a.x < b.x + b.width + pad &&
+    a.x + a.width + pad > b.x &&
+    a.y < b.y + b.height + pad &&
+    a.y + a.height + pad > b.y
+  );
 }
 
 /**
@@ -87,6 +93,7 @@ export function validatePrecomputedElkLayout(
     }
   }
 
+  const labelBoxes: ElkLabelBox[] = [];
   for (let i = 0; i < expectedEdges.length; i++) {
     const got = artifact.edges[i];
     const exp = expectedEdges[i];
@@ -101,6 +108,10 @@ export function validatePrecomputedElkLayout(
     ) {
       return null;
     }
+    const hasLabel = String(got.label || "").trim().length > 0;
+    if (hasLabel && !got.label_pos) {
+      return null;
+    }
     if (got.label_pos !== undefined) {
       const lp = got.label_pos;
       if (
@@ -112,10 +123,12 @@ export function validatePrecomputedElkLayout(
         lp.y < 0 ||
         lp.x + lp.width > BOARD_WIDTH ||
         lp.y + lp.height > BOARD_HEIGHT ||
-        artifact.nodes.some((n) => boxesOverlap(lp, n))
+        artifact.nodes.some((n) => boxesOverlap(lp, n, 2)) ||
+        labelBoxes.some((prev) => boxesOverlap(lp, prev, 2))
       ) {
         return null;
       }
+      labelBoxes.push(lp);
     }
   }
 

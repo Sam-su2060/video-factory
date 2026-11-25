@@ -40,7 +40,7 @@
               "id": "e2886a68-c463-5af7-acc3-97de67d062a6",
               "name": "valid",
               "type": "boolean",
-              "value": "={{ /^job_[0-9a-f]{8}$/.test(String(($json.body ?? $json).job_id ?? '').trim()) && ($json.body ?? $json).confirm === true }}"
+              "value": "={{ (() => { const raw = String(($json.body ?? $json).job_id ?? '').trim(); const bodyOk = /^job_[0-9a-f]{8}$/.test(raw) && ($json.body ?? $json).confirm === true; const h = $json.headers || {}; const studioHdr = String(h['x-video-factory-studio'] ?? '').trim() === '1'; const ctOk = String(h['content-type'] ?? '').toLowerCase().startsWith('application/json'); const noOrigin = !h['origin']; const sfs = String(h['sec-fetch-site'] ?? '').trim().toLowerCase(); const sfsOk = sfs === '' || sfs === 'none'; return bodyOk && studioHdr && ctOk && noOrigin && sfsOk; })() }}"
             },
             {
               "id": "55a4bd91-1bbd-5b93-80d6-991ee952e1cf",
