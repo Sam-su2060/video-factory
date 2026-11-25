@@ -1,4 +1,5 @@
 """Offline tests for D1a: house style, banned-prose lint, token-range beats, and diagram honesty."""
+import copy
 import importlib
 import json
 from pathlib import Path
@@ -34,6 +35,7 @@ from video_factory.stages.beats import (
     validate_cold_open,
     validate_diagram_topology,
 )
+from video_factory.stages.pilot_render import MAX_PILOT_FRAMES, plan_pilot_ranges
 from video_factory.stages.critic import build_final_text_report
 from video_factory.stages.timeline import TimelineContractError, build_timeline, validate_timeline
 
@@ -518,7 +520,61 @@ class HouseStyleAndBeatsTest(unittest.TestCase):
         self.assertEqual(1, len(three_sections))
         self.assertEqual("s4", three_sections[0]["section_id"])
         self.assertEqual("motion-three-architecture", three_sections[0].get("motion_scene"))
-        self.assertTrue(all(b["scene"] == "motion-three-architecture" for b in three_sections[0]["beats"]))
+        self.assertEqual("motion-three-architecture", three_sections[0]["beats"][0]["scene"])
+        self.assertTrue(
+            all(str(b["scene"]).startswith("motion-") and b["scene"] != "motion-three-architecture" for b in three_sections[0]["beats"][1:])
+        )
+        three_beat_seconds = sum(
+            float(b.get("target_duration_seconds", 0.0))
+            for sec in sheet["sections"]
+            for b in sec.get("beats", [])
+            if b.get("scene") == "motion-three-architecture"
+        )
+        self.assertLessEqual(three_beat_seconds, 11.0)
+
+    def test_three_pilot_scales_safely_on_long_multi_section_videos(self) -> None:
+        sections = []
+        for idx in range(10):
+            hint = "code" if idx % 2 == 0 else ("motion" if idx in (1, 3, 5, 7) else "concept")
+            entry = {
+                "id": f"s{idx + 1}",
+                "visual_hint": hint,
+                "section_title": f"Architecture Stage {idx + 1}",
+                "duration_seconds": 30.0,
+                "text": "Workers process queued requests cleanly with explicit policy checks across lanes and recovery paths.",
+                "key_points": ["Request ingress", "Policy validation", "Worker execution"],
+                "claim_ids": [],
+            }
+            if idx == 0:
+                entry["visual_hint"] = "concept"
+            elif hint == "code":
+                entry["code"] = "def run():\n    return 'ok'\n"
+            sections.append(entry)
+
+        tts = build_prepared_tts(sections)
+        sheet = plan_beat_sheet({"title": "Long Architecture Deep Dive", "sections": sections}, tts, three_pilot_enabled=True)
+        three_sections = [sec for sec in sheet["sections"] if sec.get("three_pilot_enabled") is True]
+        self.assertEqual(["s2", "s6"], [sec["section_id"] for sec in three_sections])
+        for sec in three_sections:
+            three_beats = [b for b in sec["beats"] if b["scene"] == "motion-three-architecture"]
+            self.assertEqual(1, len(three_beats))
+
+        timeline = build_timeline(sections, prepared_tts=tts, beat_sheet=sheet)
+        composition = {"sections": copy.deepcopy(sections)}
+        composition["render_timing"] = {
+            "version": timeline["timeline_version"],
+            **{k: timeline[k] for k in ("fps", "total_duration_frames", "intro", "outro", "stinger")},
+            "sections": [
+                {k: s[k] for k in ("id", "start_frame", "end_frame", "audio_start_frame", "audio_end_frame")}
+                for s in timeline["sections"]
+            ],
+        }
+        for sec, row in zip(composition["sections"], timeline["sections"]):
+            sec["beats"] = copy.deepcopy(row["beat_anchors"])
+        plan = plan_pilot_ranges(timeline, composition, enabled=True, gl_mode="swiftshader")
+        swangle_spans = [r for r in plan if r.gl_mode == "swangle"]
+        self.assertEqual(2, len(swangle_spans))
+        self.assertLessEqual(sum(r.end - r.start for r in swangle_spans), MAX_PILOT_FRAMES)
 
 
 if __name__ == "__main__":

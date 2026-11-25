@@ -24,17 +24,15 @@ class RenderRange(NamedTuple):
         return f"{self.start}-{self.end - 1}"
 
 
-def _uses_pilot(section):
-    for beat in section["beats"]:
-        scene = beat.get("scene")
-        if scene is None:
-            scene = beat.get("beat_type")
-        target = beat.get("focal_target") or {}
-        if scene == THREE_PILOT_SCENE and (
-            section.get("three_pilot_enabled") is True or target.get("three_pilot_enabled") is True
-        ):
-            return True
-    return False
+def _beat_uses_pilot(beat, section) -> bool:
+    scene = beat.get("scene")
+    if scene is None:
+        scene = beat.get("beat_type")
+    target = beat.get("focal_target") or {}
+    return bool(
+        scene == THREE_PILOT_SCENE
+        and (section.get("three_pilot_enabled") is True or target.get("three_pilot_enabled") is True)
+    )
 
 
 def plan_pilot_ranges(timeline, composition, *, enabled, gl_mode) -> tuple[RenderRange, ...]:
@@ -67,8 +65,20 @@ def plan_pilot_ranges(timeline, composition, *, enabled, gl_mode) -> tuple[Rende
                     or not section["text"].strip() or section["beats"] != row["beat_anchors"]):
                 return ()
             ids.add(sid)
-            if _uses_pilot(section):
-                spans.append((row["start_frame"], row["end_frame"]))
+            cursor_b = row["start_frame"]
+            for beat in section["beats"]:
+                b_start, b_end = beat.get("start_frame"), beat.get("end_frame")
+                if (type(b_start) is not int or type(b_end) is not int
+                        or b_start != cursor_b or b_end <= b_start or b_end > row["end_frame"]):
+                    return ()
+                if _beat_uses_pilot(beat, section):
+                    if spans and spans[-1][1] == b_start:
+                        spans[-1] = (spans[-1][0], b_end)
+                    else:
+                        spans.append((b_start, b_end))
+                cursor_b = b_end
+            if cursor_b != row["end_frame"]:
+                return ()
     except (AttributeError, KeyError, TypeError, ValueError):
         return ()
     if not spans:

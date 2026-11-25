@@ -52,6 +52,7 @@ from .stages.beats import (
     is_placeholder_diagram_label, validate_diagram_topology,
     check_substantive_anchor, validate_cold_open,
     plan_beat_sheet, validate_beat_sheet, build_visual_evidence, validate_logo_badges,
+    VALID_MOTION_SCENES, _infer_2d_motion_variant,
 )
 from .stages.semantic import (
     PROMPT_VERSION as SEMANTIC_PROMPT_VERSION, SYSTEM_PROMPT as SEMANTIC_SYSTEM_PROMPT,
@@ -62,7 +63,7 @@ from .stages.semantic import (
 from .stages.precompute import precompute_shiki_tokens_for_sections, precompute_elk_layouts_for_sections
 from .stages.terminal_capture import attach_terminal_recordings_for_sections
 from .stages.feature_showcase import SHOWCASE_PRESET, build_showcase_script
-from .stages.pilot_render import render_pilot_ranges
+from .stages.pilot_render import MAX_PILOT_FRAMES, render_pilot_ranges
 from .stages.narration import (
     FITTER_VERSION, RewriteBudget, fit_narration, sentence_prefix, narration_projection, narration_policy,
     MAX_REWRITE_OUTPUT_TOKENS, MAX_REWRITE_RESPONSE_BYTES, REWRITE_TIMEOUT_SECONDS,
@@ -5620,6 +5621,59 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             frames = timeline["total_duration_frames"]
             if frames > MAX_RENDER_SECONDS * FPS:
                 raise RuntimeError("Measured composition exceeds the render limit; refusing to truncate narration or outro")
+            if request_meta.get("three_pilot_enabled") is True and not fixed_showcase:
+                used_pilot_frames = 0
+                beats_modified = False
+                for sec_idx, tl_sec in enumerate(timeline.get("sections", [])):
+                    src_sec = script_sections[sec_idx] if sec_idx < len(script_sections) else {}
+                    explicit_sec_scene = str(src_sec.get("motion_scene") or "").strip().lower()
+                    if explicit_sec_scene == THREE_PILOT_SCENE:
+                        continue
+                    sec_hint = str(src_sec.get("visual_hint", "concept")).strip().lower()
+                    cue = f"{src_sec.get('section_title', '')} {sec_hint} {src_sec.get('text', '')}"
+                    plan_sec = beat_sheet["sections"][sec_idx] if sec_idx < len(beat_sheet.get("sections", [])) else None
+                    plan_beats = {b.get("beat_id"): b for b in plan_sec.get("beats", [])} if isinstance(plan_sec, dict) else {}
+                    sec_changed = False
+                    for anchor in tl_sec.get("beat_anchors", []):
+                        if anchor.get("scene") != THREE_PILOT_SCENE:
+                            continue
+                        span_frames = max(0, int(anchor.get("end_frame", 0)) - int(anchor.get("start_frame", 0)))
+                        if used_pilot_frames + span_frames <= MAX_PILOT_FRAMES:
+                            used_pilot_frames += span_frames
+                            continue
+                        fallback_2d = _infer_2d_motion_variant(cue)
+                        anchor["scene"] = fallback_2d
+                        anchor["beat_type"] = fallback_2d
+                        anchor["visual_intent"] = fallback_2d
+                        anchor_target = anchor.get("focal_target")
+                        if isinstance(anchor_target, dict):
+                            anchor_target.pop("three_pilot_enabled", None)
+                            anchor_target["motion_variant"] = fallback_2d
+                        plan_beat = plan_beats.get(anchor.get("anchor_id"))
+                        if isinstance(plan_beat, dict):
+                            plan_beat["scene"] = fallback_2d
+                            plan_beat["beat_type"] = fallback_2d
+                            plan_beat["visual_intent"] = fallback_2d
+                            p_target = plan_beat.get("focal_target")
+                            if isinstance(p_target, dict):
+                                p_target.pop("three_pilot_enabled", None)
+                                p_target["motion_variant"] = fallback_2d
+                        sec_changed = True
+                        beats_modified = True
+                    if sec_changed and isinstance(plan_sec, dict):
+                        has_three = any(a.get("scene") == THREE_PILOT_SCENE for a in tl_sec.get("beat_anchors", []))
+                        if not has_three:
+                            plan_sec.pop("three_pilot_enabled", None)
+                            first_motion = next(
+                                (b.get("beat_type") for b in plan_sec.get("beats", []) if b.get("beat_type") in VALID_MOTION_SCENES),
+                                None,
+                            )
+                            if first_motion:
+                                plan_sec["motion_scene"] = first_motion
+                            else:
+                                plan_sec.pop("motion_scene", None)
+                if beats_modified:
+                    _atomic_write_json(job_dir / "beats.json", beat_sheet)
             _atomic_write_json(job_dir / "timeline.json", timeline)
             total_duration = timeline["total_duration_seconds"]
             composition_data["total_duration_seconds"] = total_duration

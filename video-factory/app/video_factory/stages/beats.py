@@ -36,6 +36,7 @@ MAX_STINGER_SECONDS = 1.0
 MAX_CAMERA_SCALE = 1.04
 
 THREE_PILOT_SCENE = "motion-three-architecture"
+MAX_AUTO_THREE_PILOT_SECONDS = 11.0
 VALID_MOTION_SCENES = (
     "motion-request-flow",
     "motion-worker-scale",
@@ -641,7 +642,7 @@ def _resolve_motion_scene_for_section(
     kp_text = " ".join(str(k) for k in (section.get("key_points") or []) if isinstance(k, str))
     cue_text = f"{section.get('section_title', '')} {hint} {section.get('text', '')}"
     if hint in {"architecture", "motion"}:
-        if three_enabled and section_index % 2 == 1:
+        if three_enabled and section_index % 2 == 1 and beat_index == 0:
             return THREE_PILOT_SCENE
         return _infer_2d_motion_variant(cue_text)
 
@@ -672,7 +673,7 @@ def _resolve_motion_scene_for_section(
             "runtime",
         )
         if len(key_points) >= 2 and any(tok in lower for tok in system_cues):
-            if three_enabled and section_index % 2 == 1:
+            if three_enabled and section_index % 2 == 1 and beat_index == 0:
                 return THREE_PILOT_SCENE
             return _infer_2d_motion_variant(cue_text)
     return None
@@ -1087,7 +1088,11 @@ def plan_beat_sheet(
                 plan_sec,
             )
             for plan_sec in section_plans
-            if any(b.get("beat_type") in eligible_scenes for b in plan_sec.get("beats", []))
+            if any(
+                b.get("beat_type") in eligible_scenes
+                and float(b.get("target_duration_seconds", 0.0)) + 0.35 <= MAX_AUTO_THREE_PILOT_SECONDS
+                for b in plan_sec.get("beats", [])
+            )
         ]
         if candidates:
             candidates.sort(key=lambda item: (item[0], item[1], item[2]))
@@ -1095,7 +1100,10 @@ def plan_beat_sheet(
             src_section = script["sections"][chosen["section_index"]]
             key_points = src_section.get("key_points") if isinstance(src_section.get("key_points"), list) else []
             for b in chosen["beats"]:
-                if b.get("beat_type") in eligible_scenes:
+                if (
+                    b.get("beat_type") in eligible_scenes
+                    and float(b.get("target_duration_seconds", 0.0)) + 0.35 <= MAX_AUTO_THREE_PILOT_SECONDS
+                ):
                     kp_idx = min(max(0, len(key_points) - 1), b.get("beat_index", 0)) if key_points else 0
                     b["beat_type"] = THREE_PILOT_SCENE
                     b["scene"] = THREE_PILOT_SCENE
@@ -1106,8 +1114,74 @@ def plan_beat_sheet(
                         "key_point_index": kp_idx,
                         "total_key_points": len(key_points),
                     }
+                    break
             chosen["three_pilot_enabled"] = True
             chosen["motion_scene"] = THREE_PILOT_SCENE
+
+    if three_enabled:
+        def _demote_auto_three_beat(sec_idx: int, beat: dict[str, Any]) -> None:
+            src_sec = script["sections"][sec_idx]
+            sec_hint = str(src_sec.get("visual_hint", "concept")).strip().lower()
+            cue = f"{src_sec.get('section_title', '')} {sec_hint} {src_sec.get('text', '')}"
+            fallback_2d = _infer_2d_motion_variant(cue)
+            beat["beat_type"] = fallback_2d
+            beat["scene"] = fallback_2d
+            beat["visual_intent"] = fallback_2d
+            target = beat.get("focal_target")
+            if isinstance(target, dict):
+                target.pop("three_pilot_enabled", None)
+                target["motion_variant"] = fallback_2d
+
+        def _reconcile_section_three_meta(plan_sec: dict[str, Any]) -> None:
+            beats_list = plan_sec.get("beats", [])
+            has_three = any(b.get("scene") == THREE_PILOT_SCENE for b in beats_list)
+            first_motion = next(
+                (b.get("beat_type") for b in beats_list if b.get("beat_type") in VALID_MOTION_SCENES),
+                None,
+            )
+            if has_three:
+                plan_sec["three_pilot_enabled"] = True
+                plan_sec["motion_scene"] = THREE_PILOT_SCENE
+            else:
+                plan_sec.pop("three_pilot_enabled", None)
+                if first_motion:
+                    plan_sec["motion_scene"] = first_motion
+                else:
+                    plan_sec.pop("motion_scene", None)
+
+        auto_candidates: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+        for plan_sec in section_plans:
+            sec_idx = plan_sec["section_index"]
+            explicit_sec_scene = str(script["sections"][sec_idx].get("motion_scene") or "").strip().lower()
+            if explicit_sec_scene == THREE_PILOT_SCENE:
+                continue
+            for b in plan_sec.get("beats", []):
+                if b.get("scene") == THREE_PILOT_SCENE:
+                    auto_candidates.append((sec_idx, plan_sec, b))
+
+        if auto_candidates:
+            if len(auto_candidates) > 2:
+                mid = len(auto_candidates) // 2
+                ordered = [auto_candidates[0], auto_candidates[mid]] + [
+                    item for idx, item in enumerate(auto_candidates) if idx not in (0, mid)
+                ]
+            else:
+                ordered = list(auto_candidates)
+
+            used_sec = 0.0
+            kept_ids: set[str] = set()
+            for sec_idx, plan_sec, b in ordered:
+                beat_sec = float(b.get("target_duration_seconds", 0.0)) + 0.35
+                if len(kept_ids) < 2 and used_sec + beat_sec <= MAX_AUTO_THREE_PILOT_SECONDS:
+                    used_sec += beat_sec
+                    kept_ids.add(b["beat_id"])
+            touched: dict[int, dict[str, Any]] = {}
+            for sec_idx, plan_sec, b in auto_candidates:
+                if b["beat_id"] not in kept_ids:
+                    _demote_auto_three_beat(sec_idx, b)
+                    touched[sec_idx] = plan_sec
+            for plan_sec in touched.values():
+                _reconcile_section_three_meta(plan_sec)
 
     median_sec = round(float(statistics.median(all_beat_durations)), 6) if all_beat_durations else 0.0
     max_sec = round(max(all_beat_durations), 6) if all_beat_durations else 0.0
