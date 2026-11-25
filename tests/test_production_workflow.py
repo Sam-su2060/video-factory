@@ -74,9 +74,16 @@ class ProductionWorkflowTest(unittest.TestCase):
         self.assertIs(False, assignments["youtube_dry_run"])
         self.assertIn("Production Form", self.nodes)
         self.assertIn("Studio Webhook", self.nodes)
+        self.assertIn("Capture Studio Input", self.nodes)
+        self.assertIn("Fetch Studio Defaults", self.nodes)
+        self.assertIn("Studio Inputs", self.nodes)
+        self.assertIn("Start Studio Job", self.nodes)
         self.assertIn("Capture Trigger Input", self.nodes)
         self.assertIn("Fetch Saved Defaults", self.nodes)
-        self.assertIn("From Studio Webhook?", self.nodes)
+        self.assertIn("Studio Poll Context", self.nodes)
+        self.assertIn("Form Poll Context", self.nodes)
+        self.assertIn("Job Poll Context", self.nodes)
+        self.assertNotIn("From Studio Webhook?", self.nodes)
         self.assertIn("Respond to Studio", self.nodes)
         self.assertIn("Notify Telegram", self.nodes)
         self.assertIn("Notify Telegram Failure", self.nodes)
@@ -105,20 +112,48 @@ class ProductionWorkflowTest(unittest.TestCase):
         self.assertEqual("dropdown", form_fields["caption_language"]["fieldType"])
 
         conns = self.workflow["connections"]
-        self.assertEqual([[{"node": "Capture Trigger Input", "type": "main", "index": 0}]], conns["Studio Webhook"]["main"])
+        self.assertEqual([[{"node": "Capture Studio Input", "type": "main", "index": 0}]], conns["Studio Webhook"]["main"])
+        self.assertEqual([[{"node": "Fetch Studio Defaults", "type": "main", "index": 0}]], conns["Capture Studio Input"]["main"])
+        self.assertEqual([[{"node": "Studio Inputs", "type": "main", "index": 0}]], conns["Fetch Studio Defaults"]["main"])
+        self.assertEqual([[{"node": "Start Studio Job", "type": "main", "index": 0}]], conns["Studio Inputs"]["main"])
+        self.assertEqual([[{"node": "Respond to Studio", "type": "main", "index": 0}]], conns["Start Studio Job"]["main"])
+        self.assertEqual([[{"node": "Studio Poll Context", "type": "main", "index": 0}]], conns["Respond to Studio"]["main"])
+        self.assertEqual([[{"node": "Job Poll Context", "type": "main", "index": 0}]], conns["Studio Poll Context"]["main"])
         self.assertEqual([[{"node": "Capture Trigger Input", "type": "main", "index": 0}]], conns["Production Form"]["main"])
         self.assertEqual([[{"node": "Capture Trigger Input", "type": "main", "index": 0}]], conns["Manual Trigger"]["main"])
         self.assertEqual([[{"node": "Fetch Saved Defaults", "type": "main", "index": 0}]], conns["Capture Trigger Input"]["main"])
         self.assertEqual([[{"node": "Production Inputs", "type": "main", "index": 0}]], conns["Fetch Saved Defaults"]["main"])
-        self.assertEqual([[{"node": "From Studio Webhook?", "type": "main", "index": 0}]], conns["Start Video Job"]["main"])
-        self.assertEqual(
-            [
-                [{"node": "Respond to Studio", "type": "main", "index": 0}],
-                [{"node": "Wait", "type": "main", "index": 0}],
-            ],
-            conns["From Studio Webhook?"]["main"],
+        self.assertEqual([[{"node": "Form Poll Context", "type": "main", "index": 0}]], conns["Start Video Job"]["main"])
+        self.assertEqual([[{"node": "Job Poll Context", "type": "main", "index": 0}]], conns["Form Poll Context"]["main"])
+        self.assertEqual([[{"node": "Wait", "type": "main", "index": 0}]], conns["Job Poll Context"]["main"])
+
+        # n8n 2.11.2 FormTrigger rejects GET /form/... whenever respondToWebhook is reachable from Production Form.
+        def reachable_from(start: str) -> set[str]:
+            seen = set()
+            stack = [start]
+            while stack:
+                cur = stack.pop()
+                for branch in conns.get(cur, {}).get("main", []):
+                    for edge in branch:
+                        nxt = edge["node"]
+                        if nxt not in seen:
+                            seen.add(nxt)
+                            stack.append(nxt)
+            return seen
+
+        form_reach = reachable_from("Production Form")
+        manual_reach = reachable_from("Manual Trigger")
+        studio_reach = reachable_from("Studio Webhook")
+        self.assertFalse(
+            any(self.nodes[n]["type"] == "n8n-nodes-base.respondToWebhook" for n in form_reach),
+            "respondToWebhook must never be reachable from Production Form",
         )
-        self.assertEqual([[{"node": "Wait", "type": "main", "index": 0}]], conns["Respond to Studio"]["main"])
+        self.assertFalse(any(self.nodes[n]["type"] == "n8n-nodes-base.respondToWebhook" for n in manual_reach))
+        self.assertIn("Job Poll Context", form_reach)
+        self.assertIn("Wait", form_reach)
+        self.assertIn("Respond to Studio", studio_reach)
+        self.assertIn("Job Poll Context", studio_reach)
+        self.assertIn("Wait", studio_reach)
         self.assertEqual([[{"node": "Notify Telegram Failure", "type": "main", "index": 0}]], conns["Job Failed"]["main"])
         self.assertEqual([[{"node": "Stop Failed Production", "type": "main", "index": 0}]], conns["Notify Telegram Failure"]["main"])
         self.assertEqual(
@@ -139,6 +174,8 @@ class ProductionWorkflowTest(unittest.TestCase):
         }
         self.assertEqual(
             {
+                "Fetch Studio Defaults",
+                "Start Studio Job",
                 "Fetch Saved Defaults",
                 "Start Video Job",
                 "Check Status",
@@ -162,9 +199,11 @@ class ProductionWorkflowTest(unittest.TestCase):
                 name,
             )
 
-        for name in ("Fetch Saved Defaults", "Notify Telegram", "Notify Telegram Failure"):
+        for name in ("Fetch Studio Defaults", "Fetch Saved Defaults", "Notify Telegram", "Notify Telegram Failure"):
             self.assertEqual("continueRegularOutput", self.nodes[name]["onError"], name)
             self.assertIs(True, self.nodes[name]["parameters"]["options"]["response"]["response"]["neverError"], name)
+
+        self.assertIs(False, self.nodes["Start Studio Job"]["retryOnFail"])
 
         self.assertIs(False, self.nodes["Start Video Job"]["retryOnFail"])
         self.assertIs(False, self.nodes["Upload to YouTube"]["retryOnFail"])
@@ -311,8 +350,14 @@ process.stdout.write(fn(input.fields, {id: 'wf-1'}, {id: 105}));
     @unittest.skipUnless(shutil.which("node"), "Node required to evaluate workflow expression")
     def test_manual_form_and_studio_webhook_coalesce_defaults_and_upload_validation(self):
         capture_assignments = self.nodes["Capture Trigger Input"]["parameters"]["assignments"]["assignments"]
+        studio_capture_assignments = self.nodes["Capture Studio Input"]["parameters"]["assignments"]["assignments"]
         inputs_assignments = self.nodes["Production Inputs"]["parameters"]["assignments"]["assignments"]
+        studio_inputs_assignments = self.nodes["Studio Inputs"]["parameters"]["assignments"]["assignments"]
+        form_poll_ctx_assignments = self.nodes["Form Poll Context"]["parameters"]["assignments"]["assignments"]
+        studio_poll_ctx_assignments = self.nodes["Studio Poll Context"]["parameters"]["assignments"]["assignments"]
+        job_poll_ctx_assignments = self.nodes["Job Poll Context"]["parameters"]["assignments"]["assignments"]
         start_expr = self.nodes["Start Video Job"]["parameters"]["jsonBody"]
+        studio_start_expr = self.nodes["Start Studio Job"]["parameters"]["jsonBody"]
         upload_expr = self.nodes["Upload to YouTube"]["parameters"]["jsonBody"]
         validate_assignments = self.upload_nodes["Validate Upload Request"]["parameters"]["assignments"]["assignments"]
         respond_expr = self.upload_nodes["Respond Upload Result"]["parameters"]["responseBody"]
@@ -331,18 +376,29 @@ function evalSet(assignments, ctx) {
   }
   return out;
 }
-function runPipeline(triggerJson, defaultsJson) {
-  const captured = evalSet(input.captureAssignments, {json: triggerJson});
-  const inputs = evalSet(input.inputsAssignments, {
+function runPipeline(triggerJson, defaultsJson, isStudio) {
+  const capAssignments = isStudio ? input.studioCaptureAssignments : input.captureAssignments;
+  const capNodeName = isStudio ? 'Capture Studio Input' : 'Capture Trigger Input';
+  const inpAssignments = isStudio ? input.studioInputsAssignments : input.inputsAssignments;
+  const inpNodeName = isStudio ? 'Studio Inputs' : 'Production Inputs';
+  const startNodeName = isStudio ? 'Start Studio Job' : 'Start Video Job';
+  const branchCtxAssignments = isStudio ? input.studioPollCtxAssignments : input.formPollCtxAssignments;
+  const captured = evalSet(capAssignments, {json: triggerJson});
+  const inputs = evalSet(inpAssignments, {
     json: defaultsJson,
-    nodes: {'Capture Trigger Input': {json: captured}},
+    nodes: {[capNodeName]: {json: captured}},
   });
-  const start = JSON.parse(evalExpr(input.startExpr, {json: inputs}));
+  const start = JSON.parse(evalExpr(isStudio ? input.studioStartExpr : input.startExpr, {json: inputs}));
+  const branchCtx = evalSet(branchCtxAssignments, {
+    json: {job_id: 'job_1234abcd', status: 'queued'},
+    nodes: {[inpNodeName]: {json: inputs}, [startNodeName]: {json: {job_id: 'job_1234abcd', status: 'queued'}}},
+  });
+  const jobPollCtx = evalSet(input.jobPollCtxAssignments, {json: branchCtx});
   const upload = JSON.parse(evalExpr(input.uploadExpr, {
-    json: {job_id: 'job_1234abcd'},
-    nodes: {'Production Inputs': {json: inputs}},
+    json: {job_id: jobPollCtx.job_id},
+    nodes: {'Job Poll Context': {json: jobPollCtx}},
   }));
-  return {captured, inputs, start, upload};
+  return {captured, inputs, start, jobPollCtx, upload};
 }
 
 const manualOutage = runPipeline({}, {error: {status: 502}});
@@ -420,17 +476,17 @@ const studioWebhookRun = runPipeline({
     upload_to_youtube: true,
     key_points: ['XDP fast path', 'Socket LB'],
   },
-}, savedDefaults);
+}, savedDefaults, true);
 
 const studioWebhookMissingHeader = runPipeline({
   headers: {'content-type': 'application/json'},
   body: {_source: 'video_factory_studio', topic: 'Forged Cross-Origin Job'},
-}, savedDefaults);
+}, savedDefaults, true);
 
 const studioWebhookBrowserOrigin = runPipeline({
   headers: {'content-type': 'application/json', 'x-video-factory-studio': '1', 'origin': 'https://evil.example', 'sec-fetch-site': 'cross-site'},
   body: {_source: 'video_factory_studio', topic: 'Forged Origin Job'},
-}, savedDefaults);
+}, savedDefaults, true);
 
 const uploadValid = evalSet(input.validateAssignments, {
   json: {headers: {'content-type': 'application/json', 'x-video-factory-studio': '1'}, body: {job_id: 'job_aabb1122', confirm: true, dry_run: true}},
@@ -451,8 +507,14 @@ process.stdout.write(JSON.stringify({
             ["node", "-e", js],
             input=json.dumps({
                 "captureAssignments": capture_assignments,
+                "studioCaptureAssignments": studio_capture_assignments,
                 "inputsAssignments": inputs_assignments,
+                "studioInputsAssignments": studio_inputs_assignments,
+                "formPollCtxAssignments": form_poll_ctx_assignments,
+                "studioPollCtxAssignments": studio_poll_ctx_assignments,
+                "jobPollCtxAssignments": job_poll_ctx_assignments,
                 "startExpr": start_expr,
+                "studioStartExpr": studio_start_expr,
                 "uploadExpr": upload_expr,
                 "validateAssignments": validate_assignments,
                 "respondExpr": respond_expr,

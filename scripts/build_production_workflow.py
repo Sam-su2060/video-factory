@@ -23,6 +23,17 @@ INP_JS = "(typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?
 DEF_JS = "($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {})"
 
 
+def _src_js(capture_node_name: str = "Capture Trigger Input") -> str:
+    return f"(typeof $node !== 'undefined' && $node[{capture_node_name!r}]?.json?.trigger_source) || 'manual'"
+
+
+def _inp_js(capture_node_name: str = "Capture Trigger Input") -> str:
+    return (
+        f"(typeof $node !== 'undefined' && $node[{capture_node_name!r}]?.json?.payload != null "
+        f"? $node[{capture_node_name!r}].json.payload : $json)"
+    )
+
+
 def _uid(key: str) -> str:
     return str(uuid5(NAMESPACE, key))
 
@@ -88,21 +99,31 @@ def _form_dropdown_field(
     }
 
 
-def _coalesce_string_expr(field_name: str) -> str:
+def _coalesce_string_expr(field_name: str, *, capture_node_name: str = "Capture Trigger Input") -> str:
+    src_js = _src_js(capture_node_name)
+    inp_js = _inp_js(capture_node_name)
     return (
-        f"={{{{ (() => {{ const src = {SRC_JS}; const inp = {INP_JS}; const defs = {DEF_JS}; "
+        f"={{{{ (() => {{ const src = {src_js}; const inp = {inp_js}; const defs = {DEF_JS}; "
         f"if (src === 'studio_webhook' && inp.{field_name} !== undefined) return String(inp.{field_name} ?? '').trim(); "
         f"const raw = String(inp.{field_name} ?? '').trim(); "
         f"return raw || String(defs.{field_name} ?? '').trim(); }})() }}}}"
     )
 
 
-def _coalesce_token_expr(field_name: str, *, lowercase: bool = True, auto_words: tuple[str, ...] = ("auto", "default")) -> str:
+def _coalesce_token_expr(
+    field_name: str,
+    *,
+    lowercase: bool = True,
+    auto_words: tuple[str, ...] = ("auto", "default"),
+    capture_node_name: str = "Capture Trigger Input",
+) -> str:
+    src_js = _src_js(capture_node_name)
+    inp_js = _inp_js(capture_node_name)
     norm = ".toLowerCase()" if lowercase else ""
     auto_checks = " && ".join(f"tok.toLowerCase() !== '{word}'" for word in auto_words)
     def_checks = " && ".join(f"dtok.toLowerCase() !== '{word}'" for word in auto_words)
     return (
-        f"={{{{ (() => {{ const src = {SRC_JS}; const inp = {INP_JS}; const defs = {DEF_JS}; "
+        f"={{{{ (() => {{ const src = {src_js}; const inp = {inp_js}; const defs = {DEF_JS}; "
         f"const tok = String(inp.{field_name} ?? '').trim().split(/\\s+/)[0]{norm}; "
         f"if (src === 'studio_webhook' && inp.{field_name} !== undefined) return tok && {auto_checks} ? tok : ''; "
         f"if (tok && {auto_checks}) return tok; "
@@ -111,10 +132,16 @@ def _coalesce_token_expr(field_name: str, *, lowercase: bool = True, auto_words:
     )
 
 
-def _coalesce_bool_expr(field_name: str, *, default_true: bool = False) -> str:
+def _coalesce_bool_expr(
+    field_name: str,
+    *,
+    default_true: bool = False,
+    capture_node_name: str = "Capture Trigger Input",
+) -> str:
+    inp_js = _inp_js(capture_node_name)
     fallback = "true" if default_true else "false"
     return (
-        f"={{{{ (() => {{ const inp = {INP_JS}; const defs = {DEF_JS}; "
+        f"={{{{ (() => {{ const inp = {inp_js}; const defs = {DEF_JS}; "
         f"const raw = inp.{field_name}; "
         f"if (typeof raw === 'boolean') return raw; "
         f"const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); "
@@ -125,141 +152,184 @@ def _coalesce_bool_expr(field_name: str, *, default_true: bool = False) -> str:
     )
 
 
-def build_workflow() -> dict:
-    capture_assignments = [
+def _build_capture_assignments(node_name: str) -> list[dict]:
+    return [
         _assignment(
-            "Capture Trigger Input",
+            node_name,
             "trigger_source",
             "string",
             "={{ ($json && typeof $json.body === 'object' && $json.body !== null && ('headers' in $json || 'webhookUrl' in $json || $json.body._source === 'video_factory_studio')) ? 'studio_webhook' : (($json && ('formMode' in $json || 'submittedAt' in $json || 'target_duration_seconds' in $json || 'topic' in $json)) ? 'production_form' : 'manual') }}",
         ),
         _assignment(
-            "Capture Trigger Input",
+            node_name,
             "payload",
             "object",
             "={{ ($json && typeof $json.body === 'object' && $json.body !== null && ('headers' in $json || 'webhookUrl' in $json || $json.body._source === 'video_factory_studio')) ? $json.body : ($json || {}) }}",
         ),
         _assignment(
-            "Capture Trigger Input",
+            node_name,
             "_unauthorized_webhook",
             "boolean",
             "={{ (() => { const isWh = Boolean($json && typeof $json.body === 'object' && $json.body !== null && ('headers' in $json || 'webhookUrl' in $json || $json.body._source === 'video_factory_studio')); if (!isWh) return false; const h = $json.headers || {}; const studioHdr = String(h['x-video-factory-studio'] ?? '').trim() === '1'; const ctOk = String(h['content-type'] ?? '').toLowerCase().startsWith('application/json'); const noOrigin = !h['origin']; const sfs = String(h['sec-fetch-site'] ?? '').trim().toLowerCase(); const sfsOk = sfs === '' || sfs === 'none'; return !(studioHdr && ctOk && noOrigin && sfsOk); })() }}",
         ),
     ]
 
-    inputs_assignments = [
+
+def _build_inputs_assignments(node_name: str, capture_node_name: str) -> list[dict]:
+    src_js = _src_js(capture_node_name)
+    inp_js = _inp_js(capture_node_name)
+    return [
         _assignment(
-            "Production Inputs",
+            node_name,
             "_from_studio_webhook",
             "boolean",
-            f"={{{{ ({SRC_JS}) === 'studio_webhook' }}}}",
+            f"={{{{ ({src_js}) === 'studio_webhook' }}}}",
         ),
         _assignment(
-            "Production Inputs",
+            node_name,
             "_unauthorized_webhook",
             "boolean",
-            "={{ typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?._unauthorized_webhook === true }}",
+            f"={{{{ typeof $node !== 'undefined' && $node[{capture_node_name!r}]?.json?._unauthorized_webhook === true }}}}",
         ),
         _assignment(
-            "Production Inputs",
+            node_name,
             "topic",
             "string",
-            f'={{{{ (() => {{ const inp = {INP_JS}; return inp.topic != null && String(inp.topic).trim() ? String(inp.topic).trim() : "AI Agents in Production: From Demo Magic to Reliable Systems"; }})() }}}}',
+            f'={{{{ (() => {{ const inp = {inp_js}; return inp.topic != null && String(inp.topic).trim() ? String(inp.topic).trim() : "AI Agents in Production: From Demo Magic to Reliable Systems"; }})() }}}}',
         ),
         _assignment(
-            "Production Inputs",
+            node_name,
             "target_duration_seconds",
             "number",
-            f"={{{{ (() => {{ const inp = {INP_JS}; const defs = {DEF_JS}; const raw = inp.target_duration_seconds; if (typeof raw === 'number' && Number.isFinite(raw)) return raw; const m = String(raw ?? '').trim().match(/^(\\d+)/); if (m) return Number(m[1]); if (typeof defs.target_duration_seconds === 'number' && Number.isFinite(defs.target_duration_seconds)) return defs.target_duration_seconds; return 60; }})() }}}}",
+            f"={{{{ (() => {{ const inp = {inp_js}; const defs = {DEF_JS}; const raw = inp.target_duration_seconds; if (typeof raw === 'number' && Number.isFinite(raw)) return raw; const m = String(raw ?? '').trim().match(/^(\\d+)/); if (m) return Number(m[1]); if (typeof defs.target_duration_seconds === 'number' && Number.isFinite(defs.target_duration_seconds)) return defs.target_duration_seconds; return 60; }})() }}}}",
         ),
         _assignment(
-            "Production Inputs",
+            node_name,
             "duration_minutes",
             "number",
-            f"={{{{ (() => {{ const inp = {INP_JS}; return typeof inp.duration_minutes === 'number' && Number.isFinite(inp.duration_minutes) ? inp.duration_minutes : 0; }})() }}}}",
+            f"={{{{ (() => {{ const inp = {inp_js}; return typeof inp.duration_minutes === 'number' && Number.isFinite(inp.duration_minutes) ? inp.duration_minutes : 0; }})() }}}}",
         ),
-        _assignment("Production Inputs", "spine_template", "string", _coalesce_token_expr("spine_template")),
-        _assignment("Production Inputs", "visual_focus", "string", _coalesce_token_expr("visual_focus", auto_words=("auto",))),
-        _assignment("Production Inputs", "theme_palette", "string", _coalesce_token_expr("theme_palette", auto_words=("auto",))),
-        _assignment("Production Inputs", "frame_color", "string", _coalesce_token_expr("frame_color")),
-        _assignment("Production Inputs", "script_model", "string", _coalesce_token_expr("script_model", lowercase=False)),
-        _assignment("Production Inputs", "reasoning_effort", "string", _coalesce_token_expr("reasoning_effort")),
+        _assignment(node_name, "spine_template", "string", _coalesce_token_expr("spine_template", capture_node_name=capture_node_name)),
+        _assignment(node_name, "visual_focus", "string", _coalesce_token_expr("visual_focus", auto_words=("auto",), capture_node_name=capture_node_name)),
+        _assignment(node_name, "theme_palette", "string", _coalesce_token_expr("theme_palette", auto_words=("auto",), capture_node_name=capture_node_name)),
+        _assignment(node_name, "frame_color", "string", _coalesce_token_expr("frame_color", capture_node_name=capture_node_name)),
+        _assignment(node_name, "script_model", "string", _coalesce_token_expr("script_model", lowercase=False, capture_node_name=capture_node_name)),
+        _assignment(node_name, "reasoning_effort", "string", _coalesce_token_expr("reasoning_effort", capture_node_name=capture_node_name)),
         _assignment(
-            "Production Inputs",
+            node_name,
             "research_enabled",
             "string",
-            f"={{{{ (() => {{ const src = {SRC_JS}; const inp = {INP_JS}; const defs = {DEF_JS}; if (typeof inp.research_enabled === 'boolean') return String(inp.research_enabled); const rawEnabled = String(inp.research_enabled ?? '').trim().toLowerCase(); if (rawEnabled === 'true' || rawEnabled === 'false') return rawEnabled; const tok = String(inp.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'off') return 'false'; if (tok.startsWith('on_')) return 'true'; if (src === 'studio_webhook' && (inp.research_mode !== undefined || inp.research_enabled !== undefined)) return ''; const dtok = String(defs.research_mode ?? '').trim().toLowerCase(); if (dtok === 'off') return 'false'; if (dtok.startsWith('on_')) return 'true'; return ''; }})() }}}}",
+            f"={{{{ (() => {{ const src = {src_js}; const inp = {inp_js}; const defs = {DEF_JS}; if (typeof inp.research_enabled === 'boolean') return String(inp.research_enabled); const rawEnabled = String(inp.research_enabled ?? '').trim().toLowerCase(); if (rawEnabled === 'true' || rawEnabled === 'false') return rawEnabled; const tok = String(inp.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'off') return 'false'; if (tok.startsWith('on_')) return 'true'; if (src === 'studio_webhook' && (inp.research_mode !== undefined || inp.research_enabled !== undefined)) return ''; const dtok = String(defs.research_mode ?? '').trim().toLowerCase(); if (dtok === 'off') return 'false'; if (dtok.startsWith('on_')) return 'true'; return ''; }})() }}}}",
         ),
         _assignment(
-            "Production Inputs",
+            node_name,
             "research_recency_days",
             "number",
-            f"={{{{ (() => {{ const src = {SRC_JS}; const inp = {INP_JS}; const defs = {DEF_JS}; if (typeof inp.research_recency_days === 'number' && Number.isInteger(inp.research_recency_days) && inp.research_recency_days >= 0) return inp.research_recency_days; const tok = String(inp.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); const m = tok.match(/^on_(\\d+)d$/); if (m) return Number(m[1]); if (src === 'studio_webhook' && inp.research_mode !== undefined) return 0; const dtok = String(defs.research_mode ?? '').trim().toLowerCase(); const dm = dtok.match(/^on_(\\d+)d$/); return dm ? Number(dm[1]) : 0; }})() }}}}",
+            f"={{{{ (() => {{ const src = {src_js}; const inp = {inp_js}; const defs = {DEF_JS}; if (typeof inp.research_recency_days === 'number' && Number.isInteger(inp.research_recency_days) && inp.research_recency_days >= 0) return inp.research_recency_days; const tok = String(inp.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); const m = tok.match(/^on_(\\d+)d$/); if (m) return Number(m[1]); if (src === 'studio_webhook' && inp.research_mode !== undefined) return 0; const dtok = String(defs.research_mode ?? '').trim().toLowerCase(); const dm = dtok.match(/^on_(\\d+)d$/); return dm ? Number(dm[1]) : 0; }})() }}}}",
         ),
-        _assignment("Production Inputs", "audience", "string", _coalesce_string_expr("audience")),
+        _assignment(node_name, "audience", "string", _coalesce_string_expr("audience", capture_node_name=capture_node_name)),
         _assignment(
-            "Production Inputs",
+            node_name,
             "key_points",
             "array",
-            f"={{{{ (() => {{ const inp = {INP_JS}; return Array.isArray(inp.key_points) ? inp.key_points : (inp.key_points ? String(inp.key_points).split(/\\r?\\n|;/).map(s => s.trim()).filter(Boolean) : []); }})() }}}}",
+            f"={{{{ (() => {{ const inp = {inp_js}; return Array.isArray(inp.key_points) ? inp.key_points : (inp.key_points ? String(inp.key_points).split(/\\r?\\n|;/).map(s => s.trim()).filter(Boolean) : []); }})() }}}}",
         ),
-        _assignment("Production Inputs", "tone", "string", _coalesce_string_expr("tone")),
+        _assignment(node_name, "tone", "string", _coalesce_string_expr("tone", capture_node_name=capture_node_name)),
         _assignment(
-            "Production Inputs",
+            node_name,
             "tts_voice",
             "string",
-            f"={{{{ (() => {{ const src = {SRC_JS}; const inp = {INP_JS}; const defs = {DEF_JS}; const custom = String(inp.tts_voice_custom ?? '').trim(); if (custom) return custom; const raw = String(inp.tts_voice ?? '').trim(); if (src === 'studio_webhook' && inp.tts_voice !== undefined) {{ const tok = raw.split(/\\s+/)[0]; return !tok || tok === 'server_default' ? '' : tok; }} if (raw) {{ const tok = raw.split(/\\s+/)[0]; return tok === 'server_default' ? '' : tok; }} if (defs.tts_voice !== undefined) {{ const dv = String(defs.tts_voice ?? '').trim().split(/\\s+/)[0]; return dv === 'server_default' ? '' : dv; }} return 'am_liam'; }})() }}}}",
+            f"={{{{ (() => {{ const src = {src_js}; const inp = {inp_js}; const defs = {DEF_JS}; const custom = String(inp.tts_voice_custom ?? '').trim(); if (custom) return custom; const raw = String(inp.tts_voice ?? '').trim(); if (src === 'studio_webhook' && inp.tts_voice !== undefined) {{ const tok = raw.split(/\\s+/)[0]; return !tok || tok === 'server_default' ? '' : tok; }} if (raw) {{ const tok = raw.split(/\\s+/)[0]; return tok === 'server_default' ? '' : tok; }} if (defs.tts_voice !== undefined) {{ const dv = String(defs.tts_voice ?? '').trim().split(/\\s+/)[0]; return dv === 'server_default' ? '' : dv; }} return 'am_liam'; }})() }}}}",
         ),
         _assignment(
-            "Production Inputs",
+            node_name,
             "tts_speed",
             "number",
-            f"={{{{ (() => {{ const inp = {INP_JS}; const defs = {DEF_JS}; const raw = inp.tts_speed; if (typeof raw === 'number' && Number.isFinite(raw)) return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0]; const n = tok ? Number(tok) : NaN; if (Number.isFinite(n)) return n; if (typeof defs.tts_speed === 'number' && Number.isFinite(defs.tts_speed)) return defs.tts_speed; return 1.1; }})() }}}}",
+            f"={{{{ (() => {{ const inp = {inp_js}; const defs = {DEF_JS}; const raw = inp.tts_speed; if (typeof raw === 'number' && Number.isFinite(raw)) return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0]; const n = tok ? Number(tok) : NaN; if (Number.isFinite(n)) return n; if (typeof defs.tts_speed === 'number' && Number.isFinite(defs.tts_speed)) return defs.tts_speed; return 1.1; }})() }}}}",
         ),
-        _assignment("Production Inputs", "tts_provider", "string", _coalesce_token_expr("tts_provider", auto_words=("auto",))),
-        _assignment("Production Inputs", "presenter", "string", _coalesce_string_expr("presenter")),
-        _assignment("Production Inputs", "call_to_action", "string", _coalesce_string_expr("call_to_action")),
-        _assignment("Production Inputs", "description_footer", "string", _coalesce_string_expr("description_footer")),
-        _assignment("Production Inputs", "seed_sources", "array", []),
-        _assignment("Production Inputs", "draft", "boolean", _coalesce_bool_expr("draft")),
-        _assignment("Production Inputs", "background_music", "boolean", _coalesce_bool_expr("background_music")),
-        _assignment("Production Inputs", "captions_enabled", "boolean", _coalesce_bool_expr("captions_enabled", default_true=False)),
-        _assignment("Production Inputs", "three_pilot_enabled", "boolean", _coalesce_bool_expr("three_pilot_enabled")),
-        _assignment("Production Inputs", "render_drawio_diagrams", "boolean", _coalesce_bool_expr("render_drawio_diagrams")),
-        _assignment("Production Inputs", "delivery_targets", "array", []),
-        _assignment("Production Inputs", "telegram_chat_id", "string", ""),
-        _assignment("Production Inputs", "download_mp4", "boolean", True),
+        _assignment(node_name, "tts_provider", "string", _coalesce_token_expr("tts_provider", auto_words=("auto",), capture_node_name=capture_node_name)),
+        _assignment(node_name, "presenter", "string", _coalesce_string_expr("presenter", capture_node_name=capture_node_name)),
+        _assignment(node_name, "call_to_action", "string", _coalesce_string_expr("call_to_action", capture_node_name=capture_node_name)),
+        _assignment(node_name, "description_footer", "string", _coalesce_string_expr("description_footer", capture_node_name=capture_node_name)),
+        _assignment(node_name, "seed_sources", "array", []),
+        _assignment(node_name, "draft", "boolean", _coalesce_bool_expr("draft", capture_node_name=capture_node_name)),
+        _assignment(node_name, "background_music", "boolean", _coalesce_bool_expr("background_music", capture_node_name=capture_node_name)),
+        _assignment(node_name, "captions_enabled", "boolean", _coalesce_bool_expr("captions_enabled", default_true=False, capture_node_name=capture_node_name)),
+        _assignment(node_name, "three_pilot_enabled", "boolean", _coalesce_bool_expr("three_pilot_enabled", capture_node_name=capture_node_name)),
+        _assignment(node_name, "render_drawio_diagrams", "boolean", _coalesce_bool_expr("render_drawio_diagrams", capture_node_name=capture_node_name)),
+        _assignment(node_name, "delivery_targets", "array", []),
+        _assignment(node_name, "telegram_chat_id", "string", ""),
+        _assignment(node_name, "download_mp4", "boolean", True),
         _assignment(
-            "Production Inputs",
+            node_name,
             "upload_to_youtube",
             "boolean",
-            f"={{{{ (() => {{ const src = {SRC_JS}; const inp = {INP_JS}; if (src !== 'production_form') return false; return typeof inp.upload_to_youtube === 'boolean' ? inp.upload_to_youtube : String(inp.upload_to_youtube ?? '').trim().split(/\\s+/)[0].toLowerCase() === 'true'; }})() }}}}",
+            f"={{{{ (() => {{ const src = {src_js}; const inp = {inp_js}; if (src !== 'production_form') return false; return typeof inp.upload_to_youtube === 'boolean' ? inp.upload_to_youtube : String(inp.upload_to_youtube ?? '').trim().split(/\\s+/)[0].toLowerCase() === 'true'; }})() }}}}",
         ),
-        _assignment("Production Inputs", "upload_thumbnail", "boolean", _coalesce_bool_expr("upload_thumbnail", default_true=True)),
-        _assignment("Production Inputs", "upload_captions", "boolean", _coalesce_bool_expr("upload_captions", default_true=True)),
-        _assignment("Production Inputs", "youtube_privacy_status", "string", "private"),
+        _assignment(node_name, "upload_thumbnail", "boolean", _coalesce_bool_expr("upload_thumbnail", default_true=True, capture_node_name=capture_node_name)),
+        _assignment(node_name, "upload_captions", "boolean", _coalesce_bool_expr("upload_captions", default_true=True, capture_node_name=capture_node_name)),
+        _assignment(node_name, "youtube_privacy_status", "string", "private"),
         _assignment(
-            "Production Inputs",
+            node_name,
             "youtube_category_id",
             "string",
-            f"={{{{ (() => {{ const inp = {INP_JS}; const defs = {DEF_JS}; const tok = String(inp.youtube_category_id ?? '').trim().split(/\\s+/)[0]; if (/^\\d{{1,2}}$/.test(tok)) return tok; const dtok = String(defs.youtube_category_id ?? '').trim().split(/\\s+/)[0]; return /^\\d{{1,2}}$/.test(dtok) ? dtok : '28'; }})() }}}}",
+            f"={{{{ (() => {{ const inp = {inp_js}; const defs = {DEF_JS}; const tok = String(inp.youtube_category_id ?? '').trim().split(/\\s+/)[0]; if (/^\\d{{1,2}}$/.test(tok)) return tok; const dtok = String(defs.youtube_category_id ?? '').trim().split(/\\s+/)[0]; return /^\\d{{1,2}}$/.test(dtok) ? dtok : '28'; }})() }}}}",
         ),
         _assignment(
-            "Production Inputs",
+            node_name,
             "caption_language",
             "string",
-            f"={{{{ (() => {{ const inp = {INP_JS}; const defs = {DEF_JS}; const tok = String(inp.caption_language ?? '').trim().split(/\\s+/)[0]; if (tok) return tok; const dtok = String(defs.caption_language ?? '').trim().split(/\\s+/)[0]; return dtok || 'en'; }})() }}}}",
+            f"={{{{ (() => {{ const inp = {inp_js}; const defs = {DEF_JS}; const tok = String(inp.caption_language ?? '').trim().split(/\\s+/)[0]; if (tok) return tok; const dtok = String(defs.caption_language ?? '').trim().split(/\\s+/)[0]; return dtok || 'en'; }})() }}}}",
         ),
         _assignment(
-            "Production Inputs",
+            node_name,
             "caption_name",
             "string",
-            f"={{{{ (() => {{ const inp = {INP_JS}; const defs = {DEF_JS}; const explicit = String(inp.caption_name ?? '').trim(); if (explicit) return explicit; const rawLang = String(inp.caption_language ?? '').trim(); const m = rawLang.match(/\\(([^)]+)\\)/); if (m) return m[1].trim(); const dname = String(defs.caption_name ?? '').trim(); return dname || 'English'; }})() }}}}",
+            f"={{{{ (() => {{ const inp = {inp_js}; const defs = {DEF_JS}; const explicit = String(inp.caption_name ?? '').trim(); if (explicit) return explicit; const rawLang = String(inp.caption_language ?? '').trim(); const m = rawLang.match(/\\(([^)]+)\\)/); if (m) return m[1].trim(); const dname = String(defs.caption_name ?? '').trim(); return dname || 'English'; }})() }}}}",
         ),
-        _assignment("Production Inputs", "youtube_made_for_kids", "boolean", False),
-        _assignment("Production Inputs", "youtube_dry_run", "boolean", False),
-        _assignment("Production Inputs", "poll_started_at_ms", "number", "={{ Date.now() }}"),
+        _assignment(node_name, "youtube_made_for_kids", "boolean", False),
+        _assignment(node_name, "youtube_dry_run", "boolean", False),
+        _assignment(node_name, "poll_started_at_ms", "number", "={{ Date.now() }}"),
     ]
+
+
+def _build_branch_poll_context_assignments(node_name: str, inputs_node_name: str, start_node_name: str) -> list[dict]:
+    return [
+        _assignment(node_name, "job_id", "string", f"={{{{ typeof $json.job_id === 'string' && $json.job_id ? $json.job_id : ($node[{start_node_name!r}].json.job_id || '') }}}}"),
+        _assignment(node_name, "poll_started_at_ms", "number", f"={{{{ $node[{inputs_node_name!r}].json.poll_started_at_ms }}}}"),
+        _assignment(node_name, "download_mp4", "boolean", f"={{{{ $node[{inputs_node_name!r}].json.download_mp4 === true }}}}"),
+        _assignment(node_name, "upload_to_youtube", "boolean", f"={{{{ $node[{inputs_node_name!r}].json.upload_to_youtube === true }}}}"),
+        _assignment(node_name, "youtube_category_id", "string", f"={{{{ $node[{inputs_node_name!r}].json.youtube_category_id || '28' }}}}"),
+        _assignment(node_name, "caption_language", "string", f"={{{{ $node[{inputs_node_name!r}].json.caption_language || 'en' }}}}"),
+        _assignment(node_name, "caption_name", "string", f"={{{{ $node[{inputs_node_name!r}].json.caption_name || 'English' }}}}"),
+        _assignment(node_name, "youtube_made_for_kids", "boolean", f"={{{{ $node[{inputs_node_name!r}].json.youtube_made_for_kids === true }}}}"),
+        _assignment(node_name, "youtube_dry_run", "boolean", f"={{{{ $node[{inputs_node_name!r}].json.youtube_dry_run === true }}}}"),
+        _assignment(node_name, "upload_thumbnail", "boolean", f"={{{{ $node[{inputs_node_name!r}].json.upload_thumbnail === true }}}}"),
+        _assignment(node_name, "upload_captions", "boolean", f"={{{{ $node[{inputs_node_name!r}].json.upload_captions === true }}}}"),
+    ]
+
+
+def _build_job_poll_context_assignments(node_name: str) -> list[dict]:
+    return [
+        _assignment(node_name, "job_id", "string", "={{ typeof $json.job_id === 'string' ? $json.job_id : '' }}"),
+        _assignment(node_name, "poll_started_at_ms", "number", "={{ $json.poll_started_at_ms }}"),
+        _assignment(node_name, "download_mp4", "boolean", "={{ $json.download_mp4 === true }}"),
+        _assignment(node_name, "upload_to_youtube", "boolean", "={{ $json.upload_to_youtube === true }}"),
+        _assignment(node_name, "youtube_category_id", "string", "={{ $json.youtube_category_id || '28' }}"),
+        _assignment(node_name, "caption_language", "string", "={{ $json.caption_language || 'en' }}"),
+        _assignment(node_name, "caption_name", "string", "={{ $json.caption_name || 'English' }}"),
+        _assignment(node_name, "youtube_made_for_kids", "boolean", "={{ $json.youtube_made_for_kids === true }}"),
+        _assignment(node_name, "youtube_dry_run", "boolean", "={{ $json.youtube_dry_run === true }}"),
+        _assignment(node_name, "upload_thumbnail", "boolean", "={{ $json.upload_thumbnail === true }}"),
+        _assignment(node_name, "upload_captions", "boolean", "={{ $json.upload_captions === true }}"),
+    ]
+
+
+def build_workflow() -> dict:
+    capture_assignments = _build_capture_assignments("Capture Trigger Input")
+    studio_capture_assignments = _build_capture_assignments("Capture Studio Input")
+    inputs_assignments = _build_inputs_assignments("Production Inputs", "Capture Trigger Input")
+    studio_inputs_assignments = _build_inputs_assignments("Studio Inputs", "Capture Studio Input")
 
     form_fields = [
         _form_text_field(
@@ -562,13 +632,13 @@ def build_workflow() -> dict:
     upload_body = """={{ JSON.stringify({
     job_id: $json.job_id,
     privacy_status: "private",
-    category_id: $node["Production Inputs"].json["youtube_category_id"] || "28",
-    caption_language: $node["Production Inputs"].json["caption_language"] || "en",
-    caption_name: $node["Production Inputs"].json["caption_name"] || "English",
-    made_for_kids: $node["Production Inputs"].json["youtube_made_for_kids"] === true,
-    dry_run: $node["Production Inputs"].json["youtube_dry_run"] === true,
-    upload_thumbnail: $node["Production Inputs"].json["upload_thumbnail"] === true,
-    upload_captions: $node["Production Inputs"].json["upload_captions"] === true,
+    category_id: $node["Job Poll Context"].json["youtube_category_id"] || "28",
+    caption_language: $node["Job Poll Context"].json["caption_language"] || "en",
+    caption_name: $node["Job Poll Context"].json["caption_name"] || "English",
+    made_for_kids: $node["Job Poll Context"].json["youtube_made_for_kids"] === true,
+    dry_run: $node["Job Poll Context"].json["youtube_dry_run"] === true,
+    upload_thumbnail: $node["Job Poll Context"].json["upload_thumbnail"] === true,
+    upload_captions: $node["Job Poll Context"].json["upload_captions"] === true,
     timeout: 600
   }) }}"""
 
@@ -806,12 +876,81 @@ def build_workflow() -> dict:
             "position": [-80, 420],
         },
         {
+            "parameters": {"options": {}, "assignments": {"assignments": studio_capture_assignments}},
+            "id": _uid("Capture Studio Input"),
+            "name": "Capture Studio Input",
+            "type": "n8n-nodes-base.set",
+            "typeVersion": 3.4,
+            "position": [160, -100],
+        },
+        {
+            "parameters": {
+                "method": "GET",
+                "url": "http://10.0.2.2:50094/api/defaults",
+                "sendHeaders": True,
+                "headerParameters": bridge_headers,
+                "options": _http_options(timeout=5000, never_error=True),
+            },
+            "id": _uid("Fetch Studio Defaults"),
+            "name": "Fetch Studio Defaults",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [360, -100],
+            "onError": "continueRegularOutput",
+        },
+        {
+            "parameters": {"options": {}, "assignments": {"assignments": studio_inputs_assignments}},
+            "id": _uid("Studio Inputs"),
+            "name": "Studio Inputs",
+            "type": "n8n-nodes-base.set",
+            "typeVersion": 3.4,
+            "position": [560, -100],
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "http://10.0.2.2:50092/videojob/start",
+                "sendHeaders": True,
+                "headerParameters": bridge_headers,
+                "sendBody": True,
+                "specifyBody": "json",
+                "jsonBody": start_body,
+                "options": _http_options(timeout=30000),
+            },
+            "id": _uid("Start Studio Job"),
+            "name": "Start Studio Job",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [780, -100],
+            "retryOnFail": False,
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": '={{ JSON.stringify({ ok: true, job_id: $node["Start Studio Job"].json.job_id || "", status: $node["Start Studio Job"].json.status || "queued", preview_url: "https://clawsrv.tail6629b1.ts.net:50494/jobs/" + ($node["Start Studio Job"].json.job_id || "") }) }}',
+                "options": {"responseCode": 200},
+            },
+            "id": _uid("Respond to Studio"),
+            "name": "Respond to Studio",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1.1,
+            "position": [960, -100],
+        },
+        {
+            "parameters": {"options": {}, "assignments": {"assignments": _build_branch_poll_context_assignments("Studio Poll Context", "Studio Inputs", "Start Studio Job")}},
+            "id": _uid("Studio Poll Context"),
+            "name": "Studio Poll Context",
+            "type": "n8n-nodes-base.set",
+            "typeVersion": 3.4,
+            "position": [1120, -100],
+        },
+        {
             "parameters": {"options": {}, "assignments": {"assignments": capture_assignments}},
             "id": _uid("Capture Trigger Input"),
             "name": "Capture Trigger Input",
             "type": "n8n-nodes-base.set",
             "typeVersion": 3.4,
-            "position": [160, 180],
+            "position": [160, 260],
         },
         {
             "parameters": {
@@ -825,7 +964,7 @@ def build_workflow() -> dict:
             "name": "Fetch Saved Defaults",
             "type": "n8n-nodes-base.httpRequest",
             "typeVersion": 4.2,
-            "position": [360, 180],
+            "position": [360, 260],
             "onError": "continueRegularOutput",
         },
         {
@@ -858,35 +997,24 @@ def build_workflow() -> dict:
             "name": "Start Video Job",
             "type": "n8n-nodes-base.httpRequest",
             "typeVersion": 4.2,
-            "position": [820, 300],
+            "position": [780, 300],
             "retryOnFail": False,
         },
         {
-            "parameters": {
-                "conditions": {
-                    "boolean": [{
-                        "value1": '={{ $node["Production Inputs"].json["_from_studio_webhook"] === true }}',
-                        "value2": True,
-                    }],
-                },
-            },
-            "id": _uid("From Studio Webhook?"),
-            "name": "From Studio Webhook?",
-            "type": "n8n-nodes-base.if",
-            "typeVersion": 1,
-            "position": [950, 300],
+            "parameters": {"options": {}, "assignments": {"assignments": _build_branch_poll_context_assignments("Form Poll Context", "Production Inputs", "Start Video Job")}},
+            "id": _uid("Form Poll Context"),
+            "name": "Form Poll Context",
+            "type": "n8n-nodes-base.set",
+            "typeVersion": 3.4,
+            "position": [980, 300],
         },
         {
-            "parameters": {
-                "respondWith": "json",
-                "responseBody": '={{ JSON.stringify({ ok: true, job_id: $node["Start Video Job"].json.job_id || "", status: $node["Start Video Job"].json.status || "queued", preview_url: "https://clawsrv.tail6629b1.ts.net:50494/jobs/" + ($node["Start Video Job"].json.job_id || "") }) }}',
-                "options": {"responseCode": 200},
-            },
-            "id": _uid("Respond to Studio"),
-            "name": "Respond to Studio",
-            "type": "n8n-nodes-base.respondToWebhook",
-            "typeVersion": 1.1,
-            "position": [1080, 140],
+            "parameters": {"options": {}, "assignments": {"assignments": _build_job_poll_context_assignments("Job Poll Context")}},
+            "id": _uid("Job Poll Context"),
+            "name": "Job Poll Context",
+            "type": "n8n-nodes-base.set",
+            "typeVersion": 3.4,
+            "position": [1160, 220],
         },
         {
             "parameters": {"amount": 90, "unit": "seconds"},
@@ -894,12 +1022,12 @@ def build_workflow() -> dict:
             "name": "Wait",
             "type": "n8n-nodes-base.wait",
             "typeVersion": 1,
-            "position": [1200, 300],
+            "position": [1320, 300],
         },
         {
             "parameters": {
                 "method": "GET",
-                "url": '=http://10.0.2.2:50092/videojob/status/{{$node["Start Video Job"].json["job_id"]}}?view=preview',
+                "url": '=http://10.0.2.2:50092/videojob/status/{{$node["Job Poll Context"].json["job_id"]}}?view=preview',
                 "sendHeaders": True,
                 "headerParameters": bridge_headers,
                 "options": _http_options(timeout=30000),
@@ -908,7 +1036,7 @@ def build_workflow() -> dict:
             "name": "Check Status",
             "type": "n8n-nodes-base.httpRequest",
             "typeVersion": 4.2,
-            "position": [1420, 300],
+            "position": [1480, 300],
             "retryOnFail": True,
             "maxTries": 2,
             "waitBetweenTries": 2000,
@@ -929,7 +1057,7 @@ def build_workflow() -> dict:
             "parameters": {
                 "conditions": {
                     "boolean": [{
-                        "value1": "={{ ['queued', 'processing', 'running'].includes($json.status) && Number.isFinite($node[\"Production Inputs\"].json.poll_started_at_ms) && Date.now() - $node[\"Production Inputs\"].json.poll_started_at_ms < 5100000 && $runIndex < 55 }}",
+                        "value1": "={{ ['queued', 'processing', 'running'].includes($json.status) && Number.isFinite($node[\"Job Poll Context\"].json.poll_started_at_ms) && Date.now() - $node[\"Job Poll Context\"].json.poll_started_at_ms < 5100000 && $runIndex < 55 }}",
                         "value2": True,
                     }],
                 },
@@ -981,7 +1109,7 @@ def build_workflow() -> dict:
             "parameters": {
                 "conditions": {
                     "boolean": [{
-                        "value1": '={{ $node["Production Inputs"].json["download_mp4"] === true }}',
+                        "value1": '={{ $node["Job Poll Context"].json["download_mp4"] === true }}',
                         "value2": True,
                     }],
                 },
@@ -994,7 +1122,7 @@ def build_workflow() -> dict:
         },
         {
             "parameters": {
-                "url": '=http://10.0.2.2:50092/videojob/download/{{$node["Start Video Job"].json["job_id"]}}',
+                "url": '=http://10.0.2.2:50092/videojob/download/{{$node["Job Poll Context"].json["job_id"]}}',
                 "sendHeaders": True,
                 "headerParameters": bridge_headers,
                 "options": _http_options(timeout=600000, response_format="file"),
@@ -1045,7 +1173,7 @@ def build_workflow() -> dict:
             "parameters": {
                 "conditions": {
                     "boolean": [{
-                        "value1": '={{ $node["Production Inputs"].json["upload_to_youtube"] === true }}',
+                        "value1": '={{ $node["Job Poll Context"].json["upload_to_youtube"] === true }}',
                         "value2": True,
                     }],
                 },
@@ -1103,20 +1231,21 @@ def build_workflow() -> dict:
     ]
 
     connections = {
-        "Studio Webhook": {"main": [[{"node": "Capture Trigger Input", "type": "main", "index": 0}]]},
+        "Studio Webhook": {"main": [[{"node": "Capture Studio Input", "type": "main", "index": 0}]]},
+        "Capture Studio Input": {"main": [[{"node": "Fetch Studio Defaults", "type": "main", "index": 0}]]},
+        "Fetch Studio Defaults": {"main": [[{"node": "Studio Inputs", "type": "main", "index": 0}]]},
+        "Studio Inputs": {"main": [[{"node": "Start Studio Job", "type": "main", "index": 0}]]},
+        "Start Studio Job": {"main": [[{"node": "Respond to Studio", "type": "main", "index": 0}]]},
+        "Respond to Studio": {"main": [[{"node": "Studio Poll Context", "type": "main", "index": 0}]]},
+        "Studio Poll Context": {"main": [[{"node": "Job Poll Context", "type": "main", "index": 0}]]},
         "Production Form": {"main": [[{"node": "Capture Trigger Input", "type": "main", "index": 0}]]},
         "Manual Trigger": {"main": [[{"node": "Capture Trigger Input", "type": "main", "index": 0}]]},
         "Capture Trigger Input": {"main": [[{"node": "Fetch Saved Defaults", "type": "main", "index": 0}]]},
         "Fetch Saved Defaults": {"main": [[{"node": "Production Inputs", "type": "main", "index": 0}]]},
         "Production Inputs": {"main": [[{"node": "Start Video Job", "type": "main", "index": 0}]]},
-        "Start Video Job": {"main": [[{"node": "From Studio Webhook?", "type": "main", "index": 0}]]},
-        "From Studio Webhook?": {
-            "main": [
-                [{"node": "Respond to Studio", "type": "main", "index": 0}],
-                [{"node": "Wait", "type": "main", "index": 0}],
-            ]
-        },
-        "Respond to Studio": {"main": [[{"node": "Wait", "type": "main", "index": 0}]]},
+        "Start Video Job": {"main": [[{"node": "Form Poll Context", "type": "main", "index": 0}]]},
+        "Form Poll Context": {"main": [[{"node": "Job Poll Context", "type": "main", "index": 0}]]},
+        "Job Poll Context": {"main": [[{"node": "Wait", "type": "main", "index": 0}]]},
         "Wait": {"main": [[{"node": "Check Status", "type": "main", "index": 0}]]},
         "Check Status": {"main": [[{"node": "Is Done?", "type": "main", "index": 0}]]},
         "Is Done?": {

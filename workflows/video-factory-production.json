@@ -680,6 +680,483 @@
         "assignments": {
           "assignments": [
             {
+              "id": "6c20233f-29bf-5ca8-8fd3-b8c0b8da0c33",
+              "name": "trigger_source",
+              "type": "string",
+              "value": "={{ ($json && typeof $json.body === 'object' && $json.body !== null && ('headers' in $json || 'webhookUrl' in $json || $json.body._source === 'video_factory_studio')) ? 'studio_webhook' : (($json && ('formMode' in $json || 'submittedAt' in $json || 'target_duration_seconds' in $json || 'topic' in $json)) ? 'production_form' : 'manual') }}"
+            },
+            {
+              "id": "e2955061-700d-5a58-8537-51dee9affb76",
+              "name": "payload",
+              "type": "object",
+              "value": "={{ ($json && typeof $json.body === 'object' && $json.body !== null && ('headers' in $json || 'webhookUrl' in $json || $json.body._source === 'video_factory_studio')) ? $json.body : ($json || {}) }}"
+            },
+            {
+              "id": "2e66a9d1-be1d-5d20-a2df-820fbaa6bd4d",
+              "name": "_unauthorized_webhook",
+              "type": "boolean",
+              "value": "={{ (() => { const isWh = Boolean($json && typeof $json.body === 'object' && $json.body !== null && ('headers' in $json || 'webhookUrl' in $json || $json.body._source === 'video_factory_studio')); if (!isWh) return false; const h = $json.headers || {}; const studioHdr = String(h['x-video-factory-studio'] ?? '').trim() === '1'; const ctOk = String(h['content-type'] ?? '').toLowerCase().startsWith('application/json'); const noOrigin = !h['origin']; const sfs = String(h['sec-fetch-site'] ?? '').trim().toLowerCase(); const sfsOk = sfs === '' || sfs === 'none'; return !(studioHdr && ctOk && noOrigin && sfsOk); })() }}"
+            }
+          ]
+        }
+      },
+      "id": "30e795f0-d5ce-5c45-a814-3ef9c03b3087",
+      "name": "Capture Studio Input",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        160,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://10.0.2.2:50094/api/defaults",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 5000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "04fb4fd8-2a80-5b63-84a1-b27f73ae749a",
+      "name": "Fetch Studio Defaults",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        360,
+        -100
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "590bd5e0-628d-5063-9725-7a31ea5fb2cd",
+              "name": "_from_studio_webhook",
+              "type": "boolean",
+              "value": "={{ ((typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual') === 'studio_webhook' }}"
+            },
+            {
+              "id": "2494b69f-0e71-5894-9dc6-f8e11b214c2f",
+              "name": "_unauthorized_webhook",
+              "type": "boolean",
+              "value": "={{ typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?._unauthorized_webhook === true }}"
+            },
+            {
+              "id": "5f923c45-39d7-5232-ba70-db24f41844f7",
+              "name": "topic",
+              "type": "string",
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); return inp.topic != null && String(inp.topic).trim() ? String(inp.topic).trim() : \"AI Agents in Production: From Demo Magic to Reliable Systems\"; })() }}"
+            },
+            {
+              "id": "d9b8256f-7535-59e7-aa6e-b00319433987",
+              "name": "target_duration_seconds",
+              "type": "number",
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.target_duration_seconds; if (typeof raw === 'number' && Number.isFinite(raw)) return raw; const m = String(raw ?? '').trim().match(/^(\\d+)/); if (m) return Number(m[1]); if (typeof defs.target_duration_seconds === 'number' && Number.isFinite(defs.target_duration_seconds)) return defs.target_duration_seconds; return 60; })() }}"
+            },
+            {
+              "id": "fbe8ad57-6f22-51ec-b5cb-d81f88d81c6a",
+              "name": "duration_minutes",
+              "type": "number",
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); return typeof inp.duration_minutes === 'number' && Number.isFinite(inp.duration_minutes) ? inp.duration_minutes : 0; })() }}"
+            },
+            {
+              "id": "ca573506-5b11-5da3-bb33-d0b721cfeeec",
+              "name": "spine_template",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.spine_template ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.spine_template !== undefined) return tok && tok.toLowerCase() !== 'auto' && tok.toLowerCase() !== 'default' ? tok : ''; if (tok && tok.toLowerCase() !== 'auto' && tok.toLowerCase() !== 'default') return tok; const dtok = String(defs.spine_template ?? '').trim().split(/\\s+/)[0].toLowerCase(); return dtok && dtok.toLowerCase() !== 'auto' && dtok.toLowerCase() !== 'default' ? dtok : ''; })() }}"
+            },
+            {
+              "id": "941dd2f8-f7d3-516d-92fa-c9c1454870d4",
+              "name": "visual_focus",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.visual_focus ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.visual_focus !== undefined) return tok && tok.toLowerCase() !== 'auto' ? tok : ''; if (tok && tok.toLowerCase() !== 'auto') return tok; const dtok = String(defs.visual_focus ?? '').trim().split(/\\s+/)[0].toLowerCase(); return dtok && dtok.toLowerCase() !== 'auto' ? dtok : ''; })() }}"
+            },
+            {
+              "id": "4b25623d-10d0-5ce8-88dd-2fce62fd763c",
+              "name": "theme_palette",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.theme_palette ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.theme_palette !== undefined) return tok && tok.toLowerCase() !== 'auto' ? tok : ''; if (tok && tok.toLowerCase() !== 'auto') return tok; const dtok = String(defs.theme_palette ?? '').trim().split(/\\s+/)[0].toLowerCase(); return dtok && dtok.toLowerCase() !== 'auto' ? dtok : ''; })() }}"
+            },
+            {
+              "id": "fcf6e13c-4262-5530-8447-e4e188b69f24",
+              "name": "frame_color",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.frame_color ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.frame_color !== undefined) return tok && tok.toLowerCase() !== 'auto' && tok.toLowerCase() !== 'default' ? tok : ''; if (tok && tok.toLowerCase() !== 'auto' && tok.toLowerCase() !== 'default') return tok; const dtok = String(defs.frame_color ?? '').trim().split(/\\s+/)[0].toLowerCase(); return dtok && dtok.toLowerCase() !== 'auto' && dtok.toLowerCase() !== 'default' ? dtok : ''; })() }}"
+            },
+            {
+              "id": "922e202e-6801-5373-85fe-ffcf7cd20804",
+              "name": "script_model",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.script_model ?? '').trim().split(/\\s+/)[0]; if (src === 'studio_webhook' && inp.script_model !== undefined) return tok && tok.toLowerCase() !== 'auto' && tok.toLowerCase() !== 'default' ? tok : ''; if (tok && tok.toLowerCase() !== 'auto' && tok.toLowerCase() !== 'default') return tok; const dtok = String(defs.script_model ?? '').trim().split(/\\s+/)[0]; return dtok && dtok.toLowerCase() !== 'auto' && dtok.toLowerCase() !== 'default' ? dtok : ''; })() }}"
+            },
+            {
+              "id": "f358605a-ce58-5cfe-8c5b-0007d0183b37",
+              "name": "reasoning_effort",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.reasoning_effort ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.reasoning_effort !== undefined) return tok && tok.toLowerCase() !== 'auto' && tok.toLowerCase() !== 'default' ? tok : ''; if (tok && tok.toLowerCase() !== 'auto' && tok.toLowerCase() !== 'default') return tok; const dtok = String(defs.reasoning_effort ?? '').trim().split(/\\s+/)[0].toLowerCase(); return dtok && dtok.toLowerCase() !== 'auto' && dtok.toLowerCase() !== 'default' ? dtok : ''; })() }}"
+            },
+            {
+              "id": "8280c4fa-9d63-567a-84fb-8d93f532177a",
+              "name": "research_enabled",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); if (typeof inp.research_enabled === 'boolean') return String(inp.research_enabled); const rawEnabled = String(inp.research_enabled ?? '').trim().toLowerCase(); if (rawEnabled === 'true' || rawEnabled === 'false') return rawEnabled; const tok = String(inp.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'off') return 'false'; if (tok.startsWith('on_')) return 'true'; if (src === 'studio_webhook' && (inp.research_mode !== undefined || inp.research_enabled !== undefined)) return ''; const dtok = String(defs.research_mode ?? '').trim().toLowerCase(); if (dtok === 'off') return 'false'; if (dtok.startsWith('on_')) return 'true'; return ''; })() }}"
+            },
+            {
+              "id": "e6d0a152-3653-58f6-929b-68c48c32360e",
+              "name": "research_recency_days",
+              "type": "number",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); if (typeof inp.research_recency_days === 'number' && Number.isInteger(inp.research_recency_days) && inp.research_recency_days >= 0) return inp.research_recency_days; const tok = String(inp.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); const m = tok.match(/^on_(\\d+)d$/); if (m) return Number(m[1]); if (src === 'studio_webhook' && inp.research_mode !== undefined) return 0; const dtok = String(defs.research_mode ?? '').trim().toLowerCase(); const dm = dtok.match(/^on_(\\d+)d$/); return dm ? Number(dm[1]) : 0; })() }}"
+            },
+            {
+              "id": "8299207d-75b3-5e7b-b796-12b39e545e89",
+              "name": "audience",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); if (src === 'studio_webhook' && inp.audience !== undefined) return String(inp.audience ?? '').trim(); const raw = String(inp.audience ?? '').trim(); return raw || String(defs.audience ?? '').trim(); })() }}"
+            },
+            {
+              "id": "d370f81f-b098-5e87-9248-10d713a733b9",
+              "name": "key_points",
+              "type": "array",
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); return Array.isArray(inp.key_points) ? inp.key_points : (inp.key_points ? String(inp.key_points).split(/\\r?\\n|;/).map(s => s.trim()).filter(Boolean) : []); })() }}"
+            },
+            {
+              "id": "1c72d30a-71e9-53d2-8dab-79f7b41cd3ba",
+              "name": "tone",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); if (src === 'studio_webhook' && inp.tone !== undefined) return String(inp.tone ?? '').trim(); const raw = String(inp.tone ?? '').trim(); return raw || String(defs.tone ?? '').trim(); })() }}"
+            },
+            {
+              "id": "1ab11ceb-9e1e-5b14-aba7-61ae3ab02396",
+              "name": "tts_voice",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const custom = String(inp.tts_voice_custom ?? '').trim(); if (custom) return custom; const raw = String(inp.tts_voice ?? '').trim(); if (src === 'studio_webhook' && inp.tts_voice !== undefined) { const tok = raw.split(/\\s+/)[0]; return !tok || tok === 'server_default' ? '' : tok; } if (raw) { const tok = raw.split(/\\s+/)[0]; return tok === 'server_default' ? '' : tok; } if (defs.tts_voice !== undefined) { const dv = String(defs.tts_voice ?? '').trim().split(/\\s+/)[0]; return dv === 'server_default' ? '' : dv; } return 'am_liam'; })() }}"
+            },
+            {
+              "id": "494415bb-727a-5081-ab58-d9b775b3f431",
+              "name": "tts_speed",
+              "type": "number",
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.tts_speed; if (typeof raw === 'number' && Number.isFinite(raw)) return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0]; const n = tok ? Number(tok) : NaN; if (Number.isFinite(n)) return n; if (typeof defs.tts_speed === 'number' && Number.isFinite(defs.tts_speed)) return defs.tts_speed; return 1.1; })() }}"
+            },
+            {
+              "id": "664ef363-074c-5d62-8cd2-d7e7edbaecdf",
+              "name": "tts_provider",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.tts_provider ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.tts_provider !== undefined) return tok && tok.toLowerCase() !== 'auto' ? tok : ''; if (tok && tok.toLowerCase() !== 'auto') return tok; const dtok = String(defs.tts_provider ?? '').trim().split(/\\s+/)[0].toLowerCase(); return dtok && dtok.toLowerCase() !== 'auto' ? dtok : ''; })() }}"
+            },
+            {
+              "id": "7403ce58-b939-5c19-ae3c-f3d64207abf8",
+              "name": "presenter",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); if (src === 'studio_webhook' && inp.presenter !== undefined) return String(inp.presenter ?? '').trim(); const raw = String(inp.presenter ?? '').trim(); return raw || String(defs.presenter ?? '').trim(); })() }}"
+            },
+            {
+              "id": "c51141d5-9d06-588e-b74d-4eba04e2fdaf",
+              "name": "call_to_action",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); if (src === 'studio_webhook' && inp.call_to_action !== undefined) return String(inp.call_to_action ?? '').trim(); const raw = String(inp.call_to_action ?? '').trim(); return raw || String(defs.call_to_action ?? '').trim(); })() }}"
+            },
+            {
+              "id": "76c1b15a-9804-5e68-afe9-08336ba4a680",
+              "name": "description_footer",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); if (src === 'studio_webhook' && inp.description_footer !== undefined) return String(inp.description_footer ?? '').trim(); const raw = String(inp.description_footer ?? '').trim(); return raw || String(defs.description_footer ?? '').trim(); })() }}"
+            },
+            {
+              "id": "791d865d-9012-5c86-a2a8-85d51415fdfb",
+              "name": "seed_sources",
+              "type": "array",
+              "value": []
+            },
+            {
+              "id": "2cce9ef2-02ac-5126-845c-703177e5c16a",
+              "name": "draft",
+              "type": "boolean",
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.draft; if (typeof raw === 'boolean') return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'true') return true; if (tok === 'false') return false; if (typeof defs.draft === 'boolean') return defs.draft; return false; })() }}"
+            },
+            {
+              "id": "b6e9441a-c077-5b10-960d-388a8f18f1c2",
+              "name": "background_music",
+              "type": "boolean",
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.background_music; if (typeof raw === 'boolean') return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'true') return true; if (tok === 'false') return false; if (typeof defs.background_music === 'boolean') return defs.background_music; return false; })() }}"
+            },
+            {
+              "id": "5d73973d-0960-5028-a59d-fd5b6bed0fef",
+              "name": "captions_enabled",
+              "type": "boolean",
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.captions_enabled; if (typeof raw === 'boolean') return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'true') return true; if (tok === 'false') return false; if (typeof defs.captions_enabled === 'boolean') return defs.captions_enabled; return false; })() }}"
+            },
+            {
+              "id": "d8319641-9991-5e0a-9b07-4410c4fb4952",
+              "name": "three_pilot_enabled",
+              "type": "boolean",
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.three_pilot_enabled; if (typeof raw === 'boolean') return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'true') return true; if (tok === 'false') return false; if (typeof defs.three_pilot_enabled === 'boolean') return defs.three_pilot_enabled; return false; })() }}"
+            },
+            {
+              "id": "73c861ec-b157-5a25-95a5-2df7efd39c49",
+              "name": "render_drawio_diagrams",
+              "type": "boolean",
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.render_drawio_diagrams; if (typeof raw === 'boolean') return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'true') return true; if (tok === 'false') return false; if (typeof defs.render_drawio_diagrams === 'boolean') return defs.render_drawio_diagrams; return false; })() }}"
+            },
+            {
+              "id": "bd701e9b-a707-5504-b255-cebde3940987",
+              "name": "delivery_targets",
+              "type": "array",
+              "value": []
+            },
+            {
+              "id": "24c6b832-a81c-565c-aab8-2778f3c470f8",
+              "name": "telegram_chat_id",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "6d04798a-c894-5c8a-944a-7246af7344de",
+              "name": "download_mp4",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "7abf5cb2-80b1-5237-b723-d94e4b68f1d6",
+              "name": "upload_to_youtube",
+              "type": "boolean",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); if (src !== 'production_form') return false; return typeof inp.upload_to_youtube === 'boolean' ? inp.upload_to_youtube : String(inp.upload_to_youtube ?? '').trim().split(/\\s+/)[0].toLowerCase() === 'true'; })() }}"
+            },
+            {
+              "id": "07be8a49-4b54-5d51-bdae-a11560daa9db",
+              "name": "upload_thumbnail",
+              "type": "boolean",
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.upload_thumbnail; if (typeof raw === 'boolean') return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'true') return true; if (tok === 'false') return false; if (typeof defs.upload_thumbnail === 'boolean') return defs.upload_thumbnail; return true; })() }}"
+            },
+            {
+              "id": "3767de53-2116-5142-b25b-95d2da6362a0",
+              "name": "upload_captions",
+              "type": "boolean",
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.upload_captions; if (typeof raw === 'boolean') return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'true') return true; if (tok === 'false') return false; if (typeof defs.upload_captions === 'boolean') return defs.upload_captions; return true; })() }}"
+            },
+            {
+              "id": "8f6b2ae2-c2be-504e-bc5e-4ac329044a03",
+              "name": "youtube_privacy_status",
+              "type": "string",
+              "value": "private"
+            },
+            {
+              "id": "cb7f8922-981d-5097-98b6-8eacdc3e0f54",
+              "name": "youtube_category_id",
+              "type": "string",
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.youtube_category_id ?? '').trim().split(/\\s+/)[0]; if (/^\\d{1,2}$/.test(tok)) return tok; const dtok = String(defs.youtube_category_id ?? '').trim().split(/\\s+/)[0]; return /^\\d{1,2}$/.test(dtok) ? dtok : '28'; })() }}"
+            },
+            {
+              "id": "ed377213-979d-56b5-b72b-5334b4ca4bdc",
+              "name": "caption_language",
+              "type": "string",
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.caption_language ?? '').trim().split(/\\s+/)[0]; if (tok) return tok; const dtok = String(defs.caption_language ?? '').trim().split(/\\s+/)[0]; return dtok || 'en'; })() }}"
+            },
+            {
+              "id": "1468b667-ec47-5498-9185-d04084cb44bc",
+              "name": "caption_name",
+              "type": "string",
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const explicit = String(inp.caption_name ?? '').trim(); if (explicit) return explicit; const rawLang = String(inp.caption_language ?? '').trim(); const m = rawLang.match(/\\(([^)]+)\\)/); if (m) return m[1].trim(); const dname = String(defs.caption_name ?? '').trim(); return dname || 'English'; })() }}"
+            },
+            {
+              "id": "501e72b1-d538-5c1c-92fe-d0075d5231e1",
+              "name": "youtube_made_for_kids",
+              "type": "boolean",
+              "value": false
+            },
+            {
+              "id": "34569ddf-13f4-5deb-a2f0-78d802ff1290",
+              "name": "youtube_dry_run",
+              "type": "boolean",
+              "value": false
+            },
+            {
+              "id": "d48bc80f-3f88-5c14-861a-3dd14821057a",
+              "name": "poll_started_at_ms",
+              "type": "number",
+              "value": "={{ Date.now() }}"
+            }
+          ]
+        }
+      },
+      "id": "6219e47b-7f25-55f1-98b7-97c0d09e99e3",
+      "name": "Studio Inputs",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        560,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.2.2:50092/videojob/start",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json._unauthorized_webhook === true ? { topic: \"\" } : ($execution?.id && $workflow?.id ? {\n    topic: $json.topic,\n    duration_minutes: $json.duration_minutes,\n    target_duration_seconds: $json.target_duration_seconds,\n    spine_template: $json.spine_template,\n    audience: $json.audience,\n    key_points: $json.key_points,\n    tone: $json.tone,\n    ...($json.tts_voice && String($json.tts_voice).trim() ? { tts_voice: String($json.tts_voice).trim() } : {}),\n    ...(typeof $json.tts_speed === 'number' && Number.isFinite($json.tts_speed) && $json.tts_speed > 0 ? { tts_speed: $json.tts_speed } : {}),\n    ...($json.tts_provider && String($json.tts_provider).trim() ? { tts_provider: String($json.tts_provider).trim().toLowerCase() } : {}),\n    ...($json.call_to_action && String($json.call_to_action).trim() ? { call_to_action: String($json.call_to_action).trim() } : {}),\n    ...($json.presenter && String($json.presenter).trim() ? { presenter: String($json.presenter).trim() } : {}),\n    ...($json.description_footer && String($json.description_footer).trim() ? { description_footer: String($json.description_footer).trim() } : {}),\n    ...($json.theme_palette && String($json.theme_palette).trim() && String($json.theme_palette).trim().toLowerCase() !== 'auto' ? { theme_palette: String($json.theme_palette).trim().toLowerCase() } : {}),\n    ...($json.frame_color && String($json.frame_color).trim() && !['auto', 'default'].includes(String($json.frame_color).trim().toLowerCase()) ? { frame_color: String($json.frame_color).trim().toLowerCase() } : {}),\n    ...($json.script_model && String($json.script_model).trim() && !['auto', 'default'].includes(String($json.script_model).trim().toLowerCase()) ? { script_model: String($json.script_model).trim() } : {}),\n    ...($json.reasoning_effort && String($json.reasoning_effort).trim() && !['auto', 'default'].includes(String($json.reasoning_effort).trim().toLowerCase()) ? { reasoning_effort: String($json.reasoning_effort).trim().toLowerCase() } : {}),\n    ...($json.research_enabled === true || String($json.research_enabled ?? '').trim().toLowerCase() === 'true' ? { research_enabled: true } : ($json.research_enabled === false || String($json.research_enabled ?? '').trim().toLowerCase() === 'false' ? { research_enabled: false } : {})),\n    ...(typeof $json.research_recency_days === 'number' && Number.isInteger($json.research_recency_days) && $json.research_recency_days > 0 ? { research_recency_days: $json.research_recency_days } : {}),\n    ...($json.visual_focus && String($json.visual_focus).trim() && String($json.visual_focus).trim().toLowerCase() !== 'auto' ? { visual_focus: String($json.visual_focus).trim().toLowerCase() } : {}),\n    seed_sources: $json.seed_sources,\n    draft: $json.draft === true,\n    background_music: $json.background_music === true,\n    captions_enabled: $json.captions_enabled === true,\n    three_pilot_enabled: $json.three_pilot_enabled === true,\n    render_drawio_diagrams: $json.render_drawio_diagrams === true,\n    delivery_targets: $json.delivery_targets,\n    telegram_chat_id: $json.telegram_chat_id,\n    n8n_execution_id: String($execution.id),\n    n8n_workflow_id: $workflow.id\n  } : {})) }}",
+        "options": {
+          "timeout": 30000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "04516e40-45a9-5343-aa72-8877e60e6a39",
+      "name": "Start Studio Job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        -100
+      ],
+      "retryOnFail": false
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, job_id: $node[\"Start Studio Job\"].json.job_id || \"\", status: $node[\"Start Studio Job\"].json.status || \"queued\", preview_url: \"https://clawsrv.tail6629b1.ts.net:50494/jobs/\" + ($node[\"Start Studio Job\"].json.job_id || \"\") }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "56fd1705-7199-5276-9890-76069b273586",
+      "name": "Respond to Studio",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8fa8a65b-d97b-59a4-ba10-0f7995891e86",
+              "name": "job_id",
+              "type": "string",
+              "value": "={{ typeof $json.job_id === 'string' && $json.job_id ? $json.job_id : ($node['Start Studio Job'].json.job_id || '') }}"
+            },
+            {
+              "id": "a4b4c60a-7d44-5f67-8c8c-6c816a7121b4",
+              "name": "poll_started_at_ms",
+              "type": "number",
+              "value": "={{ $node['Studio Inputs'].json.poll_started_at_ms }}"
+            },
+            {
+              "id": "88a9e4aa-9745-5fb6-9807-eb7252f710c1",
+              "name": "download_mp4",
+              "type": "boolean",
+              "value": "={{ $node['Studio Inputs'].json.download_mp4 === true }}"
+            },
+            {
+              "id": "58aa84d8-47de-555b-b1c9-3d81d7fc5ad8",
+              "name": "upload_to_youtube",
+              "type": "boolean",
+              "value": "={{ $node['Studio Inputs'].json.upload_to_youtube === true }}"
+            },
+            {
+              "id": "9cb6cb47-bde9-5c18-a572-59be44fc6c0b",
+              "name": "youtube_category_id",
+              "type": "string",
+              "value": "={{ $node['Studio Inputs'].json.youtube_category_id || '28' }}"
+            },
+            {
+              "id": "21e29505-2935-5be2-960f-8c1aec322b4d",
+              "name": "caption_language",
+              "type": "string",
+              "value": "={{ $node['Studio Inputs'].json.caption_language || 'en' }}"
+            },
+            {
+              "id": "fb27c326-50ad-5dfb-b22a-58c3859f1026",
+              "name": "caption_name",
+              "type": "string",
+              "value": "={{ $node['Studio Inputs'].json.caption_name || 'English' }}"
+            },
+            {
+              "id": "aa9ae181-4dfb-5c33-80e9-4182854878ff",
+              "name": "youtube_made_for_kids",
+              "type": "boolean",
+              "value": "={{ $node['Studio Inputs'].json.youtube_made_for_kids === true }}"
+            },
+            {
+              "id": "a3f5288e-d783-52a5-abad-3882a248ed83",
+              "name": "youtube_dry_run",
+              "type": "boolean",
+              "value": "={{ $node['Studio Inputs'].json.youtube_dry_run === true }}"
+            },
+            {
+              "id": "928ca9dc-1db0-52ec-a813-d434ccce92b2",
+              "name": "upload_thumbnail",
+              "type": "boolean",
+              "value": "={{ $node['Studio Inputs'].json.upload_thumbnail === true }}"
+            },
+            {
+              "id": "7f85eb9d-c5f1-5a99-ab52-dbc277618744",
+              "name": "upload_captions",
+              "type": "boolean",
+              "value": "={{ $node['Studio Inputs'].json.upload_captions === true }}"
+            }
+          ]
+        }
+      },
+      "id": "27adb039-3f53-53ca-8dbc-495f60cc4d1b",
+      "name": "Studio Poll Context",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1120,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
               "id": "3a17e284-9366-5f6e-956d-476065717a30",
               "name": "trigger_source",
               "type": "string",
@@ -706,7 +1183,7 @@
       "typeVersion": 3.4,
       "position": [
         160,
-        180
+        260
       ]
     },
     {
@@ -743,7 +1220,7 @@
       "typeVersion": 4.2,
       "position": [
         360,
-        180
+        260
       ],
       "onError": "continueRegularOutput"
     },
@@ -1048,46 +1525,175 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        820,
+        780,
         300
       ],
       "retryOnFail": false
     },
     {
       "parameters": {
-        "conditions": {
-          "boolean": [
+        "options": {},
+        "assignments": {
+          "assignments": [
             {
-              "value1": "={{ $node[\"Production Inputs\"].json[\"_from_studio_webhook\"] === true }}",
-              "value2": true
+              "id": "f7ce83f4-fad1-5441-8665-7f60b7aeef04",
+              "name": "job_id",
+              "type": "string",
+              "value": "={{ typeof $json.job_id === 'string' && $json.job_id ? $json.job_id : ($node['Start Video Job'].json.job_id || '') }}"
+            },
+            {
+              "id": "e2d0772d-a2ef-520d-b814-08cee495db30",
+              "name": "poll_started_at_ms",
+              "type": "number",
+              "value": "={{ $node['Production Inputs'].json.poll_started_at_ms }}"
+            },
+            {
+              "id": "ec9b0e2e-add8-5e07-ae2d-448deef7b62c",
+              "name": "download_mp4",
+              "type": "boolean",
+              "value": "={{ $node['Production Inputs'].json.download_mp4 === true }}"
+            },
+            {
+              "id": "3d7553d1-3a07-5dce-ae44-18d42890cb66",
+              "name": "upload_to_youtube",
+              "type": "boolean",
+              "value": "={{ $node['Production Inputs'].json.upload_to_youtube === true }}"
+            },
+            {
+              "id": "2cd17969-ff6b-5f42-a9d4-6ec0448f7099",
+              "name": "youtube_category_id",
+              "type": "string",
+              "value": "={{ $node['Production Inputs'].json.youtube_category_id || '28' }}"
+            },
+            {
+              "id": "8365a094-fd69-506a-a83a-87b9256ed35f",
+              "name": "caption_language",
+              "type": "string",
+              "value": "={{ $node['Production Inputs'].json.caption_language || 'en' }}"
+            },
+            {
+              "id": "aadff859-3ee9-5a77-b2e2-ed1994c4c405",
+              "name": "caption_name",
+              "type": "string",
+              "value": "={{ $node['Production Inputs'].json.caption_name || 'English' }}"
+            },
+            {
+              "id": "53ea53e8-84ff-5f18-9474-ad3628e2664d",
+              "name": "youtube_made_for_kids",
+              "type": "boolean",
+              "value": "={{ $node['Production Inputs'].json.youtube_made_for_kids === true }}"
+            },
+            {
+              "id": "554c518e-9949-5929-aeca-080752901a48",
+              "name": "youtube_dry_run",
+              "type": "boolean",
+              "value": "={{ $node['Production Inputs'].json.youtube_dry_run === true }}"
+            },
+            {
+              "id": "3ca6080f-33ef-5706-8ded-05d7750fb6ef",
+              "name": "upload_thumbnail",
+              "type": "boolean",
+              "value": "={{ $node['Production Inputs'].json.upload_thumbnail === true }}"
+            },
+            {
+              "id": "7a4ed39f-10bd-541f-af83-c61549bd8735",
+              "name": "upload_captions",
+              "type": "boolean",
+              "value": "={{ $node['Production Inputs'].json.upload_captions === true }}"
             }
           ]
         }
       },
-      "id": "74f3fdec-6ee0-5831-9160-8c9547e26f4d",
-      "name": "From Studio Webhook?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 1,
+      "id": "16ef10e0-4043-553c-b6ae-ca27be28f6c5",
+      "name": "Form Poll Context",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
       "position": [
-        950,
+        980,
         300
       ]
     },
     {
       "parameters": {
-        "respondWith": "json",
-        "responseBody": "={{ JSON.stringify({ ok: true, job_id: $node[\"Start Video Job\"].json.job_id || \"\", status: $node[\"Start Video Job\"].json.status || \"queued\", preview_url: \"https://clawsrv.tail6629b1.ts.net:50494/jobs/\" + ($node[\"Start Video Job\"].json.job_id || \"\") }) }}",
-        "options": {
-          "responseCode": 200
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "25a11369-7cd7-5560-a204-3074ee3437ec",
+              "name": "job_id",
+              "type": "string",
+              "value": "={{ typeof $json.job_id === 'string' ? $json.job_id : '' }}"
+            },
+            {
+              "id": "a5c9f8fc-bc4b-5a95-8196-0d5771154937",
+              "name": "poll_started_at_ms",
+              "type": "number",
+              "value": "={{ $json.poll_started_at_ms }}"
+            },
+            {
+              "id": "7cc9929c-8185-5c35-914e-c521e3cc37f8",
+              "name": "download_mp4",
+              "type": "boolean",
+              "value": "={{ $json.download_mp4 === true }}"
+            },
+            {
+              "id": "8b65170c-5e01-5952-abc2-39f89bf256f7",
+              "name": "upload_to_youtube",
+              "type": "boolean",
+              "value": "={{ $json.upload_to_youtube === true }}"
+            },
+            {
+              "id": "527246fd-6b1e-5832-9a51-b7817fac8bac",
+              "name": "youtube_category_id",
+              "type": "string",
+              "value": "={{ $json.youtube_category_id || '28' }}"
+            },
+            {
+              "id": "3bb188ad-0f9a-54db-bbc6-1cb93517f522",
+              "name": "caption_language",
+              "type": "string",
+              "value": "={{ $json.caption_language || 'en' }}"
+            },
+            {
+              "id": "e1884698-5fe7-5f21-b861-b9d7fbf8c863",
+              "name": "caption_name",
+              "type": "string",
+              "value": "={{ $json.caption_name || 'English' }}"
+            },
+            {
+              "id": "ded1933e-6a5b-5691-9de0-0cc071efb72c",
+              "name": "youtube_made_for_kids",
+              "type": "boolean",
+              "value": "={{ $json.youtube_made_for_kids === true }}"
+            },
+            {
+              "id": "d4357479-6d47-5a65-8d6a-448ca4499fd8",
+              "name": "youtube_dry_run",
+              "type": "boolean",
+              "value": "={{ $json.youtube_dry_run === true }}"
+            },
+            {
+              "id": "d11d612a-12e8-5e44-93ae-6644e95bb8fd",
+              "name": "upload_thumbnail",
+              "type": "boolean",
+              "value": "={{ $json.upload_thumbnail === true }}"
+            },
+            {
+              "id": "06faa2e5-6df4-5a13-b8b4-40ac3e5aca51",
+              "name": "upload_captions",
+              "type": "boolean",
+              "value": "={{ $json.upload_captions === true }}"
+            }
+          ]
         }
       },
-      "id": "56fd1705-7199-5276-9890-76069b273586",
-      "name": "Respond to Studio",
-      "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.1,
+      "id": "7962596c-1f0b-56b3-b444-7e687634759b",
+      "name": "Job Poll Context",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
       "position": [
-        1080,
-        140
+        1160,
+        220
       ]
     },
     {
@@ -1100,14 +1706,14 @@
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1,
       "position": [
-        1200,
+        1320,
         300
       ]
     },
     {
       "parameters": {
         "method": "GET",
-        "url": "=http://10.0.2.2:50092/videojob/status/{{$node[\"Start Video Job\"].json[\"job_id\"]}}?view=preview",
+        "url": "=http://10.0.2.2:50092/videojob/status/{{$node[\"Job Poll Context\"].json[\"job_id\"]}}?view=preview",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -1137,7 +1743,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1420,
+        1480,
         300
       ],
       "retryOnFail": true,
@@ -1169,7 +1775,7 @@
         "conditions": {
           "boolean": [
             {
-              "value1": "={{ ['queued', 'processing', 'running'].includes($json.status) && Number.isFinite($node[\"Production Inputs\"].json.poll_started_at_ms) && Date.now() - $node[\"Production Inputs\"].json.poll_started_at_ms < 5100000 && $runIndex < 55 }}",
+              "value1": "={{ ['queued', 'processing', 'running'].includes($json.status) && Number.isFinite($node[\"Job Poll Context\"].json.poll_started_at_ms) && Date.now() - $node[\"Job Poll Context\"].json.poll_started_at_ms < 5100000 && $runIndex < 55 }}",
               "value2": true
             }
           ]
@@ -1297,7 +1903,7 @@
         "conditions": {
           "boolean": [
             {
-              "value1": "={{ $node[\"Production Inputs\"].json[\"download_mp4\"] === true }}",
+              "value1": "={{ $node[\"Job Poll Context\"].json[\"download_mp4\"] === true }}",
               "value2": true
             }
           ]
@@ -1314,7 +1920,7 @@
     },
     {
       "parameters": {
-        "url": "=http://10.0.2.2:50092/videojob/download/{{$node[\"Start Video Job\"].json[\"job_id\"]}}",
+        "url": "=http://10.0.2.2:50092/videojob/download/{{$node[\"Job Poll Context\"].json[\"job_id\"]}}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -1572,7 +2178,7 @@
         "conditions": {
           "boolean": [
             {
-              "value1": "={{ $node[\"Production Inputs\"].json[\"upload_to_youtube\"] === true }}",
+              "value1": "={{ $node[\"Job Poll Context\"].json[\"upload_to_youtube\"] === true }}",
               "value2": true
             }
           ]
@@ -1604,7 +2210,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({\n    job_id: $json.job_id,\n    privacy_status: \"private\",\n    category_id: $node[\"Production Inputs\"].json[\"youtube_category_id\"] || \"28\",\n    caption_language: $node[\"Production Inputs\"].json[\"caption_language\"] || \"en\",\n    caption_name: $node[\"Production Inputs\"].json[\"caption_name\"] || \"English\",\n    made_for_kids: $node[\"Production Inputs\"].json[\"youtube_made_for_kids\"] === true,\n    dry_run: $node[\"Production Inputs\"].json[\"youtube_dry_run\"] === true,\n    upload_thumbnail: $node[\"Production Inputs\"].json[\"upload_thumbnail\"] === true,\n    upload_captions: $node[\"Production Inputs\"].json[\"upload_captions\"] === true,\n    timeout: 600\n  }) }}",
+        "jsonBody": "={{ JSON.stringify({\n    job_id: $json.job_id,\n    privacy_status: \"private\",\n    category_id: $node[\"Job Poll Context\"].json[\"youtube_category_id\"] || \"28\",\n    caption_language: $node[\"Job Poll Context\"].json[\"caption_language\"] || \"en\",\n    caption_name: $node[\"Job Poll Context\"].json[\"caption_name\"] || \"English\",\n    made_for_kids: $node[\"Job Poll Context\"].json[\"youtube_made_for_kids\"] === true,\n    dry_run: $node[\"Job Poll Context\"].json[\"youtube_dry_run\"] === true,\n    upload_thumbnail: $node[\"Job Poll Context\"].json[\"upload_thumbnail\"] === true,\n    upload_captions: $node[\"Job Poll Context\"].json[\"upload_captions\"] === true,\n    timeout: 600\n  }) }}",
         "options": {
           "timeout": 900000,
           "allowUnauthorizedCerts": false,
@@ -1684,7 +2290,73 @@
       "main": [
         [
           {
-            "node": "Capture Trigger Input",
+            "node": "Capture Studio Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Capture Studio Input": {
+      "main": [
+        [
+          {
+            "node": "Fetch Studio Defaults",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Studio Defaults": {
+      "main": [
+        [
+          {
+            "node": "Studio Inputs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Studio Inputs": {
+      "main": [
+        [
+          {
+            "node": "Start Studio Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start Studio Job": {
+      "main": [
+        [
+          {
+            "node": "Respond to Studio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond to Studio": {
+      "main": [
+        [
+          {
+            "node": "Studio Poll Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Studio Poll Context": {
+      "main": [
+        [
+          {
+            "node": "Job Poll Context",
             "type": "main",
             "index": 0
           }
@@ -1750,32 +2422,25 @@
       "main": [
         [
           {
-            "node": "From Studio Webhook?",
+            "node": "Form Poll Context",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "From Studio Webhook?": {
+    "Form Poll Context": {
       "main": [
         [
           {
-            "node": "Respond to Studio",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Wait",
+            "node": "Job Poll Context",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Respond to Studio": {
+    "Job Poll Context": {
       "main": [
         [
           {
