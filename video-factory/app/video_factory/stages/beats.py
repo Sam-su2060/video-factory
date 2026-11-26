@@ -47,6 +47,10 @@ VALID_MOTION_SCENES = (
 VALID_BEAT_TYPES = {
     "cold-open-hook",
     "evidence-shot",
+    "editorial-split",
+    "benchmark-bar",
+    "leaderboard-row",
+    "metric-card",
     "code-line-focus",
     "terminal-step",
     "diagram-reveal-node",
@@ -784,7 +788,50 @@ def _select_beat_type_and_focus(
             {"mode": "pan-focus", "start_scale": 1.0, "end_scale": 1.2, "focus_box": {"x": 0.1, "y": 0.15, "width": 0.8, "height": 0.7}},
         )
 
-    # 5. Comparison or table row focus
+    # 5. Editorial split, benchmark chart, leaderboard, or metric scorecard
+    editorial_clipping = section.get("editorial_clipping")
+    if isinstance(editorial_clipping, dict) and str(editorial_clipping.get("excerpt", "")).strip():
+        right_items = (
+            (section.get("benchmark_chart") or {}).get("items")
+            or section.get("leaderboard_items")
+            or section.get("metric_cards")
+            or []
+        )
+        focus_idx = min(max(0, len(right_items) - 1), beat_index) if isinstance(right_items, list) and right_items else 0
+        return (
+            "editorial-split",
+            {"focus_index": focus_idx, "total_items": len(right_items) if isinstance(right_items, list) else 0},
+            {"mode": "pan-focus", "start_scale": 1.0, "end_scale": MAX_CAMERA_SCALE, "focus_box": {"x": 0.08, "y": 0.16, "width": 0.84, "height": 0.68}},
+        )
+
+    benchmark_chart = section.get("benchmark_chart")
+    if isinstance(benchmark_chart, dict) and isinstance(benchmark_chart.get("items"), list) and len(benchmark_chart["items"]) >= 2:
+        item_count = len(benchmark_chart["items"])
+        return (
+            "benchmark-bar",
+            {"focus_index": min(item_count - 1, beat_index), "total_items": item_count},
+            {"mode": "pan-focus", "start_scale": 1.0, "end_scale": MAX_CAMERA_SCALE, "focus_box": {"x": 0.1, "y": 0.18, "width": 0.8, "height": 0.64}},
+        )
+
+    leaderboard_items = section.get("leaderboard_items")
+    if isinstance(leaderboard_items, list) and len(leaderboard_items) >= 2:
+        item_count = len(leaderboard_items)
+        return (
+            "leaderboard-row",
+            {"focus_index": min(item_count - 1, beat_index), "total_items": item_count},
+            {"mode": "pan-focus", "start_scale": 1.0, "end_scale": MAX_CAMERA_SCALE, "focus_box": {"x": 0.1, "y": 0.18, "width": 0.8, "height": 0.64}},
+        )
+
+    metric_cards = section.get("metric_cards")
+    if isinstance(metric_cards, list) and len(metric_cards) >= 2:
+        item_count = len(metric_cards)
+        return (
+            "metric-card",
+            {"focus_index": min(item_count - 1, beat_index), "total_items": item_count},
+            {"mode": "pan-focus", "start_scale": 1.0, "end_scale": MAX_CAMERA_SCALE, "focus_box": {"x": 0.1, "y": 0.18, "width": 0.8, "height": 0.64}},
+        )
+
+    # 5b. Comparison or table row focus
     comparisons = section.get("comparison_items")
     table_rows = section.get("table_rows")
     if (isinstance(comparisons, list) and len(comparisons) >= 2) or (isinstance(table_rows, list) and table_rows):

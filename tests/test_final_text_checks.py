@@ -172,7 +172,13 @@ class FinalTextReportTest(unittest.TestCase):
                     "diagram_nodes": [{"id": "not-a-claim-123", "label": "99 percent", "kind": "service"}],
                     "diagram_edges": [{"from": "a", "to": "b", "label": "99 seconds"}],
                     "beats": [{"focal_target": {"quote_text": "99 percent", "stat_value": "99 seconds"}}],
-                    "logo_row": [{"name": "99 percent", "trademark_notice": "Fixture notice", "attribution": "Fixture attribution"}]}
+                    "logo_row": [{"name": "99 percent", "trademark_notice": "Fixture notice", "attribution": "Fixture attribution"}],
+                    "benchmark_chart": {"title": "99 percent", "items": [{"label": "A", "value": 99}]},
+                    "leaderboard_items": [{"rank": 1, "name": "Model", "score": "99 percent"}],
+                    "metric_cards": [{"label": "Latency", "value": "99 seconds"}],
+                    "editorial_clipping": {"excerpt": "Score is 99 percent.", "source_label": "Official 99"},
+                    "code_callouts": [{"line": 1, "label": "99 seconds"}],
+                    "source_citation": "Source 99"}
         self.assertEqual(set(VISIBLE_FIELDS), set(payloads))
         for key, value in payloads.items():
             script, prepared, claims = fixture()

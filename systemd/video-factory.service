@@ -28,6 +28,7 @@ Environment=VIDEO_FACTORY_KOKORO_VOICE=am_michael
 Environment=VIDEO_FACTORY_TTS_VOICE=en-US-ChristopherNeural
 Environment=VIDEO_FACTORY_RENDER_CONCURRENCY=3
 Environment=VIDEO_FACTORY_MIN_FREE_BYTES=5368709120
+Environment=VIDEO_FACTORY_RESEARCH=true
 EnvironmentFile=/var/lib/video-factory/current/runtime.env
 ExecStartPre=/usr/bin/install -d -m 0700 -o openclawsvc -g openclawsvc /run/openclaw
 ExecStartPre=/usr/bin/install -d -m 0700 -o openclawsvc -g openclawsvc /run/openclaw/xdg
@@ -35,7 +36,7 @@ ExecStartPre=/usr/bin/test -r /var/lib/video-factory/current/app/video_factory/s
 ExecStartPre=/usr/bin/test -r /var/lib/video-factory/current/remotion/src/Root.tsx
 ExecStartPre=/usr/bin/test -r /var/lib/video-factory/current/remotion/scripts/precompute-elk-layout.mjs
 ExecStartPre=/usr/bin/test -r /run/video-factory/video-factory.env
-ExecStart=/usr/bin/podman run --pull=never --replace --rm --name video-factory --cpus=4 --memory=10g --network slirp4netns:allow_host_loopback=true -p 127.0.0.1:50090:50090 --env-file /run/video-factory/video-factory.env --env VIDEO_FACTORY_OPENROUTER_MODEL --env VIDEO_FACTORY_OPENROUTER_REASONING_EFFORT --env VIDEO_FACTORY_POLISH_MODEL --env VIDEO_FACTORY_POLISH_REASONING_EFFORT --env VIDEO_FACTORY_TTS_PROVIDER --env VIDEO_FACTORY_KOKORO_URL --env VIDEO_FACTORY_KOKORO_MODEL --env VIDEO_FACTORY_KOKORO_VOICE --env VIDEO_FACTORY_TTS_VOICE --env VIDEO_FACTORY_RENDER_CONCURRENCY --env VIDEO_FACTORY_MIN_FREE_BYTES --env N8N_BRIDGE_TOKEN --env VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS --env HOST_VIDEO_FACTORY_DATA_DIR -v /home/user3/n8n_srv/video-factory/data:/app/data:Z -v /var/lib/video-factory/current/app/video_factory:/app/video_factory:ro,Z -v /var/lib/video-factory/current/remotion/src:/app/remotion/src:ro,Z -v /var/lib/video-factory/current/remotion/scripts:/app/remotion/scripts:ro,Z ${VIDEO_FACTORY_IMAGE}
+ExecStart=/usr/bin/podman run --pull=never --replace --rm --name video-factory --cpus=4 --memory=10g --network slirp4netns:allow_host_loopback=true -p 127.0.0.1:50090:50090 --env-file /run/video-factory/video-factory.env --env VIDEO_FACTORY_OPENROUTER_MODEL --env VIDEO_FACTORY_OPENROUTER_REASONING_EFFORT --env VIDEO_FACTORY_POLISH_MODEL --env VIDEO_FACTORY_POLISH_REASONING_EFFORT --env VIDEO_FACTORY_TTS_PROVIDER --env VIDEO_FACTORY_KOKORO_URL --env VIDEO_FACTORY_KOKORO_MODEL --env VIDEO_FACTORY_KOKORO_VOICE --env VIDEO_FACTORY_TTS_VOICE --env VIDEO_FACTORY_RENDER_CONCURRENCY --env VIDEO_FACTORY_MIN_FREE_BYTES --env VIDEO_FACTORY_RESEARCH --env N8N_BRIDGE_TOKEN --env VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS --env HOST_VIDEO_FACTORY_DATA_DIR -v /home/user3/n8n_srv/video-factory/data:/app/data:Z -v /var/lib/video-factory/current/app/video_factory:/app/video_factory:ro,Z -v /var/lib/video-factory/current/remotion/src:/app/remotion/src:ro,Z -v /var/lib/video-factory/current/remotion/scripts:/app/remotion/scripts:ro,Z ${VIDEO_FACTORY_IMAGE}
 ExecStop=/usr/bin/podman rm -f video-factory
 Restart=always
 RestartSec=5

@@ -73,14 +73,14 @@ export const resolveRenderTiming = (
 ): RenderTiming => {
   const content = sections.length ? sections : [{ id: "fallback", duration_seconds: 6 }];
   if (!explicit) {
-    let cursor = 15;
+    let cursor = 90;
     const entries = content.map(section => {
       const start = cursor;
       cursor += Math.max(1, Math.round(section.duration_seconds * 30)) + 17;
       return { id: section.id, start_frame: start, end_frame: cursor, audio_start_frame: start + 7, audio_end_frame: cursor - 10 };
     });
     return { version: "timeline-v1", fps: 30, total_duration_frames: cursor + 150,
-      intro: { start_frame: 0, end_frame: 15 }, outro: { start_frame: cursor, end_frame: cursor + 150 }, sections: entries };
+      intro: { start_frame: 0, end_frame: 90 }, outro: { start_frame: cursor, end_frame: cursor + 150 }, sections: entries };
   }
   if (explicit.version !== "timeline-v1" || explicit.fps !== 30 || !integer(explicit.total_duration_frames) ||
       explicit.sections.length !== content.length) throw new Error("Invalid render timeline");

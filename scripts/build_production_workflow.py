@@ -428,6 +428,7 @@ def build_workflow() -> dict:
                 "code (Favor code, YAML config & terminal walkthroughs)",
                 "motion (Favor animated 2D motion graphics scenes)",
                 "tables (Favor comparison cards & decision tables)",
+                "editorial (Favor benchmark charts & split-screen evidence)",
             ],
         ),
         _form_dropdown_field(
@@ -442,6 +443,7 @@ def build_workflow() -> dict:
                 "purple-neon (Deep Violet + Purple)",
                 "amber-incident (Slate Navy + Amber)",
                 "rose-pulse (Plum Navy + Rose)",
+                "editorial-obsidian (Matte Obsidian + Electric Blue)",
             ],
         ),
         _form_dropdown_field(

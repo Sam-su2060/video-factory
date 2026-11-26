@@ -31,7 +31,7 @@ MIN_POLL_INTERVAL = 10
 _TTS_VOICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 THEME_PALETTES = {
     "midnight-cyan", "teal-frost", "indigo-violet", "emerald-ops",
-    "purple-neon", "amber-incident", "rose-pulse",
+    "purple-neon", "amber-incident", "rose-pulse", "editorial-obsidian",
 }
 _OPENROUTER_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}/[a-z0-9][a-z0-9._:-]{0,80}$")
 ALLOWED_SCRIPT_MODELS = {
@@ -43,7 +43,7 @@ ALLOWED_SCRIPT_MODELS = {
 }
 ALLOWED_REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh"}
 FRAME_COLORS = {"purple", "cyan", "emerald", "blue", "amber", "rose", "theme", "none"}
-VISUAL_FOCUS_VALUES = {"diagrams", "code", "motion", "tables"}
+VISUAL_FOCUS_VALUES = {"diagrams", "code", "motion", "tables", "editorial"}
 CREATIVE_BRIEF_FIELDS = {
     "audience", "key_points", "tone", "draft", "background_music",
     "captions_enabled", "three_pilot_enabled", "visual_test_preset",

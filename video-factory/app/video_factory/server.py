@@ -36,6 +36,10 @@ from .stages.research import (
     cited_source_urls, validate_source_url,
     validated_claims,
 )
+from .stages.intake import (
+    classify_video_request,
+    format_architect_evidence_brief,
+)
 from .claims import (
     CLAIM_SCHEMA_VERSION, ClaimReferenceError, INTERNAL_REFERENCE_RE, compact_claim_catalog,
     validate_claim_ids, validate_sections, validate_script_claims, apply_text_rewrites,
@@ -259,9 +263,17 @@ DEFAULT_RESEARCH_PREFERRED = [
     "prometheus.io", "grafana.com", "opentelemetry.io", "sre.google", "cncf.io", "landscape.cncf.io", "n8n.io",
     # Standards / specs / security
     "datatracker.ietf.org", "rfc-editor.org", "w3.org", "nist.gov", "owasp.org", "iso.org", "docs.github.com",
-    # AI / ML primary sources
+    # AI / ML primary sources & independent benchmarks
     "pytorch.org", "tensorflow.org", "huggingface.co", "arxiv.org", "openai.com", "anthropic.com",
-    "ai.google.dev", "platform.openai.com", "docs.anthropic.com", "modelcontextprotocol.io", "langchain.com",
+    "ai.google.dev", "blog.google", "deepmind.google", "research.google",
+    "platform.openai.com", "cdn.openai.com", "docs.anthropic.com",
+    "ai.meta.com", "llama.com", "mistral.ai", "docs.mistral.ai",
+    "x.ai", "docs.x.ai", "deepseek.com", "api-docs.deepseek.com",
+    "github.blog", "azure.microsoft.com", "aws.amazon.com", "vercel.com", "nextjs.org",
+    "supabase.com", "stripe.com", "docs.stripe.com",
+    "artificialanalysis.ai", "lmarena.ai", "redwoodresearch.org", "wiz.io",
+    "cisa.gov", "nvd.nist.gov",
+    "modelcontextprotocol.io", "langchain.com",
     # Ranking only: hosting-platform authority requires a curated project,
     # immutable revision, selected raw path and controlled plain-text acquisition.
     "github.com", "raw.githubusercontent.com", "gitlab.com",
@@ -460,7 +472,16 @@ VIDEO_FACTORY_DIAGRAM_BRIDGE_URLS = [
 ]
 HOST_VIDEO_FACTORY_DATA_DIR = Path(os.environ.get("HOST_VIDEO_FACTORY_DATA_DIR", "/var/lib/video-factory/data"))
 CONTAINER_VIDEO_FACTORY_DATA_DIR = Path("/app/data")
-NARRATION_WORDS_PER_SECOND = 2.0
+def _narration_wps_base() -> float:
+    raw = os.environ.get("VIDEO_FACTORY_NARRATION_WPS", "2.0").strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 2.0
+    return max(1.6, min(3.0, value))
+
+
+NARRATION_WORDS_PER_SECOND = _narration_wps_base()
 
 
 def tts_speed_multiplier() -> float:
@@ -491,6 +512,10 @@ VALID_VISUAL_HINTS = {
     "config",
     "timeline",
     "table",
+    "benchmark",
+    "leaderboard",
+    "scorecard",
+    "editorial",
 }
 
 VISUAL_HINT_ALIASES = {
@@ -503,6 +528,15 @@ VISUAL_HINT_ALIASES = {
     "yaml": "config",
     "json": "config",
     "manifest": "config",
+    "chart": "benchmark",
+    "metrics": "scorecard",
+    "pricing": "scorecard",
+    "specs": "scorecard",
+    "ranking": "leaderboard",
+    "rankings": "leaderboard",
+    "clipping": "editorial",
+    "document": "editorial",
+    "evidence_split": "editorial",
 }
 
 # 'diagram', 'architecture', and 'workflow' all render as a diagram panel, so
@@ -617,6 +651,7 @@ THEME_PALETTES = (
     "purple-neon",
     "amber-incident",
     "rose-pulse",
+    "editorial-obsidian",
 )
 
 ALLOWED_SCRIPT_MODELS = (
@@ -672,6 +707,11 @@ VISUAL_FOCUS_GUIDANCE = {
     "tables": (
         "VISUAL FOCUS (tables): Favor structured comparison cards and decision tables for trade-offs, "
         "benchmarks, and criteria matrices. "
+    ),
+    "editorial": (
+        "VISUAL FOCUS (editorial): Favor clean data journalism treatments — 'editorial' split-screen "
+        "document clippings paired with 'benchmark' bar charts, 'leaderboard' rankings, and 'scorecard' "
+        "metric/pricing cards anchored to verified source claims. "
     ),
 }
 
@@ -3030,7 +3070,8 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
                     seed_sources: Optional[list[str]] = None,
                     enabled_override: Optional[bool] = None,
                     model_override: str = "",
-                    reasoning_effort: str = "") -> Optional[dict[str, Any]]:
+                    reasoning_effort: str = "",
+                    extra_queries: Optional[list[str]] = None) -> Optional[dict[str, Any]]:
     """Snapshot fetched text and check exact-excerpt provenance, not semantic truth.
 
     Disabled returns None. Provider/format failures leave an explicit ungrounded
@@ -3041,7 +3082,7 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
     """
     effective_enabled = RESEARCH_ENABLED if enabled_override is None else bool(enabled_override)
     seeds = normalize_seed_sources(seed_sources)
-    if seeds and not (effective_enabled and RESEARCH_STRICT_FETCH):
+    if seeds and not (effective_research := (effective_enabled and RESEARCH_STRICT_FETCH)):
         raise RuntimeError("Seed sources require enabled strict research")
     if not effective_enabled:
         return None
@@ -3066,12 +3107,36 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
         # Explicit seeds avoid an incidental paid discovery call.
         results = [{"url": url} for url in seeds]
     else:
-        try:
-            results = search_sources(query, max_results=RESEARCH_MAX_RESULTS, include_domains=domains, recency_days=days)
-        except Exception:
+        queries: list[str] = [query]
+        if isinstance(extra_queries, list):
+            seen_q = {query.casefold()}
+            for extra in extra_queries:
+                cleaned_q = " ".join(str(extra or "").split()).strip()
+                if cleaned_q and cleaned_q.casefold() not in seen_q:
+                    seen_q.add(cleaned_q.casefold())
+                    queries.append(cleaned_q)
+                if len(queries) >= 3:
+                    break
+        results = []
+        seen_urls: set[str] = set()
+        succeeded_queries = 0
+        for q_text in queries:
+            try:
+                batch = search_sources(q_text, max_results=RESEARCH_MAX_RESULTS, include_domains=domains, recency_days=days)
+                if not isinstance(batch, list):
+                    continue
+                succeeded_queries += 1
+                for item in batch:
+                    if not isinstance(item, dict):
+                        continue
+                    raw_url = str(item.get("url") or "").strip()
+                    if raw_url and raw_url not in seen_urls:
+                        seen_urls.add(raw_url)
+                        results.append(item)
+            except Exception:
+                continue
+        if succeeded_queries == 0:
             return finish([], {}, ["search_failed"])
-    if not isinstance(results, list):
-        return finish([], {}, ["search_failed"])
     eligible, errors = [], []
     for item in results[:max(0, min(RESEARCH_MAX_RESULTS, 20))]:
         if not isinstance(item, dict):
@@ -3170,7 +3235,18 @@ def _section_word_range(words_per_section: int) -> tuple[int, int]:
     return min_words, max_words
 
 
-def build_architect_prompt(topic: str, duration_minutes: Optional[float], audience: str = "", key_points: Any = None, tone: str = "", spine_template: str = "", visual_focus: str = "", three_pilot_enabled: bool = False) -> str:
+def build_architect_prompt(
+    topic: str,
+    duration_minutes: Optional[float],
+    audience: str = "",
+    key_points: Any = None,
+    tone: str = "",
+    spine_template: str = "",
+    visual_focus: str = "",
+    three_pilot_enabled: bool = False,
+    intake_plan: Optional[dict[str, Any]] = None,
+    evidence_brief: str = "",
+) -> str:
     """Storyboard/design pass: a director plans structure and visuals before any narration is written."""
     brief = (
         _format_brief(audience, key_points, tone)
@@ -3178,6 +3254,13 @@ def build_architect_prompt(topic: str, duration_minutes: Optional[float], audien
         + _format_visual_focus(visual_focus)
         + _format_three_pilot_guidance(three_pilot_enabled)
     )
+    if evidence_brief:
+        brief += f"{evidence_brief} "
+    elif isinstance(intake_plan, dict) and intake_plan.get("request_category"):
+        brief += (
+            f"REQUEST CATEGORY: {intake_plan['request_category']}. "
+            f"EDITORIAL ANGLE: {intake_plan.get('editorial_angle', '')} "
+        )
     section_count = _target_section_count(duration_minutes or DEFAULT_AUTO_DURATION_MINUTES)
     max_diagrams = max(1, int(section_count * 0.4 + 0.5))
     if duration_minutes:
@@ -3195,17 +3278,17 @@ def build_architect_prompt(topic: str, duration_minutes: Optional[float], audien
         f"technical YouTube explainer about '{topic}'. Design the storyboard ONLY — no narration text. "
         f"{brief}"
         f"{duration_field}"
-        "Think like a professional studio: every section needs a deliberate visual treatment that best teaches "
-        "that section's idea, and the video as a whole must feel visually varied and cinematic. "
+        "Think like a professional editorial studio: every section needs a deliberate visual treatment that best teaches "
+        "that section's idea, and the video as a whole must feel visually varied, crisp, and stitched around one continuous thesis. "
         "EVIDENCE FIRST: This storyboard is a plan, not factual evidence. Do not invent incidents, measurements "
         "or observed command output. Plan one concrete problem, implementation, failure mode and remedy; "
         "use an explicitly hypothetical scenario when no documented incident is supplied. "
-        "COLD OPEN: Start with that specific failure or decision and the concrete lesson, not broad adoption claims. "
+        "COLD OPEN (FIRST 15 SECONDS): Start with a counter-intuitive contrast, surprising finding, or concrete decision stake, not broad adoption claims. "
         "Plan tool-specific examples only where supported; otherwise use disclosed non-executable pseudocode "
         "or a conceptual visual, never invented monitoring-tool/dashboard commands. "
         f"Return ONLY valid JSON: {{\"title\":\"...\",\"subtitle\":\"...\",\"narrative_arc\":\"one-sentence story spine\","
         "\"sections\":[{\"section_title\":\"2-5 words\",\"objective\":\"one sentence: what the viewer learns\","
-        "\"visual_hint\":\"diagram|architecture|workflow|terminal|config|code|table|comparison|motion|concept\","
+        "\"visual_hint\":\"diagram|architecture|workflow|terminal|config|code|table|comparison|benchmark|leaderboard|scorecard|editorial|motion|concept\","
         "\"visual_reason\":\"why this visual teaches this section best\","
         "\"diagram_archetype\":\"layered-architecture|request-flow|pipeline|feedback-loop|hub-and-spoke\"}]}. "
         f"Plan exactly {max(4, section_count - 1)}-{section_count} sections. "
@@ -3213,13 +3296,15 @@ def build_architect_prompt(topic: str, duration_minutes: Optional[float], audien
         "'diagram', 'architecture', and 'workflow' all render as a diagram on screen — treat them as ONE visual family. "
         f"At most {max_diagrams} sections may be diagram-family, and no two consecutive sections may both be diagram-family. "
         "Use a diagram ONLY where spatial structure (components, data flow, feedback) is the lesson itself. "
-        "Use 'table' for criteria/feature/option matrices, 'comparison' for before/after or trade-off contrasts, "
+        "Use 'benchmark' for quantitative model/tool score comparisons, 'leaderboard' for ranked evaluations, "
+        "'scorecard' for pricing/latency/safety metrics, 'editorial' for official doc/model-card excerpts paired with data, "
+        "'table' for criteria/feature/option matrices, 'comparison' for before/after or trade-off contrasts, "
         "'terminal' for hands-on command walkthroughs, 'config' or 'code' for files a practitioner would write, "
         "'concept' for big-idea framing with key bullets. "
-        "For technical software/AI topics prefer at least two of: terminal, config, code when supported; "
+        "For technical software/AI topics prefer concrete visuals ('benchmark', 'editorial', 'scorecard', 'terminal', 'config', 'code') when supported; "
         "evidence and disclosure take priority over visual quotas. "
         "Include 'diagram_archetype' only for diagram-family sections, and vary archetypes across the video. "
-        "Order sections as a coherent narrative: hook/problem first, then mechanics, then practice, then payoff."
+        "Order sections as a coherent investigative narrative: tension/hook first, then verified numbers/mechanics, then caveats/trade-offs, then forward-looking takeaway."
     )
 
 
@@ -3308,13 +3393,16 @@ def generate_video_blueprint(
     three_pilot_enabled: bool = False,
     model_override: str = "",
     reasoning_effort: str = "",
+    intake_plan: Optional[dict[str, Any]] = None,
+    evidence_brief: str = "",
 ) -> Optional[dict[str, Any]]:
     """Run the architect pass. Returns None (single-pass fallback) on any failure."""
     if not ARCHITECT_ENABLED:
         return None
     prompt = build_architect_prompt(topic, duration_minutes, audience=audience, key_points=key_points,
                                     tone=tone, spine_template=spine_template, visual_focus=visual_focus,
-                                    three_pilot_enabled=three_pilot_enabled)
+                                    three_pilot_enabled=three_pilot_enabled,
+                                    intake_plan=intake_plan, evidence_brief=evidence_brief)
     candidates = get_script_candidates(openai_api_key, model_override=model_override) if model_override else get_script_candidates(openai_api_key)
     for client, model, _provider in candidates:
         try:
@@ -3389,6 +3477,7 @@ def build_prompt(
     claim_catalog=None,
     visual_focus: str = "",
     three_pilot_enabled: bool = False,
+    intake_plan: Optional[dict[str, Any]] = None,
 ) -> str:
     catalog = compact_claim_catalog(claim_catalog)
     planned_sections = len(blueprint["sections"]) if blueprint and blueprint.get("sections") else 0
@@ -3399,11 +3488,18 @@ def build_prompt(
     min_section_words, max_section_words = _section_word_range(words_per_section)
     section_seconds = max(8, target_seconds // max(1, section_count))
     section_range = f"exactly {section_count} sections" if planned_sections else f"{max(4, section_count - 1)}-{section_count} sections"
+    intake_brief = ""
+    if isinstance(intake_plan, dict) and intake_plan.get("request_category"):
+        intake_brief = (
+            f"REQUEST CATEGORY: {intake_plan['request_category']}. "
+            f"EDITORIAL ANGLE: {intake_plan.get('editorial_angle', '')} "
+        )
     brief = (
         _format_brief(audience, key_points, tone)
         + _format_spine(spine_template)
         + _format_visual_focus(visual_focus)
         + _format_three_pilot_guidance(three_pilot_enabled)
+        + intake_brief
         + _format_blueprint_plan(blueprint, min_section_words, max_section_words)
     )
     brief += (
@@ -3432,8 +3528,8 @@ def build_prompt(
         "Every section MUST begin with a direct, declarative statement about the topic. Imagine you are a narrator describing what is happening on screen — go straight into the substance. "
         "SECTION OPENER VARIETY (MANDATORY): No two sections may start with the same word or phrase. Vary your openers across the entire script. Do NOT start multiple sections with the topic keyword (e.g. if the topic is 'AI', do NOT start sections with 'AI' repeatedly). Use diverse entry points: action, observation, contrast, question, statistic, scenario, mechanism, consequence. "
         "TRANSITIONS: Each section should flow naturally into the next. Use subtle connective tissue (adversatives like 'but', 'however', 'yet'; additions like 'beyond that', 'additionally'; progressions like 'once X is in place', 'with that handled') — but NEVER start with banned filler words. "
-        "WHOLE-SCRIPT COHERENCE: Follow one concrete problem through implementation, failure mode and remedy, not a list of broad benefits. "
-        "COLD OPEN: Begin with a specific failure or decision and the lesson the viewer will learn. "
+        "WHOLE-SCRIPT COHERENCE: Follow one concrete thesis or problem through verified evidence, trade-offs, failure modes, and remedy — never a shallow list of hype benefits. Explain 'number + so what?' whenever citing metrics or pricing, and steelman both strengths and caveats. "
+        "COLD OPEN: Begin with a specific counter-intuitive finding, failure, or decision stake in the first 15 seconds and the concrete lesson the viewer will learn. "
         "Use a documented incident only with applicable evidence; otherwise explicitly disclose a hypothetical scenario. "
         "TEXT FIELD RULES: The 'text' field is narration read aloud by TTS. Write it in natural, readable English prose. "
         "Do NOT phoneticize or space-separate acronyms. Write 'HTTP', 'HTTPS', 'IP', 'TCP', 'UDP', 'DNS', 'TLS', 'SSL', 'SSH', 'API', 'CPU', 'GPU', 'SQL', 'CLI', 'VPN', 'URL', 'VIP' as normal uppercase acronyms — the TTS engine handles them correctly. "
@@ -3448,7 +3544,7 @@ def build_prompt(
         "Deepen supported mechanisms and trade-offs, not invented facts or unsupported advanced tips. "
         f"{brief}"
         f"Return ONLY valid JSON with schema: "
-        "{\"title\":\"...\",\"subtitle\":\"...\",\"sections\":[{\"id\":\"s1\",\"text\":\"...\",\"content_kind\":\"unknown\",\"claim_ids\":[],\"code\":\"...\",\"config_snippet\":\"...\",\"command_list\":[\"...\"],\"key_points\":[\"...\"],\"table_headers\":[\"Area\",\"Before\",\"After\"],\"table_rows\":[[\"Triage\",\"Manual\",\"AI-assisted\"]],\"comparison_items\":[{\"label\":\"Before\",\"value\":\"Manual\",\"detail\":\"Raw alert review\"}],\"diagram_nodes\":[{\"id\":\"n1\",\"label\":\"...\",\"kind\":\"service\",\"tone\":\"control\"}],\"diagram_edges\":[{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"...\"}],\"visual_hint\":\"code\",\"visual_icon\":\"terminal\",\"section_title\":\"Short Title\",\"duration_seconds\":15}]}. "
+        "{\"title\":\"...\",\"subtitle\":\"...\",\"sections\":[{\"id\":\"s1\",\"text\":\"...\",\"content_kind\":\"unknown\",\"claim_ids\":[],\"code\":\"...\",\"config_snippet\":\"...\",\"command_list\":[\"...\"],\"key_points\":[\"...\"],\"table_headers\":[\"Area\",\"Before\",\"After\"],\"table_rows\":[[\"Triage\",\"Manual\",\"AI-assisted\"]],\"comparison_items\":[{\"label\":\"Before\",\"value\":\"Manual\",\"detail\":\"Raw alert review\"}],\"benchmark_chart\":{\"title\":\"...\",\"orientation\":\"horizontal\",\"items\":[{\"label\":\"Model A\",\"value\":61,\"display_value\":\"61\",\"tag\":\"thinking: xhigh\",\"highlight\":true}]},\"leaderboard_items\":[{\"rank\":1,\"name\":\"Model A\",\"score\":\"1,453\",\"highlight\":true}],\"metric_cards\":[{\"label\":\"Input Price\",\"value\":\"$3\",\"sublabel\":\"per 1M tokens\",\"badge\":\"Launch\",\"tone\":\"hero\"}],\"editorial_clipping\":{\"headline\":\"...\",\"excerpt\":\"...\",\"highlight_phrase\":\"...\",\"highlight_tone\":\"blue\",\"source_label\":\"Official Blog\"},\"code_callouts\":[{\"line\":3,\"label\":\"Key check\",\"tone\":\"risk\"}],\"source_citation\":\"Official Docs · Nov 2026\",\"diagram_nodes\":[{\"id\":\"n1\",\"label\":\"...\",\"kind\":\"service\",\"tone\":\"control\"}],\"diagram_edges\":[{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"...\"}],\"visual_hint\":\"code\",\"visual_icon\":\"terminal\",\"section_title\":\"Short Title\",\"duration_seconds\":15}]}. "
         f"Use {section_range}. Hard duration budget: total narration must fit within {target_seconds} seconds, leaving room for transitions and outro. "
         f"Target narration words: about {target_words} words total. "
         f"NARRATION LENGTH (MANDATORY): each section's 'text' must contain {min_section_words}-{max_section_words} words of narration. "
@@ -3458,18 +3554,20 @@ def build_prompt(
         f"If the topic is non-technical, omit the 'code' field. Do not force code snippets if they aren't relevant. "
         f"VISUAL FIELDS (REQUIRED for every section): "
         f"- 'section_title': A short 2-5 word title for this section (displayed on screen while narrator speaks). "
-        f"- 'visual_hint': One of: 'code', 'diagram', 'architecture', 'terminal', 'concept', 'motion', 'comparison', 'list', 'demo', 'workflow', 'config', 'timeline', 'table'. "
+        f"- 'visual_hint': One of: 'code', 'diagram', 'architecture', 'terminal', 'concept', 'motion', 'comparison', 'benchmark', 'leaderboard', 'scorecard', 'editorial', 'list', 'demo', 'workflow', 'config', 'timeline', 'table'. "
         f"  Choose the most fitting hint for each section and vary hints across sections instead of repeating one style. "
-        f"  Use 'architecture' or 'diagram' when explaining systems/components, 'workflow' for step-by-step flows, 'terminal' for commands, 'config' for YAML/JSON/TOML snippets. "
+        f"  Use 'benchmark' for quantitative score bars, 'leaderboard' for ranked results, 'scorecard' for metric/pricing cards, 'editorial' for official clipping + data split-screen, 'architecture' or 'diagram' when explaining systems/components, 'workflow' for step-by-step flows, 'terminal' for commands, 'config' for YAML/JSON/TOML snippets. "
         f"PROFESSIONAL VISUAL MIX (MANDATORY): Use at least 3 different visual_hint values across the video. "
         f"'diagram', 'architecture', and 'workflow' ALL render as a diagram on screen — they count as ONE visual family. "
         f"No more than 40% of sections may be diagram-family in total, and no two consecutive sections may both be diagram-family. "
         f"Reserve diagrams for sections where spatial structure (components, data flow, feedback) is itself the lesson; "
-        f"elsewhere prefer tables, comparisons, terminal walkthroughs, config/code files, or concept bullets. "
+        f"elsewhere prefer benchmarks, editorial split-screens, scorecards, leaderboards, tables, comparisons, terminal walkthroughs, config/code files, or concept bullets. "
         f"For technical topics, prefer at least 2 'terminal', 'config', or 'code' sections when supported; otherwise disclose pseudocode or use conceptual visuals. "
         f"Never make every section a diagram. "
         f"If visual_hint is 'table', provide table_headers with 2-4 headers and table_rows with 2-5 rows. "
         f"If visual_hint is 'comparison', provide comparison_items with 2-4 objects containing label, value, and detail. "
+        f"If visual_hint is 'benchmark', provide benchmark_chart (ONLY with numeric values supported by catalog claims or explicitly disclosed illustrative numbers). "
+        f"If visual_hint is 'leaderboard', provide leaderboard_items (2-6 ranked rows). If visual_hint is 'scorecard', provide metric_cards (2-4 cards). If visual_hint is 'editorial', provide editorial_clipping with an exact/faithful short excerpt and highlight_phrase, optionally paired with benchmark_chart/metric_cards/leaderboard_items. "
         f"DIAGRAM QUALITY: Never use only 2 nodes. Diagram, architecture, and workflow sections should have 4-5 concrete nodes (minimum 3). "
         f"- 'visual_icon': A single keyword for the section's icon (e.g. 'server', 'database', 'lock', 'code', 'terminal', 'cloud', 'cpu', 'network', 'file', 'shield', 'rocket', 'settings', 'layers', 'zap', 'globe', 'git-branch'). Must be a valid lucide icon name. "
         f"- 'key_points': 2-4 short on-screen bullets (2-6 words each) that make the scene clearer and more concrete. "
@@ -4074,6 +4172,151 @@ def _sanitize_comparison_items(value: Any) -> list[dict[str, str]]:
     return items
 
 
+def _sanitize_benchmark_chart(value: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(value, dict):
+        return None
+    raw_items = value.get("items")
+    if not isinstance(raw_items, list):
+        return None
+    items: list[dict[str, Any]] = []
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            continue
+        label = str(raw.get("label", "")).strip()[:40]
+        raw_val = raw.get("value")
+        try:
+            num_val = float(raw_val)
+        except (TypeError, ValueError):
+            continue
+        if not label or not math.isfinite(num_val) or num_val < 0:
+            continue
+        entry: dict[str, Any] = {"label": label, "value": num_val}
+        if raw.get("display_value") is not None and str(raw.get("display_value")).strip():
+            entry["display_value"] = str(raw["display_value"]).strip()[:24]
+        if raw.get("tag") is not None and str(raw.get("tag")).strip():
+            entry["tag"] = str(raw["tag"]).strip()[:36]
+        if raw.get("delta") is not None and str(raw.get("delta")).strip():
+            entry["delta"] = str(raw["delta"]).strip()[:18]
+        if raw.get("highlight") is True:
+            entry["highlight"] = True
+        items.append(entry)
+        if len(items) >= 6:
+            break
+    if len(items) < 2:
+        return None
+    title = str(value.get("title", "")).strip()[:80] or "Benchmark Comparison"
+    orientation = "vertical" if str(value.get("orientation", "")).strip().lower() == "vertical" else "horizontal"
+    chart: dict[str, Any] = {"title": title, "orientation": orientation, "items": items}
+    if value.get("subtitle") and str(value["subtitle"]).strip():
+        chart["subtitle"] = str(value["subtitle"]).strip()[:90]
+    if value.get("unit") and str(value["unit"]).strip():
+        chart["unit"] = str(value["unit"]).strip()[:24]
+    return chart
+
+
+def _sanitize_leaderboard_items(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    items: list[dict[str, Any]] = []
+    for idx, raw in enumerate(value, start=1):
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name", "")).strip()[:42]
+        score = str(raw.get("score", "")).strip()[:24]
+        if not name or not score:
+            continue
+        raw_rank = raw.get("rank", idx)
+        try:
+            rank = int(raw_rank)
+        except (TypeError, ValueError):
+            rank = idx
+        rank = max(1, min(99, rank))
+        entry: dict[str, Any] = {"rank": rank, "name": name, "score": score}
+        if raw.get("tag") and str(raw["tag"]).strip():
+            entry["tag"] = str(raw["tag"]).strip()[:32]
+        if raw.get("highlight") is True:
+            entry["highlight"] = True
+        items.append(entry)
+        if len(items) >= 6:
+            break
+    return items if len(items) >= 2 else []
+
+
+def _sanitize_metric_cards(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    items: list[dict[str, str]] = []
+    for raw in value:
+        if not isinstance(raw, dict):
+            continue
+        label = str(raw.get("label", "")).strip()[:36]
+        val = str(raw.get("value", "")).strip()[:28]
+        if not label or not val:
+            continue
+        entry: dict[str, str] = {"label": label, "value": val}
+        if raw.get("sublabel") and str(raw["sublabel"]).strip():
+            entry["sublabel"] = str(raw["sublabel"]).strip()[:64]
+        if raw.get("badge") and str(raw["badge"]).strip():
+            entry["badge"] = str(raw["badge"]).strip()[:28]
+        tone = str(raw.get("tone", "")).strip().lower()
+        if tone in {"hero", "risk", "accent", "neutral"}:
+            entry["tone"] = tone
+        items.append(entry)
+        if len(items) >= 4:
+            break
+    return items if len(items) >= 2 else []
+
+
+def _sanitize_editorial_clipping(value: Any) -> Optional[dict[str, str]]:
+    if not isinstance(value, dict):
+        return None
+    excerpt = str(value.get("excerpt", "")).strip()[:420]
+    source_label = str(value.get("source_label", "")).strip()[:90]
+    if not excerpt or not source_label:
+        return None
+    clipping: dict[str, str] = {"excerpt": excerpt, "source_label": source_label}
+    if value.get("headline") and str(value["headline"]).strip():
+        clipping["headline"] = str(value["headline"]).strip()[:96]
+    if value.get("highlight_phrase") and str(value["highlight_phrase"]).strip():
+        clipping["highlight_phrase"] = str(value["highlight_phrase"]).strip()[:140]
+    tone = str(value.get("highlight_tone", "")).strip().lower()
+    if tone in {"blue", "crimson", "amber"}:
+        clipping["highlight_tone"] = tone
+    if value.get("published_label") and str(value["published_label"]).strip():
+        clipping["published_label"] = str(value["published_label"]).strip()[:36]
+    return clipping
+
+
+def _sanitize_code_callouts(value: Any, max_lines: int) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or max_lines < 1:
+        return []
+    callouts: list[dict[str, Any]] = []
+    for raw in value:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            line = int(raw.get("line", 0))
+        except (TypeError, ValueError):
+            continue
+        label = str(raw.get("label", "")).strip()[:40]
+        if not 1 <= line <= max_lines or not label:
+            continue
+        entry: dict[str, Any] = {"line": line, "label": label}
+        tone = str(raw.get("tone", "")).strip().lower()
+        if tone in {"risk", "accent", "info"}:
+            entry["tone"] = tone
+        callouts.append(entry)
+        if len(callouts) >= 4:
+            break
+    return callouts
+
+
+def _sanitize_source_citation(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split()).strip()[:100]
+
+
 TECHNICAL_TOPIC_RE = re.compile(
     r"\b(ai|infra|infrastructure|ops|devops|sre|cloud|kubernetes|docker|api|database|security|"
     r"terraform|ansible|server|network|linux|python|javascript|typescript|ci/cd|pipeline)\b",
@@ -4131,13 +4374,26 @@ def _clear_visual_payload(section: dict) -> None:
         "table_headers",
         "table_rows",
         "comparison_items",
+        "benchmark_chart",
+        "leaderboard_items",
+        "metric_cards",
+        "editorial_clipping",
+        "code_callouts",
     ):
         section.pop(key, None)
 
 
 def _convert_diagram_section(section: dict) -> None:
     """Re-home an over-quota diagram section onto its best non-diagram payload."""
-    if section.get("config_snippet"):
+    if section.get("editorial_clipping"):
+        hint, icon = "editorial", "file-text"
+    elif section.get("benchmark_chart"):
+        hint, icon = "benchmark", "bar-chart-2"
+    elif section.get("leaderboard_items"):
+        hint, icon = "leaderboard", "award"
+    elif section.get("metric_cards"):
+        hint, icon = "scorecard", "layers"
+    elif section.get("config_snippet"):
         hint, icon = "config", "settings"
     elif section.get("code"):
         hint, icon = "code", "code"
@@ -4206,6 +4462,14 @@ def _apply_professional_visual_balance(
             section["visual_hint"] = "concept"
         if hint == "comparison" and len(section.get("comparison_items", [])) < 2:
             section["visual_hint"] = "concept"
+        if hint == "benchmark" and not section.get("benchmark_chart"):
+            section["visual_hint"] = "concept"
+        if hint == "leaderboard" and len(section.get("leaderboard_items", [])) < 2:
+            section["visual_hint"] = "concept"
+        if hint == "scorecard" and len(section.get("metric_cards", [])) < 2:
+            section["visual_hint"] = "concept"
+        if hint == "editorial" and not section.get("editorial_clipping"):
+            section["visual_hint"] = "benchmark" if section.get("benchmark_chart") else "concept"
 
     preserve_motion = (
         normalize_visual_focus(visual_focus) == "motion"
@@ -4218,9 +4482,10 @@ def _apply_professional_visual_balance(
     for index, section in enumerate(sections):
         if str(section.get("visual_hint", "")).strip().lower() == "motion":
             used_replacements.add(index)
-    concrete_hints = {"terminal", "config", "code"}
+    preserve_editorial = normalize_visual_focus(visual_focus) == "editorial"
+    concrete_hints = {"terminal", "config", "code", "benchmark", "leaderboard", "scorecard", "editorial"}
     existing_concrete = [s for s in sections if s.get("visual_hint") in concrete_hints]
-    if technical and not preserve_motion and len(existing_concrete) < 2:
+    if technical and not preserve_motion and not preserve_editorial and len(existing_concrete) < 2:
         replacements = [s for index, s in enumerate(sections) if index not in used_replacements and s.get("visual_hint") == "concept"]
         if replacements:
             used_replacements.add(sections.index(replacements[0]))
@@ -4251,7 +4516,7 @@ def _apply_professional_visual_balance(
         and not NON_SYSTEM_DIAGRAM_TOPIC_RE.search(topic or "")
         and not any(s.get("visual_hint") in {"diagram", "architecture", "workflow"} for s in sections)
     ):
-        _, target = _next_visual_replacement(sections, used_replacements, {"motion", "config", "code", "comparison", "table"})
+        _, target = _next_visual_replacement(sections, used_replacements, {"motion", "config", "code", "comparison", "table", "benchmark", "leaderboard", "scorecard", "editorial"})
         if target:
             _clear_visual_payload(target)
             target["visual_hint"] = "architecture"
@@ -4267,7 +4532,7 @@ def _apply_professional_visual_balance(
             ]
 
     if REQUESTS_CONFIG_RE.search(topic or "") and not any(s.get("visual_hint") in {"config", "code"} for s in sections):
-        _, target = _next_visual_replacement(sections, used_replacements, {"motion", "diagram", "architecture", "workflow", "comparison", "table"})
+        _, target = _next_visual_replacement(sections, used_replacements, {"motion", "diagram", "architecture", "workflow", "comparison", "table", "benchmark", "leaderboard", "scorecard", "editorial"})
         if target:
             _clear_visual_payload(target)
             target["visual_hint"] = "config"
@@ -4275,7 +4540,7 @@ def _apply_professional_visual_balance(
             target["config_snippet"] = "policy:\n  signal_correlation: enabled\n  auto_rollback: enabled\n  human_approval: required"
 
     if REQUESTS_COMPARISON_RE.search(topic or "") and not any(s.get("visual_hint") == "comparison" for s in sections):
-        _, target = _next_visual_replacement(sections, used_replacements, {"motion", "diagram", "architecture", "workflow", "config", "code", "table"})
+        _, target = _next_visual_replacement(sections, used_replacements, {"motion", "diagram", "architecture", "workflow", "config", "code", "table", "benchmark", "leaderboard", "scorecard", "editorial"})
         if target:
             _clear_visual_payload(target)
             target["visual_hint"] = "comparison"
@@ -4417,6 +4682,27 @@ def normalize_sections(
         if comparison_items:
             sec_data["comparison_items"] = comparison_items
 
+        benchmark_chart = _sanitize_benchmark_chart(section.get("benchmark_chart"))
+        if benchmark_chart:
+            sec_data["benchmark_chart"] = benchmark_chart
+        leaderboard_items = _sanitize_leaderboard_items(section.get("leaderboard_items"))
+        if leaderboard_items:
+            sec_data["leaderboard_items"] = leaderboard_items
+        metric_cards = _sanitize_metric_cards(section.get("metric_cards"))
+        if metric_cards:
+            sec_data["metric_cards"] = metric_cards
+        editorial_clipping = _sanitize_editorial_clipping(section.get("editorial_clipping"))
+        if editorial_clipping:
+            sec_data["editorial_clipping"] = editorial_clipping
+        snippet_text = sec_data.get("config_snippet") or sec_data.get("code") or ""
+        if snippet_text and "code_callouts" in section:
+            code_callouts = _sanitize_code_callouts(section.get("code_callouts"), len(snippet_text.splitlines()))
+            if code_callouts:
+                sec_data["code_callouts"] = code_callouts
+        source_citation = _sanitize_source_citation(section.get("source_citation"))
+        if source_citation:
+            sec_data["source_citation"] = source_citation
+
         command_list = _sanitize_command_list(section.get("command_list"))
         if not command_list and visual_hint == "terminal":
             source_text = f"{text}\n{_normalize_snippet_text(str(section.get('code', '')))}"
@@ -4433,7 +4719,17 @@ def normalize_sections(
             diagram_edges = _sanitize_diagram_edges(section.get("diagram_edges"), node_ids)
             if diagram_edges:
                 sec_data["diagram_edges"] = diagram_edges
-        elif visual_hint in {"diagram", "architecture", "workflow", "comparison", "list", "timeline"} and not command_list and not sec_data.get("config_snippet") and not sec_data.get("code") and not sec_data.get("comparison_items"):
+        elif (
+            visual_hint in {"diagram", "architecture", "workflow", "comparison", "list", "timeline"}
+            and not command_list
+            and not sec_data.get("config_snippet")
+            and not sec_data.get("code")
+            and not sec_data.get("comparison_items")
+            and not sec_data.get("benchmark_chart")
+            and not sec_data.get("leaderboard_items")
+            and not sec_data.get("metric_cards")
+            and not sec_data.get("editorial_clipping")
+        ):
             sec_data["visual_hint"] = "concept"
 
         sections.append(sec_data)
@@ -4618,6 +4914,12 @@ def _build_composition_section_payload(
         "table_headers",
         "table_rows",
         "comparison_items",
+        "benchmark_chart",
+        "leaderboard_items",
+        "metric_cards",
+        "editorial_clipping",
+        "code_callouts",
+        "source_citation",
         "content_kind",
         "logo_row",
     ):
@@ -4949,6 +5251,37 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 youtube_bitrate=YOUTUBE_BITRATE,
             )
 
+            intake_plan: Optional[dict[str, Any]] = None
+            effective_spine = str(request_meta.get("spine_template", ""))
+            effective_visual_focus = requested_visual_focus
+            effective_recency_days = requested_research_recency_days or RESEARCH_RECENCY_DAYS
+            effective_theme_palette = requested_theme_palette
+            if not fixed_showcase:
+                intake_plan = classify_video_request(
+                    topic,
+                    audience=str(request_meta.get("audience", "")),
+                    key_points=request_meta.get("key_points"),
+                    tone=str(request_meta.get("tone", "")),
+                    explicit_spine=effective_spine,
+                    explicit_visual_focus=effective_visual_focus,
+                    explicit_recency_days=effective_recency_days or None,
+                )
+                _atomic_write_json(job_dir / "intake.json", intake_plan)
+                effective_spine = str(intake_plan.get("effective_spine") or effective_spine)
+                effective_visual_focus = str(intake_plan.get("effective_visual_focus") or effective_visual_focus)
+                if not effective_recency_days and intake_plan.get("recommended_recency_days"):
+                    effective_recency_days = int(intake_plan["recommended_recency_days"])
+                if not effective_theme_palette and intake_plan.get("recommended_theme_palette"):
+                    effective_theme_palette = str(intake_plan["recommended_theme_palette"])
+                update_status(
+                    job_dir,
+                    extra={
+                        "request_category": intake_plan.get("request_category"),
+                        "intake_spine": effective_spine,
+                        "intake_visual_focus": effective_visual_focus,
+                    },
+                )
+
             stage = _enter_stage("script")
             cached_script = script_artifact_is_valid(job_dir)
             if fixed_showcase:
@@ -4987,6 +5320,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     extra={"topic": topic, "script_cached": True, "section_total": len(script_sections)},
                 )
             else:
+                research_brief = None
                 if effective_research_enabled:
                     stage = _enter_stage("research")
                     update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
@@ -4994,14 +5328,20 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         "job_dir": job_dir,
                         "seed_sources": request_meta.get("seed_sources"),
                     }
-                    if requested_research_recency_days:
-                        research_kwargs["recency_days"] = requested_research_recency_days
+                    if effective_recency_days:
+                        research_kwargs["recency_days"] = effective_recency_days
                     if requested_research_enabled is not None:
                         research_kwargs["enabled_override"] = requested_research_enabled
                     if requested_script_model:
                         research_kwargs["model_override"] = requested_script_model
                     if effective_reasoning_effort:
                         research_kwargs["reasoning_effort"] = effective_reasoning_effort
+                    if intake_plan and isinstance(intake_plan.get("research_queries"), list) and len(intake_plan["research_queries"]) > 1:
+                        research_kwargs["extra_queries"] = [
+                            str(q.get("query", ""))
+                            for q in intake_plan["research_queries"][1:]
+                            if isinstance(q, dict) and q.get("query")
+                        ]
                     research_brief = gather_research(topic, openai_api_key, **research_kwargs)
                     if research_brief:
                         # Grounded points join the user's brief so both the architect and
@@ -5026,16 +5366,21 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         )
 
                 claim_catalog = _claim_catalog_for_job(job_dir)
+                evidence_brief = format_architect_evidence_brief(research_brief, claim_catalog, intake_plan)
                 stage = _enter_stage("architect")
                 update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
                 blueprint_kwargs: dict[str, Any] = {
                     "audience": str(request_meta.get("audience", "")),
                     "key_points": request_meta.get("key_points"),
                     "tone": str(request_meta.get("tone", "")),
-                    "spine_template": str(request_meta.get("spine_template", "")),
+                    "spine_template": effective_spine,
                 }
-                if requested_visual_focus:
-                    blueprint_kwargs["visual_focus"] = requested_visual_focus
+                if effective_visual_focus:
+                    blueprint_kwargs["visual_focus"] = effective_visual_focus
+                if intake_plan:
+                    blueprint_kwargs["intake_plan"] = intake_plan
+                if evidence_brief:
+                    blueprint_kwargs["evidence_brief"] = evidence_brief
                 if request_meta.get("three_pilot_enabled") is True:
                     blueprint_kwargs["three_pilot_enabled"] = True
                 if requested_script_model:
@@ -5059,11 +5404,13 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "key_points": request_meta.get("key_points"),
                     "tone": str(request_meta.get("tone", "")),
                     "blueprint": blueprint,
-                    "spine_template": str(request_meta.get("spine_template", "")),
+                    "spine_template": effective_spine,
                     "claim_catalog": claim_catalog,
                 }
-                if requested_visual_focus:
-                    prompt_kwargs["visual_focus"] = requested_visual_focus
+                if effective_visual_focus:
+                    prompt_kwargs["visual_focus"] = effective_visual_focus
+                if intake_plan:
+                    prompt_kwargs["intake_plan"] = intake_plan
                 if request_meta.get("three_pilot_enabled") is True:
                     prompt_kwargs["three_pilot_enabled"] = True
                 prompt = build_prompt(
@@ -5245,8 +5592,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             }
             if requested_presenter:
                 composition_data["presenter"] = requested_presenter
-            if requested_theme_palette:
-                composition_data["theme_palette"] = requested_theme_palette
+            if effective_theme_palette:
+                composition_data["theme_palette"] = effective_theme_palette
             if requested_frame_color:
                 composition_data["frame_color"] = requested_frame_color
             if claim_linkage == "tracked":
@@ -5692,7 +6039,18 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 current_claims,
                 current_documents,
             )
+            evidence_by_claim_id = {ev["claim_id"]: ev for ev in composition_data["visual_evidence"]}
             for sec_idx, sec_payload in enumerate(composition_data["sections"]):
+                if not sec_payload.get("source_citation"):
+                    for cid in sec_payload.get("claim_ids") or []:
+                        ev = evidence_by_claim_id.get(cid)
+                        if ev:
+                            host = (urllib.parse.urlsplit(ev["source_url"]).hostname or "").lower()
+                            title_short = str(ev.get("source_title") or "").strip()[:60]
+                            citation = f"{title_short} · {host}" if title_short and host else (host or title_short)
+                            if citation:
+                                sec_payload["source_citation"] = citation
+                            break
                 if sec_idx < len(timeline["sections"]):
                     sec_payload["beats"] = timeline["sections"][sec_idx]["beat_anchors"]
                 if sec_idx < len(beat_sheet["sections"]):

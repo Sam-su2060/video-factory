@@ -433,7 +433,7 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
     if "theme_palette" in brief and brief["theme_palette"]:
         if brief["theme_palette"].strip().lower() not in {
             "auto", "midnight-cyan", "teal-frost", "indigo-violet", "emerald-ops",
-            "purple-neon", "amber-incident", "rose-pulse",
+            "purple-neon", "amber-incident", "rose-pulse", "editorial-obsidian",
         }:
             raise ValueError("invalid creative brief value for theme_palette")
     if "script_model" in brief and brief["script_model"]:
@@ -463,7 +463,7 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
         if isinstance(days_val, bool) or type(days_val) is not int or (days_val != 0 and not 1 <= days_val <= 365):
             raise ValueError("invalid creative brief value for research_recency_days")
     if "visual_focus" in brief and brief["visual_focus"]:
-        if brief["visual_focus"].strip().lower() not in {"auto", "diagrams", "code", "motion", "tables"}:
+        if brief["visual_focus"].strip().lower() not in {"auto", "diagrams", "code", "motion", "tables", "editorial"}:
             raise ValueError("invalid creative brief value for visual_focus")
     if "tts_speed" in brief and brief["tts_speed"] is not None:
         spd = brief["tts_speed"]

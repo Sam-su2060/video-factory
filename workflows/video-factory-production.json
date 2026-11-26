@@ -240,6 +240,9 @@
                   },
                   {
                     "option": "tables (Favor comparison cards & decision tables)"
+                  },
+                  {
+                    "option": "editorial (Favor benchmark charts & split-screen evidence)"
                   }
                 ]
               },
@@ -275,6 +278,9 @@
                   },
                   {
                     "option": "rose-pulse (Plum Navy + Rose)"
+                  },
+                  {
+                    "option": "editorial-obsidian (Matte Obsidian + Electric Blue)"
                   }
                 ]
               },

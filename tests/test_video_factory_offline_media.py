@@ -104,6 +104,37 @@ class CrossLanguageTimingTest(unittest.TestCase):
         cases = [fixture["sections"], [], [{"text": " ", "duration_seconds": 30}],
                  [{"text": "Frame tie.", "duration_seconds": 3.05}] * 100,
                  [{"text": "Default duration."}, {"text": "Short.", "duration_seconds": 1}]]
+        server = load_server_module()
+        payload = []
+        timings = []
+        for sections in cases:
+            has_visible = any(
+                isinstance(s, dict) and isinstance(s.get("text"), str) and s["text"].strip()
+                for s in sections
+            )
+            timing = server.build_composition_timing(sections)
+            timings.append(timing)
+            last_end = timing["sections"][-1]["end_frame"]
+            payload.append({
+                "sections": sections,
+                "render_timing": {
+                    "version": "timeline-v1",
+                    "fps": 30,
+                    "total_duration_frames": timing["total_duration_frames"],
+                    "intro": {"start_frame": 0, "end_frame": timing["sections"][0]["start_frame"]},
+                    "outro": {"start_frame": last_end, "end_frame": timing["total_duration_frames"]},
+                    "sections": [
+                        {
+                            "id": (entry["section"].get("id") or f"section_{idx + 1}") if has_visible else "fallback",
+                            "start_frame": entry["start_frame"],
+                            "end_frame": entry["end_frame"],
+                            "audio_start_frame": entry["audio_start_frame"],
+                            "audio_end_frame": entry["end_frame"] - 10,
+                        }
+                        for idx, entry in enumerate(timing["sections"])
+                    ],
+                },
+            })
         # Evaluate the actual TSX through TypeScript. Only fonts and imported
         # components are stubbed; execute the real duration and Root metadata.
         script = r"""
@@ -144,19 +175,22 @@ const root = load('src/Root.tsx', {
 });
 const element = root.Root().props.children.find(c => c.props.id === 'AgentSkillsVideo');
 const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
-console.log(JSON.stringify(cases.map(sections => ({
-  duration: composition.getAgentSkillsDurationInFrames(sections),
-  metadata: element.props.calculateMetadata({props: {sections, total_duration_seconds: 999}}).durationInFrames,
+console.log(JSON.stringify(cases.map(({sections, render_timing}) => ({
+  duration: composition.getAgentSkillsDurationInFrames(sections, [], undefined, render_timing),
+  metadata: element.props.calculateMetadata({props: {sections, render_timing, total_duration_seconds: 999}}).durationInFrames,
+  legacy_duration: composition.getAgentSkillsDurationInFrames(sections),
+  legacy_metadata: element.props.calculateMetadata({props: {sections, total_duration_seconds: 999}}).durationInFrames,
 }))));
 """
-        result = subprocess.run(["node", "-e", script], input=json.dumps(cases), cwd=REMOTION,
+        result = subprocess.run(["node", "-e", script], input=json.dumps(payload), cwd=REMOTION,
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(0, result.returncode, result.stderr)
-        server = load_server_module()
-        for sections, actual in zip(cases, json.loads(result.stdout)):
-            expected = server.build_composition_timing(sections)["total_duration_frames"]
+        for timing, actual in zip(timings, json.loads(result.stdout)):
+            expected = timing["total_duration_frames"]
             self.assertEqual(expected, actual["duration"])
             self.assertEqual(expected, actual["metadata"])
+            self.assertEqual(expected + 75, actual["legacy_duration"])
+            self.assertEqual(expected + 75, actual["legacy_metadata"])
 
 
 class UploaderPrivacyTest(unittest.TestCase):

@@ -13,6 +13,10 @@ import { QuoteCard } from "../scenes/QuoteCard";
 import { EvidenceShot, evidenceShotLayout } from "../scenes/EvidenceShot";
 import { KineticStat } from "../scenes/KineticStat";
 import { LogoRow } from "../scenes/LogoRow";
+import { BenchmarkChart, type BenchmarkChartData } from "../scenes/BenchmarkChart";
+import { LeaderboardPanel, type LeaderboardItem } from "../scenes/LeaderboardPanel";
+import { MetricScorecard, type MetricCardItem } from "../scenes/MetricScorecard";
+import { DocumentHighlightSplit, type EditorialClipping } from "../scenes/DocumentHighlightSplit";
 import { MotionArchitectureScene, normalizeMotionStages, type Motion2DVariant } from "../scenes/MotionArchitectureScene";
 import { ThreeArchitecturePilot } from "../scenes/ThreeArchitecturePilot";
 import { evolvePath, getLength, getPointAtLength } from "@remotion/paths";
@@ -61,6 +65,12 @@ export type AgentVideoSection = {
   table_headers?: string[];
   table_rows?: string[][];
   comparison_items?: Array<{ label: string; value: string; detail?: string }>;
+  benchmark_chart?: BenchmarkChartData;
+  leaderboard_items?: LeaderboardItem[];
+  metric_cards?: MetricCardItem[];
+  editorial_clipping?: EditorialClipping;
+  code_callouts?: Array<{ line: number; label: string; tone?: "risk" | "accent" | "info" }>;
+  source_citation?: string;
   section_title: string;
   visual_hint: string;
   visual_icon: string;
@@ -219,6 +229,12 @@ export const normalizeSections = (sections: AgentVideoSection[], claimCatalog: C
             .filter((item) => item.label.trim().length > 0 && (item.value.trim().length > 0 || item.detail.trim().length > 0))
             .slice(0, 4)
         : undefined,
+      benchmark_chart: s.benchmark_chart,
+      leaderboard_items: Array.isArray(s.leaderboard_items) ? s.leaderboard_items.slice(0, 6) : undefined,
+      metric_cards: Array.isArray(s.metric_cards) ? s.metric_cards.slice(0, 4) : undefined,
+      editorial_clipping: s.editorial_clipping,
+      code_callouts: Array.isArray(s.code_callouts) ? s.code_callouts.slice(0, 4) : undefined,
+      source_citation: typeof s.source_citation === "string" && s.source_citation.trim() ? s.source_citation.trim() : undefined,
       section_title: s.section_title || `Section ${index + 1}`,
       visual_hint: s.visual_hint || "concept",
       visual_icon: s.visual_icon || "zap",
@@ -247,6 +263,7 @@ export const THEME_PALETTES: Record<string, VideoTheme> = {
   "purple-neon": { bg1: "#070c1b", bg2: "#1d1b3f", accent: "#a78bfa" },
   "amber-incident": { bg1: "#070c19", bg2: "#1e2038", accent: "#f59e0b" },
   "rose-pulse": { bg1: "#080b19", bg2: "#211638", accent: "#f472b6" },
+  "editorial-obsidian": { bg1: "#050608", bg2: "#0b0f19", accent: "#3b82f6" },
 };
 
 export function getTheme(topic: string, themePalette?: string): VideoTheme {
@@ -363,7 +380,7 @@ const toPascalCase = (str: string) => {
     .join("");
 };
 
-const AnimatedBackground: React.FC<{ theme: VideoTheme }> = ({ theme }) => {
+const AnimatedBackground: React.FC<{ theme: VideoTheme; editorial?: boolean }> = ({ theme, editorial = false }) => {
   return (
     <AbsoluteFill style={{ backgroundColor: theme.bg1 }}>
       <div
@@ -371,7 +388,9 @@ const AnimatedBackground: React.FC<{ theme: VideoTheme }> = ({ theme }) => {
           position: "absolute",
           width: "100%",
           height: "100%",
-          background: `radial-gradient(circle at 28% 24%, ${theme.bg2} 0%, transparent 60%), radial-gradient(circle at 74% 68%, ${theme.accent}1f 0%, transparent 52%)`,
+          background: editorial
+            ? `radial-gradient(circle at 50% 18%, ${theme.bg2} 0%, transparent 64%)`
+            : `radial-gradient(circle at 28% 24%, ${theme.bg2} 0%, transparent 60%), radial-gradient(circle at 74% 68%, ${theme.accent}1f 0%, transparent 52%)`,
         }}
       />
       <div
@@ -2147,7 +2166,14 @@ const renderHighlightedCode = (line: string, lang: string): React.ReactNode => {
   });
 };
 
-const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]; beat?: VisualBeat; precomputedTokens?: PrecomputedCodeTokens }> = ({ code, theme, keyPoints, beat, precomputedTokens }) => {
+const CodeBlock: React.FC<{
+  code: string;
+  theme: VideoTheme;
+  keyPoints: string[];
+  beat?: VisualBeat;
+  precomputedTokens?: PrecomputedCodeTokens;
+  callouts?: Array<{ line: number; label: string; tone?: "risk" | "accent" | "info" }>;
+}> = ({ code, theme, keyPoints, beat, precomputedTokens, callouts = [] }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
@@ -2229,9 +2255,16 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
       {lines.map((line, i) => {
         const sourceIndex = window.start + i;
         const active = sourceIndex >= focus && sourceIndex < (beat?.focal_target?.end_line ?? focus + 1);
+        const callout = callouts.find((c) => c.line === sourceIndex + 1);
+        const calloutTone =
+          callout?.tone === "risk"
+            ? { bg: "rgba(239, 68, 68, 0.20)", border: "#ef4444", text: "#fca5a5" }
+            : callout?.tone === "accent"
+              ? { bg: `${theme.accent}26`, border: theme.accent, text: "#dbeafe" }
+              : { bg: "rgba(59, 130, 246, 0.20)", border: "#3b82f6", text: "#bfdbfe" };
         return (
           <ProgressiveFocus key={sourceIndex} active={active} accent={theme.accent}>
-          <div data-source-line={sourceIndex + 1} style={{ display: "flex", padding: "0 40px" }}>
+          <div data-source-line={sourceIndex + 1} style={{ display: "flex", alignItems: "center", gap: 16, padding: "0 40px" }}>
             <div
               style={{
                 width: 56,
@@ -2264,6 +2297,24 @@ const CodeBlock: React.FC<{ code: string; theme: VideoTheme; keyPoints: string[]
                     : " ")
                 : (line ? renderHighlightedCode(line, lang) : " ")}
             </div>
+            {callout ? (
+              <div
+                data-code-callout-line={sourceIndex + 1}
+                style={{
+                  padding: "4px 14px",
+                  borderRadius: 999,
+                  background: calloutTone.bg,
+                  border: `1px solid ${calloutTone.border}88`,
+                  color: calloutTone.text,
+                  fontSize: FONT_SIZE_SECONDARY,
+                  fontWeight: 700,
+                  fontFamily: dmSansFontFamily,
+                  flexShrink: 0,
+                }}
+              >
+                {callout.label}
+              </div>
+            ) : null}
           </div>
           </ProgressiveFocus>
         );
@@ -2304,6 +2355,7 @@ export const SectionVisual: React.FC<{
   sectionIndex?: number;
   evidence: VisualEvidence[];
   receipts?: EvidenceShotReceipt[];
+  editorialStyle?: boolean;
 }> = ({
   section,
   theme,
@@ -2312,6 +2364,7 @@ export const SectionVisual: React.FC<{
   sectionIndex = 0,
   evidence,
   receipts,
+  editorialStyle = false,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -2351,9 +2404,24 @@ export const SectionVisual: React.FC<{
   const configCode = beat?.focal_target?.source_field === "code" ? (section.code || "") : (section.config_snippet || section.code || "");
   const toolLabel = detectToolLabel(commandList);
   const keyPoints = buildKeyPoints(section);
+  const editorialSplitMode = Boolean(section.editorial_clipping?.excerpt?.trim());
+  const benchmarkMode = Boolean(section.benchmark_chart?.items && section.benchmark_chart.items.length >= 2);
+  const leaderboardMode = Boolean(section.leaderboard_items && section.leaderboard_items.length >= 2);
+  const scorecardMode = Boolean(section.metric_cards && section.metric_cards.length >= 2);
   const tableMode = visualHint === "table" && Boolean(section.table_headers?.length && section.table_rows?.length);
   const comparisonMode = visualHint === "comparison" && Boolean(section.comparison_items?.length);
-  const conceptMode = !diagramMode && !hasDiagramAsset && !terminalMode && !configMode && !hasCode && !tableMode && !comparisonMode;
+  const conceptMode =
+    !diagramMode &&
+    !hasDiagramAsset &&
+    !editorialSplitMode &&
+    !benchmarkMode &&
+    !leaderboardMode &&
+    !scorecardMode &&
+    !terminalMode &&
+    !configMode &&
+    !hasCode &&
+    !tableMode &&
+    !comparisonMode;
   const conceptVariants: ConceptLayoutVariant[] = ["split-signals", "spotlight-grid", "step-timeline"];
   const conceptVariant: ConceptLayoutVariant = section.layout_variant ?? conceptVariants[sectionIndex % conceptVariants.length];
   const iconMap = icons as Record<string, LucideIcon>;
@@ -2484,7 +2552,7 @@ export const SectionVisual: React.FC<{
         >
           {section.section_title}
         </h1>
-        <div data-visual-hint style={{ ...visualHintPillStyle(theme.accent), alignSelf: "center" }}>
+        <div data-visual-hint style={{ ...(editorialStyle ? { ...visualHintPillStyle("#94a3b8"), background: "rgba(148, 163, 184, 0.08)", border: "1px solid rgba(148, 163, 184, 0.25)" } : visualHintPillStyle(theme.accent)), alignSelf: "center" }}>
           {section.content_kind === "illustrative" ? "Illustrative example" : section.visual_hint}
         </div>
       </div>
@@ -2519,9 +2587,31 @@ export const SectionVisual: React.FC<{
             />
           );
         })() : null}
-        {!activeMotionScene && tableMode ? <TablePanel headers={section.table_headers || []} rows={section.table_rows || []} theme={theme} keyPoints={keyPoints} beat={beat} /> : null}
-        {!activeMotionScene && !tableMode && comparisonMode ? <ComparisonPanel items={section.comparison_items || []} theme={theme} keyPoints={keyPoints} beat={beat} /> : null}
-        {!activeMotionScene && !tableMode && !comparisonMode && !diagramMode && terminalMode ? (
+        {!activeMotionScene && editorialSplitMode && section.editorial_clipping ? (
+          <DocumentHighlightSplit
+            clipping={section.editorial_clipping}
+            accent={theme.accent}
+            beat={beat}
+            beatStart={beatStart}
+            keyPoints={keyPoints}
+            benchmarkChart={section.benchmark_chart}
+            leaderboardItems={section.leaderboard_items}
+            metricCards={section.metric_cards}
+            monoFontFamily={jetBrainsFontFamily}
+          />
+        ) : null}
+        {!activeMotionScene && !editorialSplitMode && benchmarkMode && section.benchmark_chart ? (
+          <BenchmarkChart chart={section.benchmark_chart} accent={theme.accent} beat={beat} monoFontFamily={jetBrainsFontFamily} />
+        ) : null}
+        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && leaderboardMode && section.leaderboard_items ? (
+          <LeaderboardPanel items={section.leaderboard_items} title={section.section_title} accent={theme.accent} beat={beat} monoFontFamily={jetBrainsFontFamily} />
+        ) : null}
+        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && scorecardMode && section.metric_cards ? (
+          <MetricScorecard items={section.metric_cards} accent={theme.accent} beat={beat} monoFontFamily={jetBrainsFontFamily} />
+        ) : null}
+        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && tableMode ? <TablePanel headers={section.table_headers || []} rows={section.table_rows || []} theme={theme} keyPoints={keyPoints} beat={beat} /> : null}
+        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && comparisonMode ? <ComparisonPanel items={section.comparison_items || []} theme={theme} keyPoints={keyPoints} beat={beat} /> : null}
+        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && !comparisonMode && !diagramMode && terminalMode ? (
           <TerminalPanel
             commands={commandList}
             theme={theme}
@@ -2532,23 +2622,40 @@ export const SectionVisual: React.FC<{
             recording={section.terminal_recording}
           />
         ) : null}
-        {!activeMotionScene && !tableMode && !comparisonMode && !diagramMode && !terminalMode && configMode ? (
+        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && !comparisonMode && !diagramMode && !terminalMode && configMode ? (
           <CodeBlock
             code={configCode}
             theme={theme}
             keyPoints={keyPoints}
             beat={beat}
             precomputedTokens={beat?.focal_target?.source_field === "code" ? section.code_tokens : (section.config_tokens || section.code_tokens)}
+            callouts={section.code_callouts}
           />
         ) : null}
-        {!activeMotionScene && !tableMode && !comparisonMode && !diagramMode && !terminalMode && !configMode && hasCode ? (
-          <CodeBlock code={section.code || ""} theme={theme} keyPoints={keyPoints} beat={beat} precomputedTokens={section.code_tokens} />
+        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && !comparisonMode && !diagramMode && !terminalMode && !configMode && hasCode ? (
+          <CodeBlock code={section.code || ""} theme={theme} keyPoints={keyPoints} beat={beat} precomputedTokens={section.code_tokens} callouts={section.code_callouts} />
         ) : null}
         {!activeMotionScene && conceptMode ? <div style={{ width: "100%" }}>
           {["diagram", "architecture", "workflow"].includes(visualHint) && !hasDiagramAsset ? <div style={{ fontSize: FONT_SIZE_SECONDARY, marginBottom: 16 }}>No vetted topology · concept preview</div> : null}
           <ConceptPanel points={keyPoints} theme={theme} iconName={section.visual_icon} variant={conceptVariant} beat={beat} />
           {section.logo_row?.length ? <LogoRow items={section.logo_row} accent={theme.accent} /> : null}</div> : null}
       </CameraFrame>
+      {section.source_citation ? (
+        <div
+          data-source-citation
+          style={{
+            width: SAFE_FRAME.width,
+            textAlign: "left",
+            fontSize: FONT_SIZE_SECONDARY,
+            color: "#94a3b8",
+            fontFamily: dmSansFontFamily,
+            paddingTop: 4,
+            zIndex: 10,
+          }}
+        >
+          • {section.source_citation}
+        </div>
+      ) : null}
     </AbsoluteFill>
   );
 };
@@ -2714,24 +2821,28 @@ const IntroSequence: React.FC<{ title: string; subtitle?: string; presenter?: st
   );
 };
 
-const EndScreenWithSubscribe: React.FC<{ callToAction: string; theme: VideoTheme }> = ({ callToAction, theme }) => {
+const EndScreenWithSubscribe: React.FC<{ callToAction: string; theme: VideoTheme; editorial?: boolean }> = ({ callToAction, theme, editorial = false }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const titlePop = spring({ frame: Math.max(0, frame - 5), fps, config: { damping: 18, stiffness: 100, mass: 0.8 } });
   const btnPop = spring({ frame: Math.max(0, frame - 25), fps, config: { damping: 20, stiffness: 120 } });
   const ctaPop = spring({ frame: Math.max(0, frame - 40), fps, config: { damping: 22, stiffness: 90 } });
   return (
-    <AbsoluteFill style={{ justifyContent: "center", alignItems: "center" }}>
-      <AnimatedBackground theme={theme} />
+    <AbsoluteFill data-outro-style={editorial ? "editorial-obsidian" : "studio"} style={{ justifyContent: "center", alignItems: "center" }}>
+      <AnimatedBackground theme={theme} editorial={editorial} />
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 32, zIndex: 10, transform: `scale(${interpolate(titlePop, [0, 1], [0.85, 1])})`, opacity: titlePop }}>
-        <h2 style={{ margin: 0, fontSize: 68, lineHeight: 1.1, letterSpacing: -1, fontWeight: 700, color: "#ffffff", fontFamily: dmSansFontFamily, textShadow: "0 10px 30px rgba(0,0,0,0.5)", textAlign: "center" }}>{callToAction}</h2>
+        {!editorial ? (
+          <h2 style={{ margin: 0, fontSize: 68, lineHeight: 1.1, letterSpacing: -1, fontWeight: 700, color: "#ffffff", fontFamily: dmSansFontFamily, textShadow: "0 10px 30px rgba(0,0,0,0.5)", textAlign: "center" }}>{callToAction}</h2>
+        ) : null}
         <div style={{ display: "flex", gap: 24, alignItems: "center", transform: `scale(${interpolate(btnPop, [0, 1], [0.7, 1])})`, opacity: btnPop }}>
-          <div style={{ padding: "16px 48px", borderRadius: 40, background: `linear-gradient(135deg, ${theme.accent}, ${theme.accent}cc)`, fontSize: FONT_SIZE_BODY, fontWeight: 700, color: "#fff", fontFamily: dmSansFontFamily, letterSpacing: 0.8, boxShadow: `0 8px 32px ${theme.accent}66` }}>SUBSCRIBE</div>
+          <div style={{ padding: "16px 48px", borderRadius: 40, background: editorial ? "#ffffff" : `linear-gradient(135deg, ${theme.accent}, ${theme.accent}cc)`, fontSize: FONT_SIZE_BODY, fontWeight: 700, color: editorial ? "#090d16" : "#fff", fontFamily: dmSansFontFamily, letterSpacing: 0.8, boxShadow: editorial ? "0 12px 32px rgba(0,0,0,0.45)" : `0 8px 32px ${theme.accent}66` }}>{editorial ? "Subscribe" : "SUBSCRIBE"}</div>
           <div style={{ width: 56, height: 56, borderRadius: 28, background: "rgba(255,255,255,0.15)", border: "2px solid rgba(255,255,255,0.3)", display: "flex", alignItems: "center", justifyContent: "center" }}>
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.5"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.73 21a2 2 0 0 1-3.46 0" /></svg>
           </div>
         </div>
-        <div style={{ fontSize: FONT_SIZE_SECONDARY, color: "rgba(219,234,254,0.7)", fontFamily: dmSansFontFamily, transform: `translateY(${interpolate(ctaPop, [0, 1], [20, 0])}px)`, opacity: ctaPop, textAlign: "center" }}>Click the bell to get notified about new videos</div>
+        <div style={{ fontSize: FONT_SIZE_SECONDARY, color: "rgba(219,234,254,0.7)", fontFamily: dmSansFontFamily, transform: `translateY(${interpolate(ctaPop, [0, 1], [20, 0])}px)`, opacity: ctaPop, textAlign: "center" }}>
+          {editorial ? callToAction : "Click the bell to get notified about new videos"}
+        </div>
       </div>
     </AbsoluteFill>
   );
@@ -2922,10 +3033,11 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
   const timing = resolveRenderTiming(effective, render_timing);
   effective.forEach((section, index) => validateVisualBeats(section.beats, section, timing.sections[index]));
   const theme = getTheme(title, theme_palette);
+  const editorialStyle = (theme_palette || "").trim().toLowerCase() === "editorial-obsidian";
 
   return (
     <AbsoluteFill style={pageStyle}>
-      <AnimatedBackground theme={theme} />
+      <AnimatedBackground theme={theme} editorial={editorialStyle} />
         {timing.intro.end_frame > timing.intro.start_frame ? <Sequence from={timing.intro.start_frame} durationInFrames={timing.intro.end_frame - timing.intro.start_frame}>
           <IntroSequence title={title} subtitle={subtitle} presenter={presenter} theme={theme} duration={timing.intro.end_frame - timing.intro.start_frame} />
         </Sequence> : null}
@@ -2954,6 +3066,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
                    sectionIndex={index}
                     evidence={visual_evidence}
                     receipts={evidence_shots}
+                    editorialStyle={editorialStyle}
                 />
               </SectionDissolve>
             </Sequence>
@@ -2962,7 +3075,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
 
         {/* End screen with subscribe CTA */}
         <Sequence from={timing.outro.start_frame} durationInFrames={timing.outro.end_frame - timing.outro.start_frame}>
-          <EndScreenWithSubscribe callToAction={callToAction} theme={theme} />
+          <EndScreenWithSubscribe callToAction={callToAction} theme={theme} editorial={editorialStyle} />
         </Sequence>
         <VideoFrameOverlay frameColor={frame_color} themeAccent={theme.accent} />
         <CaptionBar enabled={captions_enabled} cues={caption_cues} timingMode={caption_timing_mode} fontFamily={dmSansFontFamily} />

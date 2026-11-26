@@ -1,0 +1,205 @@
+import React from "react";
+import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, requireTextDensity } from "../theme/tokens";
+import type { VisualBeat } from "../visualBeats";
+
+export type BenchmarkItem = {
+  label: string;
+  value: number;
+  display_value?: string;
+  tag?: string;
+  delta?: string;
+  highlight?: boolean;
+};
+
+export type BenchmarkChartData = {
+  title: string;
+  subtitle?: string;
+  unit?: string;
+  orientation?: "horizontal" | "vertical";
+  items: BenchmarkItem[];
+};
+
+export const BenchmarkChart: React.FC<{
+  chart: BenchmarkChartData;
+  accent: string;
+  beat?: VisualBeat;
+  compact?: boolean;
+  monoFontFamily?: string;
+}> = ({ chart, accent, beat, compact = false, monoFontFamily = "monospace" }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const items = chart.items.slice(0, compact ? 4 : 6);
+  const orientation = chart.orientation === "vertical" ? "vertical" : "horizontal";
+  const maxWidth = compact ? 760 : 1540;
+  requireTextDensity(chart.title, maxWidth - 48, FONT_SIZE_BODY, 2);
+  items.forEach((item) => {
+    requireTextDensity(item.label, compact ? 280 : 420, FONT_SIZE_SECONDARY, 2);
+  });
+
+  const maxValue = Math.max(
+    1,
+    ...items.map((item) => (Number.isFinite(item.value) && item.value > 0 ? item.value : 0)),
+  );
+  const focusedIdx = beat?.focal_target?.focus_index;
+  if (focusedIdx !== undefined && focusedIdx >= items.length) {
+    throw new Error("Invalid benchmark focus");
+  }
+
+  return (
+    <div
+      data-scene="benchmark-chart"
+      data-chart-orientation={orientation}
+      style={{
+        width: "100%",
+        maxWidth,
+        borderRadius: 22,
+        padding: compact ? "24px 28px" : "30px 36px",
+        background: "linear-gradient(180deg, rgba(10, 14, 24, 0.96), rgba(6, 9, 16, 0.98))",
+        border: "1px solid rgba(148, 163, 184, 0.18)",
+        boxShadow: "0 24px 60px rgba(0,0,0,0.55)",
+        boxSizing: "border-box",
+      }}
+    >
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 16, marginBottom: compact ? 18 : 24 }}>
+        <div>
+          <div style={{ fontSize: FONT_SIZE_BODY, fontWeight: 700, color: "#f8fafc", lineHeight: 1.15 }}>
+            {chart.title}
+          </div>
+          {chart.subtitle ? (
+            <div style={{ fontSize: FONT_SIZE_SECONDARY, color: "#94a3b8", marginTop: 6 }}>
+              {chart.subtitle}
+            </div>
+          ) : null}
+        </div>
+        {chart.unit ? (
+          <div style={{ fontSize: FONT_SIZE_SECONDARY, color: "#94a3b8", fontWeight: 600, flexShrink: 0 }}>
+            {chart.unit}
+          </div>
+        ) : null}
+      </div>
+
+      {orientation === "vertical" ? (
+        <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.max(1, items.length)}, 1fr)`, gap: 20, alignItems: "end", paddingTop: 18 }}>
+          {items.map((item, index) => {
+            const grow = spring({
+              frame: Math.max(0, frame - index * 6),
+              fps,
+              config: { damping: 20, stiffness: 95 },
+            });
+            const ratio = Math.max(0.08, Math.min(1, item.value / maxValue));
+            const barHeight = Math.round((compact ? 220 : 280) * ratio * grow);
+            const isHero = Boolean(item.highlight) || focusedIdx === index;
+            const dimmed = focusedIdx !== undefined && focusedIdx !== index;
+            const valueText = item.display_value || `${item.value}${chart.unit ? ` ${chart.unit}` : ""}`;
+            return (
+              <div
+                key={`${item.label}-${index}`}
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: 10,
+                  opacity: dimmed ? 0.58 : 1,
+                }}
+              >
+                {item.delta ? (
+                  <div
+                    style={{
+                      padding: "4px 12px",
+                      borderRadius: 999,
+                      background: isHero ? "rgba(59, 130, 246, 0.20)" : "rgba(239, 68, 68, 0.16)",
+                      border: `1px solid ${isHero ? accent : "#ef4444"}88`,
+                      color: isHero ? "#93c5fd" : "#fca5a5",
+                      fontSize: FONT_SIZE_SECONDARY,
+                      fontWeight: 700,
+                      fontFamily: monoFontFamily,
+                    }}
+                  >
+                    {item.delta}
+                  </div>
+                ) : null}
+                <div style={{ fontSize: FONT_SIZE_BODY, fontWeight: 800, color: isHero ? "#ffffff" : "#cbd5e1", fontFamily: monoFontFamily }}>
+                  {valueText}
+                </div>
+                <div style={{ width: "100%", height: compact ? 230 : 290, display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
+                  <div
+                    style={{
+                      width: "72%",
+                      height: barHeight,
+                      borderRadius: "12px 12px 4px 4px",
+                      background: isHero
+                        ? `linear-gradient(180deg, ${accent}, #2563eb)`
+                        : "linear-gradient(180deg, rgba(100, 116, 139, 0.72), rgba(51, 65, 85, 0.65))",
+                      boxShadow: isHero ? `0 0 28px ${accent}55` : "none",
+                    }}
+                  />
+                </div>
+                <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: isHero ? 700 : 500, color: isHero ? "#f8fafc" : "#cbd5e1", textAlign: "center" }}>
+                  {item.label}
+                </div>
+                {item.tag ? (
+                  <div style={{ fontSize: FONT_SIZE_SECONDARY, color: "#94a3b8", textAlign: "center" }}>
+                    {item.tag}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: compact ? 16 : 20 }}>
+          {items.map((item, index) => {
+            const grow = interpolate(frame, [index * 5, 18 + index * 5], [0, 1], {
+              extrapolateLeft: "clamp",
+              extrapolateRight: "clamp",
+            });
+            const ratio = Math.max(0.06, Math.min(1, item.value / maxValue));
+            const isHero = Boolean(item.highlight) || focusedIdx === index;
+            const dimmed = focusedIdx !== undefined && focusedIdx !== index;
+            const valueText = item.display_value || `${item.value}`;
+            return (
+              <div key={`${item.label}-${index}`} style={{ display: "flex", flexDirection: "column", gap: 8, opacity: dimmed ? 0.56 : 1 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12 }}>
+                  <div style={{ display: "flex", alignItems: "baseline", gap: 12, minWidth: 0 }}>
+                    <span style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: isHero ? 700 : 500, color: isHero ? "#ffffff" : "#cbd5e1" }}>
+                      {item.label}
+                    </span>
+                    {item.tag ? (
+                      <span style={{ fontSize: FONT_SIZE_SECONDARY, color: "#94a3b8" }}>
+                        {item.tag}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
+                    {item.delta ? (
+                      <span style={{ fontSize: FONT_SIZE_SECONDARY, color: "#93c5fd", fontWeight: 700, fontFamily: monoFontFamily }}>
+                        {item.delta}
+                      </span>
+                    ) : null}
+                    <span style={{ fontSize: FONT_SIZE_BODY, fontWeight: 800, color: isHero ? "#ffffff" : "#cbd5e1", fontFamily: monoFontFamily }}>
+                      {valueText}
+                    </span>
+                  </div>
+                </div>
+                <div style={{ width: "100%", height: compact ? 26 : 34, borderRadius: 10, background: "rgba(255, 255, 255, 0.06)", overflow: "hidden" }}>
+                  <div
+                    style={{
+                      width: `${Math.round(ratio * grow * 100)}%`,
+                      height: "100%",
+                      borderRadius: 10,
+                      background: isHero
+                        ? `linear-gradient(90deg, ${accent}, #60a5fa)`
+                        : "linear-gradient(90deg, rgba(100, 116, 139, 0.72), rgba(71, 85, 105, 0.78))",
+                      boxShadow: isHero ? `0 0 20px ${accent}55` : "none",
+                    }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

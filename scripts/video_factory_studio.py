@@ -58,7 +58,7 @@ ALLOWED_SPINE_TEMPLATES = (
     "release_explainer",
     "incident_analysis",
 )
-ALLOWED_VISUAL_FOCUS = ("", "diagrams", "code", "motion", "tables")
+ALLOWED_VISUAL_FOCUS = ("", "diagrams", "code", "motion", "tables", "editorial")
 ALLOWED_THEME_PALETTES = (
     "",
     "midnight-cyan",
@@ -68,6 +68,7 @@ ALLOWED_THEME_PALETTES = (
     "purple-neon",
     "amber-incident",
     "rose-pulse",
+    "editorial-obsidian",
 )
 OPENROUTER_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,40}/[a-z0-9][a-z0-9._:-]{0,80}")
 ALLOWED_SCRIPT_MODELS = (
