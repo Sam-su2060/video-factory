@@ -91,7 +91,7 @@ class ReviewDigestTest(unittest.TestCase):
         self.assertEqual({"state": "awaiting_review", "authentication": "self_declared"}, result["intent"])
         self.assertEqual("present_unassessed", result["evidence_presence"]["sources"])
         self.assertEqual("missing_unassessed", result["evidence_presence"]["audio_qc"])
-        self.assertEqual({"cue_count": 1, "end_ms": 6233, "timing": "estimated", "reading_speed_exceeded": False,
+        self.assertEqual({"cue_count": 1, "end_ms": 3733, "timing": "estimated", "reading_speed_exceeded": False,
                           "timing_review": "not_run"}, result["captions"])
         self.assertEqual(set(d._fixed()) | {"titles", "thumbnail_text", "pinned_comment", "thumbnail", "disclosure", "intent", "evidence_presence", "captions"}, set(result))
         for value in (result, self.show()):

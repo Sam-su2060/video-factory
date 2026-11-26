@@ -87,13 +87,16 @@ class RemotionVisualContractTest(unittest.TestCase):
         source = COMPOSITION_PATH.read_text(encoding="utf-8")
         from video_factory import timing
 
-        tsx_intro = int(re.search(r"const INTRO_SECONDS = (\d+)", source).group(1))
-        tsx_outro = int(re.search(r"const OUTRO_SECONDS = (\d+)", source).group(1))
+        tsx_intro = float(re.search(r"const INTRO_SECONDS = (\d+(?:\.\d+)?)", source).group(1))
+        tsx_outro = float(re.search(r"const OUTRO_SECONDS = (\d+(?:\.\d+)?)", source).group(1))
         srv_intro = timing.INTRO_SECONDS
         srv_outro = timing.OUTRO_SECONDS
 
+        self.assertEqual(0.5, srv_intro)
         self.assertEqual(tsx_intro, srv_intro)
         self.assertEqual(tsx_outro, srv_outro)
+        intro_seq = source.split("const IntroSequence", 1)[1].split("const EndScreenWithSubscribe", 1)[0]
+        self.assertIn("duration <= 30", intro_seq)
 
     def test_drawio_diagram_panel_hugs_content_instead_of_fixed_slab(self):
         source = COMPOSITION_PATH.read_text(encoding="utf-8")

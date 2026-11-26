@@ -2662,15 +2662,27 @@ const OutroOverlay: React.FC<{ callToAction: string; theme: VideoTheme }> = ({ c
   );
 };
 
-const INTRO_SECONDS = 3;
+const INTRO_SECONDS = 0.5;
 
 const IntroSequence: React.FC<{ title: string; subtitle?: string; presenter?: string; theme: VideoTheme; duration?: number }> = ({ title, subtitle, presenter, theme, duration = frameFromSecond(INTRO_SECONDS) }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const titleEnter = spring({ frame: Math.max(0, frame - 15), fps, config: { damping: 20, stiffness: 80, mass: 0.9 } });
-  const subtitleEnter = spring({ frame: Math.max(0, frame - 35), fps, config: { damping: 22, stiffness: 90 } });
-  const accentBar = spring({ frame: Math.max(0, frame - 5), fps, config: { damping: 30, stiffness: 120 } });
-  const fadeOut = frame > duration - 20 ? interpolate(frame, [Math.max(0, duration - 20), duration], [1, 0], { extrapolateRight: "clamp" }) : 1;
+  const shortIntro = duration <= 30;
+  const accentBar = shortIntro
+    ? interpolate(frame, [0, Math.max(2, Math.round(duration * 0.35))], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+    : spring({ frame: Math.max(0, frame - 5), fps, config: { damping: 30, stiffness: 120 } });
+  const titleEnter = shortIntro
+    ? interpolate(frame, [0, Math.max(3, Math.round(duration * 0.4))], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+    : spring({ frame: Math.max(0, frame - 15), fps, config: { damping: 20, stiffness: 80, mass: 0.9 } });
+  const subtitleEnter = shortIntro
+    ? interpolate(frame, [Math.min(2, duration), Math.max(4, Math.round(duration * 0.55))], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+    : spring({ frame: Math.max(0, frame - 35), fps, config: { damping: 22, stiffness: 90 } });
+  const fadeWindow = shortIntro ? Math.max(2, Math.min(5, Math.round(duration * 0.28))) : 20;
+  const fadeOut = frame > duration - fadeWindow
+    ? interpolate(frame, [Math.max(0, duration - fadeWindow), duration], [1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
+    : 1;
+  const titleTravel = shortIntro ? 16 : 50;
+  const subtitleTravel = shortIntro ? 10 : 30;
   const cleanPresenter = (presenter || "").trim();
   return (
     <AbsoluteFill style={{ justifyContent: "center", alignItems: "center", opacity: fadeOut }}>
@@ -2692,10 +2704,10 @@ const IntroSequence: React.FC<{ title: string; subtitle?: string; presenter?: st
           }}>{cleanPresenter}</div>
         ) : null}
         <div style={{ width: interpolate(accentBar, [0, 1], [0, 120]), height: 5, background: `linear-gradient(90deg, transparent, ${theme.accent})`, borderRadius: 3, boxShadow: `0 0 20px ${theme.accent}` }} />
-        <h1 style={{ margin: 0, fontSize: 76, lineHeight: 1.08, letterSpacing: -1.5, fontWeight: 700, color: "#ffffff", fontFamily: dmSansFontFamily, transform: `translateY(${interpolate(titleEnter, [0, 1], [50, 0])}px)`, opacity: titleEnter, textShadow: "0 12px 40px rgba(0,0,0,0.6)", textAlign: "center", maxWidth: 1400 }}>
+        <h1 style={{ margin: 0, fontSize: 76, lineHeight: 1.08, letterSpacing: -1.5, fontWeight: 700, color: "#ffffff", fontFamily: dmSansFontFamily, transform: `translateY(${interpolate(titleEnter, [0, 1], [titleTravel, 0])}px)`, opacity: titleEnter, textShadow: "0 12px 40px rgba(0,0,0,0.6)", textAlign: "center", maxWidth: 1400 }}>
           {title}
         </h1>
-        {subtitle ? <div style={{ fontSize: 28, fontWeight: 500, color: "rgba(219,234,254,0.85)", letterSpacing: 1.2, fontFamily: dmSansFontFamily, transform: `translateY(${interpolate(subtitleEnter, [0, 1], [30, 0])}px)`, opacity: subtitleEnter, textAlign: "center", maxWidth: 1000 }}>{subtitle}</div> : null}
+        {subtitle ? <div style={{ fontSize: 28, fontWeight: 500, color: "rgba(219,234,254,0.85)", letterSpacing: 1.2, fontFamily: dmSansFontFamily, transform: `translateY(${interpolate(subtitleEnter, [0, 1], [subtitleTravel, 0])}px)`, opacity: subtitleEnter, textAlign: "center", maxWidth: 1000 }}>{subtitle}</div> : null}
         <div style={{ width: interpolate(accentBar, [0, 1], [0, 80]), height: 3, background: theme.accent, borderRadius: 2, opacity: 0.6, boxShadow: `0 0 12px ${theme.accent}` }} />
       </div>
     </AbsoluteFill>

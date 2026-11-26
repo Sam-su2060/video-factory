@@ -688,8 +688,8 @@ class SpeechPronunciationAndAlignmentTest(unittest.TestCase):
         subs_aligned = json.loads((job_dir / "subtitles.json").read_text())
         self.assertEqual("word_aligned", subs_aligned["timing"])
         self.assertTrue(all("word_ids" in cue for cue in subs_aligned["cues"]))
-        # Section 0 audio starts after INTRO_SECONDS (90 frames) + SECTION_AUDIO_LEAD_IN_FRAMES (7 frames) = 97/30s.
-        self.assertAlmostEqual(97 / 30, subs_aligned["cues"][0]["start_seconds"], places=5)
+        # Section 0 audio starts after INTRO_SECONDS (15 frames) + SECTION_AUDIO_LEAD_IN_FRAMES (7 frames) = 22/30s.
+        self.assertAlmostEqual(22 / 30, subs_aligned["cues"][0]["start_seconds"], places=5)
         self.assertEqual(PREPARATION_VERSION, prepared_tts["preparation_version"])
         self.assertEqual(PRONUNCIATION_GLOSSARY_VERSION, prepared_tts["glossary_version"])
         self.assertEqual(pronunciation_glossary_sha256(COMMAND_PRONUNCIATIONS), prepared_tts["glossary_sha256"])

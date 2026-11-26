@@ -192,7 +192,7 @@ assert normalize_url('HTTPS://Feed.Example:443/a?b=2&a=1#fragment') == 'https://
 assert not any(fixed()[key] for key in ('live_collection','generation','upload','transmission','schedule','publish'))
 assert not any(n in sys.modules for n in ('fastapi','pydantic','openai','httpx','google.auth'))
 from video_factory.timing import build_composition_timing
-assert build_composition_timing([])['total_duration_frames'] == 437
+assert build_composition_timing([])['total_duration_frames'] == 362
 """
         result = subprocess.run([sys.executable, "-S", "-c", script, str(release)], env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
                                 capture_output=True, text=True, timeout=10)

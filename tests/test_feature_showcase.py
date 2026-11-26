@@ -76,7 +76,7 @@ class FeatureShowcaseTest(unittest.TestCase):
             self.assertEqual(terminal["duration_seconds"], beat["focal_target"]["step_end_seconds"])
 
         timeline = build_timeline(sections, prepared_tts=prepared, beat_sheet=sheet)
-        self.assertAlmostEqual(60.0, timeline["total_duration_seconds"], delta=0.1)
+        self.assertAlmostEqual(57.4667, timeline["total_duration_seconds"], delta=0.1)
         self.assertEqual([
             ["cold-open-hook", "motion-request-flow"],
             ["code-line-focus", "code-line-focus"],
