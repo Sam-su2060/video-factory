@@ -46,7 +46,8 @@ export const DocumentHighlightSplit: React.FC<{
   requireTextDensity(clipping.excerpt, 700, FONT_SIZE_SECONDARY, LINE_BUDGETS.quote + 2);
   requireTextDensity(clipping.source_label, 700, FONT_SIZE_SECONDARY, LINE_BUDGETS.attribution);
 
-  const sweep = interpolate(frame - beatStart, [4, 24], [0, 1], {
+  // Sweep highlighter once when the section opens instead of re-sweeping on every beat cut.
+  const sweep = interpolate(frame, [8, 28], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });

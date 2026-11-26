@@ -1,0 +1,660 @@
+"""Stage 0 Decision Engine: Hybrid Fast LLM Director Triage + Pure-Python Policy Arbiter (stdlib only).
+
+Resolves effective pipeline options (``auto`` mode for web research, motion
+graphics, 3D architecture scenes, diagram engine, visual focus, narrative
+spine, theme palette, and target duration) before any research or script
+generation runs, while unconditionally honoring explicit user overrides.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+from typing import Any, Callable, Optional
+
+from .beats import NON_SYSTEM_DIAGRAM_TOPIC_RE
+from .intake import REQUEST_CATEGORIES, classify_video_request, extract_clean_subject
+
+DECISION_SCHEMA_VERSION = 1
+DECISION_ENGINE_VERSION = "decision-v1"
+
+MOTION_MODES = ("auto", "on", "off")
+THREE_D_MODES = ("auto", "on", "off")
+DIAGRAM_ENGINES = ("auto", "remotion_elk", "drawio", "off")
+
+VALID_SPINES = ("how_it_works", "walkthrough", "comparison", "release_explainer", "incident_analysis")
+VALID_VISUAL_FOCUS = ("", "diagrams", "code", "motion", "tables", "editorial")
+VALID_THEME_PALETTES = (
+    "",
+    "midnight-cyan",
+    "teal-frost",
+    "indigo-violet",
+    "emerald-ops",
+    "purple-neon",
+    "amber-incident",
+    "rose-pulse",
+    "editorial-obsidian",
+)
+
+AUTO_THREE_D_MIN_SECONDS = 90
+AUTO_THREE_D_SCORE_THRESHOLD = 0.72
+AUTO_MOTION_SCORE_THRESHOLD = 0.45
+
+_TYPO_REPAIRS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bmuliplexers\b", re.IGNORECASE), "multiplexers"),
+    (re.compile(r"\bmuliplexer\b", re.IGNORECASE), "multiplexer"),
+    (re.compile(r"\bkubernets\b", re.IGNORECASE), "kubernetes"),
+    (re.compile(r"\barchitechture\b", re.IGNORECASE), "architecture"),
+    (re.compile(r"\bcomparision\b", re.IGNORECASE), "comparison"),
+)
+
+_DYNAMIC_FLOW_RE = re.compile(
+    r"\b(?:pipeline|request\s+flow|workflow|worker\s+pool|queue|queues|concurren\w*|fan-?out|"
+    r"failover|retry|backoff|circuit\s+breaker|orchestrat\w*|lifecycl\w*|stream\w*|routing|"
+    r"scal(?:e|ing)|dispatch|scheduler|event\s+loop|daemon|broker)\b",
+    re.IGNORECASE,
+)
+
+_SPATIAL_ARCH_RE = re.compile(
+    r"\b(?:architecture|topology|distributed|cluster|mesh|gateway|ingress|hub-?and-?spoke|"
+    r"control\s+plane|data\s+plane|microservices?|coordinator|replication|consensus|raft|"
+    r"load\s+balanc\w*|kubernetes|service\s+mesh|multi-?region|event-?driven)\b",
+    re.IGNORECASE,
+)
+
+_CODE_CLI_RE = re.compile(
+    r"\b(?:cli|sdk|code|snippet|config\w*|yaml|toml|json|dockerfile|sql|bash|shell|"
+    r"terraform|command\s*line|commands?|python|typescript|golang|rust|walkthrough|setup|install)\b",
+    re.IGNORECASE,
+)
+
+_TIMELESS_ABSTRACT_RE = re.compile(
+    r"\b(?:big-?o|time\s+complexity|binary\s+search|bubble\s+sort|linked\s+list|"
+    r"hash\s+table\s+basics|object-?oriented|design\s+pattern|hypothetical\s+only|"
+    r"fictional\s+example|explain\s+the\s+concept\s+of)\b",
+    re.IGNORECASE,
+)
+
+_NAMED_TECH_ENTITY_RE = re.compile(
+    r"\b(?:[a-z]+-\d+(?:\.\d+)?|v\d+\.\d+|202[4-9]|cve-\d{4}-\d+)\b",
+    re.IGNORECASE,
+)
+
+_REQUESTS_STATIC_DRAWIO_RE = re.compile(
+    r"\b(?:draw\.?io|drawio|static\s+diagrams?)\b",
+    re.IGNORECASE,
+)
+
+_VS_SPLIT_RE = re.compile(r"\s+(?:vs\.?|versus|compared\s+to)\s+", re.IGNORECASE)
+_STOP_ENTITY_WORDS = frozenset({
+    "a", "an", "and", "or", "the", "with", "without", "for", "of", "in", "on", "to",
+    "these", "those", "this", "their", "different", "features", "feature", "best", "fit",
+    "comparison", "compare", "explain", "guide", "overview", "deep", "dive", "benchmark",
+    "benchmarks", "pros", "cons", "when", "which", "use", "modern", "legacy",
+})
+
+
+def _repair_query_typos(text: str) -> str:
+    cleaned = " ".join(str(text or "").split())
+    for pattern, repl in _TYPO_REPAIRS:
+        cleaned = pattern.sub(repl, cleaned)
+    return cleaned
+
+
+def extract_comparison_entities(topic: str) -> list[str]:
+    """Extract distinct contender names around 'vs'/'versus' expressions."""
+    raw = str(topic or "").strip()
+    if not raw or not _VS_SPLIT_RE.search(raw):
+        return []
+    # Focus on the clause containing vs/versus (e.g. after '...' or ':').
+    clauses = re.split(r"[.!?\n]+|\.{2,}|[:;—–]", raw)
+    target_clause = next((c for c in reversed(clauses) if _VS_SPLIT_RE.search(c)), raw)
+    parts = _VS_SPLIT_RE.split(target_clause)
+    entities: list[str] = []
+    seen: set[str] = set()
+    for idx, part in enumerate(parts):
+        tokens = re.findall(r"[A-Za-z0-9][A-Za-z0-9._+-]*", part)
+        filtered = [t for t in tokens if t.casefold() not in _STOP_ENTITY_WORDS]
+        if not filtered:
+            continue
+        if idx == 0:
+            # First contender sits immediately before the first "vs" (up to 2 tokens, e.g. "Claude Opus").
+            cand_tokens = filtered[-2:] if len(filtered) >= 2 and filtered[-2][0].isupper() and filtered[-1][0].isupper() else [filtered[-1]]
+        elif idx == len(parts) - 1:
+            # Final contender sits immediately after the last "vs".
+            cand_tokens = filtered[:2] if len(filtered) >= 2 and filtered[0][0].isupper() and filtered[1][0].isupper() else [filtered[0]]
+        else:
+            cand_tokens = filtered[:2] if len(filtered) >= 2 and all(t[0].isupper() for t in filtered[:2]) else [filtered[0]]
+        entity = " ".join(cand_tokens).strip()
+        if entity and len(entity) <= 40 and entity.casefold() not in seen:
+            seen.add(entity.casefold())
+            entities.append(entity)
+        if len(entities) >= 4:
+            break
+    return entities if len(entities) >= 2 else []
+
+
+def _extract_domain_context(subject: str, entities: list[str]) -> str:
+    cleaned = _repair_query_typos(subject)
+    for ent in entities:
+        cleaned = re.sub(rf"\b{re.escape(ent)}\b", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = _VS_SPLIT_RE.sub(" ", cleaned)
+    words = [
+        w for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9._+-]*", cleaned)
+        if w.casefold() not in _STOP_ENTITY_WORDS and len(w) >= 3
+    ]
+    return " ".join(words[:4])
+
+
+def _build_decision_research_queries(
+    category: str,
+    subject: str,
+    entities: list[str],
+    base_queries: list[dict[str, str]],
+) -> list[dict[str, str]]:
+    repaired_subject = _repair_query_typos(subject)[:140] or "topic"
+    domain_ctx = _extract_domain_context(subject, entities)
+    specs: list[tuple[str, str]] = []
+
+    if category == "head_to_head_comparison" and len(entities) >= 2:
+        joined = " vs ".join(entities[:4])
+        head_query = f"{joined} {domain_ctx} comparison features".strip()
+        specs.append(("head_to_head", head_query))
+        for ent in entities[:3]:
+            q = f"{ent} {domain_ctx} documentation architecture".strip() if domain_ctx else f"{ent} official documentation features"
+            specs.append((f"entity_{ent.lower().replace(' ', '_')[:24]}", q))
+    else:
+        for item in base_queries:
+            specs.append((str(item.get("angle") or "primary"), _repair_query_typos(str(item.get("query") or ""))))
+
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for angle, query in specs:
+        q = " ".join(query.split()).strip()[:180]
+        if q and q.casefold() not in seen:
+            seen.add(q.casefold())
+            out.append({"angle": angle[:48] or "primary", "query": q})
+        if len(out) >= 4:
+            break
+    return out
+
+
+def analyze_topic_signals(
+    topic: str,
+    *,
+    audience: str = "",
+    key_points: Any = None,
+    tone: str = "",
+) -> dict[str, Any]:
+    """Deterministically analyze topic signals and baseline option recommendations."""
+    intake = classify_video_request(topic, audience=audience, key_points=key_points, tone=tone)
+    category = str(intake["request_category"])
+    subject = str(intake["subject"])
+    entities = extract_comparison_entities(topic)
+    kp_text = " ".join(str(x) for x in key_points) if isinstance(key_points, list) else str(key_points or "")
+    combined = " ".join(p for p in (topic, subject, audience, kp_text, tone) if p).strip()
+
+    flow_hits = len(_DYNAMIC_FLOW_RE.findall(combined))
+    spatial_hits = len(_SPATIAL_ARCH_RE.findall(combined))
+    code_hits = len(_CODE_CLI_RE.findall(combined))
+    non_system = bool(NON_SYSTEM_DIAGRAM_TOPIC_RE.search(combined))
+
+    # Research decision: enabled for releases, incidents, comparisons, tools, or named versioned tech.
+    timeless = bool(_TIMELESS_ABSTRACT_RE.search(combined)) and not entities and not _NAMED_TECH_ENTITY_RE.search(combined)
+    if category in {"model_release", "incident_analysis", "head_to_head_comparison", "tool_or_framework"}:
+        needs_research = True
+        research_score = 0.92
+    elif entities or _NAMED_TECH_ENTITY_RE.search(combined):
+        needs_research = True
+        research_score = 0.85
+    elif timeless:
+        needs_research = False
+        research_score = 0.18
+    else:
+        needs_research = True
+        research_score = 0.62
+
+    dynamic_flow_score = min(1.0, round(0.22 * flow_hits + (0.25 if category == "technical_explainer" else 0.0), 3))
+    spatial_arch_score = min(1.0, round(0.28 * spatial_hits + (0.14 * flow_hits) - (0.25 if category == "head_to_head_comparison" else 0.0), 3))
+    spatial_arch_score = max(0.0, spatial_arch_score)
+    code_cli_score = min(1.0, round(0.28 * code_hits, 3))
+
+    # Visual focus recommendation
+    rec_focus = str(intake.get("recommended_visual_focus") or "")
+    if not rec_focus:
+        if code_cli_score >= 0.5 and spatial_arch_score < 0.6:
+            rec_focus = "code"
+        elif spatial_arch_score >= 0.65:
+            rec_focus = "diagrams"
+
+    # Motion recommendation: enabled when dynamic flow is relevant and not a pure comparison/table/editorial brief.
+    if category in {"head_to_head_comparison", "incident_analysis"} and dynamic_flow_score < 0.65:
+        rec_motion = False
+    elif rec_focus in {"tables", "editorial"} and dynamic_flow_score < 0.65:
+        rec_motion = False
+    else:
+        rec_motion = dynamic_flow_score >= AUTO_MOTION_SCORE_THRESHOLD or rec_focus == "motion"
+
+    # 3D recommendation: only warranted for strong spatial architecture (never pure comparisons or non-system topics).
+    rec_three_d = bool(
+        rec_motion
+        and not non_system
+        and category not in {"head_to_head_comparison", "model_release"}
+        and spatial_arch_score >= AUTO_THREE_D_SCORE_THRESHOLD
+    )
+
+    # Diagram engine recommendation
+    if non_system:
+        rec_diagram_engine = "off"
+    elif _REQUESTS_STATIC_DRAWIO_RE.search(combined):
+        rec_diagram_engine = "drawio"
+    else:
+        rec_diagram_engine = "remotion_elk"
+
+    # Recommended duration (used when target_duration_seconds == 0)
+    if category == "head_to_head_comparison":
+        rec_duration = 240 if len(entities) >= 3 else 180
+    elif category in {"tool_or_framework", "incident_analysis"}:
+        rec_duration = 180
+    elif category == "model_release":
+        rec_duration = 180
+    else:
+        rec_duration = 120
+
+    queries = _build_decision_research_queries(
+        category,
+        subject,
+        entities,
+        list(intake.get("research_queries") or []),
+    )
+
+    return {
+        **intake,
+        "entities": entities,
+        "needs_web_research": needs_research,
+        "research_needed_score": research_score,
+        "dynamic_flow_score": dynamic_flow_score,
+        "spatial_architecture_score": spatial_arch_score,
+        "code_cli_score": code_cli_score,
+        "non_system_topic": non_system,
+        "recommended_visual_focus": rec_focus,
+        "recommended_motion_enabled": rec_motion,
+        "recommended_three_d_enabled": rec_three_d,
+        "recommended_diagram_engine": rec_diagram_engine,
+        "recommended_duration_seconds": rec_duration,
+        "research_queries": queries,
+    }
+
+
+def build_decision_triage_prompt(
+    topic: str,
+    signals: dict[str, Any],
+    *,
+    audience: str = "",
+    key_points: Any = None,
+    tone: str = "",
+    requested_duration_seconds: int = 0,
+) -> str:
+    """Build a compact JSON-only Stage 0 Director Triage prompt for a fast LLM."""
+    kp_list = key_points if isinstance(key_points, list) else ([str(key_points)] if key_points else [])
+    context = {
+        "topic": str(topic or "").strip()[:800],
+        "audience": str(audience or "").strip()[:240],
+        "tone": str(tone or "").strip()[:240],
+        "key_points": [str(x).strip()[:160] for x in kp_list[:8] if str(x).strip()],
+        "requested_duration_seconds": int(requested_duration_seconds or 0),
+        "baseline_signals": {
+            "category": signals.get("request_category"),
+            "subject": signals.get("subject"),
+            "entities": signals.get("entities", []),
+            "non_system_topic": bool(signals.get("non_system_topic")),
+        },
+    }
+    return (
+        "You are the Stage 0 Decision Engine for a technical YouTube video pipeline. "
+        "Analyze the user's request and decide the optimal production configuration BEFORE research and scripting.\n"
+        f"INPUT: {json.dumps(context, ensure_ascii=True)}\n"
+        "Return ONLY valid JSON with this exact schema:\n"
+        "{"
+        "\"request_category\":\"model_release|tool_or_framework|head_to_head_comparison|incident_analysis|technical_explainer\","
+        "\"subject\":\"clean subject (fix obvious typos in subject/queries, keep real product names intact)\","
+        "\"entities\":[\"contender1\",\"contender2\"],"
+        "\"editorial_angle\":\"1 concise sentence describing the investigative angle\","
+        "\"needs_web_research\":true,"
+        "\"recommended_recency_days\":0,"
+        "\"research_queries\":[{\"angle\":\"short_tag\",\"query\":\"concrete search query\"}],"
+        "\"recommended_spine\":\"how_it_works|walkthrough|comparison|release_explainer|incident_analysis\","
+        "\"recommended_visual_focus\":\"|diagrams|code|motion|tables|editorial\","
+        "\"recommended_theme_palette\":\"|midnight-cyan|teal-frost|indigo-violet|emerald-ops|purple-neon|amber-incident|rose-pulse|editorial-obsidian\","
+        "\"recommended_motion_enabled\":false,"
+        "\"recommended_three_d_enabled\":false,"
+        "\"spatial_architecture_score\":0.0,"
+        "\"dynamic_flow_score\":0.0,"
+        "\"recommended_diagram_engine\":\"remotion_elk|drawio|off\","
+        "\"recommended_duration_seconds\":180,"
+        "\"rationale\":{\"research\":\"...\",\"visual_focus\":\"...\",\"motion\":\"...\",\"three_d\":\"...\",\"diagram_engine\":\"...\"}"
+        "}\n"
+        "RULES:\n"
+        "1. Enable needs_web_research=true whenever named tools/products/models/releases/incidents/comparisons appear so facts are grounded (false ONLY for timeless abstract concepts or explicitly hypothetical prompts).\n"
+        "2. For multi-way comparisons (e.g. 'herdr vs orca vs rex'), emit 3-4 clean queries covering the comparison AND each individual tool, choose spine='comparison' and visual_focus='tables' (or 'editorial'), and keep recommended_three_d_enabled=false.\n"
+        "3. Set recommended_motion_enabled=true ONLY when animated system flows/queues/pipelines truly teach the mechanism; never force motion onto pure feature matrices or news recaps.\n"
+        "4. Set recommended_three_d_enabled=true (with spatial_architecture_score >= 0.75) ONLY when the topic genuinely centers on spatial multi-node distributed/network architecture; keep false for comparisons, tables, code walkthroughs, or abstract topics.\n"
+        "5. Provide 2-4 concise, typo-free research_queries and choose recommended_duration_seconds in 60..480."
+    )
+
+
+def _clamp_score(value: Any, default: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        return default
+    return max(0.0, min(1.0, round(float(value), 3)))
+
+
+def _clean_mode(value: Any, allowed: tuple[str, ...], default: str = "") -> str:
+    if not isinstance(value, str):
+        return default
+    cleaned = value.strip().lower()
+    return cleaned if cleaned in allowed else default
+
+
+def validate_decision_plan(
+    raw_llm: Any,
+    deterministic_signals: dict[str, Any],
+    *,
+    overrides: Optional[dict[str, Any]] = None,
+    constraints: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Validate optional LLM triage output and enforce deterministic policy & override rules."""
+    ovr = dict(overrides or {})
+    con = dict(constraints or {})
+    base = dict(deterministic_signals)
+    used_llm = False
+
+    category = str(base["request_category"])
+    subject = str(base["subject"])
+    entities = list(base.get("entities") or [])
+    angle = str(base.get("editorial_angle") or "")
+    rec_research = bool(base.get("needs_web_research", True))
+    rec_recency = int(base.get("recommended_recency_days") or 0)
+    rec_spine = str(base.get("recommended_spine") or "how_it_works")
+    rec_focus = str(base.get("recommended_visual_focus") or "")
+    rec_theme = str(base.get("recommended_theme_palette") or "")
+    rec_motion = bool(base.get("recommended_motion_enabled", False))
+    rec_three_d = bool(base.get("recommended_three_d_enabled", False))
+    spatial_score = float(base.get("spatial_architecture_score", 0.0))
+    dynamic_score = float(base.get("dynamic_flow_score", 0.0))
+    rec_diagram = str(base.get("recommended_diagram_engine") or "remotion_elk")
+    rec_duration = int(base.get("recommended_duration_seconds") or 120)
+    queries = list(base.get("research_queries") or [])
+    llm_rationale: dict[str, str] = {}
+
+    if isinstance(raw_llm, dict) and str(raw_llm.get("request_category", "")).strip().lower() in REQUEST_CATEGORIES:
+        used_llm = True
+        category = str(raw_llm["request_category"]).strip().lower()
+        cat_spec = REQUEST_CATEGORIES[category]
+        subject_cand = str(raw_llm.get("subject") or "").strip()[:200]
+        if subject_cand:
+            subject = subject_cand
+        raw_entities = raw_llm.get("entities")
+        if isinstance(raw_entities, list):
+            parsed_entities = [str(e).strip()[:40] for e in raw_entities if isinstance(e, str) and str(e).strip()]
+            if parsed_entities:
+                entities = parsed_entities[:5]
+        angle_cand = str(raw_llm.get("editorial_angle") or "").strip()[:400]
+        if angle_cand:
+            angle = angle_cand
+        elif category != base["request_category"]:
+            angle = cat_spec["angle_template"].format(subject=subject)
+        if type(raw_llm.get("needs_web_research")) is bool:
+            rec_research = raw_llm["needs_web_research"]
+        raw_recency = raw_llm.get("recommended_recency_days")
+        if type(raw_recency) is int and (raw_recency == 0 or 1 <= raw_recency <= 365):
+            rec_recency = raw_recency
+        spine_cand = str(raw_llm.get("recommended_spine") or "").strip().lower()
+        if spine_cand in VALID_SPINES:
+            rec_spine = spine_cand
+        focus_cand = str(raw_llm.get("recommended_visual_focus") or "").strip().lower()
+        if focus_cand in VALID_VISUAL_FOCUS:
+            rec_focus = focus_cand
+        theme_cand = str(raw_llm.get("recommended_theme_palette") or "").strip().lower()
+        if theme_cand in VALID_THEME_PALETTES:
+            rec_theme = theme_cand
+        if type(raw_llm.get("recommended_motion_enabled")) is bool:
+            rec_motion = raw_llm["recommended_motion_enabled"]
+        if type(raw_llm.get("recommended_three_d_enabled")) is bool:
+            rec_three_d = raw_llm["recommended_three_d_enabled"]
+        spatial_score = _clamp_score(raw_llm.get("spatial_architecture_score"), spatial_score)
+        dynamic_score = _clamp_score(raw_llm.get("dynamic_flow_score"), dynamic_score)
+        diag_cand = str(raw_llm.get("recommended_diagram_engine") or "").strip().lower()
+        if diag_cand in {"remotion_elk", "drawio", "off"}:
+            rec_diagram = diag_cand
+        dur_cand = raw_llm.get("recommended_duration_seconds")
+        if type(dur_cand) is int and 60 <= dur_cand <= 600:
+            rec_duration = dur_cand
+        raw_queries = raw_llm.get("research_queries")
+        if isinstance(raw_queries, list):
+            parsed_queries: list[dict[str, str]] = []
+            seen_q: set[str] = set()
+            for item in raw_queries:
+                if not isinstance(item, dict):
+                    continue
+                q = _repair_query_typos(str(item.get("query") or ""))[:180]
+                a = str(item.get("angle") or "primary").strip()[:48] or "primary"
+                if q and q.casefold() not in seen_q:
+                    seen_q.add(q.casefold())
+                    parsed_queries.append({"angle": a, "query": q})
+                if len(parsed_queries) >= 4:
+                    break
+            if parsed_queries:
+                queries = parsed_queries
+        if isinstance(raw_llm.get("rationale"), dict):
+            llm_rationale = {
+                str(k)[:32]: str(v).strip()[:240]
+                for k, v in raw_llm["rationale"].items()
+                if isinstance(k, str) and isinstance(v, str) and v.strip()
+            }
+
+    # --- Deterministic Policy Arbiter (overrides & hard constraints) ---
+    policy_notes: list[str] = []
+    overridden: dict[str, bool] = {}
+
+    draft = con.get("draft") is True
+    non_system = bool(base.get("non_system_topic", False))
+    seed_sources = con.get("seed_sources") or []
+    default_research_enabled = bool(con.get("default_research_enabled", True))
+
+    req_duration = ovr.get("target_duration_seconds")
+    has_req_duration = type(req_duration) is int and 60 <= req_duration <= 600
+    eff_duration = int(req_duration) if has_req_duration else rec_duration
+    overridden["target_duration_seconds"] = has_req_duration
+
+    exp_spine = str(ovr.get("spine_template") or "").strip().lower()
+    eff_spine = exp_spine if exp_spine in VALID_SPINES else rec_spine
+    overridden["spine_template"] = bool(exp_spine and exp_spine in VALID_SPINES)
+
+    exp_focus = str(ovr.get("visual_focus") or "").strip().lower()
+    eff_focus = exp_focus if exp_focus in VALID_VISUAL_FOCUS and exp_focus else rec_focus
+    overridden["visual_focus"] = bool(exp_focus and exp_focus in VALID_VISUAL_FOCUS)
+
+    exp_theme = str(ovr.get("theme_palette") or "").strip().lower()
+    eff_theme = exp_theme if exp_theme in VALID_THEME_PALETTES and exp_theme else rec_theme
+    overridden["theme_palette"] = bool(exp_theme and exp_theme in VALID_THEME_PALETTES)
+
+    # Research resolution
+    exp_research = ovr.get("research_enabled")
+    if type(exp_research) is bool:
+        eff_research = exp_research
+        overridden["research_enabled"] = True
+    elif seed_sources:
+        eff_research = True
+        overridden["research_enabled"] = False
+        policy_notes.append("seed_sources_require_research")
+    elif not default_research_enabled:
+        eff_research = False
+        overridden["research_enabled"] = False
+        policy_notes.append("research_globally_disabled")
+    else:
+        eff_research = rec_research
+        overridden["research_enabled"] = False
+
+    exp_recency = ovr.get("research_recency_days")
+    if type(exp_recency) is int and exp_recency > 0:
+        eff_recency = exp_recency
+        overridden["research_recency_days"] = True
+    else:
+        eff_recency = rec_recency
+        overridden["research_recency_days"] = False
+
+    # Motion resolution
+    exp_motion_mode = _clean_mode(ovr.get("motion_mode"), MOTION_MODES, default="")
+    exp_three_d_mode = _clean_mode(ovr.get("three_d_mode"), THREE_D_MODES, default="")
+    legacy_three_flag = ovr.get("three_pilot_enabled") is True
+
+    if exp_motion_mode == "off":
+        eff_motion = False
+        overridden["motion_mode"] = True
+    elif exp_motion_mode == "on":
+        eff_motion = True
+        overridden["motion_mode"] = True
+    else:
+        overridden["motion_mode"] = False
+        if eff_focus == "motion" or legacy_three_flag or exp_three_d_mode == "on":
+            eff_motion = True
+        elif eff_focus in {"tables", "editorial"} and dynamic_score < 0.7:
+            eff_motion = False
+        else:
+            eff_motion = rec_motion
+
+    # 3D resolution (explicit legacy three_pilot_enabled=True or three_d_mode="on" wins;
+    # "auto" gates 3D cleanly; omitted "" keeps legacy False default for direct API parity).
+    if legacy_three_flag or exp_three_d_mode == "on":
+        eff_three_d = True
+        overridden["three_d_mode"] = True
+        if not eff_motion:
+            eff_motion = True
+            policy_notes.append("explicit_3d_enabled_motion")
+    elif exp_three_d_mode == "off":
+        eff_three_d = False
+        overridden["three_d_mode"] = True
+    elif exp_three_d_mode == "auto":
+        overridden["three_d_mode"] = False
+        if draft:
+            eff_three_d = False
+            policy_notes.append("auto_3d_disabled_in_draft")
+        elif eff_duration < AUTO_THREE_D_MIN_SECONDS:
+            eff_three_d = False
+            policy_notes.append("auto_3d_disabled_short_duration")
+        elif not eff_motion:
+            eff_three_d = False
+            policy_notes.append("auto_3d_disabled_motion_off")
+        elif non_system or category in {"head_to_head_comparison", "model_release"}:
+            eff_three_d = False
+            policy_notes.append("auto_3d_disabled_for_category")
+        else:
+            eff_three_d = bool(rec_three_d or spatial_score >= AUTO_THREE_D_SCORE_THRESHOLD)
+    else:
+        # Legacy callers omitting both three_pilot_enabled and three_d_mode preserve default False.
+        eff_three_d = False
+        overridden["three_d_mode"] = False
+
+    # Diagram engine resolution
+    exp_diagram_engine = _clean_mode(ovr.get("diagram_engine"), DIAGRAM_ENGINES, default="")
+    legacy_drawio_flag = ovr.get("render_drawio_diagrams") is True
+    if legacy_drawio_flag or exp_diagram_engine == "drawio":
+        eff_diagram_engine = "drawio"
+        overridden["diagram_engine"] = True
+    elif exp_diagram_engine in {"remotion_elk", "off"}:
+        eff_diagram_engine = exp_diagram_engine
+        overridden["diagram_engine"] = True
+    else:
+        overridden["diagram_engine"] = False
+        if non_system:
+            eff_diagram_engine = "off"
+            policy_notes.append("auto_diagrams_off_non_system")
+        else:
+            eff_diagram_engine = rec_diagram if rec_diagram in {"remotion_elk", "drawio", "off"} else "remotion_elk"
+
+    rationale = {
+        "research": llm_rationale.get("research") or (
+            f"Web research {'enabled' if eff_research else 'skipped'} for {category}"
+            + (f" covering {', '.join(entities)}" if entities else "")
+        ),
+        "visual_focus": llm_rationale.get("visual_focus") or (
+            f"Selected visual_focus='{eff_focus or 'balanced'}' with spine='{eff_spine}'"
+        ),
+        "motion": llm_rationale.get("motion") or (
+            f"Motion graphics {'enabled' if eff_motion else 'disabled'} (dynamic_flow={dynamic_score})"
+        ),
+        "three_d": llm_rationale.get("three_d") or (
+            f"3D scenes {'enabled (bounded <=11s)' if eff_three_d else 'off'} (spatial_arch={spatial_score})"
+        ),
+        "diagram_engine": llm_rationale.get("diagram_engine") or f"Diagram engine='{eff_diagram_engine}'",
+    }
+
+    return {
+        "schema_version": DECISION_SCHEMA_VERSION,
+        "engine_version": DECISION_ENGINE_VERSION,
+        "classifier_version": base.get("classifier_version", "intake-v1"),
+        "source": "llm_validated" if used_llm else "deterministic",
+        "request_category": category,
+        "subject": subject,
+        "entities": entities,
+        "reasons": list(base.get("reasons") or []),
+        "editorial_angle": angle,
+        "research_queries": queries,
+        "scores": {
+            "research_needed": float(base.get("research_needed_score", 0.5)),
+            "dynamic_flow": dynamic_score,
+            "spatial_architecture": spatial_score,
+            "code_cli": float(base.get("code_cli_score", 0.0)),
+        },
+        "recommended_spine": rec_spine,
+        "recommended_recency_days": rec_recency,
+        "recommended_visual_focus": rec_focus,
+        "recommended_theme_palette": rec_theme,
+        "recommended_motion_enabled": rec_motion,
+        "recommended_three_d_enabled": rec_three_d,
+        "recommended_diagram_engine": rec_diagram,
+        "recommended_duration_seconds": rec_duration,
+        "effective_research_enabled": eff_research,
+        "effective_recency_days": eff_recency,
+        "effective_spine": eff_spine,
+        "effective_visual_focus": eff_focus,
+        "effective_theme_palette": eff_theme,
+        "effective_motion_enabled": eff_motion,
+        "effective_three_pilot_enabled": eff_three_d,
+        "effective_diagram_engine": eff_diagram_engine,
+        "effective_duration_seconds": eff_duration,
+        "overridden_by_user": overridden,
+        "policy_notes": policy_notes,
+        "rationale": rationale,
+    }
+
+
+def decide_video_plan(
+    topic: str,
+    *,
+    audience: str = "",
+    key_points: Any = None,
+    tone: str = "",
+    overrides: Optional[dict[str, Any]] = None,
+    constraints: Optional[dict[str, Any]] = None,
+    llm_caller: Optional[Callable[[str], Any]] = None,
+) -> dict[str, Any]:
+    """Run Stage 0 deterministic analysis, optional fast LLM triage, and policy validation."""
+    signals = analyze_topic_signals(topic, audience=audience, key_points=key_points, tone=tone)
+    raw_llm: Any = None
+    if llm_caller is not None:
+        req_dur = (overrides or {}).get("target_duration_seconds") or 0
+        prompt = build_decision_triage_prompt(
+            topic,
+            signals,
+            audience=audience,
+            key_points=key_points,
+            tone=tone,
+            requested_duration_seconds=int(req_dur) if isinstance(req_dur, int) else 0,
+        )
+        try:
+            raw_llm = llm_caller(prompt)
+        except Exception:
+            raw_llm = None
+    return validate_decision_plan(raw_llm, signals, overrides=overrides, constraints=constraints)

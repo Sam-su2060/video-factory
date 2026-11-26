@@ -998,7 +998,10 @@ const ConceptPanel: React.FC<{
   visible.forEach(point => requireTextDensity(point, 560, FONT_SIZE_BODY, 2));
   const iconMap = icons as Record<string, LucideIcon>;
   const IconComponent = iconMap[toPascalCase(iconName)] ?? icons.Zap;
-  const activePoint = Math.min(Math.max(0, visible.length - 1), beat?.focal_target?.key_point_index ?? 0);
+  const hasFocus = beat?.focal_target?.key_point_index !== undefined && beat?.focal_target?.key_point_index !== null;
+  const activePoint = hasFocus
+    ? Math.min(Math.max(0, visible.length - 1), beat!.focal_target!.key_point_index!)
+    : -1;
 
   if (variant === "step-timeline") {
     return (
@@ -1020,7 +1023,8 @@ const ConceptPanel: React.FC<{
         }}
       >
         {visible.map((point, index) => {
-          const isActive = index === activePoint;
+          const isFocused = hasFocus && index === activePoint;
+          const isDimmed = hasFocus && index !== activePoint;
           const pal = SEMANTIC_CARD_PALETTE[index % SEMANTIC_CARD_PALETTE.length];
           return (
             <div
@@ -1031,10 +1035,10 @@ const ConceptPanel: React.FC<{
                 gap: 24,
                 padding: "18px 24px",
                 borderRadius: 18,
-                background: isActive ? `linear-gradient(90deg, ${pal.bg}, rgba(11, 20, 40, 0.94))` : "rgba(11, 20, 40, 0.84)",
-                border: `1.5px solid ${isActive ? pal.border : `${pal.border}55`}`,
-                boxShadow: isActive ? `0 0 26px ${pal.glow}` : "0 10px 24px rgba(0,0,0,0.28)",
-                opacity: isActive ? 1 : 0.78,
+                background: isFocused ? `linear-gradient(90deg, ${pal.bg}, rgba(11, 20, 40, 0.94))` : "rgba(11, 20, 40, 0.84)",
+                border: `1.5px solid ${isFocused ? pal.border : `${pal.border}55`}`,
+                boxShadow: isFocused ? `0 0 26px ${pal.glow}` : "0 10px 24px rgba(0,0,0,0.28)",
+                opacity: isDimmed ? 0.72 : 1,
               }}
             >
               <div
@@ -1046,9 +1050,9 @@ const ConceptPanel: React.FC<{
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  background: isActive ? pal.border : pal.bg,
+                  background: isFocused ? pal.border : pal.bg,
                   border: `1px solid ${pal.border}88`,
-                  color: isActive ? "#050a18" : pal.text,
+                  color: isFocused ? "#050a18" : pal.text,
                   fontSize: FONT_SIZE_SECONDARY,
                   fontWeight: 800,
                 }}
@@ -1058,7 +1062,7 @@ const ConceptPanel: React.FC<{
               <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: "#f8fafc", flex: 1 }}>
                 {point}
               </div>
-              <IconComponent size={32} color={isActive ? pal.text : "#64748b"} strokeWidth={1.8} />
+              <IconComponent size={32} color={isFocused ? pal.text : "#94a3b8"} strokeWidth={1.8} />
             </div>
           );
         })}
@@ -1069,6 +1073,8 @@ const ConceptPanel: React.FC<{
   if (variant === "spotlight-grid") {
     const [lead, ...supporting] = visible;
     const leadPal = SEMANTIC_CARD_PALETTE[1];
+    const leadFocused = hasFocus && activePoint === 0;
+    const leadDimmed = hasFocus && activePoint !== 0;
     return (
       <div
         data-concept-layout="spotlight-grid"
@@ -1095,8 +1101,9 @@ const ConceptPanel: React.FC<{
             padding: "26px 30px",
             borderRadius: 20,
             background: `linear-gradient(135deg, ${leadPal.bg}, rgba(11,20,40,0.95))`,
-            border: `1.5px solid ${leadPal.border}99`,
-            boxShadow: `0 0 28px ${leadPal.glow}`,
+            border: `1.5px solid ${leadFocused || !hasFocus ? `${leadPal.border}99` : `${leadPal.border}44`}`,
+            boxShadow: leadFocused || !hasFocus ? `0 0 28px ${leadPal.glow}` : "0 10px 24px rgba(0,0,0,0.28)",
+            opacity: leadDimmed ? 0.72 : 1,
           }}
         >
           <div
@@ -1124,7 +1131,8 @@ const ConceptPanel: React.FC<{
         {supporting.length > 0 ? (
           <div style={{ display: "grid", gridTemplateColumns: `repeat(${supporting.length}, 1fr)`, gap: 18 }}>
             {supporting.map((point, index) => {
-              const isActive = index + 1 === activePoint;
+              const isFocused = hasFocus && index + 1 === activePoint;
+              const isDimmed = hasFocus && index + 1 !== activePoint;
               const pal = SEMANTIC_CARD_PALETTE[(index + 2) % SEMANTIC_CARD_PALETTE.length];
               return (
                 <div
@@ -1133,9 +1141,10 @@ const ConceptPanel: React.FC<{
                     minHeight: 150,
                     borderRadius: 18,
                     padding: "20px 22px",
-                    background: isActive ? `linear-gradient(180deg, ${pal.bg}, rgba(11,20,40,0.94))` : "rgba(11,20,40,0.88)",
-                    border: `1.5px solid ${isActive ? pal.border : `${pal.border}55`}`,
-                    boxShadow: isActive ? `0 0 24px ${pal.glow}` : "0 12px 24px rgba(0,0,0,0.3)",
+                    background: isFocused ? `linear-gradient(180deg, ${pal.bg}, rgba(11,20,40,0.94))` : "rgba(11,20,40,0.88)",
+                    border: `1.5px solid ${isFocused ? pal.border : `${pal.border}55`}`,
+                    boxShadow: isFocused ? `0 0 24px ${pal.glow}` : "0 12px 24px rgba(0,0,0,0.3)",
+                    opacity: isDimmed ? 0.72 : 1,
                     display: "flex",
                     flexDirection: "column",
                     justifyContent: "space-between",
@@ -1201,7 +1210,8 @@ const ConceptPanel: React.FC<{
       </div>
       <div style={{ padding: "34px 32px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 18 }}>
         {visible.map((point, index) => {
-          const isActive = index === activePoint;
+          const isFocused = hasFocus && index === activePoint;
+          const isDimmed = hasFocus && index !== activePoint;
           const pal = SEMANTIC_CARD_PALETTE[index % SEMANTIC_CARD_PALETTE.length];
           return (
             <div
@@ -1210,9 +1220,10 @@ const ConceptPanel: React.FC<{
                 minHeight: 132,
                 borderRadius: 18,
                 padding: "20px 22px",
-                background: isActive ? `linear-gradient(180deg, ${pal.bg}, rgba(11,20,40,0.94))` : "rgba(11,20,40,0.86)",
-                border: `1.5px solid ${isActive ? pal.border : `${pal.border}55`}`,
-                boxShadow: isActive ? `0 0 26px ${pal.glow}` : "0 16px 30px rgba(0,0,0,0.28)",
+                background: isFocused ? `linear-gradient(180deg, ${pal.bg}, rgba(11,20,40,0.94))` : "rgba(11,20,40,0.86)",
+                border: `1.5px solid ${isFocused ? pal.border : `${pal.border}55`}`,
+                boxShadow: isFocused ? `0 0 26px ${pal.glow}` : "0 16px 30px rgba(0,0,0,0.28)",
+                opacity: isDimmed ? 0.72 : 1,
                 display: "flex",
                 flexDirection: "column",
                 justifyContent: "space-between",
@@ -2352,6 +2363,7 @@ export const SectionVisual: React.FC<{
   theme: VideoTheme;
   topic: string;
   sectionStartFrame: number;
+  sectionDurationFrames?: number;
   sectionIndex?: number;
   evidence: VisualEvidence[];
   receipts?: EvidenceShotReceipt[];
@@ -2361,6 +2373,7 @@ export const SectionVisual: React.FC<{
   theme,
   topic,
   sectionStartFrame,
+  sectionDurationFrames,
   sectionIndex = 0,
   evidence,
   receipts,
@@ -2574,6 +2587,8 @@ export const SectionVisual: React.FC<{
               threePilotEnabled={threeEnabled}
               beatStart={beatStart}
               beatDuration={beatDuration}
+              focusedStageIndex={beat?.focal_target?.key_point_index}
+              sectionDurationFrames={sectionDurationFrames}
             />
           ) : (
             <MotionArchitectureScene
@@ -2584,6 +2599,8 @@ export const SectionVisual: React.FC<{
               claimStatBadge={claimStatBadge}
               beatStart={beatStart}
               beatDuration={beatDuration}
+              focusedStageIndex={beat?.focal_target?.key_point_index}
+              sectionDurationFrames={sectionDurationFrames}
             />
           );
         })() : null}
@@ -3063,6 +3080,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
                   theme={theme}
                    topic={title}
                    sectionStartFrame={range.start_frame}
+                   sectionDurationFrames={dur}
                    sectionIndex={index}
                     evidence={visual_evidence}
                     receipts={evidence_shots}

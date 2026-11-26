@@ -89,6 +89,9 @@ ALLOWED_SCRIPT_MODELS = (
 ALLOWED_REASONING_EFFORTS = ("", "none", "minimal", "low", "medium", "high", "xhigh")
 ALLOWED_FRAME_COLORS = ("purple", "cyan", "emerald", "blue", "amber", "rose", "theme", "none")
 ALLOWED_RESEARCH_MODES = ("auto", "on_all", "on_7d", "on_30d", "on_90d", "off")
+ALLOWED_MOTION_MODES = ("auto", "on", "off")
+ALLOWED_THREE_D_MODES = ("auto", "on", "off")
+ALLOWED_DIAGRAM_ENGINES = ("auto", "remotion_elk", "drawio", "off")
 FORBIDDEN_DEFAULT_KEYS = frozenset({"upload_to_youtube", "youtube_privacy_status"})
 
 FALLBACK_KOKORO_VOICES = [
@@ -120,6 +123,9 @@ FACTORY_DEFAULTS: dict[str, Any] = {
     "script_model": "google/gemini-3.8-flash",
     "reasoning_effort": "low",
     "research_mode": "auto",
+    "motion_mode": "auto",
+    "three_d_mode": "auto",
+    "diagram_engine": "auto",
     "audience": "",
     "tone": "",
     "presenter": "",
@@ -139,6 +145,7 @@ FACTORY_DEFAULTS: dict[str, Any] = {
 
 PREVIEW_STAGES = {
     "queue",
+    "decision",
     "research",
     "architect",
     "script",
@@ -258,11 +265,16 @@ def validate_default_value(key: str, value: Any) -> Any:
         "theme_palette": ALLOWED_THEME_PALETTES,
         "reasoning_effort": ALLOWED_REASONING_EFFORTS,
         "research_mode": ALLOWED_RESEARCH_MODES,
+        "motion_mode": ALLOWED_MOTION_MODES,
+        "three_d_mode": ALLOWED_THREE_D_MODES,
+        "diagram_engine": ALLOWED_DIAGRAM_ENGINES,
     }
     if key in enum_map:
         normalized = raw.lower()
-        if key != "research_mode" and normalized in {"auto", "default"}:
+        if key not in {"research_mode", "motion_mode", "three_d_mode", "diagram_engine"} and normalized in {"auto", "default"}:
             normalized = ""
+        elif key in {"motion_mode", "three_d_mode", "diagram_engine"} and normalized in {"", "default"}:
+            normalized = "auto"
         if normalized not in enum_map[key]:
             raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
         return normalized
@@ -334,6 +346,10 @@ class DefaultsStore:
                     merged[key] = validate_default_value(key, val)
                 except RequestValidationError:
                     continue
+        if "three_d_mode" not in raw_defaults and raw_defaults.get("three_pilot_enabled") is True:
+            merged["three_d_mode"] = "on"
+        if "diagram_engine" not in raw_defaults and raw_defaults.get("render_drawio_diagrams") is True:
+            merged["diagram_engine"] = "drawio"
         return merged
 
     def load(self) -> dict[str, Any]:
@@ -427,6 +443,34 @@ def build_start_payload(
     effective = {**defaults, **validated_overrides}
     points = _normalize_key_points(key_points)
     research_fields = _research_fields_from_mode(str(effective.get("research_mode", "auto")))
+    motion_mode = str(effective.get("motion_mode", "auto")).strip().lower() or "auto"
+    if "three_d_mode" in validated_overrides:
+        three_d_mode = validated_overrides["three_d_mode"]
+    elif validated_overrides.get("three_pilot_enabled") is True:
+        three_d_mode = "on"
+    elif validated_overrides.get("three_pilot_enabled") is False:
+        three_d_mode = "off"
+    else:
+        three_d_mode = str(effective.get("three_d_mode", "auto")).strip().lower() or "auto"
+    if three_d_mode == "on":
+        three_pilot_enabled = True
+    elif three_d_mode == "off":
+        three_pilot_enabled = False
+    else:
+        three_pilot_enabled = bool(effective.get("three_pilot_enabled", False)) if "three_d_mode" not in effective else False
+
+    if "diagram_engine" in validated_overrides:
+        diagram_engine = validated_overrides["diagram_engine"]
+    elif validated_overrides.get("render_drawio_diagrams") is True:
+        diagram_engine = "drawio"
+    else:
+        diagram_engine = str(effective.get("diagram_engine", "auto")).strip().lower() or "auto"
+    if diagram_engine == "drawio":
+        render_drawio_diagrams = True
+    elif diagram_engine in {"off", "remotion_elk"}:
+        render_drawio_diagrams = False
+    else:
+        render_drawio_diagrams = bool(effective.get("render_drawio_diagrams", False))
 
     return {
         "_source": "video_factory_studio",
@@ -444,6 +488,9 @@ def build_start_payload(
         "reasoning_effort": effective["reasoning_effort"],
         "research_mode": effective["research_mode"],
         **research_fields,
+        "motion_mode": motion_mode,
+        "three_d_mode": three_d_mode,
+        "diagram_engine": diagram_engine,
         "audience": effective["audience"],
         "tone": effective["tone"],
         "key_points": points,
@@ -451,8 +498,8 @@ def build_start_payload(
         "call_to_action": effective["call_to_action"],
         "description_footer": effective["description_footer"],
         "captions_enabled": effective["captions_enabled"],
-        "three_pilot_enabled": effective["three_pilot_enabled"],
-        "render_drawio_diagrams": effective["render_drawio_diagrams"],
+        "three_pilot_enabled": three_pilot_enabled,
+        "render_drawio_diagrams": render_drawio_diagrams,
         "draft": effective["draft"],
         "background_music": effective["background_music"],
         "youtube_category_id": effective["youtube_category_id"],
@@ -737,6 +784,19 @@ class JobReader:
                 )
                 for sec in (props_data.get("sections") or [])
             )
+            decision_data = self._read_optional_json(job_dir / "decision_plan.json")
+            if isinstance(decision_data, dict) and decision_data.get("request_category"):
+                summary["decision_plan"] = {
+                    "source": str(decision_data.get("source") or "deterministic"),
+                    "request_category": str(decision_data.get("request_category") or ""),
+                    "entities": [str(e) for e in (decision_data.get("entities") or [])[:5]],
+                    "effective_research_enabled": bool(decision_data.get("effective_research_enabled")),
+                    "effective_visual_focus": str(decision_data.get("effective_visual_focus") or ""),
+                    "effective_motion_enabled": decision_data.get("effective_motion_enabled"),
+                    "effective_three_pilot_enabled": bool(decision_data.get("effective_three_pilot_enabled")),
+                    "effective_diagram_engine": str(decision_data.get("effective_diagram_engine") or ""),
+                    "rationale": decision_data.get("rationale") if isinstance(decision_data.get("rationale"), dict) else {},
+                }
         return summary
 
     def list_jobs(self, *, limit: int = DEFAULT_JOB_LIST_LIMIT) -> list[dict[str, Any]]:
@@ -1321,12 +1381,13 @@ function fieldSpecs() {
     { key: "frame_color", label: "Video Frame Color", type: "select", options: frameColors.map(v => ({ value: v, label: v === "purple" ? "purple (default)" : v })) },
     { key: "script_model", label: "Script LLM Model", type: "model_select", options: (optionsData.script_models || []).map(v => ({ value: v, label: v || "server default (google/gemini-3.8-flash)" })) },
     { key: "reasoning_effort", label: "Reasoning Effort", type: "select", options: efforts.map(v => ({ value: v, label: v || "auto (low)" })) },
-    { key: "research_mode", label: "Web Research", type: "select", options: (optionsData.research_modes || []).map(v => ({ value: v, label: v })) },
+    { key: "research_mode", label: "Web Research", type: "select", options: (optionsData.research_modes || []).map(v => ({ value: v, label: v === "auto" ? "auto (Decision Engine)" : v })) },
+    { key: "motion_mode", label: "Motion Graphics", type: "select", options: (optionsData.motion_modes || ["auto", "on", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (Decision Engine)" : v })) },
+    { key: "three_d_mode", label: "3D Architecture Scenes", type: "select", options: (optionsData.three_d_modes || ["auto", "on", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (bounded by Decision Engine)" : v })) },
+    { key: "diagram_engine", label: "Diagram Engine", type: "select", options: (optionsData.diagram_engines || ["auto", "remotion_elk", "drawio", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (Decision Engine)" : v })) },
     { key: "captions_enabled", label: "Burned-in Captions (video pixels)", type: "bool" },
     { key: "background_music", label: "Background Music", type: "bool" },
     { key: "draft", label: "Fast Draft Mode", type: "bool" },
-    { key: "three_pilot_enabled", label: "3D Scenes (Experimental)", type: "bool" },
-    { key: "render_drawio_diagrams", label: "Static Draw.io Diagrams", type: "bool" },
     { key: "youtube_category_id", label: "YouTube Category ID", type: "select", options: [
       { value: "28", label: "28 (Science & Tech)" }, { value: "27", label: "27 (Education)" },
       { value: "26", label: "26 (Howto & Style)" }, { value: "25", label: "25 (News & Politics)" }, { value: "22", label: "22 (People & Blogs)" }
@@ -1383,12 +1444,15 @@ function renderDefaults() {
     `Duration: ${defaultsData.target_duration_seconds || "auto"}s`,
     `Voice: ${defaultsData.tts_voice || "default"} (${defaultsData.tts_speed || "default"}x)`,
     `Model: ${defaultsData.script_model || "gemini-3.8-flash"} (${defaultsData.reasoning_effort || "low"})`,
+    `Research: ${defaultsData.research_mode || "auto"}`,
+    `Motion: ${defaultsData.motion_mode || "auto"}`,
+    `3D: ${defaultsData.three_d_mode || (defaultsData.three_pilot_enabled ? "on" : "auto")}`,
+    `Diagrams: ${defaultsData.diagram_engine || (defaultsData.render_drawio_diagrams ? "drawio" : "auto")}`,
     `Frame: ${defaultsData.frame_color || "purple"}`,
     `Focus: ${defaultsData.visual_focus || "auto"}`,
     `Theme: ${defaultsData.theme_palette || "auto"}`,
     `Burned-in CC: ${defaultsData.captions_enabled ? "on" : "off (YouTube CC only)"}`
   ];
-  if (defaultsData.three_pilot_enabled) items.push("3D: on");
   for (const txt of items) pills.appendChild(el("span", { className: "pill" }, txt));
 
   const host = document.getElementById("defaults-fields");
@@ -1492,6 +1556,11 @@ async function selectJob(jobId, updateUrl = true) {
   );
   if (job.visual_focus) {
     qcPills.appendChild(el("span", { className: "pill" }, "focus: " + job.visual_focus));
+  }
+  if (job.decision_plan && job.decision_plan.request_category) {
+    const dp = job.decision_plan;
+    qcPills.appendChild(el("span", { className: "pill" }, "engine: " + dp.source + " (" + dp.request_category + ")"));
+    qcPills.appendChild(el("span", { className: "pill" }, "auto search=" + (dp.effective_research_enabled ? "on" : "off") + " motion=" + (dp.effective_motion_enabled ? "on" : "off") + " diagrams=" + (dp.effective_diagram_engine || "auto")));
   }
   if (job.script_model) {
     qcPills.appendChild(el("span", { className: "pill" }, "model: " + job.script_model + (job.reasoning_effort ? " (" + job.reasoning_effort + ")" : "")));
@@ -1918,6 +1987,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                         "script_models": list(ALLOWED_SCRIPT_MODELS),
                         "reasoning_efforts": list(ALLOWED_REASONING_EFFORTS),
                         "research_modes": list(ALLOWED_RESEARCH_MODES),
+                        "motion_modes": list(ALLOWED_MOTION_MODES),
+                        "three_d_modes": list(ALLOWED_THREE_D_MODES),
+                        "diagram_engines": list(ALLOWED_DIAGRAM_ENGINES),
                     },
                 },
             )

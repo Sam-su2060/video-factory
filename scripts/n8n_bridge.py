@@ -138,7 +138,7 @@ PREVIEW_JOB_ID = re.compile(r"job_[0-9a-f]{8}")
 PREVIEW_STATUSES = {"queued", "processing", "running", "completed", "failed"}
 PREVIEW_DIAGNOSTIC_STATUSES = {"pass", "fail", "unknown", "not_run"}
 PREVIEW_STAGES = {
-    "queue", "research", "architect", "script", "polish", "text_checks",
+    "queue", "decision", "research", "architect", "script", "polish", "text_checks",
     "audio", "diagram", "render", "compress", "enhance",
     "mix_diagnostics", "visual_qc", "finalize",
 }
@@ -399,6 +399,7 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
         "presenter", "description_footer", "theme_palette", "script_model",
         "reasoning_effort", "frame_color",
         "research_enabled", "research_recency_days", "visual_focus",
+        "motion_mode", "three_d_mode", "diagram_engine",
     )
     brief = {name: body[name] for name in fields if name in body}
     for name in ("captions_enabled", "three_pilot_enabled"):
@@ -410,6 +411,7 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
         "tts_voice", "tts_provider", "call_to_action", "presenter",
         "description_footer", "theme_palette", "script_model",
         "reasoning_effort", "frame_color", "visual_focus",
+        "motion_mode", "three_d_mode", "diagram_engine",
     ):
         if name in brief and brief[name] is not None and not isinstance(brief[name], str):
             raise ValueError(f"invalid creative brief type for {name}")
@@ -465,6 +467,15 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
     if "visual_focus" in brief and brief["visual_focus"]:
         if brief["visual_focus"].strip().lower() not in {"auto", "diagrams", "code", "motion", "tables", "editorial"}:
             raise ValueError("invalid creative brief value for visual_focus")
+    if "motion_mode" in brief and brief["motion_mode"]:
+        if brief["motion_mode"].strip().lower() not in {"auto", "on", "off"}:
+            raise ValueError("invalid creative brief value for motion_mode")
+    if "three_d_mode" in brief and brief["three_d_mode"]:
+        if brief["three_d_mode"].strip().lower() not in {"auto", "on", "off"}:
+            raise ValueError("invalid creative brief value for three_d_mode")
+    if "diagram_engine" in brief and brief["diagram_engine"]:
+        if brief["diagram_engine"].strip().lower() not in {"auto", "remotion_elk", "drawio", "off"}:
+            raise ValueError("invalid creative brief value for diagram_engine")
     if "tts_speed" in brief and brief["tts_speed"] is not None:
         spd = brief["tts_speed"]
         if isinstance(spd, bool) or not isinstance(spd, (int, float)) or not math.isfinite(spd):

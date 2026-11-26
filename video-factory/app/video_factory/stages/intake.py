@@ -126,11 +126,22 @@ def _build_research_queries(category: str, subject: str) -> list[dict[str, str]]
             ("independent_critique", f"{clean} safety evaluation review limitations"),
         ]
     elif category == "head_to_head_comparison":
-        specs = [
-            ("benchmarks_and_specs", f"{clean} benchmark comparison performance pricing"),
-            ("official_docs", f"{clean} official documentation release notes"),
-            ("tradeoffs_and_reviews", f"{clean} trade offs real world production review"),
+        vs_parts = [
+            p.strip()
+            for p in re.split(r"\s+(?:vs\.?|versus|compared\s+to)\s+", clean, flags=re.IGNORECASE)
+            if p.strip()
         ]
+        if len(vs_parts) >= 2:
+            contenders = [re.findall(r"[A-Za-z0-9][A-Za-z0-9._+-]*", p)[-1] for p in vs_parts[:3] if re.findall(r"[A-Za-z0-9][A-Za-z0-9._+-]*", p)]
+            specs = [("benchmarks_and_specs", f"{clean} benchmark comparison performance pricing")]
+            for contender in contenders:
+                specs.append((f"contender_{contender.lower()[:24]}", f"{contender} official documentation features architecture"))
+        else:
+            specs = [
+                ("benchmarks_and_specs", f"{clean} benchmark comparison performance pricing"),
+                ("official_docs", f"{clean} official documentation release notes"),
+                ("tradeoffs_and_reviews", f"{clean} trade offs real world production review"),
+            ]
     elif category == "tool_or_framework":
         specs = [
             ("official_docs", f"{clean} official documentation features"),

@@ -76,6 +76,13 @@ export function normalizeMotionStages(
     return fromNodes;
   }
 
+  const roleLabels =
+    variant === "motion-worker-scale"
+      ? ["Stage 01", "Stage 02", "Stage 03", "Stage 04"]
+      : variant === "motion-failure-recovery"
+        ? spec.defaultRoles
+        : ["Step 01", "Step 02", "Step 03", "Step 04"];
+
   const fromPoints = (keyPoints ?? [])
     .map((p) => p.trim())
     .filter((p) => p.length > 0)
@@ -83,7 +90,7 @@ export function normalizeMotionStages(
     .map((p, index) => ({
       id: `point_${index + 1}`,
       label: p.length > 52 ? `${p.slice(0, 49).trimEnd()}...` : p,
-      role: spec.defaultRoles[index % spec.defaultRoles.length],
+      role: roleLabels[index % roleLabels.length],
       tone: (index === 0 ? "control" : index === 1 ? "infra" : "workload") as MotionStage["tone"],
     }));
 
@@ -107,6 +114,8 @@ export const MotionArchitectureScene: React.FC<{
   claimStatBadge?: string;
   beatStart?: number;
   beatDuration?: number;
+  focusedStageIndex?: number;
+  sectionDurationFrames?: number;
 }> = ({
   variant,
   stages,
@@ -115,15 +124,29 @@ export const MotionArchitectureScene: React.FC<{
   claimStatBadge,
   beatStart = 0,
   beatDuration = 120,
+  focusedStageIndex,
+  sectionDurationFrames,
 }) => {
   const frame = useCurrentFrame();
   const localFrame = Math.max(0, frame - beatStart);
   const progress = clamp(localFrame / Math.max(1, beatDuration - 1), 0, 1);
+  const sectionProgress =
+    sectionDurationFrames !== undefined && sectionDurationFrames > 1
+      ? clamp(frame / (sectionDurationFrames - 1), 0, 1)
+      : progress;
   const spec = VARIANT_SPECS[variant] ?? VARIANT_SPECS["motion-request-flow"];
   const items = stages.slice(0, 4);
   const stageCount = Math.max(1, items.length);
-  const activeIndex = Math.min(stageCount - 1, Math.floor(progress * stageCount));
-  const phaseIndex = progress < 0.38 ? 0 : progress < 0.72 ? 1 : 2;
+  const hasLockedFocus =
+    focusedStageIndex !== undefined && focusedStageIndex !== null && focusedStageIndex >= 0;
+  const activeIndex = hasLockedFocus
+    ? Math.min(stageCount - 1, focusedStageIndex!)
+    : Math.min(stageCount - 1, Math.floor(progress * stageCount));
+  const phaseProgress =
+    hasLockedFocus && sectionDurationFrames && sectionDurationFrames > 1
+      ? sectionProgress
+      : progress;
+  const phaseIndex = phaseProgress < 0.38 ? 0 : phaseProgress < 0.72 ? 1 : 2;
   const phaseLabel = spec.phaseLabels[phaseIndex];
 
   requireTextDensity(disclosureLabel, 900, FONT_SIZE_SECONDARY, 2);
@@ -134,7 +157,7 @@ export const MotionArchitectureScene: React.FC<{
 
   // 2x2 grid keeps every box >= 700px wide for crisp 36px phone readability.
   const isFourStageGrid = variant !== "motion-worker-scale" && items.length >= 4;
-  const packetPercent = interpolate(progress, [0, 1], [6, 94]);
+  const packetPercent = interpolate(phaseProgress, [0, 1], [6, 94]);
 
   return (
     <div
@@ -238,7 +261,7 @@ export const MotionArchitectureScene: React.FC<{
                 stroke={phaseIndex === 2 ? "#10b981" : "#f59e0b"}
                 strokeWidth="5"
                 strokeDasharray="16 10"
-                strokeDashoffset={-localFrame * 3.5}
+                strokeDashoffset={-frame * 2.5}
               />
               <path
                 d="M 40 16 L 1460 16"
@@ -255,7 +278,7 @@ export const MotionArchitectureScene: React.FC<{
               strokeWidth="6"
               strokeLinecap="round"
               strokeDasharray="22 14"
-              strokeDashoffset={-localFrame * 4}
+              strokeDashoffset={-frame * 2.5}
             />
           )}
           <circle
@@ -278,7 +301,11 @@ export const MotionArchitectureScene: React.FC<{
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           {items.map((stage, idx) => {
             const active = idx === activeIndex;
-            const barRatio = 0.35 + 0.55 * (0.5 + 0.5 * Math.sin(progress * Math.PI * 2 + idx * 1.1));
+            const easedBeat = interpolate(progress, [0, 1], [0.22, 1.0], {
+              extrapolateLeft: "clamp",
+              extrapolateRight: "clamp",
+            });
+            const barRatio = idx < activeIndex ? 1.0 : idx === activeIndex ? easedBeat : 0.14;
             return (
               <div
                 key={stage.id}

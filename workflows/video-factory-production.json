@@ -492,34 +492,63 @@
               "requiredField": false
             },
             {
-              "fieldName": "three_pilot_enabled",
-              "fieldLabel": "3D Architecture Scenes (Experimental, slower)",
+              "fieldName": "motion_mode",
+              "fieldLabel": "Motion Graphics",
               "fieldType": "dropdown",
-              "defaultValue": "false (Off - Fast 2D render, default)",
+              "defaultValue": "auto (Decision Engine decides)",
               "fieldOptions": {
                 "values": [
                   {
-                    "option": "false (Off - Fast 2D render, default)"
+                    "option": "auto (Decision Engine decides)"
                   },
                   {
-                    "option": "true (On - Experimental 3D scene, slower)"
+                    "option": "on (Allow animated motion scenes)"
+                  },
+                  {
+                    "option": "off (Disable animated motion scenes)"
                   }
                 ]
               },
               "requiredField": false
             },
             {
-              "fieldName": "render_drawio_diagrams",
-              "fieldLabel": "Diagram Engine",
+              "fieldName": "three_d_mode",
+              "fieldLabel": "3D Architecture Scenes",
               "fieldType": "dropdown",
-              "defaultValue": "false (Off - Sleek Remotion diagrams, default)",
+              "defaultValue": "auto (Decision Engine decides, bounded <=11s)",
               "fieldOptions": {
                 "values": [
                   {
-                    "option": "false (Off - Sleek Remotion diagrams, default)"
+                    "option": "auto (Decision Engine decides, bounded <=11s)"
                   },
                   {
-                    "option": "true (On - Static Draw.io assets)"
+                    "option": "on (Enable experimental 3D scene)"
+                  },
+                  {
+                    "option": "off (Disable 3D scenes)"
+                  }
+                ]
+              },
+              "requiredField": false
+            },
+            {
+              "fieldName": "diagram_engine",
+              "fieldLabel": "Diagram Engine",
+              "fieldType": "dropdown",
+              "defaultValue": "auto (Decision Engine decides)",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "auto (Decision Engine decides)"
+                  },
+                  {
+                    "option": "remotion_elk (Animated Remotion ELK diagrams)"
+                  },
+                  {
+                    "option": "drawio (Static Draw.io assets)"
+                  },
+                  {
+                    "option": "off (Disable diagram scenes)"
                   }
                 ]
               },
@@ -915,16 +944,34 @@
               "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.captions_enabled; if (typeof raw === 'boolean') return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'true') return true; if (tok === 'false') return false; if (typeof defs.captions_enabled === 'boolean') return defs.captions_enabled; return false; })() }}"
             },
             {
+              "id": "375f86f8-3e56-512b-9456-1e3f943c93b4",
+              "name": "motion_mode",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.motion_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.motion_mode !== undefined) return ['auto','on','off'].includes(tok) ? tok : 'auto'; if (['auto','on','off'].includes(tok)) return tok; const dtok = String(defs.motion_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); return ['auto','on','off'].includes(dtok) ? dtok : 'auto'; })() }}"
+            },
+            {
+              "id": "da4650c9-d4fd-51e6-acd8-f2d05f04f332",
+              "name": "three_d_mode",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.three_d_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.three_d_mode !== undefined) return ['auto','on','off'].includes(tok) ? tok : 'auto'; if (['auto','on','off'].includes(tok)) return tok; const leg = String(inp.three_pilot_enabled ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (inp.three_pilot_enabled === true || leg === 'true') return 'on'; if (inp.three_pilot_enabled === false || leg === 'false') return 'off'; const dtok = String(defs.three_d_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (['auto','on','off'].includes(dtok)) return dtok; return defs.three_pilot_enabled === true ? 'on' : 'auto'; })() }}"
+            },
+            {
+              "id": "68ce725a-5326-56fb-9871-cc160b9a537f",
+              "name": "diagram_engine",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.diagram_engine ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.diagram_engine !== undefined) return ['auto','remotion_elk','drawio','off'].includes(tok) ? tok : 'auto'; if (['auto','remotion_elk','drawio','off'].includes(tok)) return tok; const leg = String(inp.render_drawio_diagrams ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (inp.render_drawio_diagrams === true || leg === 'true') return 'drawio'; const dtok = String(defs.diagram_engine ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (['auto','remotion_elk','drawio','off'].includes(dtok)) return dtok; return defs.render_drawio_diagrams === true ? 'drawio' : 'auto'; })() }}"
+            },
+            {
               "id": "d8319641-9991-5e0a-9b07-4410c4fb4952",
               "name": "three_pilot_enabled",
               "type": "boolean",
-              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.three_pilot_enabled; if (typeof raw === 'boolean') return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'true') return true; if (tok === 'false') return false; if (typeof defs.three_pilot_enabled === 'boolean') return defs.three_pilot_enabled; return false; })() }}"
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.three_d_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'on') return true; if (tok === 'off' || tok === 'auto') return false; const leg = String(inp.three_pilot_enabled ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (inp.three_pilot_enabled === true || leg === 'true') return true; if (inp.three_pilot_enabled === false || leg === 'false') return false; const dtok = String(defs.three_d_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (dtok === 'on') return true; if (dtok === 'off' || dtok === 'auto') return false; return defs.three_pilot_enabled === true; })() }}"
             },
             {
               "id": "73c861ec-b157-5a25-95a5-2df7efd39c49",
               "name": "render_drawio_diagrams",
               "type": "boolean",
-              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.render_drawio_diagrams; if (typeof raw === 'boolean') return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'true') return true; if (tok === 'false') return false; if (typeof defs.render_drawio_diagrams === 'boolean') return defs.render_drawio_diagrams; return false; })() }}"
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Studio Input']?.json?.payload != null ? $node['Capture Studio Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.diagram_engine ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'drawio') return true; if (['off','remotion_elk','auto'].includes(tok)) return false; const leg = String(inp.render_drawio_diagrams ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (inp.render_drawio_diagrams === true || leg === 'true') return true; if (inp.render_drawio_diagrams === false || leg === 'false') return false; const dtok = String(defs.diagram_engine ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (dtok === 'drawio') return true; if (['off','remotion_elk','auto'].includes(dtok)) return false; return defs.render_drawio_diagrams === true; })() }}"
             },
             {
               "id": "bd701e9b-a707-5504-b255-cebde3940987",
@@ -1031,7 +1078,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify($json._unauthorized_webhook === true ? { topic: \"\" } : ($execution?.id && $workflow?.id ? {\n    topic: $json.topic,\n    duration_minutes: $json.duration_minutes,\n    target_duration_seconds: $json.target_duration_seconds,\n    spine_template: $json.spine_template,\n    audience: $json.audience,\n    key_points: $json.key_points,\n    tone: $json.tone,\n    ...($json.tts_voice && String($json.tts_voice).trim() ? { tts_voice: String($json.tts_voice).trim() } : {}),\n    ...(typeof $json.tts_speed === 'number' && Number.isFinite($json.tts_speed) && $json.tts_speed > 0 ? { tts_speed: $json.tts_speed } : {}),\n    ...($json.tts_provider && String($json.tts_provider).trim() ? { tts_provider: String($json.tts_provider).trim().toLowerCase() } : {}),\n    ...($json.call_to_action && String($json.call_to_action).trim() ? { call_to_action: String($json.call_to_action).trim() } : {}),\n    ...($json.presenter && String($json.presenter).trim() ? { presenter: String($json.presenter).trim() } : {}),\n    ...($json.description_footer && String($json.description_footer).trim() ? { description_footer: String($json.description_footer).trim() } : {}),\n    ...($json.theme_palette && String($json.theme_palette).trim() && String($json.theme_palette).trim().toLowerCase() !== 'auto' ? { theme_palette: String($json.theme_palette).trim().toLowerCase() } : {}),\n    ...($json.frame_color && String($json.frame_color).trim() && !['auto', 'default'].includes(String($json.frame_color).trim().toLowerCase()) ? { frame_color: String($json.frame_color).trim().toLowerCase() } : {}),\n    ...($json.script_model && String($json.script_model).trim() && !['auto', 'default'].includes(String($json.script_model).trim().toLowerCase()) ? { script_model: String($json.script_model).trim() } : {}),\n    ...($json.reasoning_effort && String($json.reasoning_effort).trim() && !['auto', 'default'].includes(String($json.reasoning_effort).trim().toLowerCase()) ? { reasoning_effort: String($json.reasoning_effort).trim().toLowerCase() } : {}),\n    ...($json.research_enabled === true || String($json.research_enabled ?? '').trim().toLowerCase() === 'true' ? { research_enabled: true } : ($json.research_enabled === false || String($json.research_enabled ?? '').trim().toLowerCase() === 'false' ? { research_enabled: false } : {})),\n    ...(typeof $json.research_recency_days === 'number' && Number.isInteger($json.research_recency_days) && $json.research_recency_days > 0 ? { research_recency_days: $json.research_recency_days } : {}),\n    ...($json.visual_focus && String($json.visual_focus).trim() && String($json.visual_focus).trim().toLowerCase() !== 'auto' ? { visual_focus: String($json.visual_focus).trim().toLowerCase() } : {}),\n    seed_sources: $json.seed_sources,\n    draft: $json.draft === true,\n    background_music: $json.background_music === true,\n    captions_enabled: $json.captions_enabled === true,\n    three_pilot_enabled: $json.three_pilot_enabled === true,\n    render_drawio_diagrams: $json.render_drawio_diagrams === true,\n    delivery_targets: $json.delivery_targets,\n    telegram_chat_id: $json.telegram_chat_id,\n    n8n_execution_id: String($execution.id),\n    n8n_workflow_id: $workflow.id\n  } : {})) }}",
+        "jsonBody": "={{ JSON.stringify($json._unauthorized_webhook === true ? { topic: \"\" } : ($execution?.id && $workflow?.id ? {\n    topic: $json.topic,\n    duration_minutes: $json.duration_minutes,\n    target_duration_seconds: $json.target_duration_seconds,\n    spine_template: $json.spine_template,\n    audience: $json.audience,\n    key_points: $json.key_points,\n    tone: $json.tone,\n    ...($json.tts_voice && String($json.tts_voice).trim() ? { tts_voice: String($json.tts_voice).trim() } : {}),\n    ...(typeof $json.tts_speed === 'number' && Number.isFinite($json.tts_speed) && $json.tts_speed > 0 ? { tts_speed: $json.tts_speed } : {}),\n    ...($json.tts_provider && String($json.tts_provider).trim() ? { tts_provider: String($json.tts_provider).trim().toLowerCase() } : {}),\n    ...($json.call_to_action && String($json.call_to_action).trim() ? { call_to_action: String($json.call_to_action).trim() } : {}),\n    ...($json.presenter && String($json.presenter).trim() ? { presenter: String($json.presenter).trim() } : {}),\n    ...($json.description_footer && String($json.description_footer).trim() ? { description_footer: String($json.description_footer).trim() } : {}),\n    ...($json.theme_palette && String($json.theme_palette).trim() && String($json.theme_palette).trim().toLowerCase() !== 'auto' ? { theme_palette: String($json.theme_palette).trim().toLowerCase() } : {}),\n    ...($json.frame_color && String($json.frame_color).trim() && !['auto', 'default'].includes(String($json.frame_color).trim().toLowerCase()) ? { frame_color: String($json.frame_color).trim().toLowerCase() } : {}),\n    ...($json.script_model && String($json.script_model).trim() && !['auto', 'default'].includes(String($json.script_model).trim().toLowerCase()) ? { script_model: String($json.script_model).trim() } : {}),\n    ...($json.reasoning_effort && String($json.reasoning_effort).trim() && !['auto', 'default'].includes(String($json.reasoning_effort).trim().toLowerCase()) ? { reasoning_effort: String($json.reasoning_effort).trim().toLowerCase() } : {}),\n    ...($json.research_enabled === true || String($json.research_enabled ?? '').trim().toLowerCase() === 'true' ? { research_enabled: true } : ($json.research_enabled === false || String($json.research_enabled ?? '').trim().toLowerCase() === 'false' ? { research_enabled: false } : {})),\n    ...(typeof $json.research_recency_days === 'number' && Number.isInteger($json.research_recency_days) && $json.research_recency_days > 0 ? { research_recency_days: $json.research_recency_days } : {}),\n    ...($json.visual_focus && String($json.visual_focus).trim() && String($json.visual_focus).trim().toLowerCase() !== 'auto' ? { visual_focus: String($json.visual_focus).trim().toLowerCase() } : {}),\n    motion_mode: $json.motion_mode || 'auto',\n    three_d_mode: $json.three_d_mode || 'auto',\n    diagram_engine: $json.diagram_engine || 'auto',\n    seed_sources: $json.seed_sources,\n    draft: $json.draft === true,\n    background_music: $json.background_music === true,\n    captions_enabled: $json.captions_enabled === true,\n    three_pilot_enabled: $json.three_pilot_enabled === true,\n    render_drawio_diagrams: $json.render_drawio_diagrams === true,\n    delivery_targets: $json.delivery_targets,\n    telegram_chat_id: $json.telegram_chat_id,\n    n8n_execution_id: String($execution.id),\n    n8n_workflow_id: $workflow.id\n  } : {})) }}",
         "options": {
           "timeout": 30000,
           "allowUnauthorizedCerts": false,
@@ -1392,16 +1439,34 @@
               "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.payload != null ? $node['Capture Trigger Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.captions_enabled; if (typeof raw === 'boolean') return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'true') return true; if (tok === 'false') return false; if (typeof defs.captions_enabled === 'boolean') return defs.captions_enabled; return false; })() }}"
             },
             {
+              "id": "28ef7d52-125c-5d79-82e5-b5d50c8ee75c",
+              "name": "motion_mode",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.payload != null ? $node['Capture Trigger Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.motion_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.motion_mode !== undefined) return ['auto','on','off'].includes(tok) ? tok : 'auto'; if (['auto','on','off'].includes(tok)) return tok; const dtok = String(defs.motion_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); return ['auto','on','off'].includes(dtok) ? dtok : 'auto'; })() }}"
+            },
+            {
+              "id": "47f3383f-519f-562b-b366-d6682e45c6fa",
+              "name": "three_d_mode",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.payload != null ? $node['Capture Trigger Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.three_d_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.three_d_mode !== undefined) return ['auto','on','off'].includes(tok) ? tok : 'auto'; if (['auto','on','off'].includes(tok)) return tok; const leg = String(inp.three_pilot_enabled ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (inp.three_pilot_enabled === true || leg === 'true') return 'on'; if (inp.three_pilot_enabled === false || leg === 'false') return 'off'; const dtok = String(defs.three_d_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (['auto','on','off'].includes(dtok)) return dtok; return defs.three_pilot_enabled === true ? 'on' : 'auto'; })() }}"
+            },
+            {
+              "id": "d8aa4f8d-794f-53bf-9b32-944611421713",
+              "name": "diagram_engine",
+              "type": "string",
+              "value": "={{ (() => { const src = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.trigger_source) || 'manual'; const inp = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.payload != null ? $node['Capture Trigger Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.diagram_engine ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.diagram_engine !== undefined) return ['auto','remotion_elk','drawio','off'].includes(tok) ? tok : 'auto'; if (['auto','remotion_elk','drawio','off'].includes(tok)) return tok; const leg = String(inp.render_drawio_diagrams ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (inp.render_drawio_diagrams === true || leg === 'true') return 'drawio'; const dtok = String(defs.diagram_engine ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (['auto','remotion_elk','drawio','off'].includes(dtok)) return dtok; return defs.render_drawio_diagrams === true ? 'drawio' : 'auto'; })() }}"
+            },
+            {
               "id": "5543ec1b-2be5-5196-bf2a-3914138b86a7",
               "name": "three_pilot_enabled",
               "type": "boolean",
-              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.payload != null ? $node['Capture Trigger Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.three_pilot_enabled; if (typeof raw === 'boolean') return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'true') return true; if (tok === 'false') return false; if (typeof defs.three_pilot_enabled === 'boolean') return defs.three_pilot_enabled; return false; })() }}"
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.payload != null ? $node['Capture Trigger Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.three_d_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'on') return true; if (tok === 'off' || tok === 'auto') return false; const leg = String(inp.three_pilot_enabled ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (inp.three_pilot_enabled === true || leg === 'true') return true; if (inp.three_pilot_enabled === false || leg === 'false') return false; const dtok = String(defs.three_d_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (dtok === 'on') return true; if (dtok === 'off' || dtok === 'auto') return false; return defs.three_pilot_enabled === true; })() }}"
             },
             {
               "id": "9c03bb95-5fa8-5c21-ba88-ac886bb527a0",
               "name": "render_drawio_diagrams",
               "type": "boolean",
-              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.payload != null ? $node['Capture Trigger Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const raw = inp.render_drawio_diagrams; if (typeof raw === 'boolean') return raw; const tok = String(raw ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'true') return true; if (tok === 'false') return false; if (typeof defs.render_drawio_diagrams === 'boolean') return defs.render_drawio_diagrams; return false; })() }}"
+              "value": "={{ (() => { const inp = (typeof $node !== 'undefined' && $node['Capture Trigger Input']?.json?.payload != null ? $node['Capture Trigger Input'].json.payload : $json); const defs = ($json && typeof $json.defaults === 'object' && $json.defaults !== null ? $json.defaults : {}); const tok = String(inp.diagram_engine ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'drawio') return true; if (['off','remotion_elk','auto'].includes(tok)) return false; const leg = String(inp.render_drawio_diagrams ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (inp.render_drawio_diagrams === true || leg === 'true') return true; if (inp.render_drawio_diagrams === false || leg === 'false') return false; const dtok = String(defs.diagram_engine ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (dtok === 'drawio') return true; if (['off','remotion_elk','auto'].includes(dtok)) return false; return defs.render_drawio_diagrams === true; })() }}"
             },
             {
               "id": "8e808cd8-4026-58e5-a808-41f04fb75107",
@@ -1510,7 +1575,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify($json._unauthorized_webhook === true ? { topic: \"\" } : ($execution?.id && $workflow?.id ? {\n    topic: $json.topic,\n    duration_minutes: $json.duration_minutes,\n    target_duration_seconds: $json.target_duration_seconds,\n    spine_template: $json.spine_template,\n    audience: $json.audience,\n    key_points: $json.key_points,\n    tone: $json.tone,\n    ...($json.tts_voice && String($json.tts_voice).trim() ? { tts_voice: String($json.tts_voice).trim() } : {}),\n    ...(typeof $json.tts_speed === 'number' && Number.isFinite($json.tts_speed) && $json.tts_speed > 0 ? { tts_speed: $json.tts_speed } : {}),\n    ...($json.tts_provider && String($json.tts_provider).trim() ? { tts_provider: String($json.tts_provider).trim().toLowerCase() } : {}),\n    ...($json.call_to_action && String($json.call_to_action).trim() ? { call_to_action: String($json.call_to_action).trim() } : {}),\n    ...($json.presenter && String($json.presenter).trim() ? { presenter: String($json.presenter).trim() } : {}),\n    ...($json.description_footer && String($json.description_footer).trim() ? { description_footer: String($json.description_footer).trim() } : {}),\n    ...($json.theme_palette && String($json.theme_palette).trim() && String($json.theme_palette).trim().toLowerCase() !== 'auto' ? { theme_palette: String($json.theme_palette).trim().toLowerCase() } : {}),\n    ...($json.frame_color && String($json.frame_color).trim() && !['auto', 'default'].includes(String($json.frame_color).trim().toLowerCase()) ? { frame_color: String($json.frame_color).trim().toLowerCase() } : {}),\n    ...($json.script_model && String($json.script_model).trim() && !['auto', 'default'].includes(String($json.script_model).trim().toLowerCase()) ? { script_model: String($json.script_model).trim() } : {}),\n    ...($json.reasoning_effort && String($json.reasoning_effort).trim() && !['auto', 'default'].includes(String($json.reasoning_effort).trim().toLowerCase()) ? { reasoning_effort: String($json.reasoning_effort).trim().toLowerCase() } : {}),\n    ...($json.research_enabled === true || String($json.research_enabled ?? '').trim().toLowerCase() === 'true' ? { research_enabled: true } : ($json.research_enabled === false || String($json.research_enabled ?? '').trim().toLowerCase() === 'false' ? { research_enabled: false } : {})),\n    ...(typeof $json.research_recency_days === 'number' && Number.isInteger($json.research_recency_days) && $json.research_recency_days > 0 ? { research_recency_days: $json.research_recency_days } : {}),\n    ...($json.visual_focus && String($json.visual_focus).trim() && String($json.visual_focus).trim().toLowerCase() !== 'auto' ? { visual_focus: String($json.visual_focus).trim().toLowerCase() } : {}),\n    seed_sources: $json.seed_sources,\n    draft: $json.draft === true,\n    background_music: $json.background_music === true,\n    captions_enabled: $json.captions_enabled === true,\n    three_pilot_enabled: $json.three_pilot_enabled === true,\n    render_drawio_diagrams: $json.render_drawio_diagrams === true,\n    delivery_targets: $json.delivery_targets,\n    telegram_chat_id: $json.telegram_chat_id,\n    n8n_execution_id: String($execution.id),\n    n8n_workflow_id: $workflow.id\n  } : {})) }}",
+        "jsonBody": "={{ JSON.stringify($json._unauthorized_webhook === true ? { topic: \"\" } : ($execution?.id && $workflow?.id ? {\n    topic: $json.topic,\n    duration_minutes: $json.duration_minutes,\n    target_duration_seconds: $json.target_duration_seconds,\n    spine_template: $json.spine_template,\n    audience: $json.audience,\n    key_points: $json.key_points,\n    tone: $json.tone,\n    ...($json.tts_voice && String($json.tts_voice).trim() ? { tts_voice: String($json.tts_voice).trim() } : {}),\n    ...(typeof $json.tts_speed === 'number' && Number.isFinite($json.tts_speed) && $json.tts_speed > 0 ? { tts_speed: $json.tts_speed } : {}),\n    ...($json.tts_provider && String($json.tts_provider).trim() ? { tts_provider: String($json.tts_provider).trim().toLowerCase() } : {}),\n    ...($json.call_to_action && String($json.call_to_action).trim() ? { call_to_action: String($json.call_to_action).trim() } : {}),\n    ...($json.presenter && String($json.presenter).trim() ? { presenter: String($json.presenter).trim() } : {}),\n    ...($json.description_footer && String($json.description_footer).trim() ? { description_footer: String($json.description_footer).trim() } : {}),\n    ...($json.theme_palette && String($json.theme_palette).trim() && String($json.theme_palette).trim().toLowerCase() !== 'auto' ? { theme_palette: String($json.theme_palette).trim().toLowerCase() } : {}),\n    ...($json.frame_color && String($json.frame_color).trim() && !['auto', 'default'].includes(String($json.frame_color).trim().toLowerCase()) ? { frame_color: String($json.frame_color).trim().toLowerCase() } : {}),\n    ...($json.script_model && String($json.script_model).trim() && !['auto', 'default'].includes(String($json.script_model).trim().toLowerCase()) ? { script_model: String($json.script_model).trim() } : {}),\n    ...($json.reasoning_effort && String($json.reasoning_effort).trim() && !['auto', 'default'].includes(String($json.reasoning_effort).trim().toLowerCase()) ? { reasoning_effort: String($json.reasoning_effort).trim().toLowerCase() } : {}),\n    ...($json.research_enabled === true || String($json.research_enabled ?? '').trim().toLowerCase() === 'true' ? { research_enabled: true } : ($json.research_enabled === false || String($json.research_enabled ?? '').trim().toLowerCase() === 'false' ? { research_enabled: false } : {})),\n    ...(typeof $json.research_recency_days === 'number' && Number.isInteger($json.research_recency_days) && $json.research_recency_days > 0 ? { research_recency_days: $json.research_recency_days } : {}),\n    ...($json.visual_focus && String($json.visual_focus).trim() && String($json.visual_focus).trim().toLowerCase() !== 'auto' ? { visual_focus: String($json.visual_focus).trim().toLowerCase() } : {}),\n    motion_mode: $json.motion_mode || 'auto',\n    three_d_mode: $json.three_d_mode || 'auto',\n    diagram_engine: $json.diagram_engine || 'auto',\n    seed_sources: $json.seed_sources,\n    draft: $json.draft === true,\n    background_music: $json.background_music === true,\n    captions_enabled: $json.captions_enabled === true,\n    three_pilot_enabled: $json.three_pilot_enabled === true,\n    render_drawio_diagrams: $json.render_drawio_diagrams === true,\n    delivery_targets: $json.delivery_targets,\n    telegram_chat_id: $json.telegram_chat_id,\n    n8n_execution_id: String($execution.id),\n    n8n_workflow_id: $workflow.id\n  } : {})) }}",
         "options": {
           "timeout": 30000,
           "allowUnauthorizedCerts": false,
@@ -1817,7 +1882,7 @@
               "id": "13138231-59c6-58d8-8b4e-104add21d807",
               "name": "stage",
               "type": "string",
-              "value": "={{ ['queue','research','architect','script','polish','text_checks','audio','diagram','render','compress','enhance','mix_diagnostics','visual_qc','finalize'].includes($json.stage) ? $json.stage : 'unknown' }}"
+              "value": "={{ ['queue','decision','research','architect','script','polish','text_checks','audio','diagram','render','compress','enhance','mix_diagnostics','visual_qc','finalize'].includes($json.stage) ? $json.stage : 'unknown' }}"
             },
             {
               "id": "82db5452-6afc-52e2-b11a-c876d24ebb29",
@@ -1994,7 +2059,7 @@
               "id": "4e8422ee-f34e-5110-a7c5-0658e2190ba3",
               "name": "stage",
               "type": "string",
-              "value": "={{ ['queue','research','architect','script','polish','text_checks','audio','diagram','render','compress','enhance','mix_diagnostics','visual_qc','finalize'].includes($node[\"Check Status\"].json.stage) ? $node[\"Check Status\"].json.stage : 'unknown' }}"
+              "value": "={{ ['queue','decision','research','architect','script','polish','text_checks','audio','diagram','render','compress','enhance','mix_diagnostics','visual_qc','finalize'].includes($node[\"Check Status\"].json.stage) ? $node[\"Check Status\"].json.stage : 'unknown' }}"
             },
             {
               "id": "081f73c6-7aa8-524a-bb8c-0a62422cdda0",

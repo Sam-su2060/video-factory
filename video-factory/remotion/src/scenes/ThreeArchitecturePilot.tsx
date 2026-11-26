@@ -70,23 +70,34 @@ export function computeThreePilotPose(
   beatStart: number,
   beatDuration: number,
   stageCount: number,
+  focusedStageIndex?: number,
+  sectionDurationFrames?: number,
 ): ThreePilotPose {
   const localFrame = Math.max(0, frame - beatStart);
-  const progress = clamp(localFrame / Math.max(1, beatDuration - 1), 0, 1);
+  const beatProgress = clamp(localFrame / Math.max(1, beatDuration - 1), 0, 1);
+  const hasLockedFocus =
+    focusedStageIndex !== undefined && focusedStageIndex !== null && focusedStageIndex >= 0;
+  const sectionProgress =
+    sectionDurationFrames !== undefined && sectionDurationFrames > 1
+      ? clamp(frame / (sectionDurationFrames - 1), 0, 1)
+      : beatProgress;
+  const motionProgress = hasLockedFocus && sectionDurationFrames && sectionDurationFrames > 1 ? sectionProgress : beatProgress;
   const count = Math.max(2, Math.min(4, stageCount));
   const span = (count - 1) * 2.5;
   const startX = -span / 2;
   const endX = span / 2;
 
-  const cameraX = interpolate(progress, [0, 1], [-1.45, 1.45]);
-  const cameraY = 2.65 + Math.sin(progress * Math.PI) * 0.42;
-  const cameraZ = 7.35 - Math.sin(progress * Math.PI) * 0.72;
-  const packetX = interpolate(progress, [0, 1], [startX, endX]);
-  const packetY = 0.92 + Math.sin(progress * Math.PI * 3) * 0.1;
+  const cameraX = interpolate(motionProgress, [0, 1], [-1.45, 1.45]);
+  const cameraY = 2.65 + Math.sin(motionProgress * Math.PI) * 0.42;
+  const cameraZ = 7.35 - Math.sin(motionProgress * Math.PI) * 0.72;
+  const packetX = interpolate(motionProgress, [0, 1], [startX, endX]);
+  const packetY = 0.92 + Math.sin(motionProgress * Math.PI * 2) * 0.08;
 
   return {
-    progress,
-    activeIndex: Math.min(count - 1, Math.floor(progress * count)),
+    progress: beatProgress,
+    activeIndex: hasLockedFocus
+      ? Math.min(count - 1, focusedStageIndex!)
+      : Math.min(count - 1, Math.floor(beatProgress * count)),
     cameraPos: [cameraX, cameraY, cameraZ],
     lookAtX: cameraX * 0.25,
     packetPos: [packetX, packetY + 0.16, 0.72],
@@ -184,6 +195,8 @@ export const ThreeArchitecturePilot: React.FC<{
   threePilotEnabled?: boolean;
   beatStart?: number;
   beatDuration?: number;
+  focusedStageIndex?: number;
+  sectionDurationFrames?: number;
 }> = ({
   stages,
   accent,
@@ -192,6 +205,8 @@ export const ThreeArchitecturePilot: React.FC<{
   threePilotEnabled = false,
   beatStart = 0,
   beatDuration = 120,
+  focusedStageIndex,
+  sectionDurationFrames,
 }) => {
   const frame = useCurrentFrame();
   const [webglFailed, setWebglFailed] = useState(false);
@@ -212,11 +227,20 @@ export const ThreeArchitecturePilot: React.FC<{
         claimStatBadge={claimStatBadge}
         beatStart={beatStart}
         beatDuration={beatDuration}
+        focusedStageIndex={focusedStageIndex}
+        sectionDurationFrames={sectionDurationFrames}
       />
     );
   }
 
-  const pose = computeThreePilotPose(frame, beatStart, beatDuration, items.length);
+  const pose = computeThreePilotPose(
+    frame,
+    beatStart,
+    beatDuration,
+    items.length,
+    focusedStageIndex,
+    sectionDurationFrames,
+  );
   const activeStage = items[pose.activeIndex] ?? items[0];
 
   requireTextDensity(disclosureLabel, 900, FONT_SIZE_SECONDARY, 2);
@@ -235,6 +259,8 @@ export const ThreeArchitecturePilot: React.FC<{
       claimStatBadge={claimStatBadge}
       beatStart={beatStart}
       beatDuration={beatDuration}
+      focusedStageIndex={focusedStageIndex}
+      sectionDurationFrames={sectionDurationFrames}
     />
   );
 

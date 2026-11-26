@@ -1,0 +1,183 @@
+"""Tests for Stage 0 Decision Engine, auto-mode arbitration, and request conflict validation."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+APP_DIR = ROOT / "video-factory" / "app"
+sys.path.insert(0, str(APP_DIR))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from video_factory.stages.decision_engine import (  # noqa: E402
+    build_decision_triage_prompt,
+    decide_video_plan,
+    extract_comparison_entities,
+)
+from test_video_style_server import load_server_module  # noqa: E402
+
+server = load_server_module()
+HTTPException = server.HTTPException
+
+
+class DecisionEngineTests(unittest.TestCase):
+    def test_stdlib_only_import(self):
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.path.insert(0, 'video-factory/app'); import video_factory.stages.decision_engine as m; print(m.DECISION_ENGINE_VERSION)",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertIn("decision-v1", proc.stdout)
+
+    def test_herdr_vs_orca_vs_rex_comparison_plan(self):
+        topic = "explain these terminal muliplexers with comparison of their different features and best fit ... herdr vs orca vs rex"
+        entities = extract_comparison_entities(topic)
+        self.assertEqual(["herdr", "orca", "rex"], entities)
+
+        plan = decide_video_plan(
+            topic,
+            overrides={"motion_mode": "auto", "three_d_mode": "auto", "diagram_engine": "auto"},
+            constraints={"draft": False, "default_research_enabled": True},
+        )
+        self.assertEqual("deterministic", plan["source"])
+        self.assertEqual("head_to_head_comparison", plan["request_category"])
+        self.assertEqual(["herdr", "orca", "rex"], plan["entities"])
+        self.assertEqual("comparison", plan["effective_spine"])
+        self.assertEqual("tables", plan["effective_visual_focus"])
+        self.assertIs(True, plan["effective_research_enabled"])
+        self.assertIs(False, plan["effective_motion_enabled"])
+        self.assertIs(False, plan["effective_three_pilot_enabled"])
+        # Ensure per-entity research queries cover all 3 contenders
+        query_texts = " ".join(q["query"].lower() for q in plan["research_queries"])
+        for name in ("herdr", "orca", "rex"):
+            self.assertIn(name, query_texts)
+
+    def test_auto_three_d_gating_for_architecture_short_and_draft(self):
+        arch_topic = "How Kubernetes Scheduler, Ingress Controller, Queue Workers, and Database Replicas Route Requests Inside a Cluster Architecture"
+        prod_plan = decide_video_plan(
+            arch_topic,
+            overrides={"target_duration_seconds": 180, "motion_mode": "auto", "three_d_mode": "auto"},
+            constraints={"draft": False, "default_research_enabled": True},
+        )
+        self.assertIs(True, prod_plan["effective_motion_enabled"])
+        self.assertIs(True, prod_plan["effective_three_pilot_enabled"])
+
+        short_plan = decide_video_plan(
+            arch_topic,
+            overrides={"target_duration_seconds": 60, "motion_mode": "auto", "three_d_mode": "auto"},
+            constraints={"draft": False, "default_research_enabled": True},
+        )
+        self.assertIs(False, short_plan["effective_three_pilot_enabled"])
+        self.assertIn("auto_3d_disabled_short_duration", short_plan["policy_notes"])
+
+        draft_plan = decide_video_plan(
+            arch_topic,
+            overrides={"target_duration_seconds": 180, "motion_mode": "auto", "three_d_mode": "auto"},
+            constraints={"draft": True, "default_research_enabled": True},
+        )
+        self.assertIs(False, draft_plan["effective_three_pilot_enabled"])
+        self.assertIn("auto_3d_disabled_in_draft", draft_plan["policy_notes"])
+
+        non_sys_plan = decide_video_plan(
+            "Study Guide and Certification Prep Roadmap",
+            overrides={"target_duration_seconds": 180, "motion_mode": "auto", "three_d_mode": "auto", "diagram_engine": "auto"},
+            constraints={"draft": False, "default_research_enabled": True},
+        )
+        self.assertIs(False, non_sys_plan["effective_three_pilot_enabled"])
+        self.assertEqual("off", non_sys_plan["effective_diagram_engine"])
+
+    def test_llm_triage_valid_and_malformed_fallback(self):
+        topic = "Compare tmux vs zellij workflow and session persistence"
+        prompt = build_decision_triage_prompt(topic, {})
+        self.assertIn("request_category", prompt)
+
+        llm_payload = {
+            "request_category": "head_to_head_comparison",
+            "subject": "tmux vs zellij",
+            "entities": ["tmux", "zellij"],
+            "needs_web_research": True,
+            "recommended_recency_days": 30,
+            "recommended_spine": "comparison",
+            "recommended_visual_focus": "tables",
+            "recommended_theme_palette": "teal-frost",
+            "recommended_motion_enabled": False,
+            "recommended_three_d_enabled": False,
+            "spatial_architecture_score": 0.2,
+            "dynamic_flow_score": 0.15,
+            "recommended_diagram_engine": "remotion_elk",
+            "recommended_duration_seconds": 180,
+            "research_queries": [
+                {"angle": "overview", "query": "tmux vs zellij comparison 2026"},
+                {"angle": "entity_tmux", "query": "tmux session features"},
+                {"angle": "entity_zellij", "query": "zellij layout plugins features"},
+            ],
+            "editorial_angle": "Compare pane management and plugin ergonomics.",
+            "rationale": {"motion": "Comparison table communicates differences more clearly than motion flow."},
+        }
+        plan_llm = decide_video_plan(
+            topic,
+            overrides={"motion_mode": "auto", "three_d_mode": "auto"},
+            constraints={"draft": False, "default_research_enabled": True},
+            llm_caller=lambda _p: dict(llm_payload),
+        )
+        self.assertEqual("llm_validated", plan_llm["source"])
+        self.assertEqual("teal-frost", plan_llm["effective_theme_palette"])
+        self.assertIs(False, plan_llm["effective_motion_enabled"])
+
+        # Malformed or failing LLM falls back safely without raising
+        plan_bad = decide_video_plan(
+            topic,
+            overrides={"motion_mode": "auto", "three_d_mode": "auto"},
+            constraints={"draft": False, "default_research_enabled": True},
+            llm_caller=lambda _p: json.loads("{bad json"),
+        )
+        self.assertEqual("deterministic", plan_bad["source"])
+        self.assertEqual("head_to_head_comparison", plan_bad["request_category"])
+
+    def test_user_overrides_and_request_conflicts(self):
+        plan_ovr = decide_video_plan(
+            "herdr vs orca vs rex",
+            overrides={
+                "motion_mode": "on",
+                "three_d_mode": "on",
+                "diagram_engine": "drawio",
+                "research_enabled": False,
+            },
+            constraints={"draft": False, "default_research_enabled": True},
+        )
+        self.assertIs(False, plan_ovr["effective_research_enabled"])
+        self.assertIs(True, plan_ovr["effective_motion_enabled"])
+        self.assertIs(True, plan_ovr["effective_three_pilot_enabled"])
+        self.assertEqual("drawio", plan_ovr["effective_diagram_engine"])
+        self.assertTrue(plan_ovr["overridden_by_user"]["motion_mode"])
+        self.assertTrue(plan_ovr["overridden_by_user"]["three_d_mode"])
+        self.assertTrue(plan_ovr["overridden_by_user"]["diagram_engine"])
+
+        req_3d_conflict = server.VideoRequest()
+        req_3d_conflict.topic = "Test"
+        req_3d_conflict.three_d_mode = "off"
+        req_3d_conflict.three_pilot_enabled = True
+        with self.assertRaises(HTTPException) as ctx1:
+            server.normalized_request_metadata(req_3d_conflict, "Test", None)
+        self.assertEqual(422, ctx1.exception.status_code)
+
+        req_diag_conflict = server.VideoRequest()
+        req_diag_conflict.topic = "Test"
+        req_diag_conflict.diagram_engine = "off"
+        req_diag_conflict.render_drawio_diagrams = True
+        with self.assertRaises(HTTPException) as ctx2:
+            server.normalized_request_metadata(req_diag_conflict, "Test", None)
+        self.assertEqual(422, ctx2.exception.status_code)
+
+
+if __name__ == "__main__":
+    unittest.main()

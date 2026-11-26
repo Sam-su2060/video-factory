@@ -282,9 +282,50 @@ def build_final_text_report(
             for path, text in _strings(seo.get(key), "seo." + key):
                 surface(path, text, selected, "unknown")
 
+    parity_warnings: list[dict[str, Any]] = []
+    for index, section in enumerate(sections):
+        sec_text_low = str(section.get("text", "") or "").lower()
+        vis_labels: list[str] = []
+        for field in ("leaderboard_items", "metric_cards", "comparison_items"):
+            items = section.get(field)
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, dict):
+                        lbl = str(item.get("label") or item.get("title") or item.get("name") or "").strip()
+                        if lbl:
+                            vis_labels.append(lbl)
+        bench = section.get("benchmark_chart")
+        if isinstance(bench, dict) and isinstance(bench.get("items"), list):
+            for item in bench["items"]:
+                if isinstance(item, dict):
+                    lbl = str(item.get("label") or item.get("name") or "").strip()
+                    if lbl:
+                        vis_labels.append(lbl)
+        missing_labels = [
+            lbl for lbl in vis_labels
+            if len(lbl) >= 3 and lbl.lower() not in sec_text_low
+            and not any(tok in sec_text_low for tok in lbl.lower().replace("-", " ").split() if len(tok) >= 4)
+        ]
+        if missing_labels:
+            parity_warnings.append({
+                "section_index": index,
+                "section_id": section.get("id", f"section_{index}"),
+                "missing_visual_labels": missing_labels[:5],
+            })
+    check(
+        "visual_narration_parity",
+        "sections",
+        "pass" if not parity_warnings else "unknown",
+        warning_count=len(parity_warnings),
+        warnings=parity_warnings[:12],
+    )
     check("semantic_critic", "all_surfaces", "not_run", reason="No semantic reviewer has checked these inputs")
     check("audio_fidelity", "prepared_tts", "not_run", reason="Prepared input does not verify actual or cached audio")
-    states = {item["status"] for item in checks if item["code"] not in {"semantic_critic", "audio_fidelity"}}
+    states = {
+        item["status"]
+        for item in checks
+        if item["code"] not in {"semantic_critic", "audio_fidelity", "visual_narration_parity"}
+    }
     deterministic = "fail" if "fail" in states else "unknown" if "unknown" in states else "not_run" if "not_run" in states else "pass"
     hashes = {key: input_digest(value) if value is not None else None for key, value in inputs.items()}
     return {"schema_version": SCHEMA_VERSION, "checker_version": CHECKER_VERSION,

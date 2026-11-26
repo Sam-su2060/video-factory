@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 NAMESPACE = uuid5(NAMESPACE_URL, "video-factory/production/v1")
 STAGES_JS = (
-    "['queue','research','architect','script','polish','text_checks','audio',"
+    "['queue','decision','research','architect','script','polish','text_checks','audio',"
     "'diagram','render','compress','enhance','mix_diagnostics','visual_qc','finalize']"
 )
 JOB_ID_JS = (
@@ -255,8 +255,36 @@ def _build_inputs_assignments(node_name: str, capture_node_name: str) -> list[di
         _assignment(node_name, "draft", "boolean", _coalesce_bool_expr("draft", capture_node_name=capture_node_name)),
         _assignment(node_name, "background_music", "boolean", _coalesce_bool_expr("background_music", capture_node_name=capture_node_name)),
         _assignment(node_name, "captions_enabled", "boolean", _coalesce_bool_expr("captions_enabled", default_true=False, capture_node_name=capture_node_name)),
-        _assignment(node_name, "three_pilot_enabled", "boolean", _coalesce_bool_expr("three_pilot_enabled", capture_node_name=capture_node_name)),
-        _assignment(node_name, "render_drawio_diagrams", "boolean", _coalesce_bool_expr("render_drawio_diagrams", capture_node_name=capture_node_name)),
+        _assignment(
+            node_name,
+            "motion_mode",
+            "string",
+            f"={{{{ (() => {{ const src = {src_js}; const inp = {inp_js}; const defs = {DEF_JS}; const tok = String(inp.motion_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.motion_mode !== undefined) return ['auto','on','off'].includes(tok) ? tok : 'auto'; if (['auto','on','off'].includes(tok)) return tok; const dtok = String(defs.motion_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); return ['auto','on','off'].includes(dtok) ? dtok : 'auto'; }})() }}}}",
+        ),
+        _assignment(
+            node_name,
+            "three_d_mode",
+            "string",
+            f"={{{{ (() => {{ const src = {src_js}; const inp = {inp_js}; const defs = {DEF_JS}; const tok = String(inp.three_d_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.three_d_mode !== undefined) return ['auto','on','off'].includes(tok) ? tok : 'auto'; if (['auto','on','off'].includes(tok)) return tok; const leg = String(inp.three_pilot_enabled ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (inp.three_pilot_enabled === true || leg === 'true') return 'on'; if (inp.three_pilot_enabled === false || leg === 'false') return 'off'; const dtok = String(defs.three_d_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (['auto','on','off'].includes(dtok)) return dtok; return defs.three_pilot_enabled === true ? 'on' : 'auto'; }})() }}}}",
+        ),
+        _assignment(
+            node_name,
+            "diagram_engine",
+            "string",
+            f"={{{{ (() => {{ const src = {src_js}; const inp = {inp_js}; const defs = {DEF_JS}; const tok = String(inp.diagram_engine ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (src === 'studio_webhook' && inp.diagram_engine !== undefined) return ['auto','remotion_elk','drawio','off'].includes(tok) ? tok : 'auto'; if (['auto','remotion_elk','drawio','off'].includes(tok)) return tok; const leg = String(inp.render_drawio_diagrams ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (inp.render_drawio_diagrams === true || leg === 'true') return 'drawio'; const dtok = String(defs.diagram_engine ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (['auto','remotion_elk','drawio','off'].includes(dtok)) return dtok; return defs.render_drawio_diagrams === true ? 'drawio' : 'auto'; }})() }}}}",
+        ),
+        _assignment(
+            node_name,
+            "three_pilot_enabled",
+            "boolean",
+            f"={{{{ (() => {{ const inp = {inp_js}; const defs = {DEF_JS}; const tok = String(inp.three_d_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'on') return true; if (tok === 'off' || tok === 'auto') return false; const leg = String(inp.three_pilot_enabled ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (inp.three_pilot_enabled === true || leg === 'true') return true; if (inp.three_pilot_enabled === false || leg === 'false') return false; const dtok = String(defs.three_d_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (dtok === 'on') return true; if (dtok === 'off' || dtok === 'auto') return false; return defs.three_pilot_enabled === true; }})() }}}}",
+        ),
+        _assignment(
+            node_name,
+            "render_drawio_diagrams",
+            "boolean",
+            f"={{{{ (() => {{ const inp = {inp_js}; const defs = {DEF_JS}; const tok = String(inp.diagram_engine ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'drawio') return true; if (['off','remotion_elk','auto'].includes(tok)) return false; const leg = String(inp.render_drawio_diagrams ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (inp.render_drawio_diagrams === true || leg === 'true') return true; if (inp.render_drawio_diagrams === false || leg === 'false') return false; const dtok = String(defs.diagram_engine ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (dtok === 'drawio') return true; if (['off','remotion_elk','auto'].includes(dtok)) return false; return defs.render_drawio_diagrams === true; }})() }}}}",
+        ),
         _assignment(node_name, "delivery_targets", "array", []),
         _assignment(node_name, "telegram_chat_id", "string", ""),
         _assignment(node_name, "download_mp4", "boolean", True),
@@ -533,19 +561,31 @@ def build_workflow() -> dict:
             ],
         ),
         _form_dropdown_field(
-            "three_pilot_enabled",
-            "3D Architecture Scenes (Experimental, slower)",
+            "motion_mode",
+            "Motion Graphics",
             [
-                "false (Off - Fast 2D render, default)",
-                "true (On - Experimental 3D scene, slower)",
+                "auto (Decision Engine decides)",
+                "on (Allow animated motion scenes)",
+                "off (Disable animated motion scenes)",
             ],
         ),
         _form_dropdown_field(
-            "render_drawio_diagrams",
+            "three_d_mode",
+            "3D Architecture Scenes",
+            [
+                "auto (Decision Engine decides, bounded <=11s)",
+                "on (Enable experimental 3D scene)",
+                "off (Disable 3D scenes)",
+            ],
+        ),
+        _form_dropdown_field(
+            "diagram_engine",
             "Diagram Engine",
             [
-                "false (Off - Sleek Remotion diagrams, default)",
-                "true (On - Static Draw.io assets)",
+                "auto (Decision Engine decides)",
+                "remotion_elk (Animated Remotion ELK diagrams)",
+                "drawio (Static Draw.io assets)",
+                "off (Disable diagram scenes)",
             ],
         ),
         _form_dropdown_field(
@@ -619,6 +659,9 @@ def build_workflow() -> dict:
     ...($json.research_enabled === true || String($json.research_enabled ?? '').trim().toLowerCase() === 'true' ? { research_enabled: true } : ($json.research_enabled === false || String($json.research_enabled ?? '').trim().toLowerCase() === 'false' ? { research_enabled: false } : {})),
     ...(typeof $json.research_recency_days === 'number' && Number.isInteger($json.research_recency_days) && $json.research_recency_days > 0 ? { research_recency_days: $json.research_recency_days } : {}),
     ...($json.visual_focus && String($json.visual_focus).trim() && String($json.visual_focus).trim().toLowerCase() !== 'auto' ? { visual_focus: String($json.visual_focus).trim().toLowerCase() } : {}),
+    motion_mode: $json.motion_mode || 'auto',
+    three_d_mode: $json.three_d_mode || 'auto',
+    diagram_engine: $json.diagram_engine || 'auto',
     seed_sources: $json.seed_sources,
     draft: $json.draft === true,
     background_music: $json.background_music === true,

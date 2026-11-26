@@ -40,6 +40,13 @@ from .stages.intake import (
     classify_video_request,
     format_architect_evidence_brief,
 )
+from .stages.decision_engine import (
+    DIAGRAM_ENGINES,
+    MOTION_MODES,
+    THREE_D_MODES,
+    build_decision_triage_prompt,
+    decide_video_plan,
+)
 from .claims import (
     CLAIM_SCHEMA_VERSION, ClaimReferenceError, INTERNAL_REFERENCE_RE, compact_claim_catalog,
     validate_claim_ids, validate_sections, validate_script_claims, apply_text_rewrites,
@@ -227,6 +234,17 @@ RESEARCH_ENABLED = os.environ.get("VIDEO_FACTORY_RESEARCH", "false").lower() in 
 RESEARCH_PROVIDER = os.environ.get("VIDEO_FACTORY_RESEARCH_PROVIDER", "tavily").strip().lower()
 TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "").strip()
 TAVILY_SEARCH_URL = os.environ.get("VIDEO_FACTORY_TAVILY_URL", "https://api.tavily.com/search")
+DECISION_LLM_ENABLED = os.environ.get("VIDEO_FACTORY_DECISION_LLM", "true").lower() in ("true", "1", "yes")
+DECISION_LLM_MODEL = os.environ.get("VIDEO_FACTORY_DECISION_MODEL", OPENROUTER_POLISH_MODEL).strip()
+DEFAULT_MOTION_MODE = os.environ.get("VIDEO_FACTORY_MOTION_MODE", "auto").strip().lower()
+if DEFAULT_MOTION_MODE not in MOTION_MODES:
+    DEFAULT_MOTION_MODE = "auto"
+DEFAULT_THREE_D_MODE = os.environ.get("VIDEO_FACTORY_THREE_D_MODE", "").strip().lower()
+if DEFAULT_THREE_D_MODE not in THREE_D_MODES:
+    DEFAULT_THREE_D_MODE = ""
+DEFAULT_DIAGRAM_ENGINE = os.environ.get("VIDEO_FACTORY_DIAGRAM_ENGINE", "auto").strip().lower()
+if DEFAULT_DIAGRAM_ENGINE not in DIAGRAM_ENGINES:
+    DEFAULT_DIAGRAM_ENGINE = "auto"
 # Jina Reader turns any URL into clean reader text; keyless works, a key raises limits.
 JINA_READER_BASE = os.environ.get("VIDEO_FACTORY_JINA_BASE", "https://r.jina.ai/")
 JINA_API_KEY = os.environ.get("JINA_API_KEY", "").strip()
@@ -630,6 +648,9 @@ class VideoRequest(BaseModel):
     research_enabled: Optional[Any] = None
     research_recency_days: Optional[Any] = None
     visual_focus: Optional[str] = None
+    motion_mode: Optional[str] = None
+    three_d_mode: Optional[str] = None
+    diagram_engine: Optional[str] = None
     three_pilot_enabled: StrictBool = False
     captions_enabled: Optional[StrictBool] = False
     visual_test_preset: Literal["", "lease-showcase-v1"] = ""
@@ -935,6 +956,31 @@ def normalize_visual_focus(value) -> str:
     return cleaned
 
 
+def _normalize_mode_token(value, allowed: set[str], field: str) -> str:
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise HTTPException(status_code=422, detail=f"Invalid {field}")
+    cleaned = value.strip().lower()
+    if cleaned == "default":
+        return "auto"
+    if cleaned not in allowed:
+        raise HTTPException(status_code=422, detail=f"Invalid {field}")
+    return cleaned
+
+
+def normalize_motion_mode(value) -> str:
+    return _normalize_mode_token(value, MOTION_MODES, "motion_mode")
+
+
+def normalize_three_d_mode(value) -> str:
+    return _normalize_mode_token(value, THREE_D_MODES, "three_d_mode")
+
+
+def normalize_diagram_engine(value) -> str:
+    return _normalize_mode_token(value, DIAGRAM_ENGINES, "diagram_engine")
+
+
 def _format_visual_focus(value) -> str:
     name = normalize_visual_focus(value)
     return VISUAL_FOCUS_GUIDANCE[name] if name else ""
@@ -1135,6 +1181,19 @@ def normalized_request_metadata(req: VideoRequest, topic: str, duration_minutes:
         payload["research_recency_days"] = research_recency_days
     if visual_focus := normalize_visual_focus(getattr(req, "visual_focus", None)):
         payload["visual_focus"] = visual_focus
+    motion_mode = normalize_motion_mode(getattr(req, "motion_mode", None))
+    three_d_mode = normalize_three_d_mode(getattr(req, "three_d_mode", None))
+    diagram_engine = normalize_diagram_engine(getattr(req, "diagram_engine", None))
+    if three_d_mode == "off" and getattr(req, "three_pilot_enabled", False) is True:
+        raise HTTPException(status_code=422, detail="Conflicting three_d_mode='off' and three_pilot_enabled=true")
+    if diagram_engine == "off" and bool(getattr(req, "render_drawio_diagrams", False)):
+        raise HTTPException(status_code=422, detail="Conflicting diagram_engine='off' and render_drawio_diagrams=true")
+    if motion_mode:
+        payload["motion_mode"] = motion_mode
+    if three_d_mode:
+        payload["three_d_mode"] = three_d_mode
+    if diagram_engine:
+        payload["diagram_engine"] = diagram_engine
     if getattr(req, "three_pilot_enabled", False) is True:
         payload["three_pilot_enabled"] = True
     if bool(getattr(req, "captions_enabled", False)):
@@ -1291,7 +1350,13 @@ def load_queued_job_request(job_dir: Path) -> tuple[str, Optional[float]]:
 
 
 def should_render_drawio_diagrams(job_dir: Path) -> bool:
+    decision = _read_json(job_dir / "decision_plan.json", default=None)
+    if isinstance(decision, dict) and decision.get("effective_diagram_engine") in {"off", "remotion_elk", "drawio"}:
+        return decision.get("effective_diagram_engine") == "drawio"
     request = _read_json(job_dir / "request.json", default={})
+    diag_engine = str(request.get("diagram_engine") or "").strip().lower()
+    if diag_engine in {"off", "remotion_elk", "drawio"}:
+        return diag_engine == "drawio"
     return bool(request.get("render_drawio_diagrams", False)) or _topic_requests_diagrams(str(request.get("topic", "")))
 
 
@@ -3115,7 +3180,7 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
                 if cleaned_q and cleaned_q.casefold() not in seen_q:
                     seen_q.add(cleaned_q.casefold())
                     queries.append(cleaned_q)
-                if len(queries) >= 3:
+                if len(queries) >= 4:
                     break
         results = []
         seen_urls: set[str] = set()
@@ -3235,6 +3300,37 @@ def _section_word_range(words_per_section: int) -> tuple[int, int]:
     return min_words, max_words
 
 
+def _run_decision_llm_triage(
+    topic: str,
+    *,
+    audience: str = "",
+    key_points: Any = None,
+    tone: str = "",
+    requested_duration_seconds: int = 0,
+    api_key: str = "",
+    model_override: str = "",
+) -> Optional[Callable[[str], Any]]:
+    if not DECISION_LLM_ENABLED or not api_key:
+        return None
+
+    def _call(prompt: str) -> Any:
+        client = _openrouter_client(api_key).with_options(max_retries=0, timeout=15.0)
+        response = _create_openrouter_completion(
+            client,
+            model=model_override or DECISION_LLM_MODEL,
+            response_format={"type": "json_object"},
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=700,
+            reasoning_effort="minimal",
+        )
+        raw = (response.choices[0].message.content or "").strip()
+        if not raw:
+            return None
+        return json.loads(raw)
+
+    return _call
+
+
 def build_architect_prompt(
     topic: str,
     duration_minutes: Optional[float],
@@ -3246,13 +3342,26 @@ def build_architect_prompt(
     three_pilot_enabled: bool = False,
     intake_plan: Optional[dict[str, Any]] = None,
     evidence_brief: str = "",
+    motion_enabled: Optional[bool] = None,
+    diagram_engine: str = "",
 ) -> str:
     """Storyboard/design pass: a director plans structure and visuals before any narration is written."""
+    motion_guidance = ""
+    if motion_enabled is False:
+        motion_guidance = (
+            "MOTION POLICY: Motion scenes are OFF for this video — never choose visual_hint='motion'; "
+            "use clear comparison, table, benchmark, terminal, config, code, diagram, or concept visuals. "
+        )
+    elif diagram_engine == "off":
+        motion_guidance = (
+            "DIAGRAM POLICY: Diagrams are OFF for this non-system topic — never choose diagram/architecture/workflow. "
+        )
     brief = (
         _format_brief(audience, key_points, tone)
         + _format_spine(spine_template)
         + _format_visual_focus(visual_focus)
         + _format_three_pilot_guidance(three_pilot_enabled)
+        + motion_guidance
     )
     if evidence_brief:
         brief += f"{evidence_brief} "
@@ -3262,7 +3371,7 @@ def build_architect_prompt(
             f"EDITORIAL ANGLE: {intake_plan.get('editorial_angle', '')} "
         )
     section_count = _target_section_count(duration_minutes or DEFAULT_AUTO_DURATION_MINUTES)
-    max_diagrams = max(1, int(section_count * 0.4 + 0.5))
+    max_diagrams = 0 if diagram_engine == "off" else max(1, int(section_count * 0.4 + 0.5))
     if duration_minutes:
         duration_clause = f"planning a {_duration_label(duration_minutes)} "
         duration_field = ""
@@ -3284,6 +3393,8 @@ def build_architect_prompt(
         "or observed command output. Plan one concrete problem, implementation, failure mode and remedy; "
         "use an explicitly hypothetical scenario when no documented incident is supplied. "
         "COLD OPEN (FIRST 15 SECONDS): Start with a counter-intuitive contrast, surprising finding, or concrete decision stake, not broad adoption claims. "
+        "VISUAL-NARRATION SYNC (MANDATORY): For each section, design objective and visual_hint so the spoken narration walks through "
+        "the exact on-screen entities/rows/points in the exact same order. Never leave comparison entities or table rows unspoken. "
         "Plan tool-specific examples only where supported; otherwise use disclosed non-executable pseudocode "
         "or a conceptual visual, never invented monitoring-tool/dashboard commands. "
         f"Return ONLY valid JSON: {{\"title\":\"...\",\"subtitle\":\"...\",\"narrative_arc\":\"one-sentence story spine\","
@@ -3395,6 +3506,8 @@ def generate_video_blueprint(
     reasoning_effort: str = "",
     intake_plan: Optional[dict[str, Any]] = None,
     evidence_brief: str = "",
+    motion_enabled: Optional[bool] = None,
+    diagram_engine: str = "",
 ) -> Optional[dict[str, Any]]:
     """Run the architect pass. Returns None (single-pass fallback) on any failure."""
     if not ARCHITECT_ENABLED:
@@ -3402,7 +3515,8 @@ def generate_video_blueprint(
     prompt = build_architect_prompt(topic, duration_minutes, audience=audience, key_points=key_points,
                                     tone=tone, spine_template=spine_template, visual_focus=visual_focus,
                                     three_pilot_enabled=three_pilot_enabled,
-                                    intake_plan=intake_plan, evidence_brief=evidence_brief)
+                                    intake_plan=intake_plan, evidence_brief=evidence_brief,
+                                    motion_enabled=motion_enabled, diagram_engine=diagram_engine)
     candidates = get_script_candidates(openai_api_key, model_override=model_override) if model_override else get_script_candidates(openai_api_key)
     for client, model, _provider in candidates:
         try:
@@ -3478,6 +3592,8 @@ def build_prompt(
     visual_focus: str = "",
     three_pilot_enabled: bool = False,
     intake_plan: Optional[dict[str, Any]] = None,
+    motion_enabled: Optional[bool] = None,
+    diagram_engine: str = "",
 ) -> str:
     catalog = compact_claim_catalog(claim_catalog)
     planned_sections = len(blueprint["sections"]) if blueprint and blueprint.get("sections") else 0
@@ -3494,11 +3610,21 @@ def build_prompt(
             f"REQUEST CATEGORY: {intake_plan['request_category']}. "
             f"EDITORIAL ANGLE: {intake_plan.get('editorial_angle', '')} "
         )
+    policy_guidance = ""
+    if motion_enabled is False:
+        policy_guidance += (
+            "MOTION POLICY: Motion graphics are OFF — NEVER set visual_hint to 'motion' or 'motion-three-architecture'. "
+        )
+    if diagram_engine == "off":
+        policy_guidance += (
+            "DIAGRAM POLICY: Diagrams are OFF — NEVER set visual_hint to 'diagram', 'architecture', or 'workflow'. "
+        )
     brief = (
         _format_brief(audience, key_points, tone)
         + _format_spine(spine_template)
         + _format_visual_focus(visual_focus)
         + _format_three_pilot_guidance(three_pilot_enabled)
+        + policy_guidance
         + intake_brief
         + _format_blueprint_plan(blueprint, min_section_words, max_section_words)
     )
@@ -3572,6 +3698,10 @@ def build_prompt(
         f"- 'visual_icon': A single keyword for the section's icon (e.g. 'server', 'database', 'lock', 'code', 'terminal', 'cloud', 'cpu', 'network', 'file', 'shield', 'rocket', 'settings', 'layers', 'zap', 'globe', 'git-branch'). Must be a valid lucide icon name. "
         f"- 'key_points': 2-4 short on-screen bullets (2-6 words each) that make the scene clearer and more concrete. "
         f"TOPIC ALIGNMENT (MANDATORY): every section's visuals must match that exact section's topic and narrative. "
+        f"VISUAL-NARRATION SYNC (MANDATORY): for EVERY section, walk through key_points, comparison_items, table_rows, "
+        f"benchmark_chart.items, leaderboard_items, metric_cards, and command_list in the exact same order as they are "
+        f"spoken in 'text'. Never display items not explained in narration, never mismatch item counts, and keep "
+        f"comparison/table sections in 'comparison'/'table' (never silently replacing them with generic motion bars). "
         f"Do NOT use Kubernetes, Docker, SQL, or any other domain defaults unless the section explicitly discusses them. "
         f"If visual_hint is 'terminal', provide 'command_list' with supported tool-specific commands and explain their prerequisites; do not pad to a command count or promise copy-paste safety. "
         f"If visual_hint is 'config' or 'code', provide 'config_snippet' (or 'code') tailored to the section topic. "
@@ -4438,6 +4568,8 @@ def _apply_professional_visual_balance(
     *,
     visual_focus: str = "",
     three_pilot_enabled: bool = False,
+    motion_enabled: Optional[bool] = None,
+    diagram_engine: str = "",
 ) -> list[dict]:
     if len(sections) < 3:
         return sections
@@ -4445,8 +4577,17 @@ def _apply_professional_visual_balance(
     for section in sections:
         hint = str(section.get("visual_hint", "concept"))
         if hint == "motion":
-            _clear_visual_payload(section)
-            continue
+            if motion_enabled is False:
+                section["visual_hint"] = "comparison" if len(section.get("comparison_items", [])) >= 2 else (
+                    "table" if (section.get("table_headers") and section.get("table_rows")) else "concept"
+                )
+                hint = str(section["visual_hint"])
+            else:
+                _clear_visual_payload(section)
+                continue
+        if diagram_engine == "off" and hint in {"diagram", "architecture", "workflow"}:
+            _convert_diagram_section(section)
+            hint = str(section.get("visual_hint", "concept"))
         if hint in {"diagram", "architecture", "workflow"} and (
             len(section.get("diagram_nodes", [])) < 3
             or validate_diagram_topology(section, topic=topic)["status"] == "fail"
@@ -4471,7 +4612,7 @@ def _apply_professional_visual_balance(
         if hint == "editorial" and not section.get("editorial_clipping"):
             section["visual_hint"] = "benchmark" if section.get("benchmark_chart") else "concept"
 
-    preserve_motion = (
+    preserve_motion = motion_enabled is not False and (
         normalize_visual_focus(visual_focus) == "motion"
         or three_pilot_enabled is True
         or any(str(s.get("visual_hint", "")).strip().lower() == "motion" for s in sections)
@@ -4483,9 +4624,10 @@ def _apply_professional_visual_balance(
         if str(section.get("visual_hint", "")).strip().lower() == "motion":
             used_replacements.add(index)
     preserve_editorial = normalize_visual_focus(visual_focus) == "editorial"
+    preserve_tables = normalize_visual_focus(visual_focus) in {"tables", "comparison"}
     concrete_hints = {"terminal", "config", "code", "benchmark", "leaderboard", "scorecard", "editorial"}
     existing_concrete = [s for s in sections if s.get("visual_hint") in concrete_hints]
-    if technical and not preserve_motion and not preserve_editorial and len(existing_concrete) < 2:
+    if technical and not preserve_motion and not preserve_editorial and not preserve_tables and len(existing_concrete) < 2:
         replacements = [s for index, s in enumerate(sections) if index not in used_replacements and s.get("visual_hint") == "concept"]
         if replacements:
             used_replacements.add(sections.index(replacements[0]))
@@ -4512,7 +4654,8 @@ def _apply_professional_visual_balance(
             ]
 
     if (
-        REQUESTS_DIAGRAM_RE.search(topic or "")
+        diagram_engine != "off"
+        and REQUESTS_DIAGRAM_RE.search(topic or "")
         and not NON_SYSTEM_DIAGRAM_TOPIC_RE.search(topic or "")
         and not any(s.get("visual_hint") in {"diagram", "architecture", "workflow"} for s in sections)
     ):
@@ -4626,6 +4769,8 @@ def normalize_sections(
     fit_history=None,
     visual_focus: str = "",
     three_pilot_enabled: bool = False,
+    motion_enabled: Optional[bool] = None,
+    diagram_engine: str = "",
 ) -> list[dict]:
     catalog = compact_claim_catalog(claim_catalog) if claim_catalog is not None else None
     sections = []
@@ -4753,6 +4898,8 @@ def normalize_sections(
         topic,
         visual_focus=visual_focus,
         three_pilot_enabled=three_pilot_enabled,
+        motion_enabled=motion_enabled,
+        diagram_engine=diagram_engine,
     )
     validate_sections(sections, catalog, require_fields=catalog is not None)
     return sections
@@ -5226,9 +5373,12 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
         requested_research_enabled = normalize_research_enabled(request_meta.get("research_enabled"))
         requested_research_recency_days = normalize_research_recency_days(request_meta.get("research_recency_days"))
         requested_visual_focus = normalize_visual_focus(request_meta.get("visual_focus"))
+        requested_motion_mode = normalize_motion_mode(request_meta.get("motion_mode"))
+        requested_three_d_mode = normalize_three_d_mode(request_meta.get("three_d_mode"))
+        requested_diagram_engine = normalize_diagram_engine(request_meta.get("diagram_engine"))
+        explicit_three_true = request_meta.get("three_pilot_enabled") is True
+        explicit_drawio_true = bool(request_meta.get("render_drawio_diagrams", False))
         effective_research_enabled = RESEARCH_ENABLED if requested_research_enabled is None else requested_research_enabled
-        if request_meta.get("seed_sources") and not (effective_research_enabled and RESEARCH_STRICT_FETCH):
-            raise RuntimeError("Seed sources require enabled strict research")
         with PIPELINE_LOCK:
             prev_manifest = _read_json(job_dir / "checkpoint_manifest.json", default=None)
             prev_fingerprints = (
@@ -5251,36 +5401,93 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 youtube_bitrate=YOUTUBE_BITRATE,
             )
 
+            decision_plan: Optional[dict[str, Any]] = None
             intake_plan: Optional[dict[str, Any]] = None
             effective_spine = str(request_meta.get("spine_template", ""))
             effective_visual_focus = requested_visual_focus
             effective_recency_days = requested_research_recency_days or RESEARCH_RECENCY_DAYS
             effective_theme_palette = requested_theme_palette
+            effective_motion_enabled: Optional[bool] = (
+                False if requested_motion_mode == "off" else (True if (requested_motion_mode == "on" or explicit_three_true or requested_three_d_mode == "on") else None)
+            )
+            effective_three_pilot_enabled = bool(explicit_three_true or requested_three_d_mode == "on")
+            effective_diagram_engine = requested_diagram_engine or ("drawio" if explicit_drawio_true else "auto")
             if not fixed_showcase:
-                intake_plan = classify_video_request(
+                stage = _enter_stage("decision")
+                update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
+                llm_triage_caller = _run_decision_llm_triage(
                     topic,
                     audience=str(request_meta.get("audience", "")),
                     key_points=request_meta.get("key_points"),
                     tone=str(request_meta.get("tone", "")),
-                    explicit_spine=effective_spine,
-                    explicit_visual_focus=effective_visual_focus,
-                    explicit_recency_days=effective_recency_days or None,
+                    requested_duration_seconds=int(requested_seconds or 0),
+                    api_key=openai_api_key,
+                    model_override=requested_script_model,
                 )
+                decision_plan = decide_video_plan(
+                    topic,
+                    audience=str(request_meta.get("audience", "")),
+                    key_points=request_meta.get("key_points"),
+                    tone=str(request_meta.get("tone", "")),
+                    overrides={
+                        "target_duration_seconds": requested_seconds or None,
+                        "spine_template": effective_spine,
+                        "visual_focus": effective_visual_focus,
+                        "theme_palette": effective_theme_palette,
+                        "research_enabled": requested_research_enabled,
+                        "research_recency_days": requested_research_recency_days or None,
+                        "motion_mode": requested_motion_mode or DEFAULT_MOTION_MODE,
+                        "three_d_mode": requested_three_d_mode or DEFAULT_THREE_D_MODE,
+                        "diagram_engine": requested_diagram_engine or DEFAULT_DIAGRAM_ENGINE,
+                        "three_pilot_enabled": explicit_three_true,
+                        "render_drawio_diagrams": explicit_drawio_true,
+                    },
+                    constraints={
+                        "draft": draft,
+                        "seed_sources": request_meta.get("seed_sources") or [],
+                        "default_research_enabled": bool(RESEARCH_ENABLED or TAVILY_API_KEY),
+                    },
+                    llm_caller=llm_triage_caller,
+                )
+                _atomic_write_json(job_dir / "decision_plan.json", decision_plan)
+                intake_plan = {
+                    "schema_version": decision_plan.get("schema_version", 1),
+                    "classifier_version": decision_plan.get("classifier_version", "intake-v1"),
+                    "request_category": decision_plan["request_category"],
+                    "subject": decision_plan["subject"],
+                    "entities": decision_plan.get("entities", []),
+                    "editorial_angle": decision_plan["editorial_angle"],
+                    "research_queries": decision_plan["research_queries"],
+                    "effective_spine": decision_plan["effective_spine"],
+                    "effective_visual_focus": decision_plan["effective_visual_focus"],
+                    "recommended_recency_days": decision_plan["effective_recency_days"],
+                    "recommended_theme_palette": decision_plan["effective_theme_palette"],
+                }
                 _atomic_write_json(job_dir / "intake.json", intake_plan)
-                effective_spine = str(intake_plan.get("effective_spine") or effective_spine)
-                effective_visual_focus = str(intake_plan.get("effective_visual_focus") or effective_visual_focus)
-                if not effective_recency_days and intake_plan.get("recommended_recency_days"):
-                    effective_recency_days = int(intake_plan["recommended_recency_days"])
-                if not effective_theme_palette and intake_plan.get("recommended_theme_palette"):
-                    effective_theme_palette = str(intake_plan["recommended_theme_palette"])
+                effective_research_enabled = bool(decision_plan["effective_research_enabled"])
+                effective_recency_days = int(decision_plan["effective_recency_days"] or 0)
+                effective_spine = str(decision_plan["effective_spine"] or effective_spine)
+                effective_visual_focus = str(decision_plan["effective_visual_focus"] or effective_visual_focus)
+                if decision_plan.get("effective_theme_palette"):
+                    effective_theme_palette = str(decision_plan["effective_theme_palette"])
+                effective_motion_enabled = bool(decision_plan["effective_motion_enabled"])
+                effective_three_pilot_enabled = bool(decision_plan["effective_three_pilot_enabled"])
+                effective_diagram_engine = str(decision_plan["effective_diagram_engine"] or effective_diagram_engine)
                 update_status(
                     job_dir,
                     extra={
-                        "request_category": intake_plan.get("request_category"),
+                        "decision_source": decision_plan.get("source"),
+                        "request_category": decision_plan.get("request_category"),
                         "intake_spine": effective_spine,
                         "intake_visual_focus": effective_visual_focus,
+                        "effective_research_enabled": effective_research_enabled,
+                        "effective_motion_enabled": effective_motion_enabled,
+                        "effective_three_pilot_enabled": effective_three_pilot_enabled,
+                        "effective_diagram_engine": effective_diagram_engine,
                     },
                 )
+            if request_meta.get("seed_sources") and not (effective_research_enabled and RESEARCH_STRICT_FETCH):
+                raise RuntimeError("Seed sources require enabled strict research")
 
             stage = _enter_stage("script")
             cached_script = script_artifact_is_valid(job_dir)
@@ -5327,11 +5534,10 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     research_kwargs: dict[str, Any] = {
                         "job_dir": job_dir,
                         "seed_sources": request_meta.get("seed_sources"),
+                        "enabled_override": effective_research_enabled,
                     }
                     if effective_recency_days:
                         research_kwargs["recency_days"] = effective_recency_days
-                    if requested_research_enabled is not None:
-                        research_kwargs["enabled_override"] = requested_research_enabled
                     if requested_script_model:
                         research_kwargs["model_override"] = requested_script_model
                     if effective_reasoning_effort:
@@ -5381,8 +5587,12 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     blueprint_kwargs["intake_plan"] = intake_plan
                 if evidence_brief:
                     blueprint_kwargs["evidence_brief"] = evidence_brief
-                if request_meta.get("three_pilot_enabled") is True:
+                if effective_three_pilot_enabled:
                     blueprint_kwargs["three_pilot_enabled"] = True
+                if effective_motion_enabled is not None:
+                    blueprint_kwargs["motion_enabled"] = effective_motion_enabled
+                if effective_diagram_engine:
+                    blueprint_kwargs["diagram_engine"] = effective_diagram_engine
                 if requested_script_model:
                     blueprint_kwargs["model_override"] = requested_script_model
                 if effective_reasoning_effort:
@@ -5411,8 +5621,12 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     prompt_kwargs["visual_focus"] = effective_visual_focus
                 if intake_plan:
                     prompt_kwargs["intake_plan"] = intake_plan
-                if request_meta.get("three_pilot_enabled") is True:
+                if effective_three_pilot_enabled:
                     prompt_kwargs["three_pilot_enabled"] = True
+                if effective_motion_enabled is not None:
+                    prompt_kwargs["motion_enabled"] = effective_motion_enabled
+                if effective_diagram_engine:
+                    prompt_kwargs["diagram_engine"] = effective_diagram_engine
                 prompt = build_prompt(
                     topic,
                     duration_minutes,
@@ -5489,8 +5703,10 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     topic=topic,
                     claim_catalog=claim_catalog,
                     fit_history=fit_history,
-                    visual_focus=requested_visual_focus,
-                    three_pilot_enabled=(request_meta.get("three_pilot_enabled") is True),
+                    visual_focus=effective_visual_focus,
+                    three_pilot_enabled=effective_three_pilot_enabled,
+                    motion_enabled=effective_motion_enabled,
+                    diagram_engine=effective_diagram_engine,
                 )
                 expand_kwargs: dict[str, Any] = {
                     "claim_catalog": claim_catalog,
@@ -5952,9 +6168,10 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 verified_claims=current_claims,
                 evidence_manifests=receipts,
                 draft=draft,
-                spine_template=str(request_meta.get("spine_template", "")),
+                spine_template=effective_spine,
                 topic=topic,
-                three_pilot_enabled=request_meta.get("three_pilot_enabled") is True,
+                three_pilot_enabled=effective_three_pilot_enabled,
+                motion_enabled=effective_motion_enabled,
             )
             _atomic_write_json(job_dir / "beats.json", beat_sheet)
 
@@ -5968,7 +6185,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             frames = timeline["total_duration_frames"]
             if frames > MAX_RENDER_SECONDS * FPS:
                 raise RuntimeError("Measured composition exceeds the render limit; refusing to truncate narration or outro")
-            if request_meta.get("three_pilot_enabled") is True and not fixed_showcase:
+            if effective_three_pilot_enabled and not fixed_showcase:
                 used_pilot_frames = 0
                 beats_modified = False
                 for sec_idx, tl_sec in enumerate(timeline.get("sections", [])):
@@ -6202,7 +6419,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             frame_range = timeline["render_frame_range"]
             # Only a timed Three beat can dispatch the expensive scene. A request
             # may opt in yet have only code, diagrams, or other higher-priority beats.
-            uses_three_pilot = request_meta.get("three_pilot_enabled") is True and any(
+            uses_three_pilot = effective_three_pilot_enabled and any(
                 beat.get("scene") == THREE_PILOT_SCENE
                 and beat.get("focal_target", {}).get("three_pilot_enabled") is True
                 for sec in composition_data["sections"] for beat in sec["beats"]

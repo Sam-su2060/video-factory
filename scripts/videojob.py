@@ -52,6 +52,7 @@ CREATIVE_BRIEF_FIELDS = {
     "presenter", "description_footer", "theme_palette", "script_model",
     "reasoning_effort", "frame_color",
     "research_enabled", "research_recency_days", "visual_focus",
+    "motion_mode", "three_d_mode", "diagram_engine",
 }
 
 
@@ -162,6 +163,12 @@ def _validated_brief(brief: dict[str, object] | None) -> dict[str, object]:
             valid = type(value) is int and (value == 0 or 1 <= value <= 365)
         elif name == "visual_focus":
             valid = isinstance(value, str) and value.strip().lower() in {"", "auto", *VISUAL_FOCUS_VALUES}
+        elif name == "motion_mode":
+            valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "on", "off"}
+        elif name == "three_d_mode":
+            valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "on", "off"}
+        elif name == "diagram_engine":
+            valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "remotion_elk", "drawio", "off"}
         elif name == "tts_speed":
             valid = (
                 not isinstance(value, bool)
@@ -215,6 +222,9 @@ def _canonical_reuse_brief(brief: dict[str, object] | None) -> dict[str, object]
         "research_enabled": None,
         "research_recency_days": 0,
         "visual_focus": "",
+        "motion_mode": "",
+        "three_d_mode": "",
+        "diagram_engine": "",
         **normalized,
     }
     merged["tts_voice"] = str(merged.get("tts_voice") or "").strip()
@@ -238,6 +248,12 @@ def _canonical_reuse_brief(brief: dict[str, object] | None) -> dict[str, object]
     merged["research_recency_days"] = int(res_days) if type(res_days) is int else 0
     v_focus = str(merged.get("visual_focus") or "").strip().lower()
     merged["visual_focus"] = "" if v_focus in {"", "auto"} else v_focus
+    m_mode = str(merged.get("motion_mode") or "").strip().lower()
+    merged["motion_mode"] = "" if m_mode in {"", "auto"} else m_mode
+    td_mode = str(merged.get("three_d_mode") or "").strip().lower()
+    merged["three_d_mode"] = "" if td_mode in {"", "auto"} else td_mode
+    diag_eng = str(merged.get("diagram_engine") or "").strip().lower()
+    merged["diagram_engine"] = "" if diag_eng in {"", "auto"} else diag_eng
     spd = merged.get("tts_speed")
     merged["tts_speed"] = None if spd is None or float(spd) == 0.0 else round(float(spd), 3)
     return merged
