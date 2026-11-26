@@ -19,7 +19,7 @@ import urllib.request
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Callable, Dict, Literal, Optional
 
 from .state import (
     StateError, StateConflict, admission_lock, job_lock, status_lock,
