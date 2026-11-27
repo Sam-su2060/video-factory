@@ -642,6 +642,18 @@ _CLAUSE_PIVOT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_CONJUNCTION_SPLIT_RE = re.compile(
+    r"^(?:and|while|which|because|where|whereas|however|instead|since|although)\b",
+    re.IGNORECASE,
+)
+
+_NEGATION_CUES = frozenset({
+    "not", "no", "never", "cannot", "can't", "cant", "doesn't", "doesnt",
+    "don't", "dont", "didn't", "didnt", "won't", "wont", "isn't", "isnt",
+    "aren't", "arent", "wasn't", "wasnt", "weren't", "werent",
+    "without", "neither", "nor", "none",
+})
+
 _STRONG_CONCEPT_MOTION_CUES = (
     "failover",
     "recover",
@@ -694,6 +706,29 @@ def _tokenize_for_sync(text: str) -> set[str]:
     return tokens
 
 
+def _extract_negated_tokens(text: str) -> tuple[bool, set[str]]:
+    """Return whether text contains negation cues and tokens governed by a local negation window."""
+    raw = str(text or "").strip().lower()
+    if not raw:
+        return False, set()
+    tokens = re.findall(r"[a-z0-9][a-z0-9'._+-]*", raw)
+    has_neg = False
+    neg_tokens: set[str] = set()
+    neg_window = 0
+    for tok in tokens:
+        clean = tok.strip("._+-")
+        if not clean:
+            continue
+        if clean in _NEGATION_CUES:
+            has_neg = True
+            neg_window = 5
+            continue
+        if neg_window > 0:
+            neg_tokens.update(_tokenize_for_sync(clean))
+            neg_window -= 1
+    return has_neg, neg_tokens
+
+
 def _partition_words_into_beats(
     words: list[dict[str, Any]],
     section_duration: float,
@@ -709,18 +744,21 @@ def _partition_words_into_beats(
     # Candidate split points `idx` mean Beat k ends at word `idx` and Beat k+1 starts at `idx + 1`.
     sentence_ends: list[int] = []
     clause_ends: list[int] = []
+    conjunction_ends: list[int] = []
     for idx, word in enumerate(words[:-1]):
         disp = str(word.get("display_text") or word.get("text") or "").strip()
         if disp.endswith((".", "?", "!")):
             sentence_ends.append(idx)
         elif disp.endswith((";", ":")):
             clause_ends.append(idx)
-        elif disp.endswith(",") and idx + 1 < word_count:
+        elif idx + 1 < word_count:
             nxt = str(words[idx + 1].get("display_text") or words[idx + 1].get("text") or "").strip()
-            if _CLAUSE_PIVOT_RE.match(nxt):
+            if disp.endswith(",") and _CLAUSE_PIVOT_RE.match(nxt):
                 clause_ends.append(idx)
+            elif disp.endswith(",") or _CONJUNCTION_SPLIT_RE.match(nxt):
+                conjunction_ends.append(idx)
 
-    if not sentence_ends and not clause_ends:
+    if not sentence_ends and not clause_ends and not conjunction_ends:
         return [
             (
                 (word_count * b_idx) // beat_count,
@@ -741,6 +779,21 @@ def _partition_words_into_beats(
         prev_c = cum_chars[start_w - 1] if start_w > 0 else 0
         span_c = cum_chars[end_w] - prev_c
         return section_duration * (span_c / char_sum)
+
+    # Fast path: if complete sentences already partition the section cleanly within beat bounds,
+    # prefer 1 beat per sentence instead of splitting mid-sentence to chase a rounded beat_count.
+    sentence_count = len(sentence_ends) + 1
+    if sentence_ends and 2 <= sentence_count <= word_count and abs(sentence_count - beat_count) <= 1:
+        sent_splits = [-1, *sentence_ends, word_count - 1]
+        sent_ranges = [(sent_splits[k] + 1, max(sent_splits[k] + 1, sent_splits[k + 1])) for k in range(sentence_count)]
+        sent_durs = [_span_duration(s, e) for s, e in sent_ranges]
+        sent_min_floor = min(MIN_BEAT_SECONDS, 2.0)
+        if (
+            min(sent_durs) >= sent_min_floor
+            and max(sent_durs) <= max_beat_seconds
+            and statistics.median(sent_durs) <= MAX_MEDIAN_BEAT_SECONDS
+        ):
+            return sent_ranges
 
     splits: list[int] = [-1]
     min_floor = min(MIN_BEAT_SECONDS, max(1.8, (section_duration / beat_count) * 0.6))
@@ -763,7 +816,7 @@ def _partition_words_into_beats(
             return dur >= min_floor and dur <= max_beat_seconds and avg_rem >= min_floor * 0.9
 
         chosen: Optional[int] = None
-        for pool in (sentence_ends, clause_ends):
+        for pool in (sentence_ends, clause_ends, conjunction_ends):
             nearby = [c for c in pool if min_idx <= c <= max_idx and abs(c - target) <= tolerance and _valid_candidate(c)]
             if nearby:
                 chosen = min(nearby, key=lambda c: (abs(c - target), c))
@@ -803,38 +856,60 @@ def _assign_section_focus_sequence(
     *,
     allow_overview_beat0: bool = True,
     fallback_sequential: bool = False,
+    anti_oscillate: bool = True,
+    prefer_monotonic: bool = False,
+    ensure_coverage: bool = False,
 ) -> tuple[list[Optional[int]], dict[str, Any]]:
-    """Assign each beat's focused item index by semantic lexical/entity overlap with narration."""
+    """Assign each beat's focused item index by semantic lexical/entity overlap with negation & oscillation guards."""
     n_beats = len(beat_texts)
     n_items = len(item_texts)
     if n_beats == 0 or n_items == 0:
         return [None] * n_beats, {"matched_beats": 0, "overview_beats": n_beats, "fallback_beats": 0}
 
     item_tokens = [_tokenize_for_sync(txt) for txt in item_texts]
+    item_neg_info = [_extract_negated_tokens(txt) for txt in item_texts]
     doc_freq: dict[str, int] = {}
     for toks in item_tokens:
         for t in toks:
             doc_freq[t] = doc_freq.get(t, 0) + 1
 
-    # Distinctive tokens (appear in only 1 item) carry 2.0 weight; shared tokens carry 1.0.
+    # Distinctive tokens (appear in only 1 item) carry 2.0 weight; shared tokens carry 0.75.
+    # Negated narration tokens matching an affirmative item are down-weighted so "does not plan"
+    # does not falsely ping-pong onto an affirmative "Appears to plan" card.
     scores: list[list[float]] = []
+    overlap_counts: list[list[int]] = []
     for b_txt in beat_texts:
         b_toks = _tokenize_for_sync(b_txt)
+        b_has_neg, b_neg_toks = _extract_negated_tokens(b_txt)
         row: list[float] = []
-        for i_toks in item_tokens:
+        cnt_row: list[int] = []
+        for idx, i_toks in enumerate(item_tokens):
             overlap = b_toks & i_toks
-            score = sum(2.0 if doc_freq.get(t, 1) == 1 else 0.75 for t in overlap)
+            i_has_neg, _ = item_neg_info[idx]
+            score = 0.0
+            for t in overlap:
+                weight = 2.0 if doc_freq.get(t, 1) == 1 else 0.75
+                if t in b_neg_toks and not i_has_neg:
+                    weight *= 0.2
+                score += weight
+            if b_has_neg and i_has_neg and overlap:
+                score += 0.5
             row.append(score)
+            cnt_row.append(len(overlap))
         scores.append(row)
+        overlap_counts.append(cnt_row)
 
     result: list[Optional[int]] = [None] * n_beats
     visited: set[int] = set()
     matched_beats = 0
     overview_beats = 0
     fallback_beats = 0
+    prev_focus: Optional[int] = None
+    transitions = 0
 
     for b_idx in range(n_beats):
         row = scores[b_idx]
+        cnt_row = overlap_counts[b_idx]
         max_score = max(row) if row else 0.0
         # Check if Beat 0 is an introductory framing sentence (weak match or mentions many items equally).
         if b_idx == 0 and allow_overview_beat0 and n_beats > 1:
@@ -856,23 +931,73 @@ def _assign_section_focus_sequence(
                     -idx,
                 ),
             )
-            result[b_idx] = best_idx
-            visited.add(best_idx)
+            chosen_idx = best_idx
+            is_revisit = anti_oscillate and prev_focus is not None and best_idx != prev_focus and best_idx in visited
+            if is_revisit:
+                prev_score = row[prev_focus] if prev_focus is not None else 0.0
+                margin = row[best_idx] - prev_score
+                ov_cnt = cnt_row[best_idx]
+                allow_revisit = (
+                    (transitions < 2 and row[best_idx] >= 3.5 and margin >= 2.0 and ov_cnt >= 2)
+                    if n_items == 2
+                    else (
+                        row[best_idx] >= (3.5 if prefer_monotonic else 3.0)
+                        and margin >= (2.5 if prefer_monotonic else 1.5)
+                        and ov_cnt >= 2
+                    )
+                )
+                if not allow_revisit:
+                    unvisited_candidates = [idx for idx in range(n_items) if idx not in visited and row[idx] >= 1.5]
+                    if unvisited_candidates:
+                        chosen_idx = max(unvisited_candidates, key=lambda idx: (round(row[idx], 3), -idx))
+                    else:
+                        chosen_idx = prev_focus
+
+            if prev_focus is not None and chosen_idx != prev_focus:
+                transitions += 1
+            result[b_idx] = chosen_idx
+            visited.add(chosen_idx)
+            prev_focus = chosen_idx
             matched_beats += 1
         elif fallback_sequential:
             seq_idx = min(n_items - 1, b_idx)
+            if prev_focus is not None and seq_idx != prev_focus:
+                transitions += 1
             result[b_idx] = seq_idx
             visited.add(seq_idx)
+            prev_focus = seq_idx
             fallback_beats += 1
         else:
             # Bridge sentence with no explicit item match: hold previous matched focus if available.
-            prev_focus = next((result[j] for j in range(b_idx - 1, -1, -1) if result[j] is not None), None)
             if prev_focus is not None:
                 result[b_idx] = prev_focus
                 fallback_beats += 1
             else:
                 result[b_idx] = None
                 overview_beats += 1
+
+    if ensure_coverage and n_beats >= n_items and len(visited) < n_items:
+        missing = [i for i in range(n_items) if i not in visited]
+        for missing_idx in missing:
+            counts: dict[int, int] = {}
+            for val in result:
+                if val is not None:
+                    counts[val] = counts.get(val, 0) + 1
+            reclaimable = [
+                b_i
+                for b_i, val in enumerate(result)
+                if val is not None and counts.get(val, 0) >= 2 and scores[b_i][val] < 3.5
+            ]
+            if not reclaimable:
+                reclaimable = [b_i for b_i, val in enumerate(result) if val is None]
+            if not reclaimable:
+                continue
+            target_b = max(
+                reclaimable,
+                key=lambda b_i: (round(scores[b_i][missing_idx], 3), b_i),
+            )
+            result[target_b] = missing_idx
+            visited.add(missing_idx)
 
     return result, {
         "matched_beats": matched_beats,
@@ -904,24 +1029,41 @@ def _compute_diagram_beat_targets(
         item_texts,
         allow_overview_beat0=False,
         fallback_sequential=False,
+        anti_oscillate=True,
+        prefer_monotonic=True,
     )
     n_beats = len(beat_texts)
     revealed_order: list[str] = []
+    focused_ids: set[str] = set()
     targets: list[dict[str, Any]] = []
 
     for b_idx in range(n_beats):
         min_reveal = max(1, math.ceil(len(node_ids) * (b_idx + 1) / max(1, n_beats)))
         matched_idx = focus_seq[b_idx]
+        candidate_id: Optional[str] = None
         if matched_idx is not None and 0 <= matched_idx < len(node_ids):
-            active_id = node_ids[matched_idx]
-            if active_id not in revealed_order:
-                revealed_order.append(active_id)
+            candidate_id = node_ids[matched_idx]
+
+        prev_active = targets[-1]["active_node_id"] if targets else None
+        unfocused = [nid for nid in node_ids if nid not in focused_ids]
+
+        if candidate_id is not None and candidate_id not in focused_ids:
+            active_id = candidate_id
+        elif b_idx == n_beats - 1 and unfocused:
+            # Never end a diagram section jumping backward to an already-visited node while newer nodes wait.
+            active_id = unfocused[-1] if len(unfocused) == 1 else unfocused[0]
+        elif candidate_id is not None and candidate_id != prev_active and not (unfocused and len(unfocused) >= (n_beats - b_idx)):
+            active_id = candidate_id
+        elif unfocused:
+            active_id = next((nid for nid in unfocused if nid not in revealed_order), unfocused[0])
+        elif candidate_id is not None:
+            active_id = candidate_id
         else:
-            # No strong node match in this beat: reveal next unrevealed node in graph order.
-            next_unrevealed = next((nid for nid in node_ids if nid not in revealed_order), node_ids[min(len(node_ids) - 1, b_idx)])
-            active_id = next_unrevealed
-            if active_id not in revealed_order:
-                revealed_order.append(active_id)
+            active_id = node_ids[min(len(node_ids) - 1, b_idx)]
+
+        if active_id not in revealed_order:
+            revealed_order.append(active_id)
+        focused_ids.add(active_id)
 
         while len(revealed_order) < min_reveal:
             nxt = next((nid for nid in node_ids if nid not in revealed_order), None)
@@ -1073,9 +1215,14 @@ def _precompute_section_beat_sync(
             focus_items = table_rows
         if focus_items:
             seq, stats = _assign_section_focus_sequence(
-                beat_texts, [_item_text_for_sync(x) for x in focus_items], allow_overview_beat0=True, fallback_sequential=False
+                beat_texts,
+                [_item_text_for_sync(x) for x in focus_items],
+                allow_overview_beat0=True,
+                fallback_sequential=False,
+                anti_oscillate=True,
             )
             sync_plan["focus_indices"] = seq
+            sync_plan["focus_item_count"] = len(focus_items)
             sync_stats = stats
 
     # Key-points / motion stages
@@ -1093,13 +1240,24 @@ def _precompute_section_beat_sync(
             is not None
             for b_i in range(n_beats)
         )
-        # Keep sequential progression when narration is purely descriptive without item keywords,
-        # while still letting Beat 0 act as overview when multiple beats exist on concept/motion.
+        has_primary_insight_panel = bool(
+            (isinstance(section.get("comparison_items"), list) and len(section["comparison_items"]) >= 2)
+            or (isinstance(section.get("table_rows"), list) and section["table_rows"])
+            or str(section.get("code") or "").strip()
+            or str(section.get("config_snippet") or "").strip()
+            or commands
+            or recording_steps
+        )
+        # Keep sequential/covered progression on InsightList sub-pills and motion stages,
+        # while still letting Beat 0 act as overview on standalone ConceptPanel sections.
         seq, kp_stats = _assign_section_focus_sequence(
             beat_texts,
             [str(kp) for kp in key_points],
-            allow_overview_beat0=(n_beats > 1 and not has_motion),
-            fallback_sequential=has_motion,
+            allow_overview_beat0=(n_beats > 1 and not has_motion and not has_primary_insight_panel),
+            fallback_sequential=(has_motion or has_primary_insight_panel),
+            anti_oscillate=True,
+            prefer_monotonic=has_primary_insight_panel,
+            ensure_coverage=has_primary_insight_panel,
         )
         sync_plan["key_point_indices"] = seq
         if "focus_indices" not in sync_plan and "diagram_targets" not in sync_plan:
@@ -1126,6 +1284,17 @@ def _select_beat_type_and_focus(
     beat_text = " ".join(w["display_text"] for w in beat_words)
     sync = section_sync or {}
 
+    key_points = section.get("key_points") if isinstance(section.get("key_points"), list) else []
+    kp_seq = sync.get("key_point_indices")
+    matched_kp = kp_seq[beat_index] if isinstance(kp_seq, list) and beat_index < len(kp_seq) else None
+    focus_seq = sync.get("focus_indices")
+    matched_focus = focus_seq[beat_index] if isinstance(focus_seq, list) and beat_index < len(focus_seq) else None
+
+    def _with_key_point_index(target: dict[str, Any]) -> dict[str, Any]:
+        if key_points and matched_kp is not None:
+            target["key_point_index"] = min(len(key_points) - 1, matched_kp)
+        return target
+
     # 1. Validated screenshot receipt takes priority when available for this section's claim
     for cid in claim_ids:
         if cid in evidence_by_claim_id and beat_index == 0:
@@ -1138,9 +1307,16 @@ def _select_beat_type_and_focus(
 
     # 2. Payoff-first cold open hook on section 0 beat 0 when section has multiple beats
     if section_index == 0 and beat_index == 0 and beat_count > 1:
+        cold_target: dict[str, Any] = {
+            "headline": str(section.get("section_title", "")).strip() or "Key Takeaway",
+            "key_point_index": min(len(key_points) - 1, matched_kp) if (key_points and matched_kp is not None) else 0,
+        }
+        focus_item_count = int(sync.get("focus_item_count") or 0)
+        if matched_focus is not None and focus_item_count > 0:
+            cold_target["focus_index"] = min(focus_item_count - 1, matched_focus)
         return (
             "cold-open-hook",
-            {"headline": str(section.get("section_title", "")).strip() or "Key Takeaway", "key_point_index": 0},
+            cold_target,
             {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.18, "focus_box": {"x": 0.1, "y": 0.18, "width": 0.8, "height": 0.64}},
         )
 
@@ -1165,8 +1341,10 @@ def _select_beat_type_and_focus(
                     break
         return (
             "code-line-focus",
-            {"source_field": "config_snippet" if section.get("config_snippet") else "code",
-             "start_line": start_line, "end_line": end_line, "total_lines": total_lines},
+            _with_key_point_index({
+                "source_field": "config_snippet" if section.get("config_snippet") else "code",
+                "start_line": start_line, "end_line": end_line, "total_lines": total_lines,
+            }),
             {
                 "mode": "pan-focus" if beat_count > 1 else "push-in",
                 "start_scale": 1.0,
@@ -1184,14 +1362,14 @@ def _select_beat_type_and_focus(
         step_idx = term_indices[beat_index] if isinstance(term_indices, list) and beat_index < len(term_indices) else min(len(recording_steps) - 1, beat_index)
         step_idx = min(len(recording_steps) - 1, max(0, step_idx))
         step = recording_steps[step_idx]
-        target = {
+        target = _with_key_point_index({
             "command_index": step_idx,
             "recording_step_index": step_idx,
             "command": str(step.get("command", "")),
             "total_commands": len(recording_steps),
             "step_start_seconds": step.get("start_seconds"),
             "step_end_seconds": step.get("end_seconds"),
-        }
+        })
         return (
             "terminal-step",
             target,
@@ -1202,7 +1380,7 @@ def _select_beat_type_and_focus(
         cmd_idx = min(len(commands) - 1, max(0, cmd_idx))
         return (
             "terminal-step",
-            {"command_index": cmd_idx, "command": commands[cmd_idx], "total_commands": len(commands)},
+            _with_key_point_index({"command_index": cmd_idx, "command": commands[cmd_idx], "total_commands": len(commands)}),
             {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.16, "focus_box": {"x": 0.08, "y": 0.2, "width": 0.84, "height": 0.45}},
         )
 
@@ -1223,9 +1401,6 @@ def _select_beat_type_and_focus(
             diag_target,
             {"mode": "pan-focus", "start_scale": 1.0, "end_scale": 1.2, "focus_box": {"x": 0.1, "y": 0.15, "width": 0.8, "height": 0.7}},
         )
-
-    focus_seq = sync.get("focus_indices")
-    matched_focus = focus_seq[beat_index] if isinstance(focus_seq, list) and beat_index < len(focus_seq) else None
 
     # 5. Editorial split, benchmark chart, leaderboard, or metric scorecard
     editorial_clipping = section.get("editorial_clipping")
@@ -1291,7 +1466,7 @@ def _select_beat_type_and_focus(
         item_count = len(comparisons) if isinstance(comparisons, list) and comparisons else len(table_rows)
         return (
             "compare-row",
-            _build_focus_target(item_count),
+            _with_key_point_index(_build_focus_target(item_count)),
             {"mode": "pan-focus", "start_scale": 1.0, "end_scale": 1.15, "focus_box": {"x": 0.1, "y": 0.2, "width": 0.8, "height": 0.5}},
         )
 
@@ -1337,9 +1512,6 @@ def _select_beat_type_and_focus(
         three_enabled=three_enabled,
         motion_enabled=motion_enabled,
     )
-    key_points = section.get("key_points") if isinstance(section.get("key_points"), list) else []
-    kp_seq = sync.get("key_point_indices")
-    matched_kp = kp_seq[beat_index] if isinstance(kp_seq, list) and beat_index < len(kp_seq) else None
     if motion_scene:
         motion_target: dict[str, Any] = {
             "motion_variant": motion_scene,

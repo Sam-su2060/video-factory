@@ -1,0 +1,895 @@
+"""Gate 1 Pre-TTS deterministic + SSR verification and bounded targeted repair (stdlib only).
+
+Classifies every detected anomaly by who can fix it:
+- ``plan_fixable``: deterministic beat/focus/timing repairs in ``beats.py``
+- ``content_fixable``: targeted LLM repair of specific failing script sections
+- ``render_fixable``: layout/render variant swap (reserved for Gate 2 / render)
+- ``code_defect``: broken React/UI contract (halt repair loops immediately)
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from typing import Any, Optional
+
+from ..claims import ClaimReferenceError, compact_claim_catalog, content_kind, validate_claim_ids
+from .beats import (
+    lint_banned_prose,
+    validate_beat_sheet,
+    validate_diagram_topology,
+)
+from .critic import PLACEHOLDER_COMMAND_RE
+
+VERIFIER_SCHEMA_VERSION = 1
+VERIFIER_VERSION = "verifier-v1"
+
+VALID_OWNERS = {"plan_fixable", "content_fixable", "render_fixable", "code_defect"}
+MAX_VERIFY_RETRIES = 3
+MAX_REPAIR_INPUT_BYTES = 32 * 1024
+MAX_REPAIR_OUTPUT_TOKENS = 4096
+
+_FPS = 30
+_INTRO_OUTRO_OVERHEAD_SECONDS = 5.5
+_PER_SECTION_PADDING_SECONDS = 17.0 / _FPS
+
+
+def _estimate_wrapped_lines(text: str, width_px: float, font_size: float) -> int:
+    cols = max(1, int(math.floor(width_px / (font_size * 0.64))))
+    total = 0
+    for line in str(text or "").split("\n"):
+        units = sum(4.0 if ch == "\t" else (1.6 if ord(ch) > 0x2FFF else 1.0) for ch in line)
+        total += max(1, math.ceil(units / cols))
+    return total
+
+
+def _item_labels_for_section(section: dict[str, Any]) -> tuple[str, list[str]]:
+    """Return (panel_kind, primary_labels) for visible structured panels."""
+    comparisons = section.get("comparison_items")
+    if isinstance(comparisons, list) and len(comparisons) >= 2:
+        return "comparison", [str(it.get("label") or it.get("value") or "").strip() for it in comparisons if isinstance(it, dict)]
+    table_rows = section.get("table_rows")
+    if isinstance(table_rows, list) and table_rows:
+        labels = [str(row[0]).strip() for row in table_rows if isinstance(row, list) and row and str(row[0]).strip()]
+        return "table", labels
+    bench = section.get("benchmark_chart")
+    if isinstance(bench, dict) and isinstance(bench.get("items"), list) and len(bench["items"]) >= 2:
+        return "benchmark", [str(it.get("label") or it.get("name") or "").strip() for it in bench["items"] if isinstance(it, dict)]
+    lb = section.get("leaderboard_items")
+    if isinstance(lb, list) and len(lb) >= 2:
+        return "leaderboard", [str(it.get("name") or it.get("label") or "").strip() for it in lb if isinstance(it, dict)]
+    mc = section.get("metric_cards")
+    if isinstance(mc, list) and len(mc) >= 2:
+        return "scorecard", [str(it.get("label") or it.get("title") or "").strip() for it in mc if isinstance(it, dict)]
+    return "", []
+
+
+def _label_present_in_narration(label: str, text_lower: str) -> bool:
+    clean = " ".join(str(label or "").strip().lower().split())
+    if len(clean) < 2:
+        return True
+    if clean in text_lower:
+        return True
+    tokens = [tok for tok in re.findall(r"[a-z0-9]{3,}", clean) if tok not in {"the", "and", "for", "with"}]
+    if not tokens:
+        return True
+    return any(tok in text_lower for tok in tokens)
+
+
+def _count_oscillations(seq: list[Any]) -> tuple[int, int]:
+    """Return (total_transitions, revisit_reversals) ignoring consecutive duplicates and None."""
+    compressed = [x for x in seq if x is not None]
+    dedup: list[Any] = []
+    for item in compressed:
+        if not dedup or dedup[-1] != item:
+            dedup.append(item)
+    transitions = max(0, len(dedup) - 1)
+    seen: set[Any] = set()
+    revisits = 0
+    for item in dedup:
+        if item in seen:
+            revisits += 1
+        seen.add(item)
+    return transitions, revisits
+
+
+def _build_ssr_probe_props(
+    script: dict[str, Any],
+    prepared_tts: dict[str, Any],
+    beat_sheet: dict[str, Any],
+) -> dict[str, Any]:
+    """Construct minimal props matching AgentSkillsVideo SectionVisual contract for SSR verification."""
+    sections_in = script.get("sections", [])
+    plan_sections = beat_sheet.get("sections", [])
+    prep_sections = prepared_tts.get("sections", []) if isinstance(prepared_tts, dict) else []
+
+    cursor = 15
+    timing_sections: list[dict[str, Any]] = []
+    comp_sections: list[dict[str, Any]] = []
+
+    for idx, sec in enumerate(sections_in):
+        sid = str(sec.get("id") or f"section_{idx + 1}")
+        dur_sec = float(sec.get("duration_seconds") or 8.0)
+        if not math.isfinite(dur_sec) or dur_sec <= 0:
+            dur_sec = 8.0
+        dur_frames = max(30, int(round(dur_sec * _FPS)))
+        sec_start = cursor
+        sec_end = sec_start + dur_frames + 17
+        cursor = sec_end
+
+        plan_sec = plan_sections[idx] if idx < len(plan_sections) else {}
+        plan_beats = plan_sec.get("beats", []) if isinstance(plan_sec, dict) else []
+        n_beats = max(1, len(plan_beats))
+        words_len = len((prep_sections[idx].get("words") or [])) if idx < len(prep_sections) else 0
+
+        beats_out: list[dict[str, Any]] = []
+        beat_cursor = sec_start
+        for b_idx, pb in enumerate(plan_beats):
+            if b_idx == n_beats - 1:
+                b_end = sec_end
+            else:
+                b_dur = max(1, int(round(float(pb.get("target_duration_seconds") or (dur_sec / n_beats)) * _FPS)))
+                b_end = min(sec_end - (n_beats - 1 - b_idx), beat_cursor + b_dur)
+            beats_out.append({
+                "anchor_id": pb.get("beat_id", f"{sid}_beat_{b_idx}"),
+                "section_id": sid,
+                "start_frame": beat_cursor,
+                "end_frame": max(beat_cursor + 1, b_end),
+                "scene": pb.get("scene") or pb.get("beat_type"),
+                "beat_type": pb.get("beat_type"),
+                "claim_ids": list(pb.get("claim_ids") or []),
+                "word_start_index": pb.get("word_start_index", 0),
+                "word_end_index": pb.get("word_end_index", max(0, words_len - 1)),
+                "focal_target": deepcopy(pb.get("focal_target") or {}),
+                "camera_motion": deepcopy(pb.get("camera_motion") or {}),
+            })
+            beat_cursor = beats_out[-1]["end_frame"]
+
+        timing_sections.append({
+            "id": sid,
+            "start_frame": sec_start,
+            "end_frame": sec_end,
+            "audio_start_frame": sec_start + 7,
+            "audio_end_frame": sec_end - 10,
+        })
+        sec_copy = deepcopy(sec)
+        sec_copy["id"] = sid
+        sec_copy.setdefault("visual_hint", "concept")
+        sec_copy.setdefault("visual_icon", "zap")
+        sec_copy.setdefault("section_title", f"Part {idx + 1}")
+        sec_copy["beats"] = beats_out
+        if isinstance(plan_sec, dict):
+            for extra_k in ("layout_variant", "diagram_mode"):
+                if plan_sec.get(extra_k) and not sec_copy.get(extra_k):
+                    sec_copy[extra_k] = plan_sec[extra_k]
+        comp_sections.append(sec_copy)
+
+    total_frames = cursor + 150
+    return {
+        "title": str(script.get("title") or "Verification Probe"),
+        "subtitle": str(script.get("subtitle") or ""),
+        "sections": comp_sections,
+        "total_duration_frames": total_frames,
+        "render_timing": {
+            "version": "timeline-v1",
+            "fps": _FPS,
+            "total_duration_frames": total_frames,
+            "intro": {"start_frame": 0, "end_frame": 15},
+            "outro": {"start_frame": cursor, "end_frame": total_frames},
+            "sections": timing_sections,
+        },
+        "visual_evidence": [],
+        "evidence_shots": [],
+    }
+
+
+def _run_ssr_contract_check(
+    props_payload: dict[str, Any],
+    *,
+    remotion_dir: Path,
+    timeout: int = 20,
+) -> dict[str, Any]:
+    script_path = remotion_dir / "scripts" / "verify-ssr-contract.mjs"
+    node_bin = shutil.which("node")
+    if not node_bin:
+        candidate_node = Path("/home/user3/.local/bin/node")
+        if candidate_node.exists():
+            node_bin = str(candidate_node)
+    if not node_bin or not script_path.exists() or not (remotion_dir / "node_modules").exists():
+        return {"ssr_status": "skipped", "reason": "node_or_remotion_modules_unavailable", "anomalies": []}
+
+    env = {
+        **os.environ,
+        "NODE_PATH": str(remotion_dir / "node_modules"),
+    }
+    try:
+        proc = subprocess.run(
+            [node_bin, str(script_path)],
+            input=json.dumps(props_payload, ensure_ascii=True),
+            cwd=str(remotion_dir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ssr_status": "skipped", "reason": f"ssr_subprocess_unavailable:{type(exc).__name__}", "anomalies": []}
+
+    if proc.returncode != 0:
+        return {"ssr_status": "error", "reason": (proc.stderr or "ssr_failed")[:200], "anomalies": []}
+    try:
+        parsed = json.loads((proc.stdout or "").strip())
+    except ValueError:
+        return {"ssr_status": "error", "reason": "ssr_invalid_json", "anomalies": []}
+    return {
+        "ssr_status": str(parsed.get("ssr_status") or ("pass" if parsed.get("ok") else "fail")),
+        "beats_checked": int(parsed.get("beats_checked") or 0),
+        "anomalies": parsed.get("anomalies") if isinstance(parsed.get("anomalies"), list) else [],
+    }
+
+
+def verify_pre_tts_plan(
+    script: dict[str, Any],
+    prepared_tts: dict[str, Any],
+    beat_sheet: dict[str, Any],
+    *,
+    target_duration_seconds: Optional[float] = None,
+    words_per_second: Optional[float] = None,
+    verified_claims: Optional[list[dict[str, Any]]] = None,
+    request_category: str = "",
+    topic: str = "",
+    run_ssr: bool = False,
+    remotion_dir: Optional[Path] = None,
+    ssr_timeout: int = 20,
+) -> dict[str, Any]:
+    """Run deterministic Gate 1 checks (+ optional Node SSR focus-reactivity check) on pre-TTS artifacts."""
+    anomalies: list[dict[str, Any]] = []
+    sections = script.get("sections", []) if isinstance(script, dict) else []
+    plan_sections = beat_sheet.get("sections", []) if isinstance(beat_sheet, dict) else []
+    prep_sections = prepared_tts.get("sections", []) if isinstance(prepared_tts, dict) else []
+    claims = verified_claims if isinstance(verified_claims, list) else []
+
+    def add_anomaly(
+        code: str,
+        owner: str,
+        severity: str,
+        message: str,
+        *,
+        section_index: Optional[int] = None,
+        section_id: str = "",
+        scene_type: str = "",
+        details: Optional[dict[str, Any]] = None,
+    ) -> None:
+        if owner not in VALID_OWNERS:
+            raise ValueError(f"Invalid anomaly owner: {owner}")
+        entry: dict[str, Any] = {
+            "code": code,
+            "owner": owner,
+            "severity": severity,
+            "message": message,
+        }
+        if section_index is not None:
+            entry["section_index"] = section_index
+        if section_id:
+            entry["section_id"] = section_id
+        if scene_type:
+            entry["scene_type"] = scene_type
+        if details:
+            entry["details"] = details
+        anomalies.append(entry)
+
+    total_words = 0
+    for idx, section in enumerate(sections):
+        if not isinstance(section, dict):
+            continue
+        sid = str(section.get("id") or f"section_{idx + 1}")
+        hint = str(section.get("visual_hint") or "concept").strip().lower()
+        text = str(section.get("text") or "").strip()
+        text_lower = text.lower()
+        total_words += len(text.split())
+
+        plan_sec = plan_sections[idx] if idx < len(plan_sections) and isinstance(plan_sections[idx], dict) else {}
+        beats = plan_sec.get("beats", []) if isinstance(plan_sec.get("beats"), list) else []
+        prep_sec = prep_sections[idx] if idx < len(prep_sections) and isinstance(prep_sections[idx], dict) else {}
+        prep_words = prep_sec.get("words", []) if isinstance(prep_sec.get("words"), list) else []
+
+        # 1. Oscillation check on focus_index, key_point_index, and active_node_id
+        focus_seq = [
+            (b.get("focal_target") or {}).get("focus_index")
+            for b in beats
+            if isinstance(b, dict)
+        ]
+        panel_kind, item_labels = _item_labels_for_section(section)
+        if any(x is not None for x in focus_seq):
+            transitions, revisits = _count_oscillations(focus_seq)
+            if (len(item_labels) == 2 and (revisits >= 2 or transitions > 2)) or revisits >= 2:
+                add_anomaly(
+                    "beat_focus_oscillation",
+                    "plan_fixable",
+                    "error",
+                    f"Section {sid} focus_index oscillates across beats ({focus_seq})",
+                    section_index=idx,
+                    section_id=sid,
+                    scene_type=panel_kind or hint,
+                    details={"focus_sequence": focus_seq, "transitions": transitions, "revisits": revisits},
+                )
+
+        # 2. Visual item coverage + parity
+        if panel_kind and item_labels:
+            unspoken = [lbl for lbl in item_labels if not _label_present_in_narration(lbl, text_lower)]
+            if unspoken:
+                add_anomaly(
+                    "visual_narration_parity_gap",
+                    "content_fixable",
+                    "error",
+                    f"Section {sid} displays {panel_kind} labels not explained in narration: {unspoken[:4]}",
+                    section_index=idx,
+                    section_id=sid,
+                    scene_type=panel_kind,
+                    details={"missing_labels": unspoken[:5]},
+                )
+
+            if len(beats) >= len(item_labels) and any(x is not None for x in focus_seq):
+                visited_items = {x for x in focus_seq if isinstance(x, int) and 0 <= x < len(item_labels)}
+                missing_idx = [i for i in range(len(item_labels)) if i not in visited_items]
+                if missing_idx:
+                    # If the item IS narrated, the beat planner failed to highlight it (plan_fixable);
+                    # if not narrated, the script skipped explaining it (content_fixable).
+                    narrated_missing = all(_label_present_in_narration(item_labels[i], text_lower) for i in missing_idx)
+                    add_anomaly(
+                        "visual_item_unvisited",
+                        "plan_fixable" if narrated_missing else "content_fixable",
+                        "error",
+                        f"Section {sid} left {panel_kind} item(s) {missing_idx} unhighlighted across {len(beats)} beats",
+                        section_index=idx,
+                        section_id=sid,
+                        scene_type=panel_kind,
+                        details={"unvisited_indices": missing_idx},
+                    )
+
+        # 3. InsightList sub-pill focus coverage on panels that render InsightList
+        key_points = section.get("key_points") if isinstance(section.get("key_points"), list) else []
+        renders_insight_list = bool(
+            panel_kind in {"comparison", "table"}
+            or str(section.get("code") or "").strip()
+            or str(section.get("config_snippet") or "").strip()
+            or (isinstance(section.get("command_list"), list) and section["command_list"])
+        )
+        if renders_insight_list and len(key_points) >= 2 and len(beats) >= 2:
+            kp_seq = [(b.get("focal_target") or {}).get("key_point_index") for b in beats if isinstance(b, dict)]
+            distinct_kp = {x for x in kp_seq if isinstance(x, int) and 0 <= x < min(3, len(key_points))}
+            if len(distinct_kp) < min(2, len(key_points)):
+                add_anomaly(
+                    "insight_list_unfocused",
+                    "plan_fixable",
+                    "error",
+                    f"Section {sid} key_points ({len(key_points)}) are not progressed across beats ({kp_seq})",
+                    section_index=idx,
+                    section_id=sid,
+                    scene_type=panel_kind or hint,
+                    details={"key_point_sequence": kp_seq},
+                )
+
+        # 4. Diagram active-node coverage & backward jump check
+        diag_nodes = section.get("diagram_nodes") if isinstance(section.get("diagram_nodes"), list) else []
+        diag_beats = [b for b in beats if isinstance(b, dict) and b.get("beat_type") == "diagram-reveal-node"]
+        if len(diag_nodes) >= 2 and diag_beats:
+            node_ids = [str(n.get("id") or "").strip() for n in diag_nodes if isinstance(n, dict) and str(n.get("id") or "").strip()]
+            active_seq = [(b.get("focal_target") or {}).get("active_node_id") for b in diag_beats]
+            active_set = {nid for nid in active_seq if nid in node_ids}
+            if len(diag_beats) >= len(node_ids):
+                unfocused_nodes = [nid for nid in node_ids if nid not in active_set]
+                if unfocused_nodes:
+                    add_anomaly(
+                        "visual_item_unvisited",
+                        "plan_fixable",
+                        "error",
+                        f"Section {sid} diagram node(s) {unfocused_nodes} were never focused as active_node_id",
+                        section_index=idx,
+                        section_id=sid,
+                        scene_type="diagram",
+                        details={"unvisited_nodes": unfocused_nodes},
+                    )
+            last_active = active_seq[-1] if active_seq else None
+            if len(active_seq) >= 2 and last_active in active_seq[:-1]:
+                # Check if an earlier node index appeared after a later node index at the very end.
+                if last_active in node_ids and any(
+                    prev in node_ids and node_ids.index(prev) > node_ids.index(last_active)
+                    for prev in active_seq[:-1]
+                ):
+                    add_anomaly(
+                        "diagram_backward_jump",
+                        "plan_fixable",
+                        "warning",
+                        f"Section {sid} final diagram beat jumped backward to '{last_active}'",
+                        section_index=idx,
+                        section_id=sid,
+                        scene_type="diagram",
+                        details={"active_sequence": active_seq},
+                    )
+
+        # 5. Mid-sentence beat split check (warning) when sentence ends exist cleanly
+        if len(beats) >= 2 and prep_words:
+            for b in beats[:-1]:
+                w_end = b.get("word_end_index")
+                if isinstance(w_end, int) and 0 <= w_end < len(prep_words):
+                    tail = str(prep_words[w_end].get("display_text") or prep_words[w_end].get("text") or "").strip()
+                    if tail and not tail.endswith((".", "?", "!", ";", ":", ",")):
+                        # Flag only if the section actually has multiple sentence terminators that could align.
+                        sent_count = sum(
+                            1
+                            for w in prep_words[:-1]
+                            if str(w.get("display_text") or w.get("text") or "").strip().endswith((".", "?", "!"))
+                        ) + 1
+                        if sent_count >= 2 and abs(sent_count - len(beats)) <= 1:
+                            add_anomaly(
+                                "mid_sentence_beat_split",
+                                "plan_fixable",
+                                "warning",
+                                f"Section {sid} beat {b.get('beat_index')} splits mid-sentence at word '{tail}'",
+                                section_index=idx,
+                                section_id=sid,
+                                scene_type=panel_kind or hint,
+                            )
+                            break
+
+        # 6. Text density checks (matching AgentSkillsVideo.tsx requireTextDensity floors)
+        if isinstance(section.get("comparison_items"), list):
+            cols = max(2, min(4, len(section["comparison_items"])))
+            col_w = (1500.0 / cols) - 56.0
+            for ci, item in enumerate(section["comparison_items"]):
+                if not isinstance(item, dict):
+                    continue
+                if _estimate_wrapped_lines(str(item.get("value") or ""), col_w, 48.0) > 3:
+                    add_anomaly(
+                        "text_density_overflow",
+                        "content_fixable",
+                        "error",
+                        f"Section {sid} comparison_items[{ci}].value exceeds 3-line phone density budget",
+                        section_index=idx,
+                        section_id=sid,
+                        scene_type="comparison",
+                    )
+                if item.get("detail") and _estimate_wrapped_lines(str(item["detail"]), col_w, 36.0) > 4:
+                    add_anomaly(
+                        "text_density_overflow",
+                        "content_fixable",
+                        "error",
+                        f"Section {sid} comparison_items[{ci}].detail exceeds 4-line phone density budget",
+                        section_index=idx,
+                        section_id=sid,
+                        scene_type="comparison",
+                    )
+        if isinstance(section.get("table_rows"), list) and section["table_rows"]:
+            cols = max(1, len(section.get("table_headers") or section["table_rows"][0]))
+            cell_w = max(120.0, 1560.0 / cols - 40.0)
+            for ri, row in enumerate(section["table_rows"]):
+                if not isinstance(row, list):
+                    continue
+                for ci, cell in enumerate(row):
+                    if _estimate_wrapped_lines(str(cell or ""), cell_w, 36.0) > 2:
+                        add_anomaly(
+                            "text_density_overflow",
+                            "content_fixable",
+                            "error",
+                            f"Section {sid} table_rows[{ri}][{ci}] exceeds 2-line phone density budget",
+                            section_index=idx,
+                            section_id=sid,
+                            scene_type="table",
+                        )
+                        break
+        for ki, kp in enumerate(key_points[:4]):
+            if _estimate_wrapped_lines(str(kp or ""), 560.0, 36.0) > 2:
+                add_anomaly(
+                    "text_density_overflow",
+                    "content_fixable",
+                    "error",
+                    f"Section {sid} key_points[{ki}] exceeds 2-line phone density budget",
+                    section_index=idx,
+                    section_id=sid,
+                    scene_type=panel_kind or hint,
+                )
+
+        # 7. Placeholder / banned prose / diagram honesty
+        prose = lint_banned_prose(text, section=section, verified_claims=claims)
+        if prose["status"] == "fail":
+            add_anomaly(
+                "placeholder_or_banned_prose",
+                "content_fixable",
+                "error",
+                f"Section {sid} contains banned marketing prose: {[h['phrase'] for h in prose['hits'][:3]]}",
+                section_index=idx,
+                section_id=sid,
+                scene_type=panel_kind or hint,
+            )
+        topo = validate_diagram_topology(section, topic=topic or str(script.get("title") or ""))
+        if topo["status"] == "fail":
+            add_anomaly(
+                "placeholder_or_banned_prose",
+                "content_fixable",
+                "error",
+                f"Section {sid} diagram failed topology check: {topo.get('reason')}",
+                section_index=idx,
+                section_id=sid,
+                scene_type="diagram",
+                details={"reasons": topo.get("reasons", [])},
+            )
+        cmds = section.get("command_list") if isinstance(section.get("command_list"), list) else []
+        if any(PLACEHOLDER_COMMAND_RE.search(str(c)) for c in cmds):
+            add_anomaly(
+                "placeholder_or_banned_prose",
+                "content_fixable",
+                "error",
+                f"Section {sid} uses placeholder command names (monitoring-tool/dashboard)",
+                section_index=idx,
+                section_id=sid,
+                scene_type="terminal",
+            )
+
+    # 8. Total narration duration budget drift
+    if (
+        target_duration_seconds is not None
+        and not isinstance(target_duration_seconds, bool)
+        and target_duration_seconds > 0
+        and words_per_second is not None
+        and words_per_second > 0
+    ):
+        est_speech = total_words / float(words_per_second)
+        est_total = est_speech + _INTRO_OUTRO_OVERHEAD_SECONDS + len(sections) * _PER_SECTION_PADDING_SECONDS
+        ratio = est_total / float(target_duration_seconds)
+        if (ratio < 0.75 or ratio > 1.15) and len(sections) >= 2:
+            add_anomaly(
+                "duration_budget_drift",
+                "content_fixable",
+                "error",
+                f"Estimated duration {est_total:.1f}s ({total_words} words) drifts outside target {target_duration_seconds:.1f}s",
+                scene_type="*",
+                details={"estimated_seconds": round(est_total, 2), "target_seconds": round(float(target_duration_seconds), 2), "total_words": total_words},
+            )
+        elif ratio < 0.85 or ratio > 1.08 or len(sections) < 2 and (ratio < 0.75 or ratio > 1.15):
+            add_anomaly(
+                "duration_budget_drift",
+                "content_fixable",
+                "warning",
+                f"Estimated duration {est_total:.1f}s ({total_words} words) is slightly off target {target_duration_seconds:.1f}s",
+                scene_type="*",
+                details={"estimated_seconds": round(est_total, 2), "target_seconds": round(float(target_duration_seconds), 2), "total_words": total_words},
+            )
+
+    ssr_status = "not_run"
+    if run_ssr and remotion_dir is not None:
+        probe_props = _build_ssr_probe_props(script, prepared_tts, beat_sheet)
+        ssr_res = _run_ssr_contract_check(probe_props, remotion_dir=Path(remotion_dir), timeout=ssr_timeout)
+        ssr_status = ssr_res.get("ssr_status", "not_run")
+        for item in ssr_res.get("anomalies", []):
+            if not isinstance(item, dict):
+                continue
+            owner = str(item.get("owner") or "code_defect")
+            if owner not in VALID_OWNERS:
+                owner = "code_defect"
+            add_anomaly(
+                str(item.get("code") or "ssr_render_exception"),
+                owner,
+                str(item.get("severity") or "error"),
+                str(item.get("message") or "SSR verification anomaly"),
+                section_index=item.get("section_index") if isinstance(item.get("section_index"), int) else None,
+                section_id=str(item.get("section_id") or ""),
+                scene_type="ssr",
+            )
+
+    error_count = sum(1 for a in anomalies if a["severity"] == "error")
+    warning_count = sum(1 for a in anomalies if a["severity"] == "warning")
+    counts_by_owner = {
+        owner: sum(1 for a in anomalies if a["owner"] == owner and a["severity"] == "error")
+        for owner in sorted(VALID_OWNERS)
+    }
+    code_defects = [a for a in anomalies if a["owner"] == "code_defect"]
+    if code_defects:
+        status = "code_defect"
+    elif error_count > 0:
+        status = "fail"
+    elif warning_count > 0:
+        status = "warnings_only"
+    else:
+        status = "pass"
+
+    return {
+        "schema_version": VERIFIER_SCHEMA_VERSION,
+        "verifier_version": VERIFIER_VERSION,
+        "request_category": request_category,
+        "status": status,
+        "error_count": error_count,
+        "warning_count": warning_count,
+        "counts_by_owner": counts_by_owner,
+        "code_defects": code_defects,
+        "ssr_status": ssr_status,
+        "anomalies": anomalies,
+    }
+
+
+def repair_beat_sheet_deterministically(
+    script: dict[str, Any],
+    prepared_tts: dict[str, Any],
+    beat_sheet: dict[str, Any],
+    report: dict[str, Any],
+    *,
+    verified_claims: Optional[list[dict[str, Any]]] = None,
+    spine_template: str = "",
+    topic: str = "",
+    three_pilot_enabled: bool = False,
+    motion_enabled: Optional[bool] = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Deterministically repair plan_fixable anomalies in beat_sheet and re-validate."""
+    repaired = deepcopy(beat_sheet)
+    actions: list[str] = []
+    sections = script.get("sections", []) if isinstance(script, dict) else []
+    plan_sections = repaired.get("sections", []) if isinstance(repaired, dict) else []
+
+    plan_anomalies = [a for a in (report.get("anomalies") or []) if a.get("owner") == "plan_fixable"]
+    if not plan_anomalies:
+        return repaired, actions
+
+    # First try re-planning with current semantic planner if beat_sheet came from an older/custom plan
+    affected_indices = {a.get("section_index") for a in plan_anomalies if isinstance(a.get("section_index"), int)}
+    for idx in sorted(affected_indices):
+        if not (0 <= idx < len(sections) and 0 <= idx < len(plan_sections)):
+            continue
+        sec = sections[idx]
+        p_sec = plan_sections[idx]
+        beats = p_sec.get("beats", [])
+        if not beats:
+            continue
+
+        # 1. Smooth oscillation on 2-item focus panels into monotonic halves
+        panel_kind, labels = _item_labels_for_section(sec)
+        focus_vals = [(b.get("focal_target") or {}).get("focus_index") for b in beats]
+        if labels and any(v is not None for v in focus_vals):
+            _, revisits = _count_oscillations(focus_vals)
+            if revisits >= 2:
+                n_items = len(labels)
+                for b_i, b in enumerate(beats):
+                    ft = b.setdefault("focal_target", {})
+                    if b_i == 0 and len(beats) > n_items and focus_vals[0] is None:
+                        continue
+                    target_idx = min(n_items - 1, (b_i * n_items) // max(1, len(beats)))
+                    ft["focus_index"] = target_idx
+                actions.append(f"smoothed_oscillation:{sec.get('id', idx)}")
+
+        # 2. Ensure unvisited items get assigned to duplicate beats when len(beats) >= len(labels)
+        if labels and len(beats) >= len(labels):
+            cur_focus = [(b.get("focal_target") or {}).get("focus_index") for b in beats]
+            visited = {x for x in cur_focus if isinstance(x, int) and 0 <= x < len(labels)}
+            missing = [i for i in range(len(labels)) if i not in visited]
+            if missing:
+                for m_idx in missing:
+                    counts: dict[int, int] = {}
+                    for v in cur_focus:
+                        if isinstance(v, int):
+                            counts[v] = counts.get(v, 0) + 1
+                    slot = next((b_i for b_i, v in enumerate(cur_focus) if v is None or counts.get(v, 0) >= 2), None)
+                    if slot is not None:
+                        beats[slot].setdefault("focal_target", {})["focus_index"] = m_idx
+                        cur_focus[slot] = m_idx
+                        actions.append(f"covered_focus_item:{sec.get('id', idx)}:{m_idx}")
+
+        # 3. Ensure InsightList key_points progress smoothly
+        key_points = sec.get("key_points") if isinstance(sec.get("key_points"), list) else []
+        if len(key_points) >= 2 and len(beats) >= 2:
+            kp_limit = min(3, len(key_points))
+            kp_vals = [(b.get("focal_target") or {}).get("key_point_index") for b in beats]
+            distinct_kp = {x for x in kp_vals if isinstance(x, int) and 0 <= x < kp_limit}
+            if len(distinct_kp) < min(2, kp_limit):
+                for b_i, b in enumerate(beats):
+                    ft = b.setdefault("focal_target", {})
+                    ft["key_point_index"] = min(kp_limit - 1, (b_i * kp_limit) // max(1, len(beats)))
+                actions.append(f"progressed_key_points:{sec.get('id', idx)}")
+
+        # 4. Ensure diagram nodes are all focused without backward jumps
+        diag_nodes = sec.get("diagram_nodes") if isinstance(sec.get("diagram_nodes"), list) else []
+        diag_beats = [b for b in beats if b.get("beat_type") == "diagram-reveal-node"]
+        if len(diag_nodes) >= 2 and diag_beats:
+            node_ids = [str(n.get("id") or "").strip() for n in diag_nodes if isinstance(n, dict) and str(n.get("id") or "").strip()]
+            focused_nodes = {(b.get("focal_target") or {}).get("active_node_id") for b in diag_beats}
+            unfocused = [nid for nid in node_ids if nid not in focused_nodes]
+            if unfocused and len(diag_beats) >= len(node_ids):
+                for u_nid in unfocused:
+                    seen_once: set[str] = set()
+                    for b in diag_beats:
+                        ft = b.setdefault("focal_target", {})
+                        cur = ft.get("active_node_id")
+                        if cur in seen_once:
+                            ft["active_node_id"] = u_nid
+                            revealed = list(ft.get("revealed_node_ids") or [])
+                            if u_nid not in revealed:
+                                revealed.append(u_nid)
+                            ft["revealed_node_ids"] = revealed
+                            actions.append(f"covered_diagram_node:{sec.get('id', idx)}:{u_nid}")
+                            break
+                        if cur:
+                            seen_once.add(cur)
+
+    validated = validate_beat_sheet(repaired, script=script, prepared_tts=prepared_tts)
+    return validated, actions
+
+
+def build_section_repair_prompt(
+    topic: str,
+    sections: list[dict[str, Any]],
+    anomalies: list[dict[str, Any]],
+    *,
+    claim_catalog: Any = None,
+    duration_minutes: Optional[float] = None,
+) -> tuple[str, list[str]]:
+    """Build a bounded JSON-only prompt targeting only failing content_fixable sections."""
+    failing_by_idx: dict[int, list[dict[str, Any]]] = {}
+    global_issues: list[dict[str, Any]] = []
+    for item in anomalies:
+        if item.get("owner") != "content_fixable" or item.get("severity") != "error":
+            continue
+        sec_idx = item.get("section_index")
+        if isinstance(sec_idx, int) and 0 <= sec_idx < len(sections):
+            failing_by_idx.setdefault(sec_idx, []).append(item)
+        else:
+            global_issues.append(item)
+
+    if not failing_by_idx and global_issues:
+        # Duration drift without a section index: target all sections lightly so word counts adjust cleanly.
+        for idx in range(len(sections)):
+            failing_by_idx[idx] = list(global_issues)
+
+    target_indices = sorted(failing_by_idx)
+    if not target_indices:
+        return "", []
+
+    allowed_ids: list[str] = []
+    packets: list[dict[str, Any]] = []
+    for idx in target_indices:
+        sec = sections[idx]
+        sid = str(sec.get("id") or f"section_{idx + 1}")
+        allowed_ids.append(sid)
+        sec_packet: dict[str, Any] = {
+            "id": sid,
+            "section_title": sec.get("section_title", ""),
+            "visual_hint": sec.get("visual_hint", "concept"),
+            "content_kind": content_kind(sec),
+            "claim_ids": list(sec.get("claim_ids") or []),
+            "text": sec.get("text", ""),
+            "key_points": list(sec.get("key_points") or []),
+            "anomalies": [
+                {"code": a["code"], "message": a["message"]}
+                for a in failing_by_idx[idx]
+            ],
+        }
+        for opt_key in ("comparison_items", "table_headers", "table_rows", "diagram_nodes", "diagram_edges", "benchmark_chart", "leaderboard_items", "metric_cards", "command_list"):
+            if sec.get(opt_key):
+                sec_packet[opt_key] = sec[opt_key]
+        packets.append(sec_packet)
+
+    catalog = compact_claim_catalog(claim_catalog)
+    dur_hint = f"Target total video duration: ~{int(round(duration_minutes * 60))}s. " if duration_minutes else ""
+    prompt = (
+        f"You are repairing specific failing sections of a technical YouTube script about '{topic}'.\n"
+        f"{dur_hint}"
+        "Fix ONLY the anomalies listed on each section.\n"
+        "IMMUTABLE RULES:\n"
+        "1. Preserve each section's 'id', 'visual_hint', 'content_kind', and 'claim_ids' unchanged.\n"
+        "2. Do NOT invent new facts, benchmarks, versions, or sources. Keep illustrative examples explicitly disclosed.\n"
+        "3. For visual_narration_parity_gap / visual_item_unvisited: explicitly narrate every visible comparison card label, table row, chart bar, or metric card in 'text' in the same order shown.\n"
+        "4. For text_density_overflow: shorten comparison 'value' (<=4 words), 'detail' (<=12 words), table cells (<=6 words), and key_points (<=7 words).\n"
+        "5. For placeholder_or_banned_prose: remove banned marketing buzzwords and replace placeholder diagram labels ('Node A', 'Service 1') or generic commands ('monitoring-tool').\n"
+        "6. For duration_budget_drift: expand or trim narration word counts cleanly to match the target duration.\n"
+        f"CLAIM CATALOG: {json.dumps(catalog, ensure_ascii=True)}\n"
+        "Return ONLY valid JSON: {\"sections\": [{\"id\": \"...\", \"text\": \"...\", ...repaired optional fields...}]}\n"
+        f"FAILING SECTIONS: {json.dumps(packets, ensure_ascii=True)}"
+    )
+    if len(prompt.encode("utf-8")) > MAX_REPAIR_INPUT_BYTES:
+        return "", []
+    return prompt, allowed_ids
+
+
+def apply_targeted_section_repairs(
+    original_sections: list[dict[str, Any]],
+    repaired_payload: Any,
+    allowed_ids: list[str],
+    *,
+    claim_catalog: Any = None,
+) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    """Transactionally merge valid repaired section fields while preserving immutable metadata."""
+    if not isinstance(repaired_payload, dict) or not isinstance(repaired_payload.get("sections"), list):
+        return deepcopy(original_sections), [], ["invalid_repair_payload"]
+
+    allowed_set = set(allowed_ids)
+    by_id: dict[str, dict[str, Any]] = {}
+    for entry in repaired_payload["sections"]:
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            sid = entry["id"].strip()
+            if sid in allowed_set and sid not in by_id:
+                by_id[sid] = entry
+
+    updated: list[dict[str, Any]] = []
+    repaired_ids: list[str] = []
+    rejected: list[str] = []
+
+    for sec in original_sections:
+        sid = str(sec.get("id") or "")
+        cand = by_id.get(sid)
+        if cand is None:
+            updated.append(deepcopy(sec))
+            continue
+
+        # Reject attempts to mutate immutable fields if explicitly altered.
+        bad_immutable = False
+        if "claim_ids" in cand and cand["claim_ids"] != sec.get("claim_ids", []):
+            bad_immutable = True
+        if "content_kind" in cand and str(cand["content_kind"]).strip().lower() != content_kind(sec):
+            bad_immutable = True
+        if "visual_hint" in cand and str(cand["visual_hint"]).strip().lower() != str(sec.get("visual_hint", "concept")).strip().lower():
+            bad_immutable = True
+        if bad_immutable:
+            updated.append(deepcopy(sec))
+            rejected.append(f"{sid}:immutable_field_mutated")
+            continue
+
+        new_text = cand.get("text")
+        if not isinstance(new_text, str) or not new_text.strip():
+            updated.append(deepcopy(sec))
+            rejected.append(f"{sid}:empty_repaired_text")
+            continue
+
+        merged = deepcopy(sec)
+        merged["text"] = " ".join(new_text.strip().split())
+        if isinstance(cand.get("key_points"), list) and all(isinstance(k, str) and k.strip() for k in cand["key_points"]):
+            merged["key_points"] = [k.strip()[:120] for k in cand["key_points"][:4]]
+        if isinstance(cand.get("comparison_items"), list) and len(cand["comparison_items"]) >= 2:
+            valid_comp = [
+                {
+                    "label": str(it.get("label") or "").strip()[:60],
+                    "value": str(it.get("value") or "").strip()[:80],
+                    **({"detail": str(it["detail"]).strip()[:140]} if str(it.get("detail") or "").strip() else {}),
+                }
+                for it in cand["comparison_items"][:4]
+                if isinstance(it, dict) and str(it.get("label") or "").strip() and str(it.get("value") or "").strip()
+            ]
+            if len(valid_comp) >= 2:
+                merged["comparison_items"] = valid_comp
+        if isinstance(cand.get("table_rows"), list) and cand["table_rows"]:
+            cols = len(merged.get("table_headers") or []) or (len(cand["table_rows"][0]) if isinstance(cand["table_rows"][0], list) else 0)
+            valid_rows = [
+                [str(c or "").strip()[:80] for c in row[:cols]]
+                for row in cand["table_rows"][:5]
+                if isinstance(row, list) and len(row) >= 2
+            ]
+            if valid_rows:
+                merged["table_rows"] = valid_rows
+        if isinstance(cand.get("diagram_nodes"), list) and len(cand["diagram_nodes"]) >= 2:
+            valid_nodes = [
+                {
+                    "id": str(n.get("id") or "").strip()[:40],
+                    "label": str(n.get("label") or "").strip()[:40],
+                    **({"kind": str(n["kind"]).strip()[:32]} if str(n.get("kind") or "").strip() else {}),
+                    **({"tone": str(n["tone"]).strip()[:16]} if str(n.get("tone") or "").strip() in {"control", "infra", "workload"} else {}),
+                }
+                for n in cand["diagram_nodes"][:6]
+                if isinstance(n, dict) and str(n.get("id") or "").strip() and str(n.get("label") or "").strip()
+            ]
+            if len(valid_nodes) >= 2:
+                merged["diagram_nodes"] = valid_nodes
+
+        # Re-verify claim linkage if tracked
+        if claim_catalog is not None:
+            try:
+                validate_claim_ids(merged.get("claim_ids", []), claim_catalog)
+            except ClaimReferenceError:
+                updated.append(deepcopy(sec))
+                rejected.append(f"{sid}:invalid_claim_ids")
+                continue
+
+        updated.append(merged)
+        repaired_ids.append(sid)
+
+    return updated, repaired_ids, rejected

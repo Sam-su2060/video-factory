@@ -935,14 +935,24 @@ const detectToolLabel = (commands: string[]): string => {
   return first || "cli";
 };
 
-const InsightList: React.FC<{ points: string[]; theme: VideoTheme; compact?: boolean }> = ({
+const InsightList: React.FC<{ points: string[]; theme: VideoTheme; compact?: boolean; activeIndex?: number | null }> = ({
   points,
   theme,
   compact = false,
+  activeIndex,
 }) => {
   const visible = points.slice(0, compact ? 3 : 4);
+  const hasFocus =
+    activeIndex !== undefined &&
+    activeIndex !== null &&
+    Number.isInteger(activeIndex) &&
+    activeIndex >= 0 &&
+    visible.length > 0;
+  const clampedActive = hasFocus ? Math.min(visible.length - 1, activeIndex!) : -1;
   return (
     <div
+      data-insight-list="true"
+      data-active-insight={hasFocus ? String(clampedActive) : "overview"}
       style={{
         display: "flex",
         flexDirection: compact ? "row" : "column",
@@ -953,30 +963,52 @@ const InsightList: React.FC<{ points: string[]; theme: VideoTheme; compact?: boo
     >
       {visible.map((point, index) => {
         const pal = SEMANTIC_CARD_PALETTE[index % SEMANTIC_CARD_PALETTE.length];
+        const isFocused = hasFocus && index === clampedActive;
+        const isDimmed = hasFocus && index !== clampedActive;
         return (
           <div
             key={`${point}-${index}`}
+            data-insight-index={index}
+            data-focused={isFocused ? "true" : "false"}
             style={{
               padding: compact ? "10px 16px" : "14px 18px",
               borderRadius: 14,
-              border: `1.5px solid ${pal.border}66`,
-              background: compact
-                ? "linear-gradient(180deg, rgba(10, 18, 36, 0.92), rgba(6, 11, 24, 0.96))"
-                : "linear-gradient(180deg, rgba(11, 20, 40, 0.88), rgba(6, 11, 24, 0.95))",
-              boxShadow: `0 10px 24px rgba(0,0,0,0.28), inset 0 1px 0 ${theme.accent}1a`,
+              border: `1.5px solid ${isFocused ? pal.border : isDimmed ? `${pal.border}40` : `${pal.border}66`}`,
+              background: isFocused
+                ? `linear-gradient(180deg, ${pal.bg}, rgba(10, 18, 36, 0.96))`
+                : compact
+                  ? "linear-gradient(180deg, rgba(10, 18, 36, 0.92), rgba(6, 11, 24, 0.96))"
+                  : "linear-gradient(180deg, rgba(11, 20, 40, 0.88), rgba(6, 11, 24, 0.95))",
+              boxShadow: isFocused
+                ? `0 0 24px ${pal.glow}, inset 0 1px 0 ${pal.border}66`
+                : `0 10px 24px rgba(0,0,0,0.28), inset 0 1px 0 ${theme.accent}1a`,
+              opacity: isDimmed ? 0.58 : 1,
+              transform: isFocused ? "translateY(-2px)" : "none",
               minWidth: compact ? "unset" : 0,
             }}
           >
-            <div
-              style={{
-                fontSize: FONT_SIZE_SECONDARY,
-                lineHeight: 1.35,
-                color: "#e2e8f0",
-                fontWeight: 600,
-                letterSpacing: 0.2,
-              }}
-            >
-              {point}
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <span
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: 999,
+                  flexShrink: 0,
+                  background: isFocused ? pal.border : `${pal.border}66`,
+                  boxShadow: isFocused ? `0 0 10px ${pal.border}` : "none",
+                }}
+              />
+              <div
+                style={{
+                  fontSize: FONT_SIZE_SECONDARY,
+                  lineHeight: 1.35,
+                  color: isFocused ? "#ffffff" : isDimmed ? "#cbd5e1" : "#e2e8f0",
+                  fontWeight: isFocused ? 700 : 600,
+                  letterSpacing: 0.2,
+                }}
+              >
+                {point}
+              </div>
             </div>
           </div>
         );
@@ -1029,6 +1061,7 @@ const ConceptPanel: React.FC<{
           return (
             <div
               key={`${point}-${index}`}
+              data-focused={isFocused ? "true" : "false"}
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -1094,6 +1127,7 @@ const ConceptPanel: React.FC<{
         }}
       >
         <div
+          data-focused={leadFocused ? "true" : "false"}
           style={{
             display: "flex",
             alignItems: "center",
@@ -1137,6 +1171,7 @@ const ConceptPanel: React.FC<{
               return (
                 <div
                   key={`${point}-${index}`}
+                  data-focused={isFocused ? "true" : "false"}
                   style={{
                     minHeight: 150,
                     borderRadius: 18,
@@ -1216,6 +1251,7 @@ const ConceptPanel: React.FC<{
           return (
             <div
               key={`${point}-${index}`}
+              data-focused={isFocused ? "true" : "false"}
               style={{
                 minHeight: 132,
                 borderRadius: 18,
@@ -1892,6 +1928,7 @@ const ComparisonPanel: React.FC<{
 
   return (
     <div
+      data-scene="comparison-panel"
       style={{
         width: "100%",
         maxWidth: 1600,
@@ -1913,6 +1950,8 @@ const ComparisonPanel: React.FC<{
           return (
             <div
               key={`${item.label}-${index}`}
+              data-comparison-index={index}
+              data-focused={isFocused ? "true" : "false"}
               style={{
                 minHeight: 320,
                 borderRadius: 20,
@@ -1950,7 +1989,7 @@ const ComparisonPanel: React.FC<{
         })}
       </div>
       <div style={{ marginTop: 22 }}>
-        <InsightList points={keyPoints} theme={theme} compact />
+        <InsightList points={keyPoints} theme={theme} compact activeIndex={beat?.focal_target?.key_point_index} />
       </div>
     </div>
   );
@@ -1970,6 +2009,7 @@ const TablePanel: React.FC<{ headers: string[]; rows: string[][]; theme: VideoTh
 
   return (
     <div
+      data-scene="table-panel"
       style={{
         width: "100%",
         maxWidth: 1600,
@@ -2000,6 +2040,8 @@ const TablePanel: React.FC<{ headers: string[]; rows: string[][]; theme: VideoTh
         return (
           <div
             key={`row-${rowIndex}`}
+            data-table-row-index={rowIndex}
+            data-focused={isFocused ? "true" : "false"}
             style={{
               display: "grid",
               gridTemplateColumns: `repeat(${columnCount}, 1fr)`,
@@ -2022,7 +2064,7 @@ const TablePanel: React.FC<{ headers: string[]; rows: string[][]; theme: VideoTh
         );
       })}
       <div style={{ padding: "20px 26px 24px" }}>
-        <InsightList points={keyPoints} theme={theme} compact />
+        <InsightList points={keyPoints} theme={theme} compact activeIndex={beat?.focal_target?.key_point_index} />
       </div>
     </div>
   );
@@ -2156,7 +2198,7 @@ const TerminalPanel: React.FC<{
           : "Static command snippet · not executed"}
       </div>
       <div style={{ padding: "8px 26px 24px" }}>
-        <InsightList points={keyPoints} theme={theme} compact />
+        <InsightList points={keyPoints} theme={theme} compact activeIndex={beat?.focal_target?.key_point_index} />
       </div>
     </div>
   );
@@ -2336,7 +2378,7 @@ const CodeBlock: React.FC<{
           Lines {window.start + 1}–{window.end} / {window.total} · exact source, focus window
         </div>
         <div style={{ padding: "14px 34px 0" }}>
-          <InsightList points={keyPoints} theme={theme} compact />
+          <InsightList points={keyPoints} theme={theme} compact activeIndex={beat?.focal_target?.key_point_index} />
         </div>
       </div>
     </div>

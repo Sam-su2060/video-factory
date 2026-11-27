@@ -138,7 +138,7 @@ PREVIEW_JOB_ID = re.compile(r"job_[0-9a-f]{8}")
 PREVIEW_STATUSES = {"queued", "processing", "running", "completed", "failed"}
 PREVIEW_DIAGNOSTIC_STATUSES = {"pass", "fail", "unknown", "not_run"}
 PREVIEW_STAGES = {
-    "queue", "decision", "research", "architect", "script", "polish", "text_checks",
+    "queue", "decision", "research", "architect", "script", "polish", "verify", "text_checks",
     "audio", "diagram", "render", "compress", "enhance",
     "mix_diagnostics", "visual_qc", "finalize",
 }

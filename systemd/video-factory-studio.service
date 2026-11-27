@@ -28,7 +28,7 @@ ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
 StateDirectory=video-factory-studio
-ReadWritePaths=/var/lib/video-factory-studio
+ReadWritePaths=/var/lib/video-factory-studio -/home/user3/n8n_srv/video-factory/data/_memory
 SystemCallFilter=@system-service
 
 [Install]

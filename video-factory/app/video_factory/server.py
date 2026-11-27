@@ -79,6 +79,18 @@ from .stages.narration import (
     FITTER_VERSION, RewriteBudget, fit_narration, sentence_prefix, narration_projection, narration_policy,
     MAX_REWRITE_OUTPUT_TOKENS, MAX_REWRITE_RESPONSE_BYTES, REWRITE_TIMEOUT_SECONDS,
 )
+from .stages.verifier import (
+    MAX_REPAIR_OUTPUT_TOKENS,
+    apply_targeted_section_repairs,
+    build_section_repair_prompt,
+    repair_beat_sheet_deterministically,
+    verify_pre_tts_plan,
+)
+from .stages.lesson_memory import (
+    format_lessons_for_prompt,
+    get_active_lessons,
+    record_verification_outcome,
+)
 from .stages.timeline import (
     TIMELINE_SCHEMA_VERSION, TIMELINE_VERSION,
     CHECKPOINT_SCHEMA_VERSION, CHECKPOINT_CONTRACT_VERSION,
@@ -236,6 +248,14 @@ TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "").strip()
 TAVILY_SEARCH_URL = os.environ.get("VIDEO_FACTORY_TAVILY_URL", "https://api.tavily.com/search")
 DECISION_LLM_ENABLED = os.environ.get("VIDEO_FACTORY_DECISION_LLM", "true").lower() in ("true", "1", "yes")
 DECISION_LLM_MODEL = os.environ.get("VIDEO_FACTORY_DECISION_MODEL", OPENROUTER_POLISH_MODEL).strip()
+VERIFIER_ENABLED = os.environ.get("VIDEO_FACTORY_VERIFIER_ENABLED", "true").lower() in ("true", "1", "yes")
+VERIFIER_LLM_REPAIR_ENABLED = os.environ.get("VIDEO_FACTORY_VERIFIER_LLM_REPAIR", "true").lower() in ("true", "1", "yes")
+try:
+    VERIFIER_MAX_RETRIES = max(0, min(3, int(os.environ.get("VIDEO_FACTORY_VERIFIER_MAX_RETRIES", "2") or "2")))
+except ValueError:
+    VERIFIER_MAX_RETRIES = 2
+VERIFIER_SSR_ENABLED = os.environ.get("VIDEO_FACTORY_VERIFIER_SSR_ENABLED", "true").lower() in ("true", "1", "yes")
+LESSON_MEMORY_ENABLED = os.environ.get("VIDEO_FACTORY_LESSON_MEMORY_ENABLED", "true").lower() in ("true", "1", "yes")
 DEFAULT_MOTION_MODE = os.environ.get("VIDEO_FACTORY_MOTION_MODE", "auto").strip().lower()
 if DEFAULT_MOTION_MODE not in MOTION_MODES:
     DEFAULT_MOTION_MODE = "auto"
@@ -3344,6 +3364,7 @@ def build_architect_prompt(
     evidence_brief: str = "",
     motion_enabled: Optional[bool] = None,
     diagram_engine: str = "",
+    learned_lessons: Optional[list[dict[str, Any]]] = None,
 ) -> str:
     """Storyboard/design pass: a director plans structure and visuals before any narration is written."""
     motion_guidance = ""
@@ -3362,6 +3383,7 @@ def build_architect_prompt(
         + _format_visual_focus(visual_focus)
         + _format_three_pilot_guidance(three_pilot_enabled)
         + motion_guidance
+        + format_lessons_for_prompt(learned_lessons)
     )
     if evidence_brief:
         brief += f"{evidence_brief} "
@@ -3508,6 +3530,7 @@ def generate_video_blueprint(
     evidence_brief: str = "",
     motion_enabled: Optional[bool] = None,
     diagram_engine: str = "",
+    learned_lessons: Optional[list[dict[str, Any]]] = None,
 ) -> Optional[dict[str, Any]]:
     """Run the architect pass. Returns None (single-pass fallback) on any failure."""
     if not ARCHITECT_ENABLED:
@@ -3516,7 +3539,8 @@ def generate_video_blueprint(
                                     tone=tone, spine_template=spine_template, visual_focus=visual_focus,
                                     three_pilot_enabled=three_pilot_enabled,
                                     intake_plan=intake_plan, evidence_brief=evidence_brief,
-                                    motion_enabled=motion_enabled, diagram_engine=diagram_engine)
+                                    motion_enabled=motion_enabled, diagram_engine=diagram_engine,
+                                    learned_lessons=learned_lessons)
     candidates = get_script_candidates(openai_api_key, model_override=model_override) if model_override else get_script_candidates(openai_api_key)
     for client, model, _provider in candidates:
         try:
@@ -3594,6 +3618,7 @@ def build_prompt(
     intake_plan: Optional[dict[str, Any]] = None,
     motion_enabled: Optional[bool] = None,
     diagram_engine: str = "",
+    learned_lessons: Optional[list[dict[str, Any]]] = None,
 ) -> str:
     catalog = compact_claim_catalog(claim_catalog)
     planned_sections = len(blueprint["sections"]) if blueprint and blueprint.get("sections") else 0
@@ -3625,6 +3650,7 @@ def build_prompt(
         + _format_visual_focus(visual_focus)
         + _format_three_pilot_guidance(three_pilot_enabled)
         + policy_guidance
+        + format_lessons_for_prompt(learned_lessons)
         + intake_brief
         + _format_blueprint_plan(blueprint, min_section_words, max_section_words)
     )
@@ -5329,6 +5355,222 @@ def _extract_receipt_identities(audio_dir: Path, section_count: int) -> set[tupl
     return identities
 
 
+def _lesson_memory_db_path(job_dir: Path) -> Path:
+    override = os.environ.get("VIDEO_FACTORY_LESSON_MEMORY_PATH", "").strip()
+    if override:
+        return Path(override)
+    return job_dir.parent / "_memory" / "lessons.sqlite"
+
+
+def _run_gate1_verification_loop(
+    job_id: str,
+    job_dir: Path,
+    *,
+    topic: str,
+    duration_minutes: float,
+    script_data: dict[str, Any],
+    script_sections: list[dict[str, Any]],
+    claim_catalog: Any,
+    openai_api_key: str,
+    requested_script_model: str,
+    effective_reasoning_effort: str,
+    effective_spine: str,
+    effective_three_pilot_enabled: bool,
+    effective_motion_enabled: Optional[bool],
+    request_category: str,
+    telemetry: Any,
+    run_ssr: bool,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Run Gate 1 pre-TTS verification with bounded deterministic/LLM repair and lesson recording."""
+    current_sections = list(script_sections)
+    target_seconds = _target_narration_seconds(duration_minutes)
+    wps = effective_narration_wps()
+
+    def _evaluate(secs: list[dict[str, Any]], *, allow_ssr: bool) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        prep = build_prepared_tts(
+            secs,
+            prepare_fn=_prepare_tts_text,
+            glossary=COMMAND_PRONUNCIATIONS,
+        )
+        sheet = plan_beat_sheet(
+            {"title": script_data.get("title", topic), "sections": secs},
+            prep,
+            verified_claims=claim_catalog,
+            spine_template=effective_spine,
+            topic=topic,
+            three_pilot_enabled=effective_three_pilot_enabled,
+            motion_enabled=effective_motion_enabled,
+        )
+        rep = verify_pre_tts_plan(
+            {"title": script_data.get("title", topic), "subtitle": script_data.get("subtitle", ""), "sections": secs},
+            prep,
+            sheet,
+            target_duration_seconds=target_seconds,
+            words_per_second=wps,
+            verified_claims=claim_catalog,
+            request_category=request_category,
+            topic=topic,
+            run_ssr=allow_ssr,
+            remotion_dir=REMOTION_DIR,
+        )
+        return prep, sheet, rep
+
+    prep, beat_sheet, initial_report = _evaluate(current_sections, allow_ssr=run_ssr)
+    current_report = initial_report
+    attempts: list[dict[str, Any]] = [
+        {
+            "attempt": 0,
+            "phase": "initial",
+            "status": initial_report["status"],
+            "error_count": initial_report["error_count"],
+            "warning_count": initial_report["warning_count"],
+            "counts_by_owner": initial_report["counts_by_owner"],
+            "ssr_status": initial_report["ssr_status"],
+            "anomaly_codes": [a["code"] for a in initial_report["anomalies"]],
+        }
+    ]
+    repaired_actions: list[str] = []
+
+    for retry_idx in range(1, VERIFIER_MAX_RETRIES + 1):
+        if current_report["code_defects"] or current_report["error_count"] == 0:
+            break
+
+        plan_repaired = False
+        sections_changed = False
+        # 1. Deterministic plan_fixable repair (free, zero LLM calls)
+        if current_report["counts_by_owner"].get("plan_fixable", 0) > 0:
+            try:
+                repaired_sheet, plan_actions = repair_beat_sheet_deterministically(
+                    {"title": script_data.get("title", topic), "sections": current_sections},
+                    prep,
+                    beat_sheet,
+                    current_report,
+                    verified_claims=claim_catalog,
+                    spine_template=effective_spine,
+                    topic=topic,
+                    three_pilot_enabled=effective_three_pilot_enabled,
+                    motion_enabled=effective_motion_enabled,
+                )
+                if plan_actions:
+                    beat_sheet = repaired_sheet
+                    repaired_actions.extend(plan_actions)
+                    plan_repaired = True
+            except Exception:
+                pass
+
+        # 2. Targeted content_fixable LLM section repair (bounded, transactional)
+        if (
+            current_report["counts_by_owner"].get("content_fixable", 0) > 0
+            and VERIFIER_LLM_REPAIR_ENABLED
+            and openai_api_key
+        ):
+            repair_prompt, allowed_ids = build_section_repair_prompt(
+                topic,
+                current_sections,
+                current_report["anomalies"],
+                claim_catalog=claim_catalog,
+                duration_minutes=duration_minutes,
+            )
+            if repair_prompt and allowed_ids:
+                try:
+                    candidates = (
+                        get_script_candidates(openai_api_key, model_override=requested_script_model)
+                        if requested_script_model
+                        else get_script_candidates(openai_api_key)
+                    )
+                except Exception:
+                    candidates = []
+                for repair_client, repair_model, repair_provider in candidates:
+                    try:
+                        resp = _create_openrouter_completion(
+                            repair_client,
+                            model=repair_model,
+                            response_format={"type": "json_object"},
+                            messages=[{"role": "user", "content": repair_prompt}],
+                            max_tokens=MAX_REPAIR_OUTPUT_TOKENS,
+                            timeout=REWRITE_TIMEOUT_SECONDS,
+                            reasoning_effort=effective_reasoning_effort,
+                        )
+                        _record_active_llm_call(
+                            stage="verify",
+                            provider=repair_provider,
+                            model=repair_model,
+                            response=resp,
+                            prompt_text=repair_prompt,
+                        )
+                        raw_rep = (resp.choices[0].message.content or "").strip()
+                        parsed_rep = json.loads(raw_rep) if raw_rep else {}
+                        updated_secs, repaired_ids, rejected = apply_targeted_section_repairs(
+                            current_sections,
+                            parsed_rep,
+                            allowed_ids,
+                            claim_catalog=claim_catalog,
+                        )
+                        if repaired_ids:
+                            for s in updated_secs:
+                                if s.get("id") in repaired_ids:
+                                    s["duration_seconds"] = max(6.0, round(len(s["text"].split()) / max(0.5, wps), 2))
+                            validate_sections(updated_secs, claim_catalog, require_fields=claim_catalog is not None)
+                            current_sections = updated_secs
+                            repaired_actions.extend(f"llm_repaired:{sid}" for sid in repaired_ids)
+                            sections_changed = True
+                        if rejected:
+                            repaired_actions.extend(f"rejected:{r}" for r in rejected[:4])
+                        break
+                    except Exception:
+                        continue
+
+        if not sections_changed and not plan_repaired:
+            break
+
+        if sections_changed:
+            prep, beat_sheet, current_report = _evaluate(current_sections, allow_ssr=run_ssr)
+        else:
+            current_report = verify_pre_tts_plan(
+                {"title": script_data.get("title", topic), "subtitle": script_data.get("subtitle", ""), "sections": current_sections},
+                prep,
+                beat_sheet,
+                target_duration_seconds=target_seconds,
+                words_per_second=wps,
+                verified_claims=claim_catalog,
+                request_category=request_category,
+                topic=topic,
+                run_ssr=run_ssr,
+                remotion_dir=REMOTION_DIR,
+            )
+        attempts.append({
+            "attempt": retry_idx,
+            "phase": "repair",
+            "status": current_report["status"],
+            "error_count": current_report["error_count"],
+            "warning_count": current_report["warning_count"],
+            "counts_by_owner": current_report["counts_by_owner"],
+            "ssr_status": current_report["ssr_status"],
+            "anomaly_codes": [a["code"] for a in current_report["anomalies"]],
+        })
+
+    initial_codes = [a["code"] for a in initial_report["anomalies"] if a.get("severity") == "error"]
+    final_codes = {a["code"] for a in current_report["anomalies"] if a.get("severity") == "error"}
+    repaired_codes = sorted({c for c in initial_codes if c not in final_codes})
+    verification_artifact = {
+        "schema_version": 1,
+        "verifier_version": current_report["verifier_version"],
+        "job_id": job_id,
+        "status": current_report["status"],
+        "attempts": len(attempts) - 1,
+        "attempt_history": attempts,
+        "initial_errors": initial_report["error_count"],
+        "remaining_errors": current_report["error_count"],
+        "remaining_warnings": current_report["warning_count"],
+        "repaired_codes": repaired_codes,
+        "repaired_actions": repaired_actions,
+        "initial_anomalies": initial_report["anomalies"],
+        "code_defects": current_report["code_defects"],
+        "final_report": current_report,
+    }
+    return current_sections, verification_artifact
+
+
 def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minutes: Optional[float], openai_api_key: str):
     stage = "queue"
     public_audio_dir: Optional[Path] = None
@@ -5573,6 +5815,15 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
 
                 claim_catalog = _claim_catalog_for_job(job_dir)
                 evidence_brief = format_architect_evidence_brief(research_brief, claim_catalog, intake_plan)
+                active_lessons: list[dict[str, Any]] = []
+                if LESSON_MEMORY_ENABLED:
+                    try:
+                        active_lessons = get_active_lessons(
+                            _lesson_memory_db_path(job_dir),
+                            request_category=str((decision_plan or {}).get("request_category") or ""),
+                        )
+                    except Exception:
+                        active_lessons = []
                 stage = _enter_stage("architect")
                 update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
                 blueprint_kwargs: dict[str, Any] = {
@@ -5597,6 +5848,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     blueprint_kwargs["model_override"] = requested_script_model
                 if effective_reasoning_effort:
                     blueprint_kwargs["reasoning_effort"] = effective_reasoning_effort
+                if active_lessons:
+                    blueprint_kwargs["learned_lessons"] = active_lessons
                 blueprint = generate_video_blueprint(
                     job_dir,
                     topic,
@@ -5609,6 +5862,17 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     duration_minutes = _resolve_auto_duration(job_dir, blueprint, request_meta)
 
                 stage = _enter_stage("script")
+                script_lessons = active_lessons
+                if LESSON_MEMORY_ENABLED and blueprint and blueprint.get("sections"):
+                    try:
+                        bp_hints = [str(s.get("visual_hint") or "") for s in blueprint["sections"] if isinstance(s, dict)]
+                        script_lessons = get_active_lessons(
+                            _lesson_memory_db_path(job_dir),
+                            request_category=str((decision_plan or {}).get("request_category") or ""),
+                            visual_hints=bp_hints,
+                        )
+                    except Exception:
+                        script_lessons = active_lessons
                 prompt_kwargs: dict[str, Any] = {
                     "audience": str(request_meta.get("audience", "")),
                     "key_points": request_meta.get("key_points"),
@@ -5627,6 +5891,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     prompt_kwargs["motion_enabled"] = effective_motion_enabled
                 if effective_diagram_engine:
                     prompt_kwargs["diagram_engine"] = effective_diagram_engine
+                if script_lessons:
+                    prompt_kwargs["learned_lessons"] = script_lessons
                 prompt = build_prompt(
                     topic,
                     duration_minutes,
@@ -5719,6 +5985,58 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 )
                 script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes, fit_history=fit_history, phase="expansion")
                 script_data["sections"] = script_sections
+
+                if VERIFIER_ENABLED:
+                    stage = _enter_stage("verify")
+                    update_status(job_dir, status="running", stage=stage, extra={"section_total": len(script_sections)})
+                    script_sections, verification_artifact = _run_gate1_verification_loop(
+                        job_id,
+                        job_dir,
+                        topic=topic,
+                        duration_minutes=duration_minutes,
+                        script_data=script_data,
+                        script_sections=script_sections,
+                        claim_catalog=claim_catalog,
+                        openai_api_key=openai_api_key,
+                        requested_script_model=requested_script_model,
+                        effective_reasoning_effort=effective_reasoning_effort,
+                        effective_spine=effective_spine,
+                        effective_three_pilot_enabled=effective_three_pilot_enabled,
+                        effective_motion_enabled=effective_motion_enabled,
+                        request_category=str((decision_plan or {}).get("request_category") or ""),
+                        telemetry=telemetry,
+                        run_ssr=VERIFIER_SSR_ENABLED and not _is_mock_callable(run_command),
+                    )
+                    script_data["sections"] = script_sections
+                    verification_artifact["lessons_applied_count"] = len(script_lessons)
+                    ver_path = job_dir / "verification.json"
+                    _atomic_write_json(ver_path, verification_artifact)
+                    try:
+                        os.chmod(ver_path, 0o600)
+                    except OSError:
+                        pass
+                    update_status(
+                        job_dir,
+                        extra={
+                            "verification_status": verification_artifact["status"],
+                            "verification_attempts": verification_artifact["attempts"],
+                            "verification_anomalies_remaining": verification_artifact["remaining_errors"],
+                            "verification_code_defects": len(verification_artifact["code_defects"]),
+                            "lessons_applied_count": len(script_lessons),
+                        },
+                    )
+                    if LESSON_MEMORY_ENABLED:
+                        try:
+                            record_verification_outcome(
+                                _lesson_memory_db_path(job_dir),
+                                job_id=job_id,
+                                request_category=str((decision_plan or {}).get("request_category") or ""),
+                                initial_report={"anomalies": verification_artifact.get("initial_anomalies", [])},
+                                final_report=verification_artifact["final_report"],
+                                visual_hints=[str(s.get("visual_hint") or "") for s in script_sections],
+                            )
+                        except Exception:
+                            pass
 
                 stage = _enter_stage("polish")
                 update_status(
@@ -6173,6 +6491,43 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 three_pilot_enabled=effective_three_pilot_enabled,
                 motion_enabled=effective_motion_enabled,
             )
+            if VERIFIER_ENABLED and not fixed_showcase:
+                post_tts_report = verify_pre_tts_plan(
+                    {"title": composition_data.get("title", topic), "subtitle": composition_data.get("subtitle", ""), "sections": composition_data["sections"]},
+                    prepared_tts,
+                    beat_sheet,
+                    verified_claims=current_claims,
+                    request_category=str((decision_plan or {}).get("request_category") or ""),
+                    topic=topic,
+                    run_ssr=False,
+                )
+                post_actions: list[str] = []
+                if post_tts_report["counts_by_owner"].get("plan_fixable", 0) > 0:
+                    beat_sheet, post_actions = repair_beat_sheet_deterministically(
+                        {"title": composition_data.get("title", topic), "sections": composition_data["sections"]},
+                        prepared_tts,
+                        beat_sheet,
+                        post_tts_report,
+                        verified_claims=current_claims,
+                        spine_template=effective_spine,
+                        topic=topic,
+                        three_pilot_enabled=effective_three_pilot_enabled,
+                        motion_enabled=effective_motion_enabled,
+                    )
+                ver_file = job_dir / "verification.json"
+                if ver_file.exists():
+                    existing_ver = _read_json(ver_file, default={})
+                    if isinstance(existing_ver, dict):
+                        existing_ver["post_tts_plan_check"] = {
+                            "status": post_tts_report["status"],
+                            "plan_fixable_errors": post_tts_report["counts_by_owner"].get("plan_fixable", 0),
+                            "repaired_actions": post_actions,
+                        }
+                        _atomic_write_json(ver_file, existing_ver)
+                        try:
+                            os.chmod(ver_file, 0o600)
+                        except OSError:
+                            pass
             _atomic_write_json(job_dir / "beats.json", beat_sheet)
 
             timeline = build_timeline(

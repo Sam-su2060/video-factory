@@ -1,0 +1,265 @@
+#!/usr/bin/env node
+/**
+ * Fast Node SSR contract & focus-reactivity verifier for Remotion scenes.
+ * Bundles AgentSkillsVideo.tsx once per source-hash in /tmp and SSR-renders
+ * representative beats per section to catch text-density errors, invalid focus
+ * bounds, runtime exceptions, and non-reactive focus props (code_defect).
+ */
+import crypto from "node:crypto";
+import fs from "node:fs";
+import Module from "node:module";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const remotionDir = path.resolve(__dirname, "..");
+const require = createRequire(path.join(remotionDir, "package.json"));
+
+function collectSourceDigest() {
+  const hash = crypto.createHash("sha256");
+  const roots = [
+    path.join(remotionDir, "src", "compositions", "AgentSkillsVideo.tsx"),
+    path.join(remotionDir, "src", "visualBeats.ts"),
+    path.join(remotionDir, "src", "theme", "tokens.ts"),
+  ];
+  for (const dirName of ["scenes", "components"]) {
+    const dirPath = path.join(remotionDir, "src", dirName);
+    if (fs.existsSync(dirPath)) {
+      for (const entry of fs.readdirSync(dirPath).sort()) {
+        if (entry.endsWith(".ts") || entry.endsWith(".tsx")) {
+          roots.push(path.join(dirPath, entry));
+        }
+      }
+    }
+  }
+  for (const filePath of roots) {
+    if (fs.existsSync(filePath)) {
+      hash.update(filePath);
+      hash.update(fs.readFileSync(filePath));
+    }
+  }
+  return hash.digest("hex").slice(0, 16);
+}
+
+function loadBundle() {
+  const esbuild = require("esbuild");
+  const sourceHash = collectSourceDigest();
+  const bundlePath = path.join("/tmp", `vf-ssr-cache-${sourceHash}.cjs`);
+  if (!fs.existsSync(bundlePath)) {
+    const tmpOut = `${bundlePath}.${process.pid}.tmp`;
+    esbuild.buildSync({
+      entryPoints: [path.join(remotionDir, "src", "compositions", "AgentSkillsVideo.tsx")],
+      outfile: tmpOut,
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+      loader: { ".woff2": "dataurl" },
+      external: [
+        "react",
+        "react/jsx-runtime",
+        "react-dom",
+        "remotion",
+        "@remotion/three",
+        "three",
+        "lucide-react",
+      ],
+    });
+    fs.renameSync(tmpOut, bundlePath);
+  }
+  return bundlePath;
+}
+
+function parseProps() {
+  const args = process.argv.slice(2);
+  let propsPath = "";
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--props" && i + 1 < args.length) {
+      propsPath = args[i + 1];
+      i++;
+    }
+  }
+  const raw = propsPath ? fs.readFileSync(propsPath, "utf-8") : fs.readFileSync(0, "utf-8");
+  return JSON.parse(raw);
+}
+
+function extractAttrValues(html, attrName) {
+  const re = new RegExp(`${attrName}="([^"]*)"`, "g");
+  const out = [];
+  let match;
+  while ((match = re.exec(html)) !== null) {
+    out.push(match[1]);
+  }
+  return out;
+}
+
+function main() {
+  const props = parseProps();
+  const bundlePath = loadBundle();
+
+  let currentFrame = 0;
+  let totalDurationFrames = Number(props.total_duration_frames || props.render_timing?.total_duration_frames || 300);
+
+  const origLoad = Module._load;
+  const React = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const interp = (v, inp, out) => {
+    const t = Math.max(0, Math.min(1, (v - inp[0]) / Math.max(1e-6, inp[1] - inp[0])));
+    return out[0] + t * (out[1] - out[0]);
+  };
+  const remotionMock = {
+    AbsoluteFill: ({ children, style }) => React.createElement("div", { style }, children),
+    Audio: () => null,
+    Sequence: ({ children }) => React.createElement("div", null, children),
+    Img: () => null,
+    Easing: {
+      bezier: () => (t) => t,
+      inOut: (f) => f,
+      in: (f) => f,
+      out: (f) => f,
+      ease: (t) => t,
+      linear: (t) => t,
+    },
+    interpolate: interp,
+    spring: () => 1,
+    useCurrentFrame: () => currentFrame,
+    useVideoConfig: () => ({ fps: 30, width: 1920, height: 1080, durationInFrames: totalDurationFrames }),
+    staticFile: (p) => p,
+    continueRender: () => {},
+    delayRender: () => 0,
+  };
+
+  Module._load = function (request, parent, isMain) {
+    if (request === "remotion") {
+      return remotionMock;
+    }
+    return origLoad.apply(this, arguments);
+  };
+
+  const { SectionVisual } = require(bundlePath);
+  const sections = Array.isArray(props.sections) ? props.sections : [];
+  const timingSections = Array.isArray(props.render_timing?.sections) ? props.render_timing.sections : [];
+  const evidence = Array.isArray(props.visual_evidence) ? props.visual_evidence : [];
+  const receipts = Array.isArray(props.evidence_shots) ? props.evidence_shots : [];
+  const theme = { bg1: "#070b14", bg2: "#0f172a", accent: "#38bdf8" };
+  const editorialStyle = String(props.theme_palette || "").trim().toLowerCase() === "editorial-obsidian";
+
+  const anomalies = [];
+  let beatsChecked = 0;
+
+  sections.forEach((section, secIdx) => {
+    const tSec = timingSections[secIdx] || { start_frame: 0, end_frame: Math.max(30, Math.round((section.duration_seconds || 6) * 30)) };
+    const secStart = Number(tSec.start_frame || 0);
+    const secDur = Math.max(1, Number(tSec.end_frame || secStart + 30) - secStart);
+    const beats = Array.isArray(section.beats) && section.beats.length > 0
+      ? section.beats
+      : [{ anchor_id: "default", start_frame: secStart, end_frame: secStart + secDur }];
+
+    // Sample up to 6 distinct beats evenly so SSR stays fast on long videos.
+    const step = beats.length > 6 ? (beats.length - 1) / 5 : 1;
+    const sampledIndices = [];
+    for (let i = 0; i < (beats.length > 6 ? 6 : beats.length); i++) {
+      sampledIndices.push(Math.min(beats.length - 1, Math.round(i * step)));
+    }
+    const uniqueIndices = [...new Set(sampledIndices)];
+
+    const renderedByBeat = [];
+    for (const bIdx of uniqueIndices) {
+      const beat = beats[bIdx];
+      const midGlobal = Math.floor((Number(beat.start_frame || secStart) + Number(beat.end_frame || secStart + secDur)) / 2);
+      currentFrame = Math.max(0, midGlobal - secStart);
+      beatsChecked += 1;
+      try {
+        const html = renderToStaticMarkup(
+          React.createElement(SectionVisual, {
+            section,
+            theme,
+            topic: String(props.title || "Video"),
+            sectionStartFrame: secStart,
+            sectionDurationFrames: secDur,
+            sectionIndex: secIdx,
+            evidence,
+            receipts,
+            editorialStyle,
+          }),
+        );
+        renderedByBeat.push({ beat, html });
+      } catch (err) {
+        const msg = String(err && err.message ? err.message : err);
+        let code = "ssr_render_exception";
+        let owner = "code_defect";
+        if (/density|overflow|line/i.test(msg)) {
+          code = "text_density_overflow";
+          owner = "content_fixable";
+        } else if (/Invalid .* focus|Source-line focus/i.test(msg)) {
+          code = "ssr_invalid_focus_index";
+          owner = "plan_fixable";
+        }
+        anomalies.push({
+          code,
+          owner,
+          severity: "error",
+          section_index: secIdx,
+          section_id: String(section.id || `section_${secIdx}`),
+          beat_index: bIdx,
+          message: msg.slice(0, 240),
+        });
+      }
+    }
+
+    // Focus reactivity check: if a section emits multiple distinct focus_index values
+    // (or distinct key_point_index values on an InsightList), the rendered DOM must react.
+    const focusRenders = renderedByBeat.filter((r) => r.beat?.focal_target?.focus_index !== undefined && r.beat?.focal_target?.focus_index !== null);
+    const distinctFocus = new Set(focusRenders.map((r) => r.beat.focal_target.focus_index));
+    if (distinctFocus.size >= 2) {
+      const distinctHtml = new Set(focusRenders.map((r) => r.html));
+      if (distinctHtml.size < 2) {
+        anomalies.push({
+          code: "ui_focus_not_reactive",
+          owner: "code_defect",
+          severity: "error",
+          section_index: secIdx,
+          section_id: String(section.id || `section_${secIdx}`),
+          message: "Changing beat focal_target.focus_index produced identical SSR DOM output",
+        });
+      }
+    }
+
+    const insightRenders = renderedByBeat.filter(
+      (r) => r.html.includes('data-insight-list="true"') && r.beat?.focal_target?.key_point_index !== undefined && r.beat?.focal_target?.key_point_index !== null,
+    );
+    const kpVisibleCap = Math.min(3, Array.isArray(section.key_points) ? section.key_points.length : 0);
+    const boundedKp = new Set(
+      insightRenders
+        .map((r) => Number(r.beat.focal_target.key_point_index))
+        .filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < kpVisibleCap),
+    );
+    if (kpVisibleCap >= 2 && boundedKp.size >= 2) {
+      const activeAttrs = new Set(insightRenders.flatMap((r) => extractAttrValues(r.html, "data-active-insight")));
+      if (activeAttrs.size < 2) {
+        anomalies.push({
+          code: "ui_focus_not_reactive",
+          owner: "code_defect",
+          severity: "error",
+          section_index: secIdx,
+          section_id: String(section.id || `section_${secIdx}`),
+          message: "InsightList data-active-insight did not change across distinct key_point_index beats",
+        });
+      }
+    }
+  });
+
+  const ok = anomalies.length === 0;
+  process.stdout.write(
+    JSON.stringify({
+      ok,
+      ssr_status: ok ? "pass" : "fail",
+      sections_checked: sections.length,
+      beats_checked: beatsChecked,
+      anomalies,
+    }) + "\n",
+  );
+}
+
+main();

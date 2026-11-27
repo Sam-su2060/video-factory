@@ -41,6 +41,7 @@ def release_sources(repo):
     sources["helpers/video_factory_release.py"] = repo / "scripts/video_factory_release.py"
     sources["remotion/scripts/precompute-shiki-tokens.mjs"] = repo / "video-factory/remotion/scripts/precompute-shiki-tokens.mjs"
     sources["remotion/scripts/precompute-elk-layout.mjs"] = repo / "video-factory/remotion/scripts/precompute-elk-layout.mjs"
+    sources["remotion/scripts/verify-ssr-contract.mjs"] = repo / "video-factory/remotion/scripts/verify-ssr-contract.mjs"
     for name in ("requirements.in", "requirements.lock", "build/Dockerfile", "build/ensure-browser.cjs", "build/check-ffmpeg-security.py"):
         sources[name] = repo / "video-factory" / name
     for name in ("worker.cjs", "dom.cjs"):

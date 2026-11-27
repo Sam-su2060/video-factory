@@ -49,11 +49,32 @@ def input_digest(value):
                                      ensure_ascii=True, allow_nan=False).encode()).hexdigest()
 
 
+_DIGIT_WORDS = {
+    "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4",
+    "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
+}
+_SPOKEN_DECIMAL_RE = re.compile(
+    r"\b(" + "|".join(_DIGIT_WORDS) + r"|\d+)\s+point\s+((?:(?:" + "|".join(_DIGIT_WORDS) + r"|\d)\s+){0,3}(?:" + "|".join(_DIGIT_WORDS) + r"|\d))\b",
+    re.IGNORECASE,
+)
+
+
+def _normalize_spoken_decimals(text):
+    def _replace(match):
+        whole_raw = match.group(1).lower()
+        whole = _DIGIT_WORDS.get(whole_raw, whole_raw)
+        frac_parts = [_DIGIT_WORDS.get(tok.lower(), tok) for tok in match.group(2).split()]
+        return f"{whole}.{''.join(frac_parts)}"
+
+    return _SPOKEN_DECIMAL_RE.sub(_replace, text)
+
+
 def numeric_tokens(text):
     # URLs and chapter timecodes are provenance/timing, not quantities. Chapter
     # titles and all other digits (including versions/code) are still inspected.
     text = re.sub(r"https?://\S+", " ", text)
     text = re.sub(r"(?m)^\d{1,2}:\d{2}(?::\d{2})?\s+", "", text)
+    text = _normalize_spoken_decimals(text)
     tokens = []
     for match in NUMBER_RE.finditer(text):
         raw = match.group().lower()

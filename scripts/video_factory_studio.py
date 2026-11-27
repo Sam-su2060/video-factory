@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import re
+import sqlite3
 import sys
 import urllib.error
 import urllib.request
@@ -26,6 +27,7 @@ for _app in (_source_root / "video-factory/app", _source_root / "app"):
         sys.path.insert(0, str(_app))
         break
 from video_factory.state import StateError, atomic_write_json, file_lock, read_json, utc_now
+from video_factory.stages.lesson_memory import LessonMemoryError, list_lessons, record_operator_lesson
 
 
 DEFAULT_HOST = "127.0.0.1"
@@ -150,6 +152,7 @@ PREVIEW_STAGES = {
     "architect",
     "script",
     "polish",
+    "verify",
     "text_checks",
     "audio",
     "diagram",
@@ -796,6 +799,17 @@ class JobReader:
                     "effective_three_pilot_enabled": bool(decision_data.get("effective_three_pilot_enabled")),
                     "effective_diagram_engine": str(decision_data.get("effective_diagram_engine") or ""),
                     "rationale": decision_data.get("rationale") if isinstance(decision_data.get("rationale"), dict) else {},
+                }
+            verification_data = self._read_optional_json(job_dir / "verification.json")
+            if isinstance(verification_data, dict) and verification_data.get("status"):
+                summary["verification"] = {
+                    "status": str(verification_data.get("status") or "unknown"),
+                    "attempts": int(verification_data.get("attempts") or 0),
+                    "initial_errors": int(verification_data.get("initial_errors") or 0),
+                    "remaining_errors": int(verification_data.get("remaining_errors") or 0),
+                    "repaired_codes": [str(c) for c in (verification_data.get("repaired_codes") or [])[:12]],
+                    "code_defects": len(verification_data.get("code_defects") or []),
+                    "lessons_applied_count": int(verification_data.get("lessons_applied_count") or 0),
                 }
         return summary
 
@@ -1565,6 +1579,10 @@ async function selectJob(jobId, updateUrl = true) {
   if (job.script_model) {
     qcPills.appendChild(el("span", { className: "pill" }, "model: " + job.script_model + (job.reasoning_effort ? " (" + job.reasoning_effort + ")" : "")));
   }
+  if (job.verification && job.verification.status) {
+    const v = job.verification;
+    qcPills.appendChild(el("span", { className: "pill" }, "verify: " + v.status + " (" + v.remaining_errors + " err, " + v.attempts + " tries)"));
+  }
 
   const seo = job.seo || {};
   document.getElementById("seo-title").textContent = seo.youtube_title || "(pending)";
@@ -1999,6 +2017,19 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"ok": True, "jobs": srv.job_reader.list_jobs()})
             return
 
+        if path == "/api/lessons":
+            db_path = Path(os.environ.get("VIDEO_FACTORY_LESSON_MEMORY_PATH") or (srv.job_reader.data_root / "_memory" / "lessons.sqlite"))
+            try:
+                lessons = list_lessons(db_path)
+            except LessonMemoryError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+            except (OSError, sqlite3.Error):
+                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "lesson_store_unavailable"})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, "lessons": lessons})
+            return
+
         if path.startswith("/api/jobs/"):
             job_id = path.removeprefix("/api/jobs/").strip("/")
             try:
@@ -2216,6 +2247,26 @@ class StudioHandler(BaseHTTPRequestHandler):
             srv: StudioHTTPServer = self.server  # type: ignore[assignment]
             record = srv.defaults_store.reset()
             self._send_json(HTTPStatus.OK, {"ok": True, **record})
+            return
+        if path == "/api/lessons":
+            srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+            db_path = Path(os.environ.get("VIDEO_FACTORY_LESSON_MEMORY_PATH") or (srv.job_reader.data_root / "_memory" / "lessons.sqlite"))
+            try:
+                lesson = record_operator_lesson(
+                    db_path,
+                    anomaly_code=str(body.get("anomaly_code") or ""),
+                    rule_text=body.get("rule_text"),
+                    request_category=str(body.get("request_category") or "*"),
+                    scene_type=str(body.get("scene_type") or "*"),
+                    job_id=str(body.get("job_id") or "operator"),
+                )
+            except LessonMemoryError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+            except (OSError, sqlite3.Error):
+                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "lesson_store_unavailable"})
+                return
+            self._send_json(HTTPStatus.CREATED, {"ok": True, "lesson": lesson})
             return
         if path == "/api/jobs/start":
             self._handle_job_start(body)
