@@ -1,0 +1,474 @@
+"""Topic-tailored hybrid thumbnail generation (stdlib-only HTTP/FFmpeg orchestration).
+
+Generates a text-free 16:9 topic visual via OpenRouter's multimodal image endpoint
+(e.g. ``google/gemini-3.1-flash-image``), normalizes it to 1280x720 PNG, and
+provides size-enforcement helpers to keep final composited thumbnails strictly
+under YouTube's 2 MiB custom thumbnail limit.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+from typing import Any, Callable
+import urllib.error
+import urllib.request
+
+
+THUMBNAIL_MODES = ("auto", "ai_hybrid", "remotion_template")
+DEFAULT_THUMBNAIL_MODE = "ai_hybrid"
+DEFAULT_THUMBNAIL_IMAGE_MODEL = "google/gemini-3.1-flash-image"
+OPENROUTER_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}/[a-z0-9][a-z0-9._:-]{0,80}$")
+
+THUMBNAIL_WIDTH = 1280
+THUMBNAIL_HEIGHT = 720
+MAX_YOUTUBE_THUMBNAIL_BYTES = 2 * 1024 * 1024
+SAFE_YOUTUBE_PNG_TARGET_BYTES = 1_950_000
+MAX_RAW_IMAGE_BYTES = 16 * 1024 * 1024
+MAX_CUSTOM_PROMPT_CHARS = 600
+
+_PALETTE_MOODS: dict[str, str] = {
+    "midnight-cyan": "deep midnight navy background with glowing electric cyan and cobalt highlights",
+    "teal-frost": "dark slate-teal obsidian atmosphere with crisp frost-cyan and aquamarine highlights",
+    "indigo-violet": "deep indigo-black studio lighting with luminous violet and electric purple energy accents",
+    "emerald-ops": "dark obsidian operations-center backdrop with luminous emerald green and teal telemetry accents",
+    "purple-neon": "deep dark obsidian background with vivid electric purple and magenta-cyan studio rim lighting",
+    "amber-incident": "dark charcoal slate lighting with warm glowing amber-gold and subtle coral highlights",
+    "rose-pulse": "deep dark obsidian studio lighting with vibrant rose-crimson and electric violet highlights",
+    "editorial-obsidian": "matte dark obsidian editorial studio lighting with crisp silver-white and subtle cyan-violet accents",
+}
+
+_FRAME_MOODS: dict[str, str] = {
+    "purple": "electric purple and cyan studio accent lighting",
+    "cyan": "neon cyan and deep cobalt studio accent lighting",
+    "emerald": "luminous emerald and dark teal studio accent lighting",
+    "blue": "crisp sapphire blue and ice-cyan studio accent lighting",
+    "amber": "warm amber gold and obsidian studio accent lighting",
+    "rose": "vivid rose-pink and violet studio accent lighting",
+}
+
+_DATA_URI_RE = re.compile(r"^data:image/([a-zA-Z0-9.+-]+);base64,(.+)$", re.DOTALL)
+
+
+def normalize_thumbnail_mode(value: Any, *, default: str = "") -> str:
+    """Validate thumbnail generation mode; empty/default returns ``default``."""
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ValueError("thumbnail_mode must be a string")
+    cleaned = value.strip().lower()
+    if cleaned in {"", "default"}:
+        return default
+    if cleaned not in THUMBNAIL_MODES:
+        raise ValueError(f"Invalid thumbnail_mode: {value!r}")
+    return cleaned
+
+
+def normalize_thumbnail_model(value: Any, *, default: str = DEFAULT_THUMBNAIL_IMAGE_MODEL) -> str:
+    """Validate an OpenRouter provider/model slug for thumbnail art generation."""
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ValueError("thumbnail_model must be a string")
+    cleaned = value.strip()
+    if cleaned.lower() in {"", "auto", "default"}:
+        return default
+    if len(cleaned) > 120 or ".." in cleaned or OPENROUTER_MODEL_RE.fullmatch(cleaned) is None:
+        raise ValueError(f"Invalid thumbnail_model: {value!r}")
+    return cleaned
+
+
+def resolve_effective_thumbnail_mode(requested_mode: str, *, env_default: str, has_api_key: bool) -> str:
+    """Resolve ``auto``/empty mode into concrete ``ai_hybrid`` or ``remotion_template``."""
+    mode = normalize_thumbnail_mode(requested_mode, default="") or normalize_thumbnail_mode(
+        env_default, default=DEFAULT_THUMBNAIL_MODE
+    )
+    if mode == "remotion_template":
+        return "remotion_template"
+    if not has_api_key:
+        return "remotion_template"
+    return "ai_hybrid"
+
+
+def sanitize_visual_prompt(value: Any, *, max_chars: int = MAX_CUSTOM_PROMPT_CHARS) -> str:
+    if not isinstance(value, str):
+        return ""
+    cleaned = " ".join(value.split()).strip()
+    return cleaned[:max_chars]
+
+
+def build_thumbnail_visual_prompt(
+    *,
+    topic: str,
+    title: str = "",
+    subtitle: str = "",
+    theme_palette: str = "",
+    frame_color: str = "",
+    sections: list[dict[str, Any]] | None = None,
+    llm_visual_prompt: str = "",
+    custom_prompt: str = "",
+) -> str:
+    """Compose a text-free 16:9 YouTube thumbnail artwork prompt tailored to the topic."""
+    subject_override = sanitize_visual_prompt(custom_prompt) or sanitize_visual_prompt(llm_visual_prompt)
+    clean_topic = sanitize_visual_prompt(topic or title, max_chars=240) or "modern software architecture"
+    clean_sub = sanitize_visual_prompt(subtitle, max_chars=160)
+
+    section_cues: list[str] = []
+    if isinstance(sections, list):
+        for sec in sections[:4]:
+            if isinstance(sec, dict):
+                sec_title = sanitize_visual_prompt(sec.get("section_title") or "", max_chars=60)
+                if sec_title:
+                    section_cues.append(sec_title)
+
+    mood = (
+        _PALETTE_MOODS.get((theme_palette or "").strip().lower())
+        or _FRAME_MOODS.get((frame_color or "").strip().lower())
+        or _PALETTE_MOODS["editorial-obsidian"]
+    )
+
+    if subject_override:
+        scene_core = subject_override
+    else:
+        cue_str = f" incorporating subtle visual motifs inspired by {', '.join(section_cues)}" if section_cues else ""
+        sub_str = f" ({clean_sub})" if clean_sub and clean_sub.lower() != clean_topic.lower() else ""
+        scene_core = (
+            f"A dramatic, sleek 3D isometric editorial tech illustration visualizing the core concept of "
+            f"'{clean_topic}'{sub_str}{cue_str}, rendered with glossy glass-and-metal architectural forms, "
+            f"volumetric light beams, and crisp depth of field"
+        )
+
+    return (
+        f"Create a high-impact 16:9 widescreen YouTube thumbnail background illustration. "
+        f"Visual scene: {scene_core}. "
+        f"Lighting and palette: {mood}. "
+        f"Composition rules: Place the main glowing focal subject clearly on the RIGHT 55% of the frame, "
+        f"and keep the LEFT 45% dark, clean, uncluttered negative space suitable for large headline text overlay. "
+        f"Ultra-clean modern technical aesthetic, high contrast, sharp studio rendering. "
+        f"STRICT REQUIREMENT: Absolutely NO text, NO letters, NO numbers, NO words, NO typography, "
+        f"NO watermarks, NO UI screenshots with readable labels, and NO borders or frames."
+    )
+
+
+def _sniff_image_format(data: bytes) -> str | None:
+    if len(data) < 12:
+        return None
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def _decode_data_uri(uri: str) -> tuple[bytes, str] | None:
+    match = _DATA_URI_RE.match(uri.strip())
+    if not match:
+        return None
+    b64_payload = re.sub(r"\s+", "", match.group(2))
+    if len(b64_payload) > (MAX_RAW_IMAGE_BYTES * 4) // 3 + 16:
+        raise ValueError("generated image exceeds maximum size limit")
+    try:
+        raw = base64.b64decode(b64_payload, validate=True)
+    except Exception as exc:
+        raise ValueError("invalid base64 image data URI") from exc
+    if not 0 < len(raw) <= MAX_RAW_IMAGE_BYTES:
+        raise ValueError("generated image size out of bounds")
+    fmt = _sniff_image_format(raw)
+    if fmt is None:
+        raise ValueError("unsupported generated image binary format")
+    return raw, fmt
+
+
+def extract_openrouter_image_bytes(payload: dict[str, Any]) -> tuple[bytes, str]:
+    """Extract raw PNG/JPEG/WebP bytes from OpenRouter chat-completions or images responses."""
+    if not isinstance(payload, dict):
+        raise ValueError("image response payload must be a JSON object")
+
+    # 1. Chat Completions multimodal format: choices[0].message.images[*].image_url.url
+    choices = payload.get("choices")
+    if isinstance(choices, list) and choices:
+        first = choices[0] if isinstance(choices[0], dict) else {}
+        message = first.get("message") if isinstance(first.get("message"), dict) else {}
+
+        images = message.get("images")
+        if isinstance(images, list):
+            for item in images:
+                if isinstance(item, dict):
+                    img_url = item.get("image_url")
+                    url_val = img_url.get("url") if isinstance(img_url, dict) else (img_url if isinstance(img_url, str) else item.get("url"))
+                    if isinstance(url_val, str) and url_val.strip().startswith("data:image/"):
+                        decoded = _decode_data_uri(url_val)
+                        if decoded is not None:
+                            return decoded
+                    b64_direct = item.get("b64_json") or item.get("data")
+                    if isinstance(b64_direct, str) and b64_direct.strip():
+                        raw = base64.b64decode(re.sub(r"\s+", "", b64_direct), validate=True)
+                        fmt = _sniff_image_format(raw)
+                        if fmt is not None and len(raw) <= MAX_RAW_IMAGE_BYTES:
+                            return raw, fmt
+                elif isinstance(item, str) and item.strip().startswith("data:image/"):
+                    decoded = _decode_data_uri(item)
+                    if decoded is not None:
+                        return decoded
+
+        # Some multimodal providers return content parts with image_url data URIs.
+        content = message.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                img_url = part.get("image_url")
+                url_val = img_url.get("url") if isinstance(img_url, dict) else (img_url if isinstance(img_url, str) else None)
+                if isinstance(url_val, str) and url_val.strip().startswith("data:image/"):
+                    decoded = _decode_data_uri(url_val)
+                    if decoded is not None:
+                        return decoded
+                inline = part.get("inline_data")
+                if isinstance(inline, dict) and isinstance(inline.get("data"), str):
+                    raw = base64.b64decode(re.sub(r"\s+", "", inline["data"]), validate=True)
+                    fmt = _sniff_image_format(raw)
+                    if fmt is not None and len(raw) <= MAX_RAW_IMAGE_BYTES:
+                        return raw, fmt
+
+    # 2. Dedicated Images API format: data[0].b64_json
+    data_list = payload.get("data")
+    if isinstance(data_list, list):
+        for entry in data_list:
+            if not isinstance(entry, dict):
+                continue
+            b64_val = entry.get("b64_json")
+            if isinstance(b64_val, str) and b64_val.strip():
+                if len(b64_val) > (MAX_RAW_IMAGE_BYTES * 4) // 3 + 16:
+                    raise ValueError("generated image exceeds maximum size limit")
+                raw = base64.b64decode(re.sub(r"\s+", "", b64_val), validate=True)
+                fmt = _sniff_image_format(raw)
+                if fmt is not None and 0 < len(raw) <= MAX_RAW_IMAGE_BYTES:
+                    return raw, fmt
+            url_val = entry.get("url")
+            if isinstance(url_val, str) and url_val.strip().startswith("data:image/"):
+                decoded = _decode_data_uri(url_val)
+                if decoded is not None:
+                    return decoded
+
+    raise ValueError("no valid inline image returned by provider")
+
+
+def request_openrouter_thumbnail_art(
+    prompt: str,
+    *,
+    api_key: str,
+    model: str = DEFAULT_THUMBNAIL_IMAGE_MODEL,
+    base_url: str = "https://openrouter.ai/api/v1",
+    timeout: float = 90.0,
+    urlopen_fn: Callable[..., Any] | None = None,
+) -> tuple[bytes, str, dict[str, Any]]:
+    """Request a 16:9 topic illustration from OpenRouter and return ``(raw_bytes, ext, usage)``."""
+    key = (api_key or "").strip()
+    if not key:
+        raise ValueError("OPENROUTER_API_KEY is required for AI thumbnail artwork")
+    validated_model = normalize_thumbnail_model(model)
+    endpoint = f"{base_url.rstrip('/')}/chat/completions"
+    body = json.dumps(
+        {
+            "model": validated_model,
+            "modalities": ["image", "text"],
+            "messages": [{"role": "user", "content": prompt}],
+            "image_config": {"aspect_ratio": "16:9"},
+        },
+        ensure_ascii=True,
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://video-factory.local",
+            "X-Title": "Video Factory Thumbnail Generator",
+        },
+    )
+    opener = urlopen_fn or urllib.request.urlopen
+    try:
+        with opener(req, timeout=timeout) as resp:
+            raw_text = resp.read(MAX_RAW_IMAGE_BYTES * 2).decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        code = exc.code
+        exc.close()
+        raise RuntimeError(f"openrouter_image_http_{code}") from None
+    except Exception:
+        raise RuntimeError("openrouter_image_request_failed") from None
+
+    try:
+        parsed = json.loads(raw_text)
+    except ValueError:
+        raise RuntimeError("openrouter_image_invalid_json") from None
+
+    img_bytes, img_fmt = extract_openrouter_image_bytes(parsed)
+    usage = parsed.get("usage") if isinstance(parsed.get("usage"), dict) else {}
+    return img_bytes, img_fmt, usage
+
+
+def normalize_background_to_png(
+    raw_bytes: bytes,
+    raw_ext: str,
+    dest_png: Path,
+    *,
+    run_subprocess_fn: Callable[..., Any],
+    timeout_secs: int = 60,
+) -> Path:
+    """Convert raw AI image bytes into a clean 1280x720 cover-cropped PNG atomically."""
+    if not raw_bytes or raw_ext not in {"png", "jpg", "webp"}:
+        raise ValueError("invalid raw thumbnail background bytes")
+    dest_png = Path(dest_png)
+    dest_png.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="vf-thumb-bg-", dir=str(dest_png.parent)) as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        src = tmp_root / f"source.{raw_ext}"
+        out = tmp_root / "normalized.png"
+        src.write_bytes(raw_bytes)
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(src),
+            "-vf",
+            f"scale={THUMBNAIL_WIDTH}:{THUMBNAIL_HEIGHT}:force_original_aspect_ratio=increase,"
+            f"crop={THUMBNAIL_WIDTH}:{THUMBNAIL_HEIGHT},format=rgb24",
+            "-frames:v",
+            "1",
+            "-compression_level",
+            "9",
+            str(out),
+        ]
+        res = run_subprocess_fn(cmd, timeout_secs)
+        if getattr(res, "returncode", 1) != 0 or not out.exists() or out.stat().st_size <= 0:
+            raise RuntimeError("ffmpeg_thumbnail_normalize_failed")
+        os.replace(out, dest_png)
+        try:
+            os.chmod(dest_png, 0o600)
+        except OSError:
+            pass
+    return dest_png
+
+
+def ensure_youtube_png_size_limit(
+    png_path: Path,
+    *,
+    run_subprocess_fn: Callable[..., Any],
+    max_bytes: int = SAFE_YOUTUBE_PNG_TARGET_BYTES,
+    timeout_secs: int = 60,
+) -> dict[str, Any]:
+    """Ensure a 1280x720 PNG thumbnail stays strictly under YouTube's 2 MiB ceiling.
+
+    If the raw PNG exceeds ``max_bytes``, re-encodes with high-compression RGB PNG first,
+    then applies two-pass FFmpeg palette quantization (preserving valid 1280x720 PNG format)
+    so the file stays sharp and strictly compliant with YouTube's 2 MiB limit.
+    """
+    png_path = Path(png_path)
+    if not png_path.is_file():
+        raise FileNotFoundError(f"Thumbnail PNG not found: {png_path}")
+    initial_size = png_path.stat().st_size
+    if initial_size <= max_bytes:
+        return {
+            "optimized": False,
+            "initial_size_bytes": initial_size,
+            "final_size_bytes": initial_size,
+            "sha256": hashlib.sha256(png_path.read_bytes()).hexdigest(),
+        }
+
+    with tempfile.TemporaryDirectory(prefix="vf-thumb-opt-", dir=str(png_path.parent)) as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        # Pass 1: lossless high-compression PNG re-encode.
+        recompressed = tmp_root / "recompressed.png"
+        res1 = run_subprocess_fn(
+            [
+                "ffmpeg",
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(png_path),
+                "-frames:v",
+                "1",
+                "-compression_level",
+                "9",
+                str(recompressed),
+            ],
+            timeout_secs,
+        )
+        if getattr(res1, "returncode", 1) == 0 and recompressed.is_file() and 0 < recompressed.stat().st_size <= max_bytes:
+            os.replace(recompressed, png_path)
+            return {
+                "optimized": True,
+                "strategy": "png_compression_9",
+                "initial_size_bytes": initial_size,
+                "final_size_bytes": png_path.stat().st_size,
+                "sha256": hashlib.sha256(png_path.read_bytes()).hexdigest(),
+            }
+
+        # Pass 2: high-quality palette-quantized PNG (stays valid 1280x720 PNG, typically 350-750 KB).
+        for max_colors in (256, 192, 128):
+            quantized = tmp_root / f"quantized_{max_colors}.png"
+            vf = (
+                f"split[s0][s1];"
+                f"[s0]palettegen=max_colors={max_colors}:stats_mode=full:reserve_transparent=0[p];"
+                f"[s1][p]paletteuse=dither=sierra2_4a"
+            )
+            res2 = run_subprocess_fn(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-v",
+                    "error",
+                    "-i",
+                    str(png_path),
+                    "-filter_complex",
+                    vf,
+                    "-frames:v",
+                    "1",
+                    "-compression_level",
+                    "9",
+                    str(quantized),
+                ],
+                timeout_secs,
+            )
+            if getattr(res2, "returncode", 1) == 0 and quantized.is_file() and 0 < quantized.stat().st_size <= max_bytes:
+                os.replace(quantized, png_path)
+                return {
+                    "optimized": True,
+                    "strategy": f"palette_{max_colors}",
+                    "initial_size_bytes": initial_size,
+                    "final_size_bytes": png_path.stat().st_size,
+                    "sha256": hashlib.sha256(png_path.read_bytes()).hexdigest(),
+                }
+
+    final_size = png_path.stat().st_size
+    return {
+        "optimized": False,
+        "strategy": "limit_exceeded",
+        "initial_size_bytes": initial_size,
+        "final_size_bytes": final_size,
+        "within_limit": final_size <= MAX_YOUTUBE_THUMBNAIL_BYTES,
+        "sha256": hashlib.sha256(png_path.read_bytes()).hexdigest(),
+    }
+
+
+def stage_background_for_remotion(src_png: Path, remotion_dir: Path, job_id: str) -> tuple[Path, str]:
+    """Copy a local normalized background PNG into Remotion public/generated/<job_id>/."""
+    safe_job = re.sub(r"[^A-Za-z0-9_-]", "", job_id or "thumb") or "thumb"
+    stage_dir = Path(remotion_dir) / "public" / "generated" / f"{safe_job}_thumb"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    staged = stage_dir / "thumb_bg.png"
+    shutil.copyfile(src_png, staged)
+    return stage_dir, f"generated/{safe_job}_thumb/thumb_bg.png"

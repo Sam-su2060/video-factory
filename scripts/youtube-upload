@@ -303,6 +303,7 @@ def _sync_live_attachments_locked(
 
 
 def upload_video(job_dir, video_path, metadata, token_factory, *, timeout_secs=120, force=False,
+                 operator_approved_private=False,
                  attachment_transport=None, attachment_request=None, attachment_backend=None,
                  thumbnail_path=None, captions_path=None, caption_language="en", caption_name="English"):
     """At-most-one active upload attempt per job; uncertain completion never reinserts.
@@ -313,12 +314,17 @@ def upload_video(job_dir, video_path, metadata, token_factory, *, timeout_secs=1
     job_dir, video_path = Path(job_dir), Path(video_path)
     attachment_injected = attachment_transport is not None or attachment_request is not None or attachment_backend is not None
     if attachment_injected:
-        if attachment_transport is None or attachment_request is None or force:
+        if attachment_transport is None or attachment_request is None or force or operator_approved_private:
             raise UploadError("Attachment simulation requires both fixture injections and forbids force", 409, "blocked_attachment_simulation")
         from video_factory.youtube_attachments import simulate_attachments_locked, validate_simulation_job_dir, validate_fixture_backend
         validate_fixture_backend(attachment_backend, transport=attachment_transport, request=attachment_request)
         job_dir = validate_simulation_job_dir(job_dir)
     else:
+        if operator_approved_private:
+            if (metadata.get("status") or {}).get("privacyStatus") != "private":
+                raise UploadError("Operator-approved uploads must be private", 400, "invalid_privacy")
+            if job_dir.is_symlink() or not job_dir.name.startswith("job_"):
+                raise UploadError("Operator-approved upload requires a factory job directory", 400, "invalid_job_dir")
         thumbnail_info = _validate_attachment_file(
             thumbnail_path, allowed_exts=THUMBNAIL_MIME_TYPES, max_bytes=MAX_THUMBNAIL_BYTES, label="Thumbnail"
         ) if thumbnail_path is not None else None
@@ -373,6 +379,29 @@ def upload_video(job_dir, video_path, metadata, token_factory, *, timeout_secs=1
         if not force and youtube.get("media_sha256") and current_hash != youtube["media_sha256"]:
             raise StateConflict("Media changed during an upload; operator reconciliation required")
         def checked_qc():
+            if operator_approved_private:
+                if (metadata.get("status") or {}).get("privacyStatus") != "private":
+                    raise UploadError("Operator-approved uploads must be private", 400, "invalid_privacy")
+                if job_dir.is_symlink() or video_path.is_symlink() or not video_path.resolve().is_relative_to(job_dir.resolve()):
+                    raise UploadError("Selected media is outside job directory", 409, "blocked_qc")
+                current_lifecycle = read_json(job_dir / "status.json")
+                if not current_lifecycle or current_lifecycle.get("status") != "completed" or current_lifecycle.get("artifacts_expired"):
+                    raise UploadError("Job is not completed or has expired", 409, "blocked_qc")
+                live_hash = file_sha256(video_path) if video_path.is_file() else None
+                if not live_hash or live_hash != current_hash:
+                    raise UploadError("Media changed during operator-approved upload", 409, "blocked_qc")
+                binding_payload = {
+                    "approval_mode": "operator_private_review",
+                    "job_id": job_dir.name,
+                    "media_sha256": live_hash,
+                    "metadata_sha256": digest(metadata),
+                }
+                return {
+                    "binding_digest": digest(binding_payload),
+                    "metadata_sha256": digest(metadata),
+                    "media_sha256": live_hash,
+                    "approval_mode": "operator_private_review",
+                }
             try:
                 return require_upload_qc(job_dir, video_path, metadata)
             except UploadQCError as exc:
@@ -405,7 +434,8 @@ def upload_video(job_dir, video_path, metadata, token_factory, *, timeout_secs=1
             raise StateConflict("Upload media size changed")
         youtube.update(enabled=True, channel_id=channel_id, media_sha256=current_hash, size_bytes=size,
                        privacy_status=youtube.get("privacy_status", metadata["status"]["privacyStatus"]), history=history,
-                       metadata_sha256=digest(metadata), qc_binding_digest=qc["binding_digest"])
+                       metadata_sha256=digest(metadata), qc_binding_digest=qc["binding_digest"],
+                       **({"approval_mode": "operator_private_review"} if operator_approved_private else {}))
         delivery["schema_version"] = 1
         delivery["youtube"] = youtube
 
@@ -513,6 +543,7 @@ def main() -> int:
     parser.add_argument("--caption-language", default="en")
     parser.add_argument("--caption-name", default="English")
     parser.add_argument("--force", action="store_true", help="Explicit operator re-upload; may create a duplicate video")
+    parser.add_argument("--operator-approved-private", action="store_true", help="Explicit operator-reviewed private upload after preview (requires --job-dir and private privacy)")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--client-id", default="", help="OAuth client ID (overrides env)")
     parser.add_argument("--client-secret", default="", help="OAuth client secret (overrides env)")
@@ -539,6 +570,12 @@ def main() -> int:
 
     if args.job_dir and (not _is_allowed_video_path(args.job_dir.resolve(), allowed_dirs) or not video_path.is_relative_to(args.job_dir.resolve())):
         return fail("Job directory is outside the allowed scope")
+
+    if args.operator_approved_private:
+        if args.privacy_status != "private":
+            return fail("Operator-approved uploads must be private", status_code=400, status="invalid_privacy")
+        if not args.job_dir or args.job_dir.is_symlink() or not args.job_dir.resolve().name.startswith("job_"):
+            return fail("Operator-approved upload requires --job-dir for a factory job", status_code=400, status="invalid_job_dir")
 
     def _resolve_optional_attachment(raw_path, label):
         if raw_path is None:
@@ -613,6 +650,13 @@ def main() -> int:
             "qc": qc,
             "upload_eligible": qc["upload_eligible"],
         }
+        if args.operator_approved_private:
+            dry_job_dir = args.job_dir.resolve()
+            dry_status = read_json(dry_job_dir / "status.json")
+            if not dry_status or dry_status.get("status") != "completed" or dry_status.get("artifacts_expired"):
+                return fail("Job is not completed or has expired", status_code=409, status="pending")
+            dry_payload["approval_mode"] = "operator_private_review"
+            dry_payload["operator_upload_ready"] = True
         if dry_attachments:
             dry_payload["attachments"] = dry_attachments
         emit(dry_payload)
@@ -631,6 +675,7 @@ def main() -> int:
             lambda: args.access_token or get_access_token_from_env() or get_access_token(args.timeout,
                 client_id_arg=args.client_id, client_secret_arg=args.client_secret, refresh_token_arg=args.refresh_token),
             timeout_secs=args.timeout, force=args.force,
+            operator_approved_private=args.operator_approved_private,
             thumbnail_path=thumbnail_path, captions_path=captions_path,
             caption_language=args.caption_language, caption_name=args.caption_name)
         emit(result)

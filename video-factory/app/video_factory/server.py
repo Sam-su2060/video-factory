@@ -92,6 +92,20 @@ from .stages.lesson_memory import (
     get_active_lessons,
     record_verification_outcome,
 )
+from .stages.thumbnail import (
+    DEFAULT_THUMBNAIL_IMAGE_MODEL,
+    DEFAULT_THUMBNAIL_MODE,
+    THUMBNAIL_MODES,
+    build_thumbnail_visual_prompt,
+    ensure_youtube_png_size_limit,
+    normalize_background_to_png,
+    normalize_thumbnail_mode,
+    normalize_thumbnail_model,
+    request_openrouter_thumbnail_art,
+    resolve_effective_thumbnail_mode,
+    sanitize_visual_prompt,
+    stage_background_for_remotion,
+)
 from .stages.timeline import (
     TIMELINE_SCHEMA_VERSION, TIMELINE_VERSION,
     CHECKPOINT_SCHEMA_VERSION, CHECKPOINT_CONTRACT_VERSION,
@@ -225,6 +239,14 @@ MUSIC_VOLUME = float(os.environ.get("VIDEO_FACTORY_MUSIC_VOLUME", "0.08"))
 SUBTITLE_GENERATION = os.environ.get("VIDEO_FACTORY_SUBTITLES", "true").lower() in ("true", "1", "yes")
 SUBTITLE_MAX_CHARS_PER_SECOND = float(os.environ.get("VIDEO_FACTORY_SUBTITLE_MAX_CPS", "21"))
 THUMBNAIL_GENERATION = os.environ.get("VIDEO_FACTORY_THUMBNAILS", "true").lower() in ("true", "1", "yes")
+THUMBNAIL_MODE = os.environ.get("VIDEO_FACTORY_THUMBNAIL_MODE", DEFAULT_THUMBNAIL_MODE).strip().lower() or DEFAULT_THUMBNAIL_MODE
+if THUMBNAIL_MODE not in THUMBNAIL_MODES:
+    THUMBNAIL_MODE = DEFAULT_THUMBNAIL_MODE
+THUMBNAIL_IMAGE_MODEL = (
+    os.environ.get("VIDEO_FACTORY_THUMBNAIL_IMAGE_MODEL", DEFAULT_THUMBNAIL_IMAGE_MODEL).strip()
+    or DEFAULT_THUMBNAIL_IMAGE_MODEL
+)
+THUMBNAIL_IMAGE_TIMEOUT = float(os.environ.get("VIDEO_FACTORY_THUMBNAIL_IMAGE_TIMEOUT", "90"))
 YOUTUBE_BITRATE = os.environ.get("VIDEO_FACTORY_YOUTUBE_BITRATE", "8M")
 YOUTUBE_PRESET = os.environ.get("VIDEO_FACTORY_YOUTUBE_PRESET", "medium").strip() or "medium"
 FINAL_LOUDNORM_ENABLED = os.environ.get("VIDEO_FACTORY_FINAL_LOUDNORM", "true").lower() in ("true", "1", "yes")
@@ -672,9 +694,20 @@ class VideoRequest(BaseModel):
     motion_mode: Optional[str] = None
     three_d_mode: Optional[str] = None
     diagram_engine: Optional[str] = None
+    thumbnail_mode: Optional[str] = None
     three_pilot_enabled: StrictBool = False
     captions_enabled: Optional[StrictBool] = False
     visual_test_preset: Literal["", "lease-showcase-v1"] = ""
+
+
+class ThumbnailRegenerateRequest(BaseModel):
+    title: Optional[str] = None
+    subtitle: Optional[str] = None
+    custom_prompt: Optional[str] = None
+    mode: Optional[str] = None
+    model: Optional[str] = None
+    frame_color: Optional[str] = None
+    reuse_background: StrictBool = False
 
 
 SPINE_TEMPLATES = {
@@ -918,6 +951,16 @@ def normalize_frame_color(value) -> str:
     if cleaned not in FRAME_COLORS:
         raise HTTPException(status_code=422, detail="Invalid frame_color")
     return cleaned
+
+
+def normalize_thumbnail_mode_param(value) -> str:
+    if value is None or value == "":
+        return ""
+    try:
+        cleaned = normalize_thumbnail_mode(value, default="")
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid thumbnail_mode") from None
+    return "" if cleaned == "auto" else cleaned
 
 
 def _openrouter_reasoning_kwargs(value) -> dict[str, Any]:
@@ -1215,6 +1258,8 @@ def normalized_request_metadata(req: VideoRequest, topic: str, duration_minutes:
         payload["three_d_mode"] = three_d_mode
     if diagram_engine:
         payload["diagram_engine"] = diagram_engine
+    if thumbnail_mode := normalize_thumbnail_mode_param(getattr(req, "thumbnail_mode", None)):
+        payload["thumbnail_mode"] = thumbnail_mode
     if getattr(req, "three_pilot_enabled", False) is True:
         payload["three_pilot_enabled"] = True
     if bool(getattr(req, "captions_enabled", False)):
@@ -1501,7 +1546,8 @@ def _llm_seo_overrides(script_data: dict[str, Any], topic: str, duration_minutes
         '{"youtube_title": "compelling, keyword-front-loaded, max 70 chars", '
         '"youtube_description": "2-3 sentence value hook, no chapter list", '
         '"youtube_tags": ["8-15 lowercase search tags"], '
-        '"thumbnail_text": "2-4 punchy uppercase-friendly ASCII words, max 36 chars, high CTR"}'
+        '"thumbnail_text": "2-4 punchy uppercase-friendly ASCII words, max 36 chars, high CTR", '
+        '"thumbnail_visual_prompt": "1-2 concise sentences describing a dramatic, text-free 16:9 tech 3D/editorial visual metaphor for the right side of the thumbnail, NO words, letters, numbers, or logos"}'
     )
     try:
         client = make_openrouter_client(api_key)
@@ -1545,6 +1591,9 @@ def _merge_seo_metadata(baseline: dict[str, Any], llm: dict[str, Any]) -> dict[s
     llm_thumb = str(llm.get("thumbnail_text") or "").strip()
     if llm_thumb:
         merged["thumbnail_text"] = llm_thumb[:48]
+    llm_visual_prompt = sanitize_visual_prompt(llm.get("thumbnail_visual_prompt"), max_chars=500)
+    if llm_visual_prompt:
+        merged["thumbnail_visual_prompt"] = llm_visual_prompt
     llm_tags = llm.get("youtube_tags")
     if isinstance(llm_tags, list) and llm_tags:
         merged["youtube_tags"] = _unique_preserve_order(
@@ -1682,8 +1731,46 @@ def compute_thumbnail_sha256(thumbnail_path: Optional[Path]) -> Optional[str]:
     return None
 
 
-def generate_thumbnail(job_dir: Path, output_mp4: Path, title: str, subtitle: str) -> Optional[Path]:
-    if not THUMBNAIL_GENERATION or not output_mp4.exists():
+def _run_remotion_still(composition_id: str, out_path: Path, props_path: Path) -> bool:
+    still_cmd = ["npx", "remotion", "still"]
+    if composition_id == "TopicThumbnailStill":
+        still_cmd.append("src/topic-thumbnail-index.tsx")
+    still_cmd.extend([
+        composition_id,
+        str(out_path),
+        "--props",
+        str(props_path),
+        "--gl",
+        RENDER_GL_MODE,
+    ])
+    still_res = run_subprocess(still_cmd, min(FFMPEG_TIMEOUT_SECONDS, 120), cwd=REMOTION_DIR)
+    return still_res.returncode == 0 and out_path.exists() and out_path.stat().st_size > 0
+
+
+def generate_thumbnail(
+    job_dir: Path,
+    output_mp4: Path,
+    title: str,
+    subtitle: str,
+    *,
+    topic: str = "",
+    frame_color: str = "",
+    theme_palette: str = "",
+    presenter: str = "",
+    thumbnail_visual_prompt: str = "",
+    sections: Optional[list[dict[str, Any]]] = None,
+    api_key: str = "",
+    thumbnail_mode: str = "",
+    thumbnail_model: str = "",
+    custom_prompt: str = "",
+    reuse_background: bool = False,
+    meta_out: Optional[dict[str, Any]] = None,
+    remotion_still_fn: Optional[Callable[[str, Path, Path], bool]] = None,
+    art_fn: Optional[Callable[..., tuple[bytes, str, dict[str, Any]]]] = None,
+) -> Optional[Path]:
+    if not THUMBNAIL_GENERATION:
+        return None
+    if remotion_still_fn is None and not output_mp4.exists():
         return None
     thumb_path = job_dir / "thumbnail.png"
     thumb_props = coerce_thumbnail_props(title, subtitle)
@@ -1693,31 +1780,137 @@ def generate_thumbnail(job_dir: Path, output_mp4: Path, title: str, subtitle: st
     except Exception:
         pass
 
-    # Prefer purpose-built Remotion ThumbnailStill when browser & runtime exist (not mocked).
+    effective_api_key = (api_key or "").strip() or OPENROUTER_API_KEY
     try:
-        browser_manifest = REMOTION_DIR / "browser.json"
-        if (
-            not _is_mock_callable(run_subprocess)
-            and (REMOTION_DIR / "src" / "compositions" / "ThumbnailStill.tsx").exists()
-            and browser_manifest.exists()
+        effective_mode = resolve_effective_thumbnail_mode(
+            thumbnail_mode,
+            env_default=THUMBNAIL_MODE,
+            has_api_key=bool(effective_api_key or art_fn is not None),
+        )
+    except ValueError:
+        effective_mode = "remotion_template"
+    try:
+        effective_model = normalize_thumbnail_model(thumbnail_model or THUMBNAIL_IMAGE_MODEL)
+    except ValueError:
+        effective_model = DEFAULT_THUMBNAIL_IMAGE_MODEL
+
+    meta: dict[str, Any] = {
+        "schema_version": 1,
+        "mode": effective_mode,
+        "model": effective_model if effective_mode == "ai_hybrid" else None,
+        "prompt": "",
+        "frame_color": frame_color or "purple",
+        "title": thumb_props["title"],
+        "subtitle": thumb_props["subtitle"],
+        "fallback_used": False,
+        "fallback_reason": None,
+        "generated_at": _utc_now(),
+    }
+
+    def _finalize_meta(path: Path) -> Path:
+        try:
+            opt = ensure_youtube_png_size_limit(
+                path,
+                run_subprocess_fn=run_subprocess,
+                timeout_secs=min(FFMPEG_TIMEOUT_SECONDS, 60),
+            )
+            meta["size_bytes"] = opt.get("final_size_bytes", path.stat().st_size)
+            meta["sha256"] = opt.get("sha256") or compute_thumbnail_sha256(path)
+            meta["size_optimized"] = bool(opt.get("optimized", False))
+        except Exception:
+            if path.exists():
+                meta["size_bytes"] = path.stat().st_size
+                meta["sha256"] = compute_thumbnail_sha256(path)
+        try:
+            _atomic_write_json(job_dir / "thumbnail_meta.json", meta)
+        except Exception:
+            pass
+        if isinstance(meta_out, dict):
+            meta_out.clear()
+            meta_out.update(meta)
+        return path
+
+    browser_manifest = REMOTION_DIR / "browser.json"
+    can_render_remotion = remotion_still_fn is not None or (
+        not _is_mock_callable(run_subprocess) and browser_manifest.exists()
+    )
+    render_still = remotion_still_fn or _run_remotion_still
+
+    # 1. Recommended Option 1: Hybrid AI topic artwork + crisp Remotion typography overlay.
+    if (
+        effective_mode == "ai_hybrid"
+        and can_render_remotion
+        and (remotion_still_fn is not None or (REMOTION_DIR / "src" / "compositions" / "TopicThumbnailStill.tsx").exists())
+    ):
+        stage_dir: Optional[Path] = None
+        topic_props_path = job_dir / "topic_thumbnail_props.json"
+        bg_path = job_dir / "thumbnail_bg.png"
+        try:
+            visual_prompt = build_thumbnail_visual_prompt(
+                topic=topic or title,
+                title=title,
+                subtitle=subtitle,
+                theme_palette=theme_palette,
+                frame_color=frame_color,
+                sections=sections,
+                llm_visual_prompt=thumbnail_visual_prompt,
+                custom_prompt=custom_prompt,
+            )
+            meta["prompt"] = visual_prompt
+            if reuse_background and bg_path.is_file() and bg_path.stat().st_size > 0:
+                meta["background_reused"] = True
+            else:
+                meta["background_reused"] = False
+                fetch_art = art_fn or request_openrouter_thumbnail_art
+                raw_bytes, raw_ext, _usage = fetch_art(
+                    visual_prompt,
+                    api_key=effective_api_key,
+                    model=effective_model,
+                    base_url=OPENROUTER_BASE_URL,
+                    timeout=THUMBNAIL_IMAGE_TIMEOUT,
+                )
+                normalize_background_to_png(
+                    raw_bytes,
+                    raw_ext,
+                    bg_path,
+                    run_subprocess_fn=run_subprocess,
+                    timeout_secs=min(FFMPEG_TIMEOUT_SECONDS, 60),
+                )
+            stage_dir, rel_bg = stage_background_for_remotion(bg_path, REMOTION_DIR, job_dir.name)
+            topic_props = {
+                "title": thumb_props["title"],
+                "subtitle": thumb_props["subtitle"],
+                "background_image": rel_bg,
+                "frame_color": frame_color or "purple",
+                "eyebrow": (presenter or "").strip()[:32],
+            }
+            _atomic_write_json(topic_props_path, topic_props)
+            if render_still("TopicThumbnailStill", thumb_path, topic_props_path):
+                return _finalize_meta(thumb_path)
+            meta["fallback_used"] = True
+            meta["fallback_reason"] = "topic_still_render_failed"
+        except Exception as exc:
+            meta["fallback_used"] = True
+            meta["fallback_reason"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+            print(f"Warning: AI hybrid thumbnail generation failed, falling back to template: {type(exc).__name__}")
+        finally:
+            if stage_dir and stage_dir.exists():
+                shutil.rmtree(stage_dir, ignore_errors=True)
+
+    # 2. Deterministic Remotion ThumbnailStill fallback.
+    try:
+        if can_render_remotion and (
+            remotion_still_fn is not None or (REMOTION_DIR / "src" / "compositions" / "ThumbnailStill.tsx").exists()
         ):
-            still_cmd = [
-                "npx",
-                "remotion",
-                "still",
-                "ThumbnailStill",
-                str(thumb_path),
-                "--props",
-                str(props_path),
-                "--gl",
-                RENDER_GL_MODE,
-            ]
-            still_res = run_subprocess(still_cmd, min(FFMPEG_TIMEOUT_SECONDS, 120), cwd=REMOTION_DIR)
-            if still_res.returncode == 0 and thumb_path.exists() and thumb_path.stat().st_size > 0:
-                return thumb_path
+            if render_still("ThumbnailStill", thumb_path, props_path):
+                meta["mode"] = "remotion_template"
+                return _finalize_meta(thumb_path)
     except Exception:
         pass
 
+    # 3. Last-resort FFmpeg frame extraction + UTF-8 textfile drawtext fallback.
+    if not output_mp4.exists():
+        return None
     frame_path = job_dir / "thumb_frame.png"
     title_txt = job_dir / "thumb_title.txt"
     sub_txt = job_dir / "thumb_sub.txt"
@@ -1747,6 +1940,10 @@ def generate_thumbnail(job_dir: Path, output_mp4: Path, title: str, subtitle: st
             )
         run_subprocess(["ffmpeg", "-y", "-i", str(frame_path), "-vf", draw_text, str(thumb_path)], FFMPEG_TIMEOUT_SECONDS)
         if thumb_path.exists() and thumb_path.stat().st_size > 0:
+            meta["mode"] = "ffmpeg_fallback"
+            if isinstance(meta_out, dict):
+                meta_out.clear()
+                meta_out.update(meta)
             return thumb_path
     except Exception:
         pass
@@ -2713,6 +2910,7 @@ def validate_request(req: VideoRequest) -> tuple[str, Optional[float]]:
     normalize_script_model(getattr(req, "script_model", None))
     normalize_reasoning_effort(getattr(req, "reasoning_effort", None))
     normalize_frame_color(getattr(req, "frame_color", None))
+    normalize_thumbnail_mode_param(getattr(req, "thumbnail_mode", None))
     normalize_research_enabled(getattr(req, "research_enabled", None))
     normalize_research_recency_days(getattr(req, "research_recency_days", None))
     normalize_visual_focus(getattr(req, "visual_focus", None))
@@ -5813,6 +6011,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
         requested_reasoning_effort = normalize_reasoning_effort(request_meta.get("reasoning_effort"))
         effective_reasoning_effort = requested_reasoning_effort or normalize_reasoning_effort(OPENROUTER_REASONING_EFFORT)
         requested_frame_color = normalize_frame_color(request_meta.get("frame_color"))
+        requested_thumbnail_mode = normalize_thumbnail_mode_param(request_meta.get("thumbnail_mode"))
         requested_research_enabled = normalize_research_enabled(request_meta.get("research_enabled"))
         requested_research_recency_days = normalize_research_recency_days(request_meta.get("research_recency_days"))
         requested_visual_focus = normalize_visual_focus(request_meta.get("visual_focus"))
@@ -7050,12 +7249,24 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     music_applied,
                 )
 
-                # Thumbnail generation
+                # Thumbnail generation (topic-tailored hybrid AI art + crisp Remotion typography)
                 thumb_title, thumb_subtitle = select_thumbnail_copy(seo_metadata, composition_data, topic)
+                thumb_meta_result: dict[str, Any] = {}
+                effective_thumb_mode_arg = "remotion_template" if fixed_showcase else requested_thumbnail_mode
                 thumbnail_path = generate_thumbnail(
-                    job_dir, selected_output,
+                    job_dir,
+                    selected_output,
                     thumb_title,
                     thumb_subtitle,
+                    topic=topic,
+                    frame_color=requested_frame_color or "purple",
+                    theme_palette=effective_theme_palette,
+                    presenter=requested_presenter,
+                    thumbnail_visual_prompt=str(seo_metadata.get("thumbnail_visual_prompt") or ""),
+                    sections=composition_data.get("sections", []),
+                    api_key=openai_api_key,
+                    thumbnail_mode=effective_thumb_mode_arg,
+                    meta_out=thumb_meta_result,
                 )
 
                 # YouTube-specific export (higher quality, faststart, color grade, inline loudness + metadata)
@@ -7386,6 +7597,90 @@ async def download_thumbnail(job_id: str):
     if thumb_path.exists():
         return FileResponse(path=thumb_path, media_type="image/png", filename=f"{job_id}_thumbnail.png")
     raise HTTPException(status_code=404, detail="Thumbnail not found")
+
+
+def _regenerate_job_thumbnail_locked(
+    job_id: str,
+    req: ThumbnailRegenerateRequest,
+    *,
+    remotion_still_fn: Optional[Callable[[str, Path, Path], bool]] = None,
+    art_fn: Optional[Callable[..., tuple[bytes, str, dict[str, Any]]]] = None,
+) -> dict[str, Any]:
+    validate_job_id(job_id)
+    job_dir = DATA_DIR / job_id
+    if not job_dir.is_dir() or not (job_dir / "status.json").exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+    with job_lock(job_dir):
+        status = _require_completed_status(job_dir, job_id)
+        request_meta = _read_json(job_dir / "request.json", default={})
+        seo_meta = _read_json(job_dir / "seo.json", default=status.get("seo") if isinstance(status.get("seo"), dict) else {})
+        props_meta = _read_json(job_dir / "props.json", default={})
+        topic = str(request_meta.get("topic") or status.get("topic") or "").strip()
+
+        default_title, default_subtitle = select_thumbnail_copy(seo_meta, props_meta, topic)
+        thumb_title = str(req.title).strip() if req.title is not None and str(req.title).strip() else default_title
+        thumb_subtitle = str(req.subtitle).strip() if req.subtitle is not None else default_subtitle
+        custom_prompt = sanitize_visual_prompt(req.custom_prompt or "")
+        frame_color = normalize_frame_color(req.frame_color) if req.frame_color is not None else normalize_frame_color(request_meta.get("frame_color"))
+        mode = normalize_thumbnail_mode_param(req.mode) if req.mode is not None else normalize_thumbnail_mode_param(request_meta.get("thumbnail_mode"))
+        model = ""
+        if req.model is not None and str(req.model).strip():
+            try:
+                model = normalize_thumbnail_model(req.model)
+            except ValueError:
+                raise HTTPException(status_code=422, detail="Invalid thumbnail model") from None
+
+        selected_output = pick_selected_output(job_dir, status) or (job_dir / "output.mp4")
+        theme_palette = str(props_meta.get("theme_palette") or request_meta.get("theme_palette") or "").strip()
+        presenter = str(request_meta.get("presenter") or "").strip()
+        meta_result: dict[str, Any] = {}
+        thumb_path = generate_thumbnail(
+            job_dir,
+            selected_output,
+            thumb_title,
+            thumb_subtitle,
+            topic=topic,
+            frame_color=frame_color or "purple",
+            theme_palette=theme_palette,
+            presenter=presenter,
+            thumbnail_visual_prompt=str(seo_meta.get("thumbnail_visual_prompt") or ""),
+            sections=props_meta.get("sections") if isinstance(props_meta.get("sections"), list) else [],
+            api_key=OPENROUTER_API_KEY,
+            thumbnail_mode=mode,
+            thumbnail_model=model,
+            custom_prompt=custom_prompt,
+            reuse_background=bool(req.reuse_background),
+            meta_out=meta_result,
+            remotion_still_fn=remotion_still_fn,
+            art_fn=art_fn,
+        )
+        if thumb_path is None or not thumb_path.exists():
+            raise HTTPException(status_code=500, detail="Thumbnail regeneration failed")
+
+        thumb_sha = compute_thumbnail_sha256(thumb_path)
+        update_status(
+            job_dir,
+            status="completed",
+            stage=str(status.get("stage") or "finalize"),
+            extra={
+                "thumbnail_path": str(thumb_path),
+                "thumbnail_sha256": thumb_sha,
+                "thumbnail_props_path": "thumbnail_props.json" if (job_dir / "thumbnail_props.json").exists() else None,
+            },
+        )
+        return {
+            "ok": True,
+            "job_id": job_id,
+            "thumbnail_sha256": thumb_sha,
+            "thumbnail_size_bytes": thumb_path.stat().st_size,
+            "thumbnail_meta": meta_result,
+        }
+
+
+@app.post("/jobs/{job_id}/thumbnail/regenerate")
+async def regenerate_thumbnail_endpoint(job_id: str, req: Optional[ThumbnailRegenerateRequest] = None):
+    payload = req or ThumbnailRegenerateRequest()
+    return await asyncio.to_thread(_regenerate_job_thumbnail_locked, job_id, payload)
 
 
 @app.get("/subtitles/{job_id}")

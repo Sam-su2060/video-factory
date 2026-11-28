@@ -52,7 +52,7 @@ CREATIVE_BRIEF_FIELDS = {
     "presenter", "description_footer", "theme_palette", "script_model",
     "reasoning_effort", "frame_color",
     "research_enabled", "research_recency_days", "visual_focus",
-    "motion_mode", "three_d_mode", "diagram_engine",
+    "motion_mode", "three_d_mode", "diagram_engine", "thumbnail_mode",
 }
 
 
@@ -169,6 +169,8 @@ def _validated_brief(brief: dict[str, object] | None) -> dict[str, object]:
             valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "on", "off"}
         elif name == "diagram_engine":
             valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "remotion_elk", "drawio", "off"}
+        elif name == "thumbnail_mode":
+            valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "default", "ai_hybrid", "remotion_template"}
         elif name == "tts_speed":
             valid = (
                 not isinstance(value, bool)
@@ -225,6 +227,7 @@ def _canonical_reuse_brief(brief: dict[str, object] | None) -> dict[str, object]
         "motion_mode": "",
         "three_d_mode": "",
         "diagram_engine": "",
+        "thumbnail_mode": "",
         **normalized,
     }
     merged["tts_voice"] = str(merged.get("tts_voice") or "").strip()
@@ -254,6 +257,8 @@ def _canonical_reuse_brief(brief: dict[str, object] | None) -> dict[str, object]
     merged["three_d_mode"] = "" if td_mode in {"", "auto"} else td_mode
     diag_eng = str(merged.get("diagram_engine") or "").strip().lower()
     merged["diagram_engine"] = "" if diag_eng in {"", "auto"} else diag_eng
+    t_mode = str(merged.get("thumbnail_mode") or "").strip().lower()
+    merged["thumbnail_mode"] = "" if t_mode in {"", "auto", "default"} else t_mode
     spd = merged.get("tts_speed")
     merged["tts_speed"] = None if spd is None or float(spd) == 0.0 else round(float(spd), 3)
     return merged

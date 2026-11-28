@@ -18,6 +18,7 @@ Environment=STUDIO_DEFAULTS_PATH=/var/lib/video-factory-studio/defaults.json
 Environment=VIDEO_FACTORY_DATA_ROOT=/home/user3/n8n_srv/video-factory/data
 Environment=STUDIO_KOKORO_URL=http://127.0.0.1:50093
 Environment=STUDIO_KOKORO_GALLERY_URL=https://clawsrv.tail6629b1.ts.net:50493/
+Environment=STUDIO_VIDEO_FACTORY_URL=http://127.0.0.1:50090
 Environment=STUDIO_N8N_CREATE_WEBHOOK_URL=http://127.0.0.1:5678/webhook/video-factory-studio
 Environment=STUDIO_N8N_UPLOAD_WEBHOOK_URL=http://127.0.0.1:5678/webhook/video-factory-upload
 ExecStart=/usr/bin/python3 /var/lib/video-factory/current/helpers/video_factory_studio.py

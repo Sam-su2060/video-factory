@@ -275,6 +275,12 @@ def _build_inputs_assignments(node_name: str, capture_node_name: str) -> list[di
         ),
         _assignment(
             node_name,
+            "thumbnail_mode",
+            "string",
+            _coalesce_token_expr("thumbnail_mode", capture_node_name=capture_node_name),
+        ),
+        _assignment(
+            node_name,
             "three_pilot_enabled",
             "boolean",
             f"={{{{ (() => {{ const inp = {inp_js}; const defs = {DEF_JS}; const tok = String(inp.three_d_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'on') return true; if (tok === 'off' || tok === 'auto') return false; const leg = String(inp.three_pilot_enabled ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (inp.three_pilot_enabled === true || leg === 'true') return true; if (inp.three_pilot_enabled === false || leg === 'false') return false; const dtok = String(defs.three_d_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (dtok === 'on') return true; if (dtok === 'off' || dtok === 'auto') return false; return defs.three_pilot_enabled === true; }})() }}}}",
@@ -662,6 +668,7 @@ def build_workflow() -> dict:
     motion_mode: $json.motion_mode || 'auto',
     three_d_mode: $json.three_d_mode || 'auto',
     diagram_engine: $json.diagram_engine || 'auto',
+    ...($json.thumbnail_mode && String($json.thumbnail_mode).trim() && !['auto', 'default'].includes(String($json.thumbnail_mode).trim().toLowerCase()) ? { thumbnail_mode: String($json.thumbnail_mode).trim().toLowerCase() } : {}),
     seed_sources: $json.seed_sources,
     draft: $json.draft === true,
     background_music: $json.background_music === true,

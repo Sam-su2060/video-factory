@@ -37,6 +37,7 @@ DEFAULT_DEFAULTS_PATH = "/var/lib/video-factory-studio/defaults.json"
 DEFAULT_DATA_ROOT = "/home/user3/n8n_srv/video-factory/data"
 DEFAULT_KOKORO_URL = "http://127.0.0.1:50093"
 DEFAULT_KOKORO_GALLERY_URL = "https://clawsrv.tail6629b1.ts.net:50493/"
+DEFAULT_VIDEO_FACTORY_URL = "http://127.0.0.1:50090"
 DEFAULT_CREATE_WEBHOOK_URL = "http://127.0.0.1:5678/webhook/video-factory-studio"
 DEFAULT_UPLOAD_WEBHOOK_URL = "http://127.0.0.1:5678/webhook/video-factory-upload"
 
@@ -94,6 +95,7 @@ ALLOWED_RESEARCH_MODES = ("auto", "on_all", "on_7d", "on_30d", "on_90d", "off")
 ALLOWED_MOTION_MODES = ("auto", "on", "off")
 ALLOWED_THREE_D_MODES = ("auto", "on", "off")
 ALLOWED_DIAGRAM_ENGINES = ("auto", "remotion_elk", "drawio", "off")
+ALLOWED_THUMBNAIL_MODES = ("ai_hybrid", "remotion_template", "auto")
 FORBIDDEN_DEFAULT_KEYS = frozenset({"upload_to_youtube", "youtube_privacy_status"})
 
 FALLBACK_KOKORO_VOICES = [
@@ -128,6 +130,7 @@ FACTORY_DEFAULTS: dict[str, Any] = {
     "motion_mode": "auto",
     "three_d_mode": "auto",
     "diagram_engine": "auto",
+    "thumbnail_mode": "ai_hybrid",
     "audience": "",
     "tone": "",
     "presenter": "",
@@ -271,13 +274,16 @@ def validate_default_value(key: str, value: Any) -> Any:
         "motion_mode": ALLOWED_MOTION_MODES,
         "three_d_mode": ALLOWED_THREE_D_MODES,
         "diagram_engine": ALLOWED_DIAGRAM_ENGINES,
+        "thumbnail_mode": ALLOWED_THUMBNAIL_MODES,
     }
     if key in enum_map:
         normalized = raw.lower()
-        if key not in {"research_mode", "motion_mode", "three_d_mode", "diagram_engine"} and normalized in {"auto", "default"}:
+        if key not in {"research_mode", "motion_mode", "three_d_mode", "diagram_engine", "thumbnail_mode"} and normalized in {"auto", "default"}:
             normalized = ""
         elif key in {"motion_mode", "three_d_mode", "diagram_engine"} and normalized in {"", "default"}:
             normalized = "auto"
+        elif key == "thumbnail_mode" and normalized in {"", "default"}:
+            normalized = "ai_hybrid"
         if normalized not in enum_map[key]:
             raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
         return normalized
@@ -494,6 +500,7 @@ def build_start_payload(
         "motion_mode": motion_mode,
         "three_d_mode": three_d_mode,
         "diagram_engine": diagram_engine,
+        "thumbnail_mode": str(effective.get("thumbnail_mode", "ai_hybrid")).strip().lower() or "ai_hybrid",
         "audience": effective["audience"],
         "tone": effective["tone"],
         "key_points": points,
@@ -720,10 +727,18 @@ class JobReader:
         yt_video_id = str(yt_delivery.get("video_id") or "").strip()
         youtube_info = None
         if yt_video_id:
+            live_att = yt_delivery.get("live_attachments") if isinstance(yt_delivery.get("live_attachments"), dict) else {}
+            attachments_summary = {}
+            for att_key in ("thumbnail", "captions"):
+                att_rec = live_att.get(att_key)
+                if isinstance(att_rec, dict) and att_rec.get("status"):
+                    attachments_summary[att_key] = str(att_rec.get("status"))
             youtube_info = {
                 "video_id": yt_video_id,
                 "url": str(yt_delivery.get("url") or f"https://www.youtube.com/watch?v={yt_video_id}"),
                 "privacy_status": str(yt_delivery.get("privacy_status") or "private"),
+                "approval_mode": str(yt_delivery.get("approval_mode") or "").strip() or None,
+                "attachments": attachments_summary or None,
             }
 
         topic = str(request_data.get("topic") or status_data.get("topic") or "").strip()
@@ -747,6 +762,8 @@ class JobReader:
                 "youtube_video_ready": yt_file is not None,
                 "youtube_video_size_bytes": yt_file.stat().st_size if yt_file is not None else None,
                 "thumbnail_ready": thumb_file is not None,
+                "thumbnail_size_bytes": thumb_file.stat().st_size if thumb_file is not None else None,
+                "thumbnail_sha256": str(status_data.get("thumbnail_sha256") or "").strip() or None,
                 "subtitles_ready": srt_file is not None,
             },
             "delivery": {"youtube": youtube_info},
@@ -765,8 +782,24 @@ class JobReader:
                 "youtube_description": str(seo_data.get("youtube_description") or "").strip(),
                 "youtube_tags": tags,
                 "thumbnail_text": str(seo_data.get("thumbnail_text") or "").strip(),
+                "thumbnail_visual_prompt": str(seo_data.get("thumbnail_visual_prompt") or "").strip()[:500],
                 "pinned_comment": str(seo_data.get("pinned_comment") or "").strip(),
             }
+            thumb_meta = self._read_optional_json(job_dir / "thumbnail_meta.json")
+            if isinstance(thumb_meta, dict) and thumb_meta.get("mode"):
+                summary["thumbnail_meta"] = {
+                    "mode": str(thumb_meta.get("mode") or ""),
+                    "model": str(thumb_meta.get("model") or "").strip() or None,
+                    "prompt": str(thumb_meta.get("prompt") or "").strip()[:600],
+                    "frame_color": str(thumb_meta.get("frame_color") or "").strip() or None,
+                    "title": str(thumb_meta.get("title") or "").strip(),
+                    "subtitle": str(thumb_meta.get("subtitle") or "").strip(),
+                    "fallback_used": bool(thumb_meta.get("fallback_used", False)),
+                    "fallback_reason": str(thumb_meta.get("fallback_reason") or "").strip()[:160] or None,
+                    "size_bytes": _bounded_nonneg_number(thumb_meta.get("size_bytes"), max_val=20 * 1024 * 1024),
+                    "sha256": str(thumb_meta.get("sha256") or "").strip() or None,
+                    "generated_at": str(thumb_meta.get("generated_at") or "").strip() or None,
+                }
             summary["tts_provider"] = str(status_data.get("tts_provider") or request_data.get("tts_provider") or "").strip()
             summary["tts_voice"] = str(status_data.get("tts_voice") or request_data.get("tts_voice") or "").strip()
             summary["script_model"] = str(status_data.get("script_model") or request_data.get("script_model") or "").strip()
@@ -1097,6 +1130,38 @@ def _post_loopback_webhook(
         return HTTPStatus.BAD_GATEWAY, {"ok": False, "error": "n8n_webhook_unavailable"}
 
 
+def _post_factory_json(
+    url: str,
+    payload: dict[str, Any],
+    *,
+    bridge_token: str,
+    timeout: float = 180.0,
+) -> tuple[int, dict[str, Any]]:
+    """POST JSON to the local video-factory API with X-N8N-Bridge-Token auth."""
+    body = json.dumps(payload, ensure_ascii=True).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if bridge_token:
+        headers["X-N8N-Bridge-Token"] = bridge_token
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw) if raw.strip() else {}
+            return resp.status, parsed if isinstance(parsed, dict) else {"ok": True}
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        exc.close()
+        try:
+            parsed = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            parsed = {}
+        if not isinstance(parsed, dict):
+            parsed = {}
+        return exc.code, parsed
+    except Exception:
+        return HTTPStatus.BAD_GATEWAY, {"ok": False, "error": "video_factory_unavailable"}
+
+
 STUDIO_HTML = """<!doctype html>
 <html lang="en">
 <head>
@@ -1263,28 +1328,128 @@ STUDIO_HTML = """<!doctype html>
           <a class="btn secondary" id="link-dl-srt" href="#" download>Subtitles SRT</a>
         </div>
         <video id="video-player" controls playsinline preload="metadata"></video>
-        <div class="row" style="align-items:flex-start;">
-          <img id="thumb-img" class="thumb hidden" alt="Job thumbnail">
-          <div style="flex:1;min-width:240px;display:grid;gap:8px;">
-            <div class="pills" id="qc-pills"></div>
-            <div class="row">
-              <button type="button" class="btn good" id="btn-upload-yt">Upload to YouTube (Private)</button>
-              <label class="check"><input type="checkbox" id="chk-dry-run"> Dry Run</label>
+        <div class="pills" id="qc-pills"></div>
+
+        <div class="drawer" style="margin-top:0;">
+          <div class="row" style="justify-content:space-between;">
+            <div>
+              <h3 class="section-title" style="margin:0;font-size:15px;">Topic Thumbnail</h3>
+              <div class="subtitle" id="thumb-meta-text">Hybrid AI topic artwork + crisp typography (1280x720, &lt;2 MiB PNG)</div>
             </div>
-            <div class="status-msg" id="upload-status"></div>
+            <div class="row">
+              <button type="button" class="btn" id="btn-regen-thumb">Regenerate AI Thumbnail</button>
+              <button type="button" class="btn secondary" id="btn-toggle-thumb-edit">Edit Thumbnail</button>
+            </div>
+          </div>
+          <div class="row" style="align-items:flex-start;">
+            <img id="thumb-img" class="thumb hidden" alt="Job thumbnail">
+            <div style="flex:1;min-width:240px;display:grid;gap:8px;">
+              <div class="status-msg" id="thumb-status"></div>
+              <div class="drawer hidden" id="thumb-edit-drawer" style="margin-top:0;padding-top:10px;">
+                <div class="grid-2">
+                  <div>
+                    <label for="thumb-edit-title">Thumbnail Headline (2-4 words)</label>
+                    <input type="text" id="thumb-edit-title" maxlength="48" placeholder="HOW LLMS WORK">
+                  </div>
+                  <div>
+                    <label for="thumb-edit-subtitle">Thumbnail Subtitle (optional)</label>
+                    <input type="text" id="thumb-edit-subtitle" maxlength="64" placeholder="Short supporting line">
+                  </div>
+                  <div>
+                    <label for="thumb-edit-mode">Thumbnail Style</label>
+                    <select id="thumb-edit-mode">
+                      <option value="ai_hybrid">ai_hybrid (AI topic art + crisp text)</option>
+                      <option value="remotion_template">remotion_template (Studio vector card)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="thumb-edit-frame">Frame Color</label>
+                    <select id="thumb-edit-frame">
+                      <option value="purple">purple</option>
+                      <option value="cyan">cyan</option>
+                      <option value="emerald">emerald</option>
+                      <option value="blue">blue</option>
+                      <option value="amber">amber</option>
+                      <option value="rose">rose</option>
+                      <option value="none">none</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label for="thumb-edit-prompt">Visual Scene Prompt (optional override, text-free illustration)</label>
+                  <textarea id="thumb-edit-prompt" style="min-height:60px;" maxlength="600" placeholder="Leave blank to auto-generate from the topic, or describe the scene you want on the right side..."></textarea>
+                </div>
+                <div class="row">
+                  <button type="button" class="btn primary" id="btn-regen-thumb-custom">Apply &amp; Regenerate</button>
+                  <label class="check"><input type="checkbox" id="chk-thumb-reuse-bg"> Reuse current AI background (text/frame only)</label>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
-        <div>
-          <label>Generated SEO Title</label>
-          <div class="seo-box" id="seo-title"></div>
+
+        <div class="drawer" style="margin-top:0;">
+          <div class="row" style="justify-content:space-between;">
+            <div>
+              <h3 class="section-title" style="margin:0;font-size:15px;">Upload to YouTube (Private)</h3>
+              <div class="subtitle">Operator-reviewed private upload with editable metadata. Publish publicly inside YouTube Studio.</div>
+            </div>
+            <span class="badge ok">Privacy: Private Only</span>
+          </div>
+          <div>
+            <div class="row" style="justify-content:space-between;">
+              <label for="yt-edit-title" style="margin:0;">YouTube Title</label>
+              <span class="subtitle" id="yt-title-count">0 / 100</span>
+            </div>
+            <input type="text" id="yt-edit-title" maxlength="100" placeholder="Video title for YouTube">
+          </div>
+          <div>
+            <div class="row" style="justify-content:space-between;">
+              <label for="yt-edit-desc" style="margin:0;">Description &amp; Chapters</label>
+              <span class="subtitle" id="yt-desc-count">0 / 5000</span>
+            </div>
+            <textarea id="yt-edit-desc" style="min-height:130px;" maxlength="5000" placeholder="Video description and chapter timestamps..."></textarea>
+          </div>
+          <div>
+            <label for="yt-edit-tags">Tags (comma-separated, max 500 chars)</label>
+            <input type="text" id="yt-edit-tags" maxlength="500" placeholder="ai, llm, transformers, engineering">
+          </div>
+          <div class="grid-2">
+            <div>
+              <label for="yt-edit-category">YouTube Category</label>
+              <select id="yt-edit-category">
+                <option value="28">28 (Science &amp; Tech)</option>
+                <option value="27">27 (Education)</option>
+                <option value="26">26 (Howto &amp; Style)</option>
+                <option value="25">25 (News &amp; Politics)</option>
+                <option value="22">22 (People &amp; Blogs)</option>
+              </select>
+            </div>
+            <div>
+              <label for="yt-edit-cap-lang">Caption Language</label>
+              <input type="text" id="yt-edit-cap-lang" maxlength="16" value="en">
+            </div>
+            <div>
+              <label for="yt-edit-cap-name">Caption Track Label</label>
+              <input type="text" id="yt-edit-cap-name" maxlength="100" value="English">
+            </div>
+          </div>
+          <div class="row">
+            <label class="check"><input type="checkbox" id="yt-chk-thumb" checked> Upload Thumbnail PNG</label>
+            <label class="check"><input type="checkbox" id="yt-chk-captions" checked> Upload YouTube CC (.srt)</label>
+            <label class="check"><input type="checkbox" id="yt-chk-kids"> Made for Kids</label>
+            <label class="check"><input type="checkbox" id="chk-dry-run"> Dry Run (no YouTube call)</label>
+          </div>
+          <div class="row">
+            <button type="button" class="btn good" id="btn-upload-yt">Upload to YouTube (Private)</button>
+            <button type="button" class="btn secondary" id="btn-reset-seo">Reset to Generated SEO</button>
+          </div>
+          <div class="status-msg" id="upload-status"></div>
         </div>
+
         <div>
-          <label>Generated Description & Chapters</label>
-          <div class="seo-box" id="seo-desc"></div>
-        </div>
-        <div>
-          <label>Tags & Pinned Comment</label>
-          <div class="seo-box" id="seo-tags"></div>
+          <label>Suggested Pinned Comment</label>
+          <div class="seo-box" id="seo-pinned"></div>
         </div>
       </div>
     </div>
@@ -1296,6 +1461,8 @@ const STUDIO_HEADERS = { "Content-Type": "application/json", "X-Video-Factory-St
 let defaultsData = {};
 let optionsData = {};
 let selectedJobId = "";
+let selectedJobData = null;
+let uploadFormDirty = false;
 let activeVariant = "std";
 let pollTimer = null;
 let defaultsFormTouched = false;
@@ -1399,6 +1566,10 @@ function fieldSpecs() {
     { key: "motion_mode", label: "Motion Graphics", type: "select", options: (optionsData.motion_modes || ["auto", "on", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (Decision Engine)" : v })) },
     { key: "three_d_mode", label: "3D Architecture Scenes", type: "select", options: (optionsData.three_d_modes || ["auto", "on", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (bounded by Decision Engine)" : v })) },
     { key: "diagram_engine", label: "Diagram Engine", type: "select", options: (optionsData.diagram_engines || ["auto", "remotion_elk", "drawio", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (Decision Engine)" : v })) },
+    { key: "thumbnail_mode", label: "Thumbnail Style", type: "select", options: (optionsData.thumbnail_modes || ["ai_hybrid", "remotion_template", "auto"]).map(v => ({
+      value: v,
+      label: v === "ai_hybrid" ? "ai_hybrid (AI topic art + crisp text)" : (v === "remotion_template" ? "remotion_template (Studio vector card)" : "auto")
+    })) },
     { key: "captions_enabled", label: "Burned-in Captions (video pixels)", type: "bool" },
     { key: "background_music", label: "Background Music", type: "bool" },
     { key: "draft", label: "Fast Draft Mode", type: "bool" },
@@ -1462,6 +1633,7 @@ function renderDefaults() {
     `Motion: ${defaultsData.motion_mode || "auto"}`,
     `3D: ${defaultsData.three_d_mode || (defaultsData.three_pilot_enabled ? "on" : "auto")}`,
     `Diagrams: ${defaultsData.diagram_engine || (defaultsData.render_drawio_diagrams ? "drawio" : "auto")}`,
+    `Thumbnail: ${defaultsData.thumbnail_mode || "ai_hybrid"}`,
     `Frame: ${defaultsData.frame_color || "purple"}`,
     `Focus: ${defaultsData.visual_focus || "auto"}`,
     `Theme: ${defaultsData.theme_palette || "auto"}`,
@@ -1526,7 +1698,13 @@ async function refreshJobs() {
 }
 
 async function selectJob(jobId, updateUrl = true) {
+  const prevJobId = selectedJobId;
   selectedJobId = jobId;
+  if (prevJobId !== jobId) {
+    uploadFormDirty = false;
+    document.getElementById("upload-status").textContent = "";
+    document.getElementById("thumb-status").textContent = "";
+  }
   if (updateUrl && window.history && window.history.replaceState) {
     window.history.replaceState(null, "", "/jobs/" + jobId);
   }
@@ -1584,11 +1762,61 @@ async function selectJob(jobId, updateUrl = true) {
     qcPills.appendChild(el("span", { className: "pill" }, "verify: " + v.status + " (" + v.remaining_errors + " err, " + v.attempts + " tries)"));
   }
 
+  selectedJobData = job;
   const seo = job.seo || {};
-  document.getElementById("seo-title").textContent = seo.youtube_title || "(pending)";
-  document.getElementById("seo-desc").textContent = seo.youtube_description || "(pending)";
-  document.getElementById("seo-tags").textContent =
-    ((seo.youtube_tags || []).join(", ") || "(no tags)") + (seo.pinned_comment ? "\\n\\nPinned comment: " + seo.pinned_comment : "");
+  document.getElementById("seo-pinned").textContent = seo.pinned_comment || "(none)";
+
+  const populateUploadForm = (forceReset = false) => {
+    if (uploadFormDirty && !forceReset) return;
+    const titleInput = document.getElementById("yt-edit-title");
+    const descInput = document.getElementById("yt-edit-desc");
+    const tagsInput = document.getElementById("yt-edit-tags");
+    const catSelect = document.getElementById("yt-edit-category");
+    const capLangInput = document.getElementById("yt-edit-cap-lang");
+    const capNameInput = document.getElementById("yt-edit-cap-name");
+    const chkThumb = document.getElementById("yt-chk-thumb");
+    const chkCaps = document.getElementById("yt-chk-captions");
+    const chkKids = document.getElementById("yt-chk-kids");
+    titleInput.value = (seo.youtube_title || job.topic || "").slice(0, 100);
+    descInput.value = (seo.youtube_description || "").slice(0, 5000);
+    tagsInput.value = (seo.youtube_tags || []).join(", ").slice(0, 500);
+    const catVal = String(defaultsData.youtube_category_id || "28");
+    if ([...catSelect.options].some(o => o.value === catVal)) catSelect.value = catVal;
+    capLangInput.value = defaultsData.caption_language || "en";
+    capNameInput.value = defaultsData.caption_name || "English";
+    chkThumb.checked = Boolean(defaultsData.upload_thumbnail !== false && job.artifacts.thumbnail_ready);
+    chkThumb.disabled = !job.artifacts.thumbnail_ready;
+    chkCaps.checked = Boolean(defaultsData.upload_captions !== false && job.artifacts.subtitles_ready);
+    chkCaps.disabled = !job.artifacts.subtitles_ready;
+    chkKids.checked = false;
+    document.getElementById("yt-title-count").textContent = `${titleInput.value.length} / 100`;
+    document.getElementById("yt-desc-count").textContent = `${descInput.value.length} / 5000`;
+    uploadFormDirty = false;
+  };
+  populateUploadForm(prevJobId !== jobId);
+
+  const tm = job.thumbnail_meta || {};
+  const thumbMetaEl = document.getElementById("thumb-meta-text");
+  if (tm.mode) {
+    const kb = tm.size_bytes ? `${Math.round(tm.size_bytes / 1024)} KB` : "";
+    const parts = [tm.mode];
+    if (tm.model) parts.push(tm.model);
+    if (kb) parts.push(kb);
+    if (tm.fallback_used) parts.push("fallback");
+    thumbMetaEl.textContent = parts.join(" · ");
+  } else {
+    thumbMetaEl.textContent = "Hybrid AI topic artwork + crisp typography (1280x720, <2 MiB PNG)";
+  }
+  if (prevJobId !== jobId) {
+    document.getElementById("thumb-edit-title").value = tm.title || seo.thumbnail_text || "";
+    document.getElementById("thumb-edit-subtitle").value = tm.subtitle || "";
+    document.getElementById("thumb-edit-prompt").value = seo.thumbnail_visual_prompt || "";
+    document.getElementById("thumb-edit-mode").value = (tm.mode === "remotion_template") ? "remotion_template" : "ai_hybrid";
+    const fc = tm.frame_color || job.frame_color || defaultsData.frame_color || "purple";
+    const frameSel = document.getElementById("thumb-edit-frame");
+    frameSel.value = [...frameSel.options].some(o => o.value === fc) ? fc : "purple";
+    document.getElementById("chk-thumb-reuse-bg").checked = false;
+  }
 
   const player = document.getElementById("video-player");
   const thumb = document.getElementById("thumb-img");
@@ -1630,7 +1858,8 @@ async function selectJob(jobId, updateUrl = true) {
   }
 
   if (job.status === "completed" && job.artifacts.thumbnail_ready) {
-    thumb.src = `/media/${job.job_id}/thumbnail.png`;
+    const thumbBust = (tm.sha256 || job.artifacts.thumbnail_sha256 || Date.now()).toString().slice(0, 12);
+    thumb.src = `/media/${job.job_id}/thumbnail.png?v=${encodeURIComponent(thumbBust)}`;
     thumb.classList.remove("hidden");
     dlThumb.href = `/media/${job.job_id}/thumbnail.png`;
     dlThumb.classList.remove("hidden");
@@ -1648,6 +1877,8 @@ async function selectJob(jobId, updateUrl = true) {
 
   document.getElementById("btn-variant-yt").disabled = !(job.status === "completed" && job.artifacts.youtube_video_ready);
   document.getElementById("btn-upload-yt").disabled = job.status !== "completed";
+  document.getElementById("btn-regen-thumb").disabled = job.status !== "completed";
+  document.getElementById("btn-regen-thumb-custom").disabled = job.status !== "completed";
 
   if (["queued", "processing", "running"].includes(job.status)) {
     pollTimer = setTimeout(() => { selectJob(jobId, false).catch(() => {}); refreshJobs().catch(() => {}); }, 5000);
@@ -1696,24 +1927,145 @@ document.getElementById("btn-generate").onclick = async () => {
   await refreshJobs();
   if (data.job_id) await selectJob(data.job_id);
 };
+for (const id of ["yt-edit-title", "yt-edit-desc", "yt-edit-tags", "yt-edit-category", "yt-edit-cap-lang", "yt-edit-cap-name", "yt-chk-thumb", "yt-chk-captions", "yt-chk-kids"]) {
+  const node = document.getElementById(id);
+  if (!node) continue;
+  node.addEventListener("input", () => {
+    uploadFormDirty = true;
+    if (id === "yt-edit-title") document.getElementById("yt-title-count").textContent = `${node.value.length} / 100`;
+    if (id === "yt-edit-desc") document.getElementById("yt-desc-count").textContent = `${node.value.length} / 5000`;
+  });
+  node.addEventListener("change", () => { uploadFormDirty = true; });
+}
+document.getElementById("btn-reset-seo").onclick = () => {
+  if (!selectedJobData) return;
+  uploadFormDirty = false;
+  const seo = selectedJobData.seo || {};
+  document.getElementById("yt-edit-title").value = (seo.youtube_title || selectedJobData.topic || "").slice(0, 100);
+  document.getElementById("yt-edit-desc").value = (seo.youtube_description || "").slice(0, 5000);
+  document.getElementById("yt-edit-tags").value = (seo.youtube_tags || []).join(", ").slice(0, 500);
+  document.getElementById("yt-title-count").textContent = `${document.getElementById("yt-edit-title").value.length} / 100`;
+  document.getElementById("yt-desc-count").textContent = `${document.getElementById("yt-edit-desc").value.length} / 5000`;
+  document.getElementById("yt-chk-kids").checked = false;
+  document.getElementById("upload-status").textContent = "Restored generated SEO values.";
+};
+document.getElementById("btn-toggle-thumb-edit").onclick = () => {
+  document.getElementById("thumb-edit-drawer").classList.toggle("hidden");
+};
+async function runThumbnailRegenerate(payload) {
+  if (!selectedJobId) return;
+  const statusEl = document.getElementById("thumb-status");
+  const btnQuick = document.getElementById("btn-regen-thumb");
+  const btnCustom = document.getElementById("btn-regen-thumb-custom");
+  btnQuick.disabled = true;
+  btnCustom.disabled = true;
+  statusEl.textContent = "Generating topic thumbnail...";
+  try {
+    const resp = await fetch(`/api/jobs/${encodeURIComponent(selectedJobId)}/thumbnail/regenerate`, {
+      method: "POST",
+      headers: STUDIO_HEADERS,
+      body: JSON.stringify(payload)
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      statusEl.textContent = `Thumbnail error (${resp.status}): ${data.error || data.detail || "unknown"}`;
+      return;
+    }
+    const meta = data.thumbnail_meta || {};
+    const kb = data.thumbnail_size_bytes ? `${Math.round(data.thumbnail_size_bytes / 1024)} KB` : "";
+    statusEl.textContent = meta.fallback_used
+      ? `Thumbnail updated via fallback template (${kb}).`
+      : `Thumbnail regenerated (${meta.mode || "ai_hybrid"}${kb ? ", " + kb : ""})!`;
+    await selectJob(selectedJobId, false);
+  } catch (_err) {
+    statusEl.textContent = "Thumbnail regeneration request failed.";
+  } finally {
+    if (selectedJobData && selectedJobData.status === "completed") {
+      btnQuick.disabled = false;
+      btnCustom.disabled = false;
+    }
+  }
+}
+document.getElementById("btn-regen-thumb").onclick = () => {
+  runThumbnailRegenerate({ mode: "ai_hybrid", reuse_background: false });
+};
+document.getElementById("btn-regen-thumb-custom").onclick = () => {
+  const payload = {
+    mode: document.getElementById("thumb-edit-mode").value,
+    frame_color: document.getElementById("thumb-edit-frame").value,
+    reuse_background: document.getElementById("chk-thumb-reuse-bg").checked
+  };
+  const titleVal = document.getElementById("thumb-edit-title").value.trim();
+  const subVal = document.getElementById("thumb-edit-subtitle").value.trim();
+  const promptVal = document.getElementById("thumb-edit-prompt").value.trim();
+  if (titleVal) payload.title = titleVal;
+  payload.subtitle = subVal;
+  if (promptVal) payload.custom_prompt = promptVal;
+  runThumbnailRegenerate(payload);
+};
 document.getElementById("btn-upload-yt").onclick = async () => {
   if (!selectedJobId) return;
-  const dryRun = document.getElementById("chk-dry-run").checked;
-  if (!window.confirm(`Upload ${selectedJobId} to YouTube as PRIVATE${dryRun ? " (dry run)" : ""}?`)) return;
-  const statusEl = document.getElementById("upload-status");
-  statusEl.textContent = "Submitting upload via n8n...";
-  const resp = await fetch(`/api/jobs/${encodeURIComponent(selectedJobId)}/upload`, {
-    method: "POST",
-    headers: STUDIO_HEADERS,
-    body: JSON.stringify({ confirm: true, dry_run: dryRun })
-  });
-  const data = await resp.json();
-  if (!resp.ok) {
-    statusEl.textContent = `Upload blocked (${resp.status}): ${data.error || data.detail || "unknown"}`;
+  const title = document.getElementById("yt-edit-title").value.trim();
+  if (!title) {
+    document.getElementById("upload-status").textContent = "Enter a YouTube title before uploading.";
     return;
   }
-  statusEl.textContent = data.video_id ? `Uploaded Private: ${data.url}` : "Upload request completed.";
-  await selectJob(selectedJobId, false);
+  const dryRun = document.getElementById("chk-dry-run").checked;
+  const uploadThumb = document.getElementById("yt-chk-thumb").checked && !document.getElementById("yt-chk-thumb").disabled;
+  const uploadCaps = document.getElementById("yt-chk-captions").checked && !document.getElementById("yt-chk-captions").disabled;
+  const summaryLines = [
+    `Job: ${selectedJobId}`,
+    `Title: ${title}`,
+    `Privacy: PRIVATE`,
+    `Thumbnail: ${uploadThumb ? "yes" : "no"} · Captions: ${uploadCaps ? "yes" : "no"}`,
+    dryRun ? "Mode: DRY RUN (no YouTube API call)" : "Mode: LIVE PRIVATE UPLOAD"
+  ];
+  if (!window.confirm(`Confirm YouTube Private Upload?\\n\\n${summaryLines.join("\\n")}`)) return;
+  const statusEl = document.getElementById("upload-status");
+  const btn = document.getElementById("btn-upload-yt");
+  btn.disabled = true;
+  statusEl.textContent = dryRun ? "Running dry-run upload validation via n8n..." : "Uploading video as PRIVATE via n8n...";
+  try {
+    const resp = await fetch(`/api/jobs/${encodeURIComponent(selectedJobId)}/upload`, {
+      method: "POST",
+      headers: STUDIO_HEADERS,
+      body: JSON.stringify({
+        confirm: true,
+        privacy_status: "private",
+        title,
+        description: document.getElementById("yt-edit-desc").value,
+        tags: document.getElementById("yt-edit-tags").value,
+        category_id: document.getElementById("yt-edit-category").value,
+        caption_language: document.getElementById("yt-edit-cap-lang").value.trim() || "en",
+        caption_name: document.getElementById("yt-edit-cap-name").value.trim() || "English",
+        upload_thumbnail: uploadThumb,
+        upload_captions: uploadCaps,
+        made_for_kids: document.getElementById("yt-chk-kids").checked,
+        dry_run: dryRun
+      })
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      statusEl.textContent = `Upload failed (${resp.status}): ${data.error || data.detail || "unknown"}`;
+      return;
+    }
+    if (data.status === "dry_run") {
+      const mb = data.bytes ? `${(data.bytes / (1024 * 1024)).toFixed(1)} MB` : "?";
+      statusEl.textContent = `Dry Run OK (${mb}) · operator_ready=${data.operator_upload_ready ? "yes" : "no"} · title="${(data.metadata && data.metadata.snippet && data.metadata.snippet.title) || title}"`;
+      return;
+    }
+    const att = data.attachments || {};
+    const attParts = [];
+    if (att.thumbnail) attParts.push(`thumb=${att.thumbnail.status}`);
+    if (att.captions) attParts.push(`cc=${att.captions.status}`);
+    const attSuffix = attParts.length ? ` (${attParts.join(", ")})` : "";
+    statusEl.textContent = data.video_id ? `Uploaded Private: ${data.url}${attSuffix}` : "Upload request completed.";
+    await selectJob(selectedJobId, false);
+  } catch (_err) {
+    statusEl.textContent = "Upload request failed (network/timeout).";
+  } finally {
+    if (selectedJobData && selectedJobData.status === "completed") btn.disabled = false;
+  }
 };
 document.getElementById("btn-tg-test").onclick = async () => {
   const statusEl = document.getElementById("create-status");
@@ -1757,6 +2109,7 @@ class StudioHTTPServer(ThreadingHTTPServer):
         public_url: str = DEFAULT_PUBLIC_URL,
         kokoro_url: str = DEFAULT_KOKORO_URL,
         kokoro_gallery_url: str = DEFAULT_KOKORO_GALLERY_URL,
+        video_factory_url: str = DEFAULT_VIDEO_FACTORY_URL,
         create_webhook_url: str = DEFAULT_CREATE_WEBHOOK_URL,
         upload_webhook_url: str = DEFAULT_UPLOAD_WEBHOOK_URL,
         telegram_bot_token: str = "",
@@ -1772,6 +2125,7 @@ class StudioHTTPServer(ThreadingHTTPServer):
         self.public_url = public_url.rstrip("/")
         self.kokoro_url = kokoro_url.rstrip("/")
         self.kokoro_gallery_url = kokoro_gallery_url
+        self.video_factory_url = video_factory_url.rstrip("/")
         self.create_webhook_url = create_webhook_url
         self.upload_webhook_url = upload_webhook_url
         self.telegram_bot_token = telegram_bot_token
@@ -2008,6 +2362,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                         "motion_modes": list(ALLOWED_MOTION_MODES),
                         "three_d_modes": list(ALLOWED_THREE_D_MODES),
                         "diagram_engines": list(ALLOWED_DIAGRAM_ENGINES),
+                        "thumbnail_modes": list(ALLOWED_THUMBNAIL_MODES),
                     },
                 },
             )
@@ -2118,9 +2473,17 @@ class StudioHandler(BaseHTTPRequestHandler):
         if body.get("confirm") is not True:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "upload_confirmation_required"})
             return
+        raw_privacy = body.get("privacy_status")
+        if raw_privacy is not None and str(raw_privacy).strip().lower() != "private":
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "private_upload_only"})
+            return
         dry_run = body.get("dry_run", False)
         if type(dry_run) is not bool:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_dry_run"})
+            return
+        made_for_kids = body.get("made_for_kids", False)
+        if type(made_for_kids) is not bool:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_made_for_kids"})
             return
         try:
             detail = srv.job_reader.get_job(job_id)
@@ -2132,22 +2495,140 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
 
         defaults = srv.defaults_store.load()["defaults"]
-        upload_payload = {
+        upload_payload: dict[str, Any] = {
             "job_id": job_id,
             "confirm": True,
+            "operator_approved": True,
             "privacy_status": "private",
-            "category_id": defaults["youtube_category_id"],
-            "caption_language": defaults["caption_language"],
-            "caption_name": defaults["caption_name"],
-            "upload_thumbnail": defaults["upload_thumbnail"],
-            "upload_captions": defaults["upload_captions"],
+            "made_for_kids": made_for_kids,
             "dry_run": dry_run,
         }
+
+        try:
+            if "title" in body and body["title"] is not None:
+                if not isinstance(body["title"], str):
+                    raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_title")
+                clean_title = _clean_single_line(body["title"], 100, "title")
+                if not clean_title:
+                    raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_title")
+                upload_payload["title"] = clean_title
+
+            if "description" in body and body["description"] is not None:
+                if not isinstance(body["description"], str):
+                    raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_description")
+                norm_desc = body["description"].replace("\r\n", "\n").replace("\r", "\n")
+                if len(norm_desc) > 5000:
+                    raise RequestValidationError(HTTPStatus.BAD_REQUEST, "value_too_long:description")
+                upload_payload["description"] = norm_desc
+
+            if "tags" in body and body["tags"] is not None:
+                raw_tags = body["tags"]
+                if isinstance(raw_tags, list):
+                    if not all(isinstance(t, str) for t in raw_tags):
+                        raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_tags")
+                    tag_list = [t.strip() for t in raw_tags if t.strip()]
+                elif isinstance(raw_tags, str):
+                    tag_list = [t.strip() for t in raw_tags.split(",") if t.strip()]
+                else:
+                    raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_tags")
+                joined_tags = ",".join(tag_list)
+                if len(joined_tags) > 500:
+                    raise RequestValidationError(HTTPStatus.BAD_REQUEST, "value_too_long:tags")
+                upload_payload["tags"] = joined_tags
+
+            raw_cat = body.get("category_id")
+            if raw_cat is None or raw_cat == "":
+                upload_payload["category_id"] = defaults["youtube_category_id"]
+            else:
+                upload_payload["category_id"] = validate_default_value("youtube_category_id", str(raw_cat))
+
+            raw_lang = body.get("caption_language")
+            if raw_lang is None or raw_lang == "":
+                upload_payload["caption_language"] = defaults["caption_language"]
+            else:
+                upload_payload["caption_language"] = validate_default_value("caption_language", raw_lang)
+
+            raw_cname = body.get("caption_name")
+            if raw_cname is None or raw_cname == "":
+                upload_payload["caption_name"] = defaults["caption_name"]
+            else:
+                upload_payload["caption_name"] = validate_default_value("caption_name", raw_cname)
+
+            for bool_key in ("upload_thumbnail", "upload_captions"):
+                if bool_key in body and body[bool_key] is not None:
+                    if type(body[bool_key]) is not bool:
+                        raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_{bool_key}")
+                    upload_payload[bool_key] = body[bool_key]
+                else:
+                    upload_payload[bool_key] = defaults[bool_key]
+        except RequestValidationError as exc:
+            self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+
         status_code, resp_payload = _post_loopback_webhook(
             srv.upload_webhook_url,
             upload_payload,
             timeout=900.0,
             webhook_token=srv.webhook_token,
+        )
+        self._send_json(status_code, resp_payload)
+
+    def _handle_job_thumbnail_regenerate(self, job_id: str, body: dict[str, Any]) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        try:
+            detail = srv.job_reader.get_job(job_id)
+        except RequestValidationError as exc:
+            self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+        if detail["status"] != "completed":
+            self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "job_not_completed"})
+            return
+
+        regen_payload: dict[str, Any] = {}
+        try:
+            if "title" in body and body["title"] is not None:
+                if not isinstance(body["title"], str):
+                    raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_title")
+                regen_payload["title"] = _clean_single_line(body["title"], 100, "title")
+            if "subtitle" in body and body["subtitle"] is not None:
+                if not isinstance(body["subtitle"], str):
+                    raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_subtitle")
+                regen_payload["subtitle"] = _clean_single_line(body["subtitle"], 160, "subtitle")
+            if "custom_prompt" in body and body["custom_prompt"] is not None:
+                if not isinstance(body["custom_prompt"], str):
+                    raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_custom_prompt")
+                regen_payload["custom_prompt"] = _clean_single_line(body["custom_prompt"], 600, "custom_prompt")
+            if "mode" in body and body["mode"] is not None:
+                if not isinstance(body["mode"], str):
+                    raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_mode")
+                cleaned_mode = body["mode"].strip().lower()
+                if cleaned_mode and cleaned_mode not in ALLOWED_THUMBNAIL_MODES:
+                    raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_mode")
+                if cleaned_mode:
+                    regen_payload["mode"] = cleaned_mode
+            if "model" in body and body["model"] is not None:
+                if not isinstance(body["model"], str):
+                    raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_model")
+                cleaned_model = body["model"].strip()
+                if cleaned_model and (len(cleaned_model) > 120 or ".." in cleaned_model or OPENROUTER_MODEL_RE.fullmatch(cleaned_model) is None):
+                    raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_model")
+                if cleaned_model:
+                    regen_payload["model"] = cleaned_model
+            if "frame_color" in body and body["frame_color"] is not None:
+                regen_payload["frame_color"] = validate_default_value("frame_color", body["frame_color"])
+            if "reuse_background" in body and body["reuse_background"] is not None:
+                if type(body["reuse_background"]) is not bool:
+                    raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_reuse_background")
+                regen_payload["reuse_background"] = body["reuse_background"]
+        except RequestValidationError as exc:
+            self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+
+        status_code, resp_payload = _post_factory_json(
+            f"{srv.video_factory_url}/jobs/{job_id}/thumbnail/regenerate",
+            regen_payload,
+            bridge_token=srv.bridge_token,
+            timeout=180.0,
         )
         self._send_json(status_code, resp_payload)
 
@@ -2283,6 +2764,14 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_job_id"})
             return
 
+        thumb_regen_match = re.fullmatch(r"/api/jobs/(job_[0-9a-f]{8})/thumbnail/regenerate", path)
+        if thumb_regen_match:
+            self._handle_job_thumbnail_regenerate(thumb_regen_match.group(1), body)
+            return
+        if path.startswith("/api/jobs/") and path.endswith("/thumbnail/regenerate"):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_job_id"})
+            return
+
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
 
 
@@ -2298,6 +2787,7 @@ def create_server(
     public_url: str = DEFAULT_PUBLIC_URL,
     kokoro_url: str = DEFAULT_KOKORO_URL,
     kokoro_gallery_url: str = DEFAULT_KOKORO_GALLERY_URL,
+    video_factory_url: str = DEFAULT_VIDEO_FACTORY_URL,
     create_webhook_url: str = DEFAULT_CREATE_WEBHOOK_URL,
     upload_webhook_url: str = DEFAULT_UPLOAD_WEBHOOK_URL,
     telegram_bot_token: str = "",
@@ -2316,6 +2806,7 @@ def create_server(
         public_url=public_url,
         kokoro_url=kokoro_url,
         kokoro_gallery_url=kokoro_gallery_url,
+        video_factory_url=video_factory_url,
         create_webhook_url=create_webhook_url,
         upload_webhook_url=upload_webhook_url,
         telegram_bot_token=telegram_bot_token,
@@ -2335,6 +2826,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--upload-webhook-url", default=os.environ.get("STUDIO_N8N_UPLOAD_WEBHOOK_URL", DEFAULT_UPLOAD_WEBHOOK_URL))
     parser.add_argument("--kokoro-url", default=os.environ.get("STUDIO_KOKORO_URL", DEFAULT_KOKORO_URL))
     parser.add_argument("--kokoro-gallery-url", default=os.environ.get("STUDIO_KOKORO_GALLERY_URL", DEFAULT_KOKORO_GALLERY_URL))
+    parser.add_argument("--video-factory-url", default=os.environ.get("STUDIO_VIDEO_FACTORY_URL", DEFAULT_VIDEO_FACTORY_URL))
     args = parser.parse_args(argv)
 
     bridge_token = os.environ.get("N8N_BRIDGE_TOKEN", "").strip()
@@ -2357,6 +2849,7 @@ def main(argv: list[str] | None = None) -> int:
         public_url=args.public_url,
         kokoro_url=args.kokoro_url,
         kokoro_gallery_url=args.kokoro_gallery_url,
+        video_factory_url=args.video_factory_url,
         create_webhook_url=args.create_webhook_url,
         upload_webhook_url=args.upload_webhook_url,
         telegram_bot_token=tg_token,

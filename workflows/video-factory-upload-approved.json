@@ -37,6 +37,12 @@
               "value": "={{ ($json.body ?? $json).confirm === true }}"
             },
             {
+              "id": "fc91539a-dfe7-5fcb-b1ee-6d4060cdc46d",
+              "name": "operator_approved",
+              "type": "boolean",
+              "value": "={{ ($json.body ?? $json).operator_approved === true && ($json.body ?? $json).confirm === true }}"
+            },
+            {
               "id": "e2886a68-c463-5af7-acc3-97de67d062a6",
               "name": "valid",
               "type": "boolean",
@@ -47,6 +53,42 @@
               "name": "privacy_status",
               "type": "string",
               "value": "private"
+            },
+            {
+              "id": "eabdf90a-4b98-58b5-8447-42a35e10699b",
+              "name": "title",
+              "type": "string",
+              "value": "={{ typeof ($json.body ?? $json).title === 'string' ? ($json.body ?? $json).title.trim().slice(0, 100) : '' }}"
+            },
+            {
+              "id": "cbe52ff8-99ab-584d-a23f-f94f81bb0803",
+              "name": "has_description",
+              "type": "boolean",
+              "value": "={{ typeof ($json.body ?? $json).description === 'string' }}"
+            },
+            {
+              "id": "26f62dcb-8f5c-5f94-8cf8-b7728ebe63ba",
+              "name": "description",
+              "type": "string",
+              "value": "={{ typeof ($json.body ?? $json).description === 'string' ? ($json.body ?? $json).description.replace(/\\r\\n/g, '\\n').replace(/\\r/g, '\\n').slice(0, 5000) : '' }}"
+            },
+            {
+              "id": "dcbad650-445f-5d40-a312-a23800e95151",
+              "name": "has_tags",
+              "type": "boolean",
+              "value": "={{ Array.isArray(($json.body ?? $json).tags) || typeof ($json.body ?? $json).tags === 'string' }}"
+            },
+            {
+              "id": "36cf3d27-0ac3-57a3-8931-911f9356a24d",
+              "name": "tags",
+              "type": "string",
+              "value": "={{ (() => { const raw = ($json.body ?? $json).tags; if (Array.isArray(raw)) return raw.map(t => String(t ?? '').trim()).filter(Boolean).join(',').slice(0, 500); if (typeof raw === 'string') return raw.split(',').map(t => t.trim()).filter(Boolean).join(',').slice(0, 500); return ''; })() }}"
+            },
+            {
+              "id": "8bced4cf-a99b-54ef-b39d-7267622ff410",
+              "name": "made_for_kids",
+              "type": "boolean",
+              "value": "={{ ($json.body ?? $json).made_for_kids === true }}"
             },
             {
               "id": "b5c5ace5-1e36-5918-a2b9-c483a2776fb2",
@@ -152,7 +194,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({\n    job_id: $json.job_id,\n    privacy_status: \"private\",\n    category_id: $json.category_id,\n    caption_language: $json.caption_language,\n    caption_name: $json.caption_name,\n    made_for_kids: false,\n    dry_run: $json.dry_run === true,\n    upload_thumbnail: $json.upload_thumbnail === true,\n    upload_captions: $json.upload_captions === true,\n    timeout: 600\n  }) }}",
+        "jsonBody": "={{ JSON.stringify({\n    job_id: $json.job_id,\n    privacy_status: \"private\",\n    operator_approved: $json.operator_approved === true,\n    ...($json.title ? { title: $json.title } : {}),\n    ...($json.has_description === true ? { description: $json.description } : {}),\n    ...($json.has_tags === true ? { tags: $json.tags } : {}),\n    category_id: $json.category_id,\n    caption_language: $json.caption_language,\n    caption_name: $json.caption_name,\n    made_for_kids: $json.made_for_kids === true,\n    dry_run: $json.dry_run === true,\n    upload_thumbnail: $json.upload_thumbnail === true,\n    upload_captions: $json.upload_captions === true,\n    timeout: 600\n  }) }}",
         "options": {
           "timeout": 900000,
           "allowUnauthorizedCerts": false,

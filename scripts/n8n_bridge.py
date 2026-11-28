@@ -399,7 +399,7 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
         "presenter", "description_footer", "theme_palette", "script_model",
         "reasoning_effort", "frame_color",
         "research_enabled", "research_recency_days", "visual_focus",
-        "motion_mode", "three_d_mode", "diagram_engine",
+        "motion_mode", "three_d_mode", "diagram_engine", "thumbnail_mode",
     )
     brief = {name: body[name] for name in fields if name in body}
     for name in ("captions_enabled", "three_pilot_enabled"):
@@ -411,7 +411,7 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
         "tts_voice", "tts_provider", "call_to_action", "presenter",
         "description_footer", "theme_palette", "script_model",
         "reasoning_effort", "frame_color", "visual_focus",
-        "motion_mode", "three_d_mode", "diagram_engine",
+        "motion_mode", "three_d_mode", "diagram_engine", "thumbnail_mode",
     ):
         if name in brief and brief[name] is not None and not isinstance(brief[name], str):
             raise ValueError(f"invalid creative brief type for {name}")
@@ -476,6 +476,9 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
     if "diagram_engine" in brief and brief["diagram_engine"]:
         if brief["diagram_engine"].strip().lower() not in {"auto", "remotion_elk", "drawio", "off"}:
             raise ValueError("invalid creative brief value for diagram_engine")
+    if "thumbnail_mode" in brief and brief["thumbnail_mode"]:
+        if brief["thumbnail_mode"].strip().lower() not in {"auto", "default", "ai_hybrid", "remotion_template"}:
+            raise ValueError("invalid creative brief value for thumbnail_mode")
     if "tts_speed" in brief and brief["tts_speed"] is not None:
         spd = brief["tts_speed"]
         if isinstance(spd, bool) or not isinstance(spd, (int, float)) or not math.isfinite(spd):
@@ -630,9 +633,17 @@ def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tu
     privacy = body.get("privacy_status", "private")
     if privacy != "private":
         raise ValueError("Generation uploads must be private; publish separately after operator review")
+    operator_approved = body.get("operator_approved") is True
     job_id = str(body.get("job_id", "")).strip()
+    if operator_approved and not job_id:
+        raise BridgeRequestError("operator_approved requires a completed job_id", 400)
     file_path = str(body.get("file", body.get("path", ""))).strip()
-    title = str(body.get("title", "")).strip()
+    raw_title = body.get("title")
+    if raw_title is not None and not isinstance(raw_title, str):
+        raise BridgeRequestError("invalid title", 400)
+    title = (raw_title or "").strip()
+    if raw_title is not None and len(title) > 100:
+        raise BridgeRequestError("title too long (max 100 chars)", 400)
     seo: dict[str, Any] = {}
 
     extra_env: dict[str, str] = {}
@@ -650,6 +661,18 @@ def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tu
     if not title:
         raise ValueError("title is required")
 
+    raw_description = body.get("description")
+    if raw_description is not None and not isinstance(raw_description, str):
+        raise BridgeRequestError("invalid description", 400)
+    if raw_description is not None:
+        description = raw_description.replace("\r\n", "\n").replace("\r", "\n")
+        if len(description) > 5000:
+            raise BridgeRequestError("description too long (max 5000 chars)", 400)
+        if not description and not operator_approved:
+            description = str(seo.get("youtube_description") or "")
+    else:
+        description = str(seo.get("youtube_description") or "")
+
     raw_category = body.get("category_id")
     category_id = "28" if raw_category in (None, "") else str(raw_category).strip()
     if isinstance(raw_category, bool) or not re.fullmatch(r"\d{1,2}", category_id) or not 1 <= int(category_id) <= 99:
@@ -662,7 +685,7 @@ def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tu
         "--title",
         title,
         "--description",
-        str(body.get("description") or seo.get("youtube_description") or ""),
+        description,
         "--privacy-status",
         privacy,
         "--category-id",
@@ -687,24 +710,39 @@ def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tu
         cap_name = str(body.get("caption_name") or "English").strip()[:100] or "English"
         cmd.extend(["--captions", str(cap_file), "--caption-language", cap_lang, "--caption-name", cap_name])
 
-    tags = body.get("tags") or seo.get("youtube_tags") or ""
-    if isinstance(tags, list):
-        tags = ",".join(str(tag).strip() for tag in tags if str(tag).strip())
+    raw_tags = body.get("tags")
+    if raw_tags is not None:
+        if isinstance(raw_tags, list):
+            tags = ",".join(str(tag).strip() for tag in raw_tags if isinstance(tag, str) and tag.strip())
+        elif isinstance(raw_tags, str):
+            tags = ",".join(tag.strip() for tag in raw_tags.split(",") if tag.strip())
+        else:
+            raise BridgeRequestError("invalid tags", 400)
+        if len(tags) > 500:
+            raise BridgeRequestError("tags too long (max 500 chars)", 400)
+    else:
+        seo_tags = seo.get("youtube_tags") or ""
+        if isinstance(seo_tags, list):
+            tags = ",".join(str(tag).strip() for tag in seo_tags if str(tag).strip())
+        else:
+            tags = str(seo_tags).strip()
     if str(tags).strip():
         cmd.extend(["--tags", str(tags)])
     if bool(body.get("made_for_kids", False)):
         cmd.append("--made-for-kids")
+    if operator_approved:
+        cmd.append("--operator-approved-private")
     if bool(body.get("dry_run", False)):
         cmd.append("--dry-run")
 
-    if not bool(body.get("dry_run", False)):
+    if not bool(body.get("dry_run", False)) and not operator_approved:
         # Existing-ID discovery performs no remote work; the uploader retains
         # the final authority under its job lease and rechecks before requests.
         qc_job = _job_dir_for(job_id) if job_id else Path(file_path).parent
         existing = read_state_json(qc_job / "delivery.json").get("youtube", {}) if job_id else {}
         if not (isinstance(existing, dict) and existing.get("video_id")):
             tag_values = [tag.strip() for tag in str(tags).split(",") if tag.strip()]
-            snippet = {"title": title, "description": str(body.get("description") or seo.get("youtube_description") or ""),
+            snippet = {"title": title, "description": description,
                        "categoryId": category_id}
             if tag_values:
                 snippet["tags"] = tag_values
