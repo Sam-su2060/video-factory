@@ -141,6 +141,56 @@ export const validateVisualBeats = (beats: VisualBeat[] | undefined, section: { 
 export const activeVisualBeat = (beats: VisualBeat[] | undefined, frame: number) =>
   beats?.find(beat => frame >= beat.start_frame && frame < beat.end_frame);
 
+export type ProgressiveRevealState = {
+  progressive: boolean;
+  firstFrameByIndex: Map<number, number>;
+  minFirstFrame: number;
+};
+
+export const computeProgressiveReveal = (
+  beats: VisualBeat[] | undefined,
+  sectionStartFrame: number,
+  field: "focus_index" | "key_point_index",
+  itemCount: number,
+  clampToItemCount = false,
+): ProgressiveRevealState => {
+  const firstFrameByIndex = new Map<number, number>();
+  if (!Array.isArray(beats) || beats.length < 2 || itemCount < 2) {
+    return { progressive: false, firstFrameByIndex, minFirstFrame: 0 };
+  }
+  let lastBeatLocalStart = 0;
+  for (const beat of beats) {
+    const localStart = Math.max(0, Number(beat.start_frame || 0) - sectionStartFrame);
+    if (localStart > lastBeatLocalStart) {
+      lastBeatLocalStart = localStart;
+    }
+    const rawIdx = beat?.focal_target?.[field];
+    if (typeof rawIdx === "number" && Number.isInteger(rawIdx) && rawIdx >= 0) {
+      const idx = clampToItemCount ? Math.min(itemCount - 1, rawIdx) : rawIdx;
+      if (idx < itemCount && !firstFrameByIndex.has(idx)) {
+        firstFrameByIndex.set(idx, localStart);
+      }
+    }
+  }
+  if (firstFrameByIndex.size < 2) {
+    return { progressive: false, firstFrameByIndex: new Map(), minFirstFrame: 0 };
+  }
+  let minFirstFrame = Infinity;
+  for (const frameOffset of firstFrameByIndex.values()) {
+    if (frameOffset < minFirstFrame) minFirstFrame = frameOffset;
+  }
+  for (let i = 0; i < itemCount; i++) {
+    if (!firstFrameByIndex.has(i)) {
+      firstFrameByIndex.set(i, lastBeatLocalStart);
+    }
+  }
+  return {
+    progressive: true,
+    firstFrameByIndex,
+    minFirstFrame: Number.isFinite(minFirstFrame) ? minFirstFrame : 0,
+  };
+};
+
 export const validateVisualEvidence = (evidence: VisualEvidence[], claims: Array<{ claim_id: string }>) => {
   if (!Array.isArray(evidence) || evidence.length > 64) throw new Error("Invalid visual evidence catalog");
   for (const item of evidence) {

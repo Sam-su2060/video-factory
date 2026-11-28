@@ -20,6 +20,9 @@ from typing import Any, Optional
 
 from ..claims import ClaimReferenceError, compact_claim_catalog, content_kind, validate_claim_ids
 from .beats import (
+    _compute_diagram_beat_targets,
+    _score_beats_against_items,
+    _assign_monotonic_focus_sequence,
     lint_banned_prose,
     validate_beat_sheet,
     validate_diagram_topology,
@@ -298,7 +301,7 @@ def verify_pre_tts_plan(
         prep_sec = prep_sections[idx] if idx < len(prep_sections) and isinstance(prep_sections[idx], dict) else {}
         prep_words = prep_sec.get("words", []) if isinstance(prep_sec.get("words"), list) else []
 
-        # 1. Oscillation check on focus_index, key_point_index, and active_node_id
+        # 1. Oscillation & order check on focus_index and key_point_index across all scenes
         focus_seq = [
             (b.get("focal_target") or {}).get("focus_index")
             for b in beats
@@ -307,12 +310,12 @@ def verify_pre_tts_plan(
         panel_kind, item_labels = _item_labels_for_section(section)
         if any(x is not None for x in focus_seq):
             transitions, revisits = _count_oscillations(focus_seq)
-            if (len(item_labels) == 2 and (revisits >= 2 or transitions > 2)) or revisits >= 2:
+            if revisits >= 1:
                 add_anomaly(
                     "beat_focus_oscillation",
                     "plan_fixable",
                     "error",
-                    f"Section {sid} focus_index oscillates across beats ({focus_seq})",
+                    f"Section {sid} focus_index revisits/oscillates across beats ({focus_seq})",
                     section_index=idx,
                     section_id=sid,
                     scene_type=panel_kind or hint,
@@ -352,8 +355,24 @@ def verify_pre_tts_plan(
                         details={"unvisited_indices": missing_idx},
                     )
 
-        # 3. InsightList sub-pill focus coverage on panels that render InsightList
+        # 3. InsightList & concept/motion key_point_index monotonic order + coverage check
         key_points = section.get("key_points") if isinstance(section.get("key_points"), list) else []
+        kp_seq = [(b.get("focal_target") or {}).get("key_point_index") for b in beats if isinstance(b, dict)]
+        non_null_kp = [x for x in kp_seq if isinstance(x, int)]
+        if len(non_null_kp) >= 2:
+            kp_trans, kp_revisits = _count_oscillations(non_null_kp)
+            kp_backward = any(b < a for a, b in zip(non_null_kp, non_null_kp[1:]))
+            if kp_revisits >= 1 or kp_backward:
+                add_anomaly(
+                    "beat_focus_oscillation",
+                    "plan_fixable",
+                    "error",
+                    f"Section {sid} key_point_index oscillates or jumps backward ({kp_seq})",
+                    section_index=idx,
+                    section_id=sid,
+                    scene_type=panel_kind or hint,
+                    details={"key_point_sequence": kp_seq, "transitions": kp_trans, "revisits": kp_revisits},
+                )
         renders_insight_list = bool(
             panel_kind in {"comparison", "table"}
             or str(section.get("code") or "").strip()
@@ -361,9 +380,10 @@ def verify_pre_tts_plan(
             or (isinstance(section.get("command_list"), list) and section["command_list"])
         )
         if renders_insight_list and len(key_points) >= 2 and len(beats) >= 2:
-            kp_seq = [(b.get("focal_target") or {}).get("key_point_index") for b in beats if isinstance(b, dict)]
-            distinct_kp = {x for x in kp_seq if isinstance(x, int) and 0 <= x < min(3, len(key_points))}
-            if len(distinct_kp) < min(2, len(key_points)):
+            kp_cap = min(3, len(key_points))
+            distinct_kp = {x for x in kp_seq if isinstance(x, int) and 0 <= x < kp_cap}
+            expected_min = kp_cap if len(beats) >= kp_cap else min(2, kp_cap)
+            if len(distinct_kp) < expected_min:
                 add_anomaly(
                     "insight_list_unfocused",
                     "plan_fixable",
@@ -375,7 +395,7 @@ def verify_pre_tts_plan(
                     details={"key_point_sequence": kp_seq},
                 )
 
-        # 4. Diagram active-node coverage & backward jump check
+        # 4. Diagram active-node coverage & strict no-backward-jump check
         diag_nodes = section.get("diagram_nodes") if isinstance(section.get("diagram_nodes"), list) else []
         diag_beats = [b for b in beats if isinstance(b, dict) and b.get("beat_type") == "diagram-reveal-node"]
         if len(diag_nodes) >= 2 and diag_beats:
@@ -395,23 +415,18 @@ def verify_pre_tts_plan(
                         scene_type="diagram",
                         details={"unvisited_nodes": unfocused_nodes},
                     )
-            last_active = active_seq[-1] if active_seq else None
-            if len(active_seq) >= 2 and last_active in active_seq[:-1]:
-                # Check if an earlier node index appeared after a later node index at the very end.
-                if last_active in node_ids and any(
-                    prev in node_ids and node_ids.index(prev) > node_ids.index(last_active)
-                    for prev in active_seq[:-1]
-                ):
-                    add_anomaly(
-                        "diagram_backward_jump",
-                        "plan_fixable",
-                        "warning",
-                        f"Section {sid} final diagram beat jumped backward to '{last_active}'",
-                        section_index=idx,
-                        section_id=sid,
-                        scene_type="diagram",
-                        details={"active_sequence": active_seq},
-                    )
+            _, diag_revisits = _count_oscillations(active_seq)
+            if diag_revisits >= 1:
+                add_anomaly(
+                    "diagram_backward_jump",
+                    "plan_fixable",
+                    "error",
+                    f"Section {sid} diagram beats jumped backward/revisited a prior node ({active_seq})",
+                    section_index=idx,
+                    section_id=sid,
+                    scene_type="diagram",
+                    details={"active_sequence": active_seq, "revisits": diag_revisits},
+                )
 
         # 5. Mid-sentence beat split check (warning) when sentence ends exist cleanly
         if len(beats) >= 2 and prep_words:
@@ -635,6 +650,7 @@ def repair_beat_sheet_deterministically(
         return repaired, actions
 
     # First try re-planning with current semantic planner if beat_sheet came from an older/custom plan
+    prep_sections = prepared_tts.get("sections", []) if isinstance(prepared_tts, dict) else []
     affected_indices = {a.get("section_index") for a in plan_anomalies if isinstance(a.get("section_index"), int)}
     for idx in sorted(affected_indices):
         if not (0 <= idx < len(sections) and 0 <= idx < len(plan_sections)):
@@ -644,20 +660,27 @@ def repair_beat_sheet_deterministically(
         beats = p_sec.get("beats", [])
         if not beats:
             continue
+        prep_words = prep_sections[idx].get("words", []) if idx < len(prep_sections) and isinstance(prep_sections[idx], dict) else []
+        by_wid = {w["word_id"]: str(w.get("display_text") or w.get("text") or "") for w in prep_words if isinstance(w, dict) and w.get("word_id")}
+        beat_texts = [
+            " ".join(by_wid.get(wid, "") for wid in (b.get("word_ids") or []))
+            for b in beats
+        ]
 
-        # 1. Smooth oscillation on 2-item focus panels into monotonic halves
+        # 1. Smooth oscillation/revisits on focus_index into clean monotonic progression
         panel_kind, labels = _item_labels_for_section(sec)
         focus_vals = [(b.get("focal_target") or {}).get("focus_index") for b in beats]
         if labels and any(v is not None for v in focus_vals):
             _, revisits = _count_oscillations(focus_vals)
-            if revisits >= 2:
+            if revisits >= 1:
                 n_items = len(labels)
+                scores, _ = _score_beats_against_items(beat_texts, labels)
+                mono_seq, _ = _assign_monotonic_focus_sequence(scores, allow_overview_beat0=False, cover_all=True)
                 for b_i, b in enumerate(beats):
                     ft = b.setdefault("focal_target", {})
-                    if b_i == 0 and len(beats) > n_items and focus_vals[0] is None:
+                    if b_i == 0 and len(beats) > n_items and focus_vals[0] is None and panel_kind != "comparison":
                         continue
-                    target_idx = min(n_items - 1, (b_i * n_items) // max(1, len(beats)))
-                    ft["focus_index"] = target_idx
+                    ft["focus_index"] = mono_seq[b_i] if mono_seq[b_i] is not None else min(n_items - 1, (b_i * n_items) // max(1, len(beats)))
                 actions.append(f"smoothed_oscillation:{sec.get('id', idx)}")
 
         # 2. Ensure unvisited items get assigned to duplicate beats when len(beats) >= len(labels)
@@ -665,7 +688,7 @@ def repair_beat_sheet_deterministically(
             cur_focus = [(b.get("focal_target") or {}).get("focus_index") for b in beats]
             visited = {x for x in cur_focus if isinstance(x, int) and 0 <= x < len(labels)}
             missing = [i for i in range(len(labels)) if i not in visited]
-            if missing:
+            if missing and any(v is not None for v in cur_focus):
                 for m_idx in missing:
                     counts: dict[int, int] = {}
                     for v in cur_focus:
@@ -677,41 +700,42 @@ def repair_beat_sheet_deterministically(
                         cur_focus[slot] = m_idx
                         actions.append(f"covered_focus_item:{sec.get('id', idx)}:{m_idx}")
 
-        # 3. Ensure InsightList key_points progress smoothly
+        # 3. Ensure InsightList / concept key_points progress strictly monotonically without revisits or backward jumps
         key_points = sec.get("key_points") if isinstance(sec.get("key_points"), list) else []
         if len(key_points) >= 2 and len(beats) >= 2:
-            kp_limit = min(3, len(key_points))
+            kp_cap = min(3, len(key_points)) if panel_kind in {"comparison", "table"} or str(sec.get("code") or "").strip() or str(sec.get("config_snippet") or "").strip() or bool(sec.get("command_list")) else len(key_points)
             kp_vals = [(b.get("focal_target") or {}).get("key_point_index") for b in beats]
-            distinct_kp = {x for x in kp_vals if isinstance(x, int) and 0 <= x < kp_limit}
-            if len(distinct_kp) < min(2, kp_limit):
+            non_null_kp = [x for x in kp_vals if isinstance(x, int)]
+            _, kp_revisits = _count_oscillations(non_null_kp)
+            kp_backward = any(b < a for a, b in zip(non_null_kp, non_null_kp[1:]))
+            distinct_kp = {x for x in kp_vals if isinstance(x, int) and 0 <= x < kp_cap}
+            expected_min = kp_cap if len(beats) >= kp_cap else min(2, kp_cap)
+            if non_null_kp and (kp_revisits >= 1 or kp_backward or len(distinct_kp) < expected_min):
+                scores, _ = _score_beats_against_items(beat_texts, [str(kp) for kp in key_points[:kp_cap]])
+                mono_kp, _ = _assign_monotonic_focus_sequence(scores, allow_overview_beat0=False, cover_all=True)
                 for b_i, b in enumerate(beats):
                     ft = b.setdefault("focal_target", {})
-                    ft["key_point_index"] = min(kp_limit - 1, (b_i * kp_limit) // max(1, len(beats)))
+                    ft["key_point_index"] = mono_kp[b_i] if mono_kp[b_i] is not None else min(kp_cap - 1, (b_i * kp_cap) // max(1, len(beats)))
                 actions.append(f"progressed_key_points:{sec.get('id', idx)}")
 
-        # 4. Ensure diagram nodes are all focused without backward jumps
+        # 4. Repair diagram beats cleanly using monotonic topology targets when unvisited or backward jumps occur
         diag_nodes = sec.get("diagram_nodes") if isinstance(sec.get("diagram_nodes"), list) else []
         diag_beats = [b for b in beats if b.get("beat_type") == "diagram-reveal-node"]
         if len(diag_nodes) >= 2 and diag_beats:
             node_ids = [str(n.get("id") or "").strip() for n in diag_nodes if isinstance(n, dict) and str(n.get("id") or "").strip()]
-            focused_nodes = {(b.get("focal_target") or {}).get("active_node_id") for b in diag_beats}
+            active_seq = [(b.get("focal_target") or {}).get("active_node_id") for b in diag_beats]
+            focused_nodes = {nid for nid in active_seq if nid in node_ids}
             unfocused = [nid for nid in node_ids if nid not in focused_nodes]
-            if unfocused and len(diag_beats) >= len(node_ids):
-                for u_nid in unfocused:
-                    seen_once: set[str] = set()
-                    for b in diag_beats:
-                        ft = b.setdefault("focal_target", {})
-                        cur = ft.get("active_node_id")
-                        if cur in seen_once:
-                            ft["active_node_id"] = u_nid
-                            revealed = list(ft.get("revealed_node_ids") or [])
-                            if u_nid not in revealed:
-                                revealed.append(u_nid)
-                            ft["revealed_node_ids"] = revealed
-                            actions.append(f"covered_diagram_node:{sec.get('id', idx)}:{u_nid}")
-                            break
-                        if cur:
-                            seen_once.add(cur)
+            _, diag_revisits = _count_oscillations(active_seq)
+            if (unfocused and len(diag_beats) >= len(node_ids)) or diag_revisits >= 1:
+                diag_texts = [
+                    " ".join(by_wid.get(wid, "") for wid in (b.get("word_ids") or []))
+                    for b in diag_beats
+                ]
+                repaired_targets, _ = _compute_diagram_beat_targets(sec, diag_texts)
+                for b, target in zip(diag_beats, repaired_targets):
+                    b["focal_target"] = dict(target)
+                actions.append(f"repaired_diagram_progression:{sec.get('id', idx)}")
 
     validated = validate_beat_sheet(repaired, script=script, prepared_tts=prepared_tts)
     return validated, actions

@@ -4,7 +4,7 @@ import { validatePrecomputedElkLayout, type PrecomputedElkLayout } from "../elkL
 import { validatePrecomputedTerminalRecording, type PrecomputedTerminalRecording } from "../terminalRecording";
 import { validateClaimReferences, type ClaimCatalogEntry, type ContentKind } from "../claimReferences";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, FONT_SIZE_HEADING, SAFE_FRAME, requireTextDensity, validateTextDensity, lineWindow } from "../theme/tokens";
-import { MOTION_SCENES, activeVisualBeat, resolveRenderTiming, validateVisualBeats, validateVisualEvidence, findPreviewReceipt,
+import { MOTION_SCENES, activeVisualBeat, computeProgressiveReveal, resolveRenderTiming, validateVisualBeats, validateVisualEvidence, findPreviewReceipt,
   type MotionSceneName, type VisualBeat, type RenderTiming, type VisualEvidence, type LogoBadge, type EvidenceShotReceipt } from "../visualBeats";
 import { CameraFrame } from "../components/CameraFrame";
 import { CaptionBar, type CaptionCue } from "../components/CaptionBar";
@@ -935,12 +935,22 @@ const detectToolLabel = (commands: string[]): string => {
   return first || "cli";
 };
 
-const InsightList: React.FC<{ points: string[]; theme: VideoTheme; compact?: boolean; activeIndex?: number | null }> = ({
+const InsightList: React.FC<{
+  points: string[];
+  theme: VideoTheme;
+  compact?: boolean;
+  activeIndex?: number | null;
+  beats?: VisualBeat[];
+  sectionStartFrame?: number;
+}> = ({
   points,
   theme,
   compact = false,
   activeIndex,
+  beats,
+  sectionStartFrame = 0,
 }) => {
+  const frame = useCurrentFrame();
   const visible = points.slice(0, compact ? 3 : 4);
   const hasFocus =
     activeIndex !== undefined &&
@@ -949,6 +959,7 @@ const InsightList: React.FC<{ points: string[]; theme: VideoTheme; compact?: boo
     activeIndex >= 0 &&
     visible.length > 0;
   const clampedActive = hasFocus ? Math.min(visible.length - 1, activeIndex!) : -1;
+  const revealState = computeProgressiveReveal(beats, sectionStartFrame, "key_point_index", visible.length, true);
   return (
     <div
       data-insight-list="true"
@@ -963,13 +974,19 @@ const InsightList: React.FC<{ points: string[]; theme: VideoTheme; compact?: boo
     >
       {visible.map((point, index) => {
         const pal = SEMANTIC_CARD_PALETTE[index % SEMANTIC_CARD_PALETTE.length];
-        const isFocused = hasFocus && index === clampedActive;
-        const isDimmed = hasFocus && index !== clampedActive;
+        const firstFrame = revealState.progressive ? (revealState.firstFrameByIndex.get(index) ?? 0) : 0;
+        const isRevealed = !revealState.progressive || frame >= firstFrame;
+        const itemReveal = revealState.progressive
+          ? (isRevealed ? interpolate(frame, [firstFrame, firstFrame + 14], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }) : 0)
+          : 1;
+        const isFocused = isRevealed && hasFocus && index === clampedActive;
+        const isDimmed = isRevealed && hasFocus && index !== clampedActive;
         return (
           <div
             key={`${point}-${index}`}
             data-insight-index={index}
             data-focused={isFocused ? "true" : "false"}
+            data-revealed={isRevealed ? "true" : "false"}
             style={{
               padding: compact ? "10px 16px" : "14px 18px",
               borderRadius: 14,
@@ -982,8 +999,12 @@ const InsightList: React.FC<{ points: string[]; theme: VideoTheme; compact?: boo
               boxShadow: isFocused
                 ? `0 0 24px ${pal.glow}, inset 0 1px 0 ${pal.border}66`
                 : `0 10px 24px rgba(0,0,0,0.28), inset 0 1px 0 ${theme.accent}1a`,
-              opacity: isDimmed ? 0.58 : 1,
-              transform: isFocused ? "translateY(-2px)" : "none",
+              opacity: isRevealed ? itemReveal * (isDimmed ? 0.58 : 1) : 0,
+              transform: isFocused
+                ? "translateY(-2px)"
+                : revealState.progressive
+                  ? `translateY(${interpolate(itemReveal, [0, 1], [12, 0])}px)`
+                  : "none",
               minWidth: compact ? "unset" : 0,
             }}
           >
@@ -1025,7 +1046,10 @@ const ConceptPanel: React.FC<{
   iconName: string;
   variant?: ConceptLayoutVariant;
   beat?: VisualBeat;
-}> = ({ points, theme, iconName, variant = "split-signals", beat }) => {
+  beats?: VisualBeat[];
+  sectionStartFrame?: number;
+}> = ({ points, theme, iconName, variant = "split-signals", beat, beats, sectionStartFrame = 0 }) => {
+  const frame = useCurrentFrame();
   const visible = points.slice(0, 4);
   visible.forEach(point => requireTextDensity(point, 560, FONT_SIZE_BODY, 2));
   const iconMap = icons as Record<string, LucideIcon>;
@@ -1034,6 +1058,14 @@ const ConceptPanel: React.FC<{
   const activePoint = hasFocus
     ? Math.min(Math.max(0, visible.length - 1), beat!.focal_target!.key_point_index!)
     : -1;
+  const revealState = computeProgressiveReveal(beats, sectionStartFrame, "key_point_index", visible.length, true);
+  const cardReveal = (idx: number): { isRevealed: boolean; opacityScale: number; slideY: number } => {
+    if (!revealState.progressive) return { isRevealed: true, opacityScale: 1, slideY: 0 };
+    const firstFrame = revealState.firstFrameByIndex.get(idx) ?? 0;
+    if (frame < firstFrame) return { isRevealed: false, opacityScale: 0, slideY: 16 };
+    const prog = interpolate(frame, [firstFrame, firstFrame + 14], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+    return { isRevealed: true, opacityScale: prog, slideY: interpolate(prog, [0, 1], [16, 0]) };
+  };
 
   if (variant === "step-timeline") {
     return (
@@ -1055,13 +1087,15 @@ const ConceptPanel: React.FC<{
         }}
       >
         {visible.map((point, index) => {
-          const isFocused = hasFocus && index === activePoint;
-          const isDimmed = hasFocus && index !== activePoint;
+          const rev = cardReveal(index);
+          const isFocused = rev.isRevealed && hasFocus && index === activePoint;
+          const isDimmed = rev.isRevealed && hasFocus && index !== activePoint;
           const pal = SEMANTIC_CARD_PALETTE[index % SEMANTIC_CARD_PALETTE.length];
           return (
             <div
               key={`${point}-${index}`}
               data-focused={isFocused ? "true" : "false"}
+              data-revealed={rev.isRevealed ? "true" : "false"}
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -1071,7 +1105,8 @@ const ConceptPanel: React.FC<{
                 background: isFocused ? `linear-gradient(90deg, ${pal.bg}, rgba(11, 20, 40, 0.94))` : "rgba(11, 20, 40, 0.84)",
                 border: `1.5px solid ${isFocused ? pal.border : `${pal.border}55`}`,
                 boxShadow: isFocused ? `0 0 26px ${pal.glow}` : "0 10px 24px rgba(0,0,0,0.28)",
-                opacity: isDimmed ? 0.72 : 1,
+                opacity: rev.isRevealed ? rev.opacityScale * (isDimmed ? 0.72 : 1) : 0,
+                transform: `translateY(${rev.slideY}px)`,
               }}
             >
               <div
@@ -1106,8 +1141,9 @@ const ConceptPanel: React.FC<{
   if (variant === "spotlight-grid") {
     const [lead, ...supporting] = visible;
     const leadPal = SEMANTIC_CARD_PALETTE[1];
-    const leadFocused = hasFocus && activePoint === 0;
-    const leadDimmed = hasFocus && activePoint !== 0;
+    const leadRev = cardReveal(0);
+    const leadFocused = leadRev.isRevealed && hasFocus && activePoint === 0;
+    const leadDimmed = leadRev.isRevealed && hasFocus && activePoint !== 0;
     return (
       <div
         data-concept-layout="spotlight-grid"
@@ -1128,6 +1164,7 @@ const ConceptPanel: React.FC<{
       >
         <div
           data-focused={leadFocused ? "true" : "false"}
+          data-revealed={leadRev.isRevealed ? "true" : "false"}
           style={{
             display: "flex",
             alignItems: "center",
@@ -1137,7 +1174,8 @@ const ConceptPanel: React.FC<{
             background: `linear-gradient(135deg, ${leadPal.bg}, rgba(11,20,40,0.95))`,
             border: `1.5px solid ${leadFocused || !hasFocus ? `${leadPal.border}99` : `${leadPal.border}44`}`,
             boxShadow: leadFocused || !hasFocus ? `0 0 28px ${leadPal.glow}` : "0 10px 24px rgba(0,0,0,0.28)",
-            opacity: leadDimmed ? 0.72 : 1,
+            opacity: leadRev.isRevealed ? leadRev.opacityScale * (leadDimmed ? 0.72 : 1) : 0,
+            transform: `translateY(${leadRev.slideY}px)`,
           }}
         >
           <div
@@ -1165,13 +1203,15 @@ const ConceptPanel: React.FC<{
         {supporting.length > 0 ? (
           <div style={{ display: "grid", gridTemplateColumns: `repeat(${supporting.length}, 1fr)`, gap: 18 }}>
             {supporting.map((point, index) => {
-              const isFocused = hasFocus && index + 1 === activePoint;
-              const isDimmed = hasFocus && index + 1 !== activePoint;
+              const supRev = cardReveal(index + 1);
+              const isFocused = supRev.isRevealed && hasFocus && index + 1 === activePoint;
+              const isDimmed = supRev.isRevealed && hasFocus && index + 1 !== activePoint;
               const pal = SEMANTIC_CARD_PALETTE[(index + 2) % SEMANTIC_CARD_PALETTE.length];
               return (
                 <div
                   key={`${point}-${index}`}
                   data-focused={isFocused ? "true" : "false"}
+                  data-revealed={supRev.isRevealed ? "true" : "false"}
                   style={{
                     minHeight: 150,
                     borderRadius: 18,
@@ -1179,7 +1219,8 @@ const ConceptPanel: React.FC<{
                     background: isFocused ? `linear-gradient(180deg, ${pal.bg}, rgba(11,20,40,0.94))` : "rgba(11,20,40,0.88)",
                     border: `1.5px solid ${isFocused ? pal.border : `${pal.border}55`}`,
                     boxShadow: isFocused ? `0 0 24px ${pal.glow}` : "0 12px 24px rgba(0,0,0,0.3)",
-                    opacity: isDimmed ? 0.72 : 1,
+                    opacity: supRev.isRevealed ? supRev.opacityScale * (isDimmed ? 0.72 : 1) : 0,
+                    transform: `translateY(${supRev.slideY}px)`,
                     display: "flex",
                     flexDirection: "column",
                     justifyContent: "space-between",
@@ -1207,7 +1248,7 @@ const ConceptPanel: React.FC<{
         minHeight: 460,
         borderRadius: 24,
         overflow: "hidden",
-        border: `1.5px solid ${theme.accent}44`,
+        border: `1.5px solid ${theme.accent}45`,
         background: "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
         boxShadow: `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18, inset 0 1px 0 rgba(255,255,255,0.1)`,
         display: "grid",
@@ -1245,13 +1286,15 @@ const ConceptPanel: React.FC<{
       </div>
       <div style={{ padding: "34px 32px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 18 }}>
         {visible.map((point, index) => {
-          const isFocused = hasFocus && index === activePoint;
-          const isDimmed = hasFocus && index !== activePoint;
+          const rev = cardReveal(index);
+          const isFocused = rev.isRevealed && hasFocus && index === activePoint;
+          const isDimmed = rev.isRevealed && hasFocus && index !== activePoint;
           const pal = SEMANTIC_CARD_PALETTE[index % SEMANTIC_CARD_PALETTE.length];
           return (
             <div
               key={`${point}-${index}`}
               data-focused={isFocused ? "true" : "false"}
+              data-revealed={rev.isRevealed ? "true" : "false"}
               style={{
                 minHeight: 132,
                 borderRadius: 18,
@@ -1259,7 +1302,8 @@ const ConceptPanel: React.FC<{
                 background: isFocused ? `linear-gradient(180deg, ${pal.bg}, rgba(11,20,40,0.94))` : "rgba(11,20,40,0.86)",
                 border: `1.5px solid ${isFocused ? pal.border : `${pal.border}55`}`,
                 boxShadow: isFocused ? `0 0 26px ${pal.glow}` : "0 16px 30px rgba(0,0,0,0.28)",
-                opacity: isDimmed ? 0.72 : 1,
+                opacity: rev.isRevealed ? rev.opacityScale * (isDimmed ? 0.72 : 1) : 0,
+                transform: `translateY(${rev.slideY}px)`,
                 display: "flex",
                 flexDirection: "column",
                 justifyContent: "space-between",
@@ -1441,11 +1485,20 @@ const trimPathEnd = (pts: Array<{ x: number; y: number }>, trimPx = 4): Array<{ 
   ];
 };
 
-const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme: VideoTheme; beat?: VisualBeat }> = ({
+const DiagramBoard: React.FC<{
+  nodes: DiagramNode[];
+  edges: DiagramEdge[];
+  theme: VideoTheme;
+  beat?: VisualBeat;
+  beats?: VisualBeat[];
+  sectionStartFrame?: number;
+}> = ({
   nodes,
   edges,
   theme,
   beat,
+  beats,
+  sectionStartFrame = 0,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -1455,6 +1508,26 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
     config: { damping: 30, stiffness: 90, mass: 0.9 },
     durationInFrames: 100,
   });
+
+  const hasProgressiveNodes =
+    Array.isArray(beats) &&
+    beats.some((b) => Array.isArray(b.focal_target?.revealed_node_ids) && b.focal_target!.revealed_node_ids!.length < nodes.length);
+  const firstFrameByNode = new Map<string, number>();
+  if (hasProgressiveNodes && beats) {
+    let lastLocalStart = 0;
+    for (const b of beats) {
+      const localStart = Math.max(0, Number(b.start_frame || 0) - sectionStartFrame);
+      if (localStart > lastLocalStart) lastLocalStart = localStart;
+      for (const nid of b.focal_target?.revealed_node_ids || []) {
+        if (!firstFrameByNode.has(nid)) {
+          firstFrameByNode.set(nid, localStart);
+        }
+      }
+    }
+    for (const n of nodes) {
+      if (!firstFrameByNode.has(n.id)) firstFrameByNode.set(n.id, lastLocalStart);
+    }
+  }
 
   const nodeMap = Object.fromEntries(nodes.map((node) => [node.id, node])) as Record<string, DiagramNode>;
   const nodeIndexMap = Object.fromEntries(nodes.map((node, i) => [node.id, i])) as Record<string, number>;
@@ -1718,7 +1791,7 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
           if (!item) return null;
           const { edge, basePath, dash, edgeProgress, edgeRevealed, edgeIncident, edgeColor, markerId, pulsePoint } = item;
           return (
-            <g key={edge.id} style={{ opacity: edgeRevealed ? 1 : 0.36 }}>
+            <g key={edge.id} style={{ opacity: edgeRevealed ? 1 : (hasProgressiveNodes ? 0 : 0.36) }}>
               <path
                 d={basePath}
                 fill="none"
@@ -1760,11 +1833,24 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
         const toneStyle = resolveDiagramNodeStyle(node, index);
         const isActive = beat?.focal_target?.active_node_id === node.id;
         const isRevealed = !beat?.focal_target?.revealed_node_ids || beat.focal_target.revealed_node_ids.includes(node.id);
+        const revealStart = firstFrameByNode.get(node.id) ?? 0;
+        const progressiveOpacity = hasProgressiveNodes
+          ? (isRevealed ? interpolate(frame, [revealStart, revealStart + 14], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }) : 0)
+          : (nodeProgress * (isRevealed ? 1 : 0.44));
+        const progressiveTranslate = hasProgressiveNodes
+          ? (isRevealed ? interpolate(progressiveOpacity, [0, 1], [16, 0]) : 16)
+          : interpolate(nodeProgress, [0, 1], [18, 0]);
+        const progressiveScale = hasProgressiveNodes
+          ? (isRevealed ? interpolate(progressiveOpacity, [0, 1], [0.96, 1]) : 0.96)
+          : interpolate(nodeProgress, [0, 1], [0.95, 1]);
         const stepTag = String(index + 1).padStart(2, "0");
 
         return (
           <div
             key={node.id}
+            data-node-id={node.id}
+            data-focused={isActive ? "true" : "false"}
+            data-revealed={isRevealed ? "true" : "false"}
             style={{
               position: "absolute",
               left: node.x,
@@ -1794,12 +1880,8 @@ const DiagramBoard: React.FC<{ nodes: DiagramNode[]; edges: DiagramEdge[]; theme
               fontFamily: dmSansFontFamily,
               letterSpacing: 0.2,
               padding: "16px 20px",
-              transform: `translateY(${interpolate(nodeProgress, [0, 1], [18, 0])}px) scale(${interpolate(
-                nodeProgress,
-                [0, 1],
-                [0.95, 1]
-              )})`,
-              opacity: nodeProgress * (isRevealed ? 1 : 0.44),
+              transform: `translateY(${progressiveTranslate}px) scale(${progressiveScale})`,
+              opacity: progressiveOpacity,
             }}
           >
             <div
@@ -1917,7 +1999,9 @@ const ComparisonPanel: React.FC<{
   theme: VideoTheme;
   keyPoints: string[];
   beat?: VisualBeat;
-}> = ({ items, theme, keyPoints, beat }) => {
+  beats?: VisualBeat[];
+  sectionStartFrame?: number;
+}> = ({ items, theme, keyPoints, beat, beats, sectionStartFrame = 0 }) => {
   const frame = useCurrentFrame();
   const columns = Math.max(2, Math.min(4, items.length));
   if (beat?.focal_target?.focus_index !== undefined && beat.focal_target.focus_index >= items.length) throw new Error("Invalid comparison focus");
@@ -1925,6 +2009,7 @@ const ComparisonPanel: React.FC<{
     requireTextDensity(item.value, (1500 / columns) - 56, 48, 3);
     if (item.detail) requireTextDensity(item.detail, (1500 / columns) - 56, FONT_SIZE_BODY, 4);
   });
+  const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", items.length);
 
   return (
     <div
@@ -1941,17 +2026,19 @@ const ComparisonPanel: React.FC<{
     >
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${columns}, 1fr)`, gap: 18 }}>
         {items.map((item, index) => {
-          const reveal = interpolate(frame, [10 + index * 12, 28 + index * 12], [0, 1], {
-            extrapolateLeft: "clamp",
-            extrapolateRight: "clamp",
-          });
+          const firstFrame = revealState.progressive ? (revealState.firstFrameByIndex.get(index) ?? 0) : 0;
+          const isRevealed = !revealState.progressive || frame >= firstFrame;
+          const reveal = revealState.progressive
+            ? (isRevealed ? interpolate(frame, [firstFrame, firstFrame + 14], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }) : 0)
+            : interpolate(frame, [10 + index * 12, 28 + index * 12], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
           const pal = SEMANTIC_CARD_PALETTE[index % SEMANTIC_CARD_PALETTE.length];
-          const isFocused = beat?.focal_target?.focus_index === index;
+          const isFocused = isRevealed && beat?.focal_target?.focus_index === index;
           return (
             <div
               key={`${item.label}-${index}`}
               data-comparison-index={index}
               data-focused={isFocused ? "true" : "false"}
+              data-revealed={isRevealed ? "true" : "false"}
               style={{
                 minHeight: 320,
                 borderRadius: 20,
@@ -1961,7 +2048,7 @@ const ComparisonPanel: React.FC<{
                   : "linear-gradient(180deg, rgba(11,20,40,0.92), rgba(7,13,28,0.96))",
                 border: `1.5px solid ${isFocused ? pal.border : `${pal.border}66`}`,
                 boxShadow: isFocused ? `0 0 30px ${pal.glow}` : "0 14px 28px rgba(0,0,0,0.35)",
-                opacity: reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66),
+                opacity: isRevealed ? reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66) : 0,
                 transform: `translateY(${interpolate(reveal, [0, 1], [18, 0])}px)`,
                 display: "flex",
                 flexDirection: "column",
@@ -1989,23 +2076,34 @@ const ComparisonPanel: React.FC<{
         })}
       </div>
       <div style={{ marginTop: 22 }}>
-        <InsightList points={keyPoints} theme={theme} compact activeIndex={beat?.focal_target?.key_point_index} />
+        <InsightList points={keyPoints} theme={theme} compact activeIndex={beat?.focal_target?.key_point_index} beats={beats} sectionStartFrame={sectionStartFrame} />
       </div>
     </div>
   );
 };
 
-const TablePanel: React.FC<{ headers: string[]; rows: string[][]; theme: VideoTheme; keyPoints: string[]; beat?: VisualBeat }> = ({
+const TablePanel: React.FC<{
+  headers: string[];
+  rows: string[][];
+  theme: VideoTheme;
+  keyPoints: string[];
+  beat?: VisualBeat;
+  beats?: VisualBeat[];
+  sectionStartFrame?: number;
+}> = ({
   headers,
   rows,
   theme,
   keyPoints,
   beat,
+  beats,
+  sectionStartFrame = 0,
 }) => {
   const frame = useCurrentFrame();
   const columnCount = Math.max(1, headers.length);
   if (beat?.focal_target?.focus_index !== undefined && beat.focal_target.focus_index >= rows.length) throw new Error("Invalid table focus");
   rows.forEach(row => row.forEach(cell => requireTextDensity(cell, 1560 / columnCount - 40, FONT_SIZE_BODY, 2)));
+  const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", rows.length);
 
   return (
     <div
@@ -2031,17 +2129,19 @@ const TablePanel: React.FC<{ headers: string[]; rows: string[][]; theme: VideoTh
         ))}
       </div>
       {rows.map((row, rowIndex) => {
-        const reveal = interpolate(frame, [12 + rowIndex * 10, 28 + rowIndex * 10], [0, 1], {
-          extrapolateLeft: "clamp",
-          extrapolateRight: "clamp",
-        });
+        const firstFrame = revealState.progressive ? (revealState.firstFrameByIndex.get(rowIndex) ?? 0) : 0;
+        const isRevealed = !revealState.progressive || frame >= firstFrame;
+        const reveal = revealState.progressive
+          ? (isRevealed ? interpolate(frame, [firstFrame, firstFrame + 14], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }) : 0)
+          : interpolate(frame, [12 + rowIndex * 10, 28 + rowIndex * 10], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
         const pal = SEMANTIC_CARD_PALETTE[rowIndex % SEMANTIC_CARD_PALETTE.length];
-        const isFocused = beat?.focal_target?.focus_index === rowIndex;
+        const isFocused = isRevealed && beat?.focal_target?.focus_index === rowIndex;
         return (
           <div
             key={`row-${rowIndex}`}
             data-table-row-index={rowIndex}
             data-focused={isFocused ? "true" : "false"}
+            data-revealed={isRevealed ? "true" : "false"}
             style={{
               display: "grid",
               gridTemplateColumns: `repeat(${columnCount}, 1fr)`,
@@ -2052,7 +2152,8 @@ const TablePanel: React.FC<{ headers: string[]; rows: string[][]; theme: VideoTh
                   : "rgba(15,23,42,0.68)",
               borderLeft: `4px solid ${isFocused ? pal.border : `${pal.border}88`}`,
               boxShadow: isFocused ? `inset 0 0 24px ${pal.glow}` : undefined,
-              opacity: reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66),
+              opacity: isRevealed ? reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66) : 0,
+              transform: revealState.progressive ? `translateY(${interpolate(reveal, [0, 1], [12, 0])}px)` : undefined,
             }}
           >
             {headers.map((_, colIndex) => (
@@ -2064,7 +2165,7 @@ const TablePanel: React.FC<{ headers: string[]; rows: string[][]; theme: VideoTh
         );
       })}
       <div style={{ padding: "20px 26px 24px" }}>
-        <InsightList points={keyPoints} theme={theme} compact activeIndex={beat?.focal_target?.key_point_index} />
+        <InsightList points={keyPoints} theme={theme} compact activeIndex={beat?.focal_target?.key_point_index} beats={beats} sectionStartFrame={sectionStartFrame} />
       </div>
     </div>
   );
@@ -2077,6 +2178,8 @@ const TerminalPanel: React.FC<{
   toolLabel: string;
   keyPoints: string[];
   beat?: VisualBeat;
+  beats?: VisualBeat[];
+  sectionStartFrame?: number;
   recording?: PrecomputedTerminalRecording;
 }> = ({
   commands,
@@ -2085,6 +2188,8 @@ const TerminalPanel: React.FC<{
   toolLabel,
   keyPoints,
   beat,
+  beats,
+  sectionStartFrame = 0,
   recording,
 }) => {
   const validatedRecording = recording ? validatePrecomputedTerminalRecording(recording) : undefined;
@@ -2198,7 +2303,7 @@ const TerminalPanel: React.FC<{
           : "Static command snippet · not executed"}
       </div>
       <div style={{ padding: "8px 26px 24px" }}>
-        <InsightList points={keyPoints} theme={theme} compact activeIndex={beat?.focal_target?.key_point_index} />
+        <InsightList points={keyPoints} theme={theme} compact activeIndex={beat?.focal_target?.key_point_index} beats={beats} sectionStartFrame={sectionStartFrame} />
       </div>
     </div>
   );
@@ -2224,9 +2329,11 @@ const CodeBlock: React.FC<{
   theme: VideoTheme;
   keyPoints: string[];
   beat?: VisualBeat;
+  beats?: VisualBeat[];
+  sectionStartFrame?: number;
   precomputedTokens?: PrecomputedCodeTokens;
   callouts?: Array<{ line: number; label: string; tone?: "risk" | "accent" | "info" }>;
-}> = ({ code, theme, keyPoints, beat, precomputedTokens, callouts = [] }) => {
+}> = ({ code, theme, keyPoints, beat, beats, sectionStartFrame = 0, precomputedTokens, callouts = [] }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
@@ -2378,7 +2485,7 @@ const CodeBlock: React.FC<{
           Lines {window.start + 1}–{window.end} / {window.total} · exact source, focus window
         </div>
         <div style={{ padding: "14px 34px 0" }}>
-          <InsightList points={keyPoints} theme={theme} compact activeIndex={beat?.focal_target?.key_point_index} />
+          <InsightList points={keyPoints} theme={theme} compact activeIndex={beat?.focal_target?.key_point_index} beats={beats} sectionStartFrame={sectionStartFrame} />
         </div>
       </div>
     </div>
@@ -2494,9 +2601,11 @@ export const SectionVisual: React.FC<{
     const receipt = findPreviewReceipt(receipts, target, item);
     return <AbsoluteFill style={{ padding: "48px 96px 24px", display: "flex", flexDirection: "column", gap: 12 }}>
       <h1 style={{ margin: 0, fontSize: FONT_SIZE_HEADING }}>{section.section_title}</h1>
-      <div data-visual-hint style={visualHintPillStyle(theme.accent)}>
-        {section.content_kind === "illustrative" ? "Illustrative example" : section.visual_hint}
-      </div>
+      {section.content_kind === "illustrative" ? (
+        <div data-visual-hint style={visualHintPillStyle(theme.accent)}>
+          Illustrative example
+        </div>
+      ) : null}
       <CameraFrame motion={beat?.camera_motion} prevMotion={prevBeat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
         {!item ? <div data-evidence-missing style={{ fontSize: FONT_SIZE_BODY }}>Evidence unavailable · preview only</div> :
           scene === "evidence-shot" && receipt && evidenceShotLayout(receipt) ? <EvidenceShot receipt={receipt} accent={theme.accent} beatStart={beatStart} /> :
@@ -2557,9 +2666,11 @@ export const SectionVisual: React.FC<{
               {section.section_title}
             </h1>
           </div>
-          <div data-visual-hint style={{ ...visualHintPillStyle(theme.accent), alignSelf: "center", flexShrink: 0 }}>
-            {section.content_kind === "illustrative" ? "Illustrative example" : section.visual_hint}
-          </div>
+          {section.content_kind === "illustrative" ? (
+            <div data-visual-hint style={{ ...visualHintPillStyle(theme.accent), alignSelf: "center", flexShrink: 0 }}>
+              Illustrative example
+            </div>
+          ) : null}
         </div>
 
         <div style={{ flex: 1, minHeight: 0, display: "flex", justifyContent: "center", alignItems: "center", zIndex: 10 }}>
@@ -2567,7 +2678,7 @@ export const SectionVisual: React.FC<{
             {hasDiagramAsset ? (
               <DrawioDiagramPanel assetPath={section.diagram_asset_path || ""} theme={theme} />
             ) : (
-              <DiagramBoard nodes={diagramPlan.nodes} edges={diagramPlan.edges} theme={theme} beat={beat} />
+              <DiagramBoard nodes={diagramPlan.nodes} edges={diagramPlan.edges} theme={theme} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} />
             )}
           </CameraFrame>
         </div>
@@ -2607,9 +2718,11 @@ export const SectionVisual: React.FC<{
         >
           {section.section_title}
         </h1>
-        <div data-visual-hint style={{ ...(editorialStyle ? { ...visualHintPillStyle("#94a3b8"), background: "rgba(148, 163, 184, 0.08)", border: "1px solid rgba(148, 163, 184, 0.25)" } : visualHintPillStyle(theme.accent)), alignSelf: "center" }}>
-          {section.content_kind === "illustrative" ? "Illustrative example" : section.visual_hint}
-        </div>
+        {section.content_kind === "illustrative" ? (
+          <div data-visual-hint style={{ ...(editorialStyle ? { ...visualHintPillStyle("#94a3b8"), background: "rgba(148, 163, 184, 0.08)", border: "1px solid rgba(148, 163, 184, 0.25)" } : visualHintPillStyle(theme.accent)), alignSelf: "center" }}>
+            Illustrative example
+          </div>
+        ) : null}
       </div>
 
       <CameraFrame motion={beat?.camera_motion} prevMotion={prevBeat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
@@ -2660,16 +2773,16 @@ export const SectionVisual: React.FC<{
           />
         ) : null}
         {!activeMotionScene && !editorialSplitMode && benchmarkMode && section.benchmark_chart ? (
-          <BenchmarkChart chart={section.benchmark_chart} accent={theme.accent} beat={beat} monoFontFamily={jetBrainsFontFamily} />
+          <BenchmarkChart chart={section.benchmark_chart} accent={theme.accent} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} />
         ) : null}
         {!activeMotionScene && !editorialSplitMode && !benchmarkMode && leaderboardMode && section.leaderboard_items ? (
-          <LeaderboardPanel items={section.leaderboard_items} title={section.section_title} accent={theme.accent} beat={beat} monoFontFamily={jetBrainsFontFamily} />
+          <LeaderboardPanel items={section.leaderboard_items} title={section.section_title} accent={theme.accent} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} />
         ) : null}
         {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && scorecardMode && section.metric_cards ? (
-          <MetricScorecard items={section.metric_cards} accent={theme.accent} beat={beat} monoFontFamily={jetBrainsFontFamily} />
+          <MetricScorecard items={section.metric_cards} accent={theme.accent} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} />
         ) : null}
-        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && tableMode ? <TablePanel headers={section.table_headers || []} rows={section.table_rows || []} theme={theme} keyPoints={keyPoints} beat={beat} /> : null}
-        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && comparisonMode ? <ComparisonPanel items={section.comparison_items || []} theme={theme} keyPoints={keyPoints} beat={beat} /> : null}
+        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && tableMode ? <TablePanel headers={section.table_headers || []} rows={section.table_rows || []} theme={theme} keyPoints={keyPoints} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} /> : null}
+        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && comparisonMode ? <ComparisonPanel items={section.comparison_items || []} theme={theme} keyPoints={keyPoints} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} /> : null}
         {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && !comparisonMode && !diagramMode && terminalMode ? (
           <TerminalPanel
             commands={commandList}
@@ -2678,6 +2791,8 @@ export const SectionVisual: React.FC<{
             toolLabel={toolLabel}
             keyPoints={keyPoints}
             beat={beat}
+            beats={section.beats}
+            sectionStartFrame={sectionStartFrame}
             recording={section.terminal_recording}
           />
         ) : null}
@@ -2687,16 +2802,18 @@ export const SectionVisual: React.FC<{
             theme={theme}
             keyPoints={keyPoints}
             beat={beat}
+            beats={section.beats}
+            sectionStartFrame={sectionStartFrame}
             precomputedTokens={beat?.focal_target?.source_field === "code" ? section.code_tokens : (section.config_tokens || section.code_tokens)}
             callouts={section.code_callouts}
           />
         ) : null}
         {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && !comparisonMode && !diagramMode && !terminalMode && !configMode && hasCode ? (
-          <CodeBlock code={section.code || ""} theme={theme} keyPoints={keyPoints} beat={beat} precomputedTokens={section.code_tokens} callouts={section.code_callouts} />
+          <CodeBlock code={section.code || ""} theme={theme} keyPoints={keyPoints} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} precomputedTokens={section.code_tokens} callouts={section.code_callouts} />
         ) : null}
         {!activeMotionScene && conceptMode ? <div style={{ width: "100%" }}>
           {["diagram", "architecture", "workflow"].includes(visualHint) && !hasDiagramAsset ? <div style={{ fontSize: FONT_SIZE_SECONDARY, marginBottom: 16 }}>No vetted topology · concept preview</div> : null}
-          <ConceptPanel points={keyPoints} theme={theme} iconName={section.visual_icon} variant={conceptVariant} beat={beat} />
+          <ConceptPanel points={keyPoints} theme={theme} iconName={section.visual_icon} variant={conceptVariant} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} />
           {section.logo_row?.length ? <LogoRow items={section.logo_row} accent={theme.accent} /> : null}</div> : null}
       </CameraFrame>
       {section.source_citation ? (

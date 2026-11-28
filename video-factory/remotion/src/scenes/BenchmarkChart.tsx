@@ -1,7 +1,7 @@
 import React from "react";
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, requireTextDensity } from "../theme/tokens";
-import type { VisualBeat } from "../visualBeats";
+import { computeProgressiveReveal, type VisualBeat } from "../visualBeats";
 
 export type BenchmarkItem = {
   label: string;
@@ -24,9 +24,11 @@ export const BenchmarkChart: React.FC<{
   chart: BenchmarkChartData;
   accent: string;
   beat?: VisualBeat;
+  beats?: VisualBeat[];
+  sectionStartFrame?: number;
   compact?: boolean;
   monoFontFamily?: string;
-}> = ({ chart, accent, beat, compact = false, monoFontFamily = "monospace" }) => {
+}> = ({ chart, accent, beat, beats, sectionStartFrame = 0, compact = false, monoFontFamily = "monospace" }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const items = chart.items.slice(0, compact ? 4 : 6);
@@ -45,6 +47,7 @@ export const BenchmarkChart: React.FC<{
   if (focusedIdx !== undefined && focusedIdx >= items.length) {
     throw new Error("Invalid benchmark focus");
   }
+  const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", items.length);
 
   return (
     <div
@@ -82,25 +85,30 @@ export const BenchmarkChart: React.FC<{
       {orientation === "vertical" ? (
         <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.max(1, items.length)}, 1fr)`, gap: 20, alignItems: "end", paddingTop: 18 }}>
           {items.map((item, index) => {
-            const grow = spring({
-              frame: Math.max(0, frame - index * 6),
-              fps,
-              config: { damping: 20, stiffness: 95 },
-            });
+            const firstFrame = revealState.progressive ? (revealState.firstFrameByIndex.get(index) ?? 0) : 0;
+            const isRevealed = !revealState.progressive || frame >= firstFrame;
+            const grow = revealState.progressive
+              ? (isRevealed ? interpolate(frame, [firstFrame, firstFrame + 14], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }) : 0)
+              : spring({
+                  frame: Math.max(0, frame - index * 6),
+                  fps,
+                  config: { damping: 20, stiffness: 95 },
+                });
             const ratio = Math.max(0.08, Math.min(1, item.value / maxValue));
             const barHeight = Math.round((compact ? 220 : 280) * ratio * grow);
-            const isHero = Boolean(item.highlight) || focusedIdx === index;
-            const dimmed = focusedIdx !== undefined && focusedIdx !== index;
+            const isHero = isRevealed && (Boolean(item.highlight) || focusedIdx === index);
+            const dimmed = isRevealed && focusedIdx !== undefined && focusedIdx !== index;
             const valueText = item.display_value || `${item.value}${chart.unit ? ` ${chart.unit}` : ""}`;
             return (
               <div
                 key={`${item.label}-${index}`}
+                data-revealed={isRevealed ? "true" : "false"}
                 style={{
                   display: "flex",
                   flexDirection: "column",
                   alignItems: "center",
                   gap: 10,
-                  opacity: dimmed ? 0.58 : 1,
+                  opacity: isRevealed ? (dimmed ? 0.58 : 1) : 0,
                 }}
               >
                 {item.delta ? (
@@ -150,16 +158,24 @@ export const BenchmarkChart: React.FC<{
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: compact ? 16 : 20 }}>
           {items.map((item, index) => {
-            const grow = interpolate(frame, [index * 5, 18 + index * 5], [0, 1], {
-              extrapolateLeft: "clamp",
-              extrapolateRight: "clamp",
-            });
+            const firstFrame = revealState.progressive ? (revealState.firstFrameByIndex.get(index) ?? 0) : 0;
+            const isRevealed = !revealState.progressive || frame >= firstFrame;
+            const grow = revealState.progressive
+              ? (isRevealed ? interpolate(frame, [firstFrame, firstFrame + 14], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }) : 0)
+              : interpolate(frame, [index * 5, 18 + index * 5], [0, 1], {
+                  extrapolateLeft: "clamp",
+                  extrapolateRight: "clamp",
+                });
             const ratio = Math.max(0.06, Math.min(1, item.value / maxValue));
-            const isHero = Boolean(item.highlight) || focusedIdx === index;
-            const dimmed = focusedIdx !== undefined && focusedIdx !== index;
+            const isHero = isRevealed && (Boolean(item.highlight) || focusedIdx === index);
+            const dimmed = isRevealed && focusedIdx !== undefined && focusedIdx !== index;
             const valueText = item.display_value || `${item.value}`;
             return (
-              <div key={`${item.label}-${index}`} style={{ display: "flex", flexDirection: "column", gap: 8, opacity: dimmed ? 0.56 : 1 }}>
+              <div
+                key={`${item.label}-${index}`}
+                data-revealed={isRevealed ? "true" : "false"}
+                style={{ display: "flex", flexDirection: "column", gap: 8, opacity: isRevealed ? (dimmed ? 0.56 : 1) : 0 }}
+              >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12 }}>
                   <div style={{ display: "flex", alignItems: "baseline", gap: 12, minWidth: 0 }}>
                     <span style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: isHero ? 700 : 500, color: isHero ? "#ffffff" : "#cbd5e1" }}>

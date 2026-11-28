@@ -1,7 +1,7 @@
 import React from "react";
 import { interpolate, useCurrentFrame } from "remotion";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, requireTextDensity } from "../theme/tokens";
-import type { VisualBeat } from "../visualBeats";
+import { computeProgressiveReveal, type VisualBeat } from "../visualBeats";
 
 export type MetricCardItem = {
   label: string;
@@ -22,15 +22,18 @@ export const MetricScorecard: React.FC<{
   items: MetricCardItem[];
   accent: string;
   beat?: VisualBeat;
+  beats?: VisualBeat[];
+  sectionStartFrame?: number;
   layout?: "grid" | "stacked";
   monoFontFamily?: string;
-}> = ({ items, accent, beat, layout = "grid", monoFontFamily = "monospace" }) => {
+}> = ({ items, accent, beat, beats, sectionStartFrame = 0, layout = "grid", monoFontFamily = "monospace" }) => {
   const frame = useCurrentFrame();
   const visible = items.slice(0, 4);
   const focusedIdx = beat?.focal_target?.focus_index;
   if (focusedIdx !== undefined && focusedIdx >= visible.length) {
     throw new Error("Invalid metric card focus");
   }
+  const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", visible.length);
   const cols = Math.max(1, Math.min(4, visible.length));
   visible.forEach((item) => {
     requireTextDensity(item.label, layout === "stacked" ? 560 : 1480 / cols, FONT_SIZE_SECONDARY, 2);
@@ -45,22 +48,27 @@ export const MetricScorecard: React.FC<{
         style={{ display: "flex", flexDirection: "column", gap: 14, width: "100%" }}
       >
         {visible.map((item, index) => {
-          const reveal = interpolate(frame, [index * 6, 16 + index * 6], [0, 1], {
-            extrapolateLeft: "clamp",
-            extrapolateRight: "clamp",
-          });
+          const firstFrame = revealState.progressive ? (revealState.firstFrameByIndex.get(index) ?? 0) : 0;
+          const isRevealed = !revealState.progressive || frame >= firstFrame;
+          const reveal = revealState.progressive
+            ? (isRevealed ? interpolate(frame, [firstFrame, firstFrame + 14], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }) : 0)
+            : interpolate(frame, [index * 6, 16 + index * 6], [0, 1], {
+                extrapolateLeft: "clamp",
+                extrapolateRight: "clamp",
+              });
           const tone = TONE_MAP[item.tone || "neutral"] || { ...TONE_MAP.neutral, border: accent };
-          const isFocused = focusedIdx === index;
+          const isFocused = isRevealed && focusedIdx === index;
           return (
             <div
               key={`${item.label}-${index}`}
+              data-revealed={isRevealed ? "true" : "false"}
               style={{
                 borderRadius: 18,
                 padding: "18px 22px",
                 background: "linear-gradient(180deg, rgba(11, 16, 28, 0.96), rgba(7, 10, 18, 0.98))",
                 border: `1.5px solid ${isFocused ? tone.border : `${tone.border}66`}`,
                 boxShadow: isFocused && tone.glow !== "none" ? `0 0 24px ${tone.glow}` : "0 12px 24px rgba(0,0,0,0.4)",
-                opacity: reveal * (focusedIdx === undefined || isFocused ? 1 : 0.62),
+                opacity: isRevealed ? reveal * (focusedIdx === undefined || isFocused ? 1 : 0.62) : 0,
                 transform: `translateY(${interpolate(reveal, [0, 1], [12, 0])}px)`,
                 display: "flex",
                 justifyContent: "space-between",
@@ -108,15 +116,20 @@ export const MetricScorecard: React.FC<{
       }}
     >
       {visible.map((item, index) => {
-        const reveal = interpolate(frame, [index * 6, 18 + index * 6], [0, 1], {
-          extrapolateLeft: "clamp",
-          extrapolateRight: "clamp",
-        });
+        const firstFrame = revealState.progressive ? (revealState.firstFrameByIndex.get(index) ?? 0) : 0;
+        const isRevealed = !revealState.progressive || frame >= firstFrame;
+        const reveal = revealState.progressive
+          ? (isRevealed ? interpolate(frame, [firstFrame, firstFrame + 14], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }) : 0)
+          : interpolate(frame, [index * 6, 18 + index * 6], [0, 1], {
+              extrapolateLeft: "clamp",
+              extrapolateRight: "clamp",
+            });
         const tone = TONE_MAP[item.tone || (index === 0 ? "hero" : "neutral")];
-        const isFocused = focusedIdx === index;
+        const isFocused = isRevealed && focusedIdx === index;
         return (
           <div
             key={`${item.label}-${index}`}
+            data-revealed={isRevealed ? "true" : "false"}
             style={{
               minHeight: 300,
               borderRadius: 22,
@@ -124,7 +137,7 @@ export const MetricScorecard: React.FC<{
               background: "linear-gradient(180deg, rgba(11, 16, 28, 0.96), rgba(7, 10, 18, 0.98))",
               border: `1.5px solid ${isFocused ? tone.border : `${tone.border}77`}`,
               boxShadow: isFocused && tone.glow !== "none" ? `0 0 32px ${tone.glow}` : "0 20px 44px rgba(0,0,0,0.48)",
-              opacity: reveal * (focusedIdx === undefined || isFocused ? 1 : 0.62),
+              opacity: isRevealed ? reveal * (focusedIdx === undefined || isFocused ? 1 : 0.62) : 0,
               transform: `translateY(${interpolate(reveal, [0, 1], [18, 0])}px)`,
               display: "flex",
               flexDirection: "column",

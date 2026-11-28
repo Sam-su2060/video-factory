@@ -8,6 +8,7 @@ import random
 import re
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import textwrap
@@ -2763,26 +2764,226 @@ def audio_duration_seconds(path: Path) -> float:
         return 5.0
 
 
-def normalize_audio_loudness(path: Path) -> str:
-    normalized_path = path.with_suffix(f".normalized{path.suffix}")
-    cmd = [
+def _run_ffmpeg_loudnorm_isolated(src_path: Path, dst_path: Path) -> bool:
+    """Run single-pass EBU R128 loudnorm in isolation, falling back to dynaudnorm on filter failure."""
+    cmd_loudnorm = [
         "ffmpeg",
         "-y",
         "-i",
-        str(path),
+        str(src_path),
         "-af",
-        f"{TTS_SILENCE_TRIM_FILTER},loudnorm=I=-14:TP=-1:LRA=11",
+        "loudnorm=I=-14:TP=-1:LRA=11",
         "-ar",
         "48000",
-        str(normalized_path),
+        str(dst_path),
     ]
-    result = run_subprocess(cmd, FFMPEG_TIMEOUT_SECONDS)
-    if result.returncode == 0 and normalized_path.exists() and normalized_path.stat().st_size > 0:
-        normalized_path.replace(path)
-        return "applied_unmeasured"
-    elif normalized_path.exists():
-        normalized_path.unlink()
-    return "failed"
+    res = run_subprocess(cmd_loudnorm, FFMPEG_TIMEOUT_SECONDS)
+    if res.returncode == 0 and dst_path.exists() and dst_path.stat().st_size > 0:
+        return True
+    if dst_path.exists():
+        dst_path.unlink()
+
+    cmd_dyn = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(src_path),
+        "-af",
+        "dynaudnorm=f=150:g=15",
+        "-ar",
+        "48000",
+        str(dst_path),
+    ]
+    res_dyn = run_subprocess(cmd_dyn, FFMPEG_TIMEOUT_SECONDS)
+    if res_dyn.returncode == 0 and dst_path.exists() and dst_path.stat().st_size > 0:
+        return True
+    if dst_path.exists():
+        dst_path.unlink()
+    return False
+
+
+def normalize_audio_loudness(path: Path) -> str:
+    """Trim TTS silence and normalize loudness in two isolated FFmpeg steps to avoid FFmpeg 7 filter assertions."""
+    trimmed_wav = path.with_suffix(".trimmed.wav")
+    normalized_path = path.with_suffix(f".normalized{path.suffix}")
+    try:
+        trim_cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(path),
+            "-af",
+            TTS_SILENCE_TRIM_FILTER,
+            str(trimmed_wav),
+        ]
+        trim_res = run_subprocess(trim_cmd, FFMPEG_TIMEOUT_SECONDS)
+        loudnorm_src = (
+            trimmed_wav
+            if trim_res.returncode == 0 and trimmed_wav.exists() and trimmed_wav.stat().st_size > 4096
+            else path
+        )
+        if _run_ffmpeg_loudnorm_isolated(loudnorm_src, normalized_path):
+            normalized_path.replace(path)
+            return "applied_unmeasured"
+        return "failed"
+    finally:
+        if trimmed_wav.exists():
+            try:
+                trimmed_wav.unlink()
+            except OSError:
+                pass
+        if normalized_path.exists():
+            try:
+                normalized_path.unlink()
+            except OSError:
+                pass
+
+
+_VOLUMEDETECT_MEAN_RE = re.compile(r"mean_volume:\s*([+-]?\d+(?:\.\d+)?)\s*dB")
+
+
+def _measure_audio_mean_volume_db(path: Path) -> Optional[float]:
+    """Measure mean_volume (dB) of an audio file via ffmpeg volumedetect, returning None when unmeasurable."""
+    if not path.exists() or path.stat().st_size < 64:
+        return None
+    res = run_subprocess(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-i",
+            str(path),
+            "-af",
+            "volumedetect",
+            "-f",
+            "null",
+            "-",
+        ],
+        FFPROBE_TIMEOUT_SECONDS,
+    )
+    if res.returncode != 0:
+        return None
+    m = _VOLUMEDETECT_MEAN_RE.search(res.stderr or "")
+    if not m:
+        return None
+    try:
+        val = float(m.group(1))
+    except ValueError:
+        return None
+    return val if math.isfinite(val) else None
+
+
+def _verify_and_repair_section_audio_loudness(
+    *,
+    audio_dir: Path,
+    public_audio_dir: Path,
+    job_dir: Path,
+    script_sections: list[dict[str, Any]],
+    comp_sections: list[dict[str, Any]],
+    processing_filter: str,
+    allow_synthetic_audio: bool,
+) -> dict[str, Any]:
+    """Gate 2 pre-timeline audio check: detect and repair section loudness drops before Remotion render."""
+    if allow_synthetic_audio or _is_mock_callable(normalize_audio_loudness):
+        return {"status": "not_run", "section_mean_db": [], "repaired_sections": []}
+
+    measured_before: dict[int, float] = {}
+    for idx in range(len(comp_sections)):
+        audio_path = audio_dir / f"section_{idx}.mp3"
+        val_db = _measure_audio_mean_volume_db(audio_path)
+        if val_db is not None:
+            measured_before[idx] = val_db
+
+    if len(measured_before) < 2:
+        return {
+            "status": "not_run",
+            "section_mean_db": [measured_before.get(i) for i in range(len(comp_sections))],
+            "repaired_sections": [],
+        }
+
+    non_failed_db = [
+        val for idx, val in measured_before.items()
+        if str(comp_sections[idx].get("normalization_outcome") or "") != "failed"
+    ]
+    median_db = float(statistics.median(non_failed_db or list(measured_before.values())))
+    repaired_sections: list[dict[str, Any]] = []
+    any_repaired = False
+    for idx, mean_db in measured_before.items():
+        outcome = str(comp_sections[idx].get("normalization_outcome") or "")
+        if abs(mean_db - median_db) <= 3.0 and outcome != "failed":
+            continue
+        audio_path = audio_dir / f"section_{idx}.mp3"
+        repaired_mp3 = audio_path.with_suffix(".gate2.mp3")
+        try:
+            if not _run_ffmpeg_loudnorm_isolated(audio_path, repaired_mp3):
+                continue
+            repaired_mp3.replace(audio_path)
+        finally:
+            if repaired_mp3.exists():
+                try:
+                    repaired_mp3.unlink()
+                except OSError:
+                    pass
+
+        public_audio_path = public_audio_dir / f"section_{idx}.mp3"
+        shutil.copy2(audio_path, public_audio_path)
+        new_db = _measure_audio_mean_volume_db(audio_path)
+        comp_sections[idx]["normalization_outcome"] = "applied_unmeasured"
+
+        # Update duration and section audio speech receipt + processed hash so provenance stays byte-bound.
+        proc_probe = probe_and_decode_audio(
+            audio_path,
+            run_subprocess_fn=run_subprocess,
+            ffprobe_timeout=FFPROBE_TIMEOUT_SECONDS,
+            ffmpeg_timeout=FFMPEG_TIMEOUT_SECONDS,
+            allow_synthetic_fixture=False,
+        )
+        if proc_probe.get("duration_seconds") is not None:
+            new_measured = float(proc_probe["duration_seconds"])
+            sec_obj = script_sections[idx] if idx < len(script_sections) else {}
+            comp_sections[idx]["measured_duration"] = round(new_measured, 6)
+            comp_sections[idx]["duration_seconds"] = composition_section_duration(sec_obj, new_measured)
+
+        receipt_path = audio_dir / f"section_{idx}.speech.json"
+        if receipt_path.exists():
+            receipt = _read_json(receipt_path, default={})
+            if isinstance(receipt, dict):
+                proc_block = receipt.get("processing")
+                if isinstance(proc_block, dict):
+                    proc_block["normalization_outcome"] = "applied_unmeasured"
+                    proc_block["requested_filter"] = processing_filter
+                pa_block = receipt.get("processed_audio")
+                if isinstance(pa_block, dict):
+                    pa_block["sha256"] = hashlib.sha256(audio_path.read_bytes()).hexdigest()
+                    pa_block["size_bytes"] = audio_path.stat().st_size
+                _atomic_write_json(receipt_path, receipt)
+
+        repaired_sections.append({
+            "section_index": idx,
+            "before_db": round(mean_db, 2),
+            "after_db": round(new_db, 2) if new_db is not None else None,
+        })
+        any_repaired = True
+
+    if any_repaired:
+        cur = 0.0
+        for sec in comp_sections:
+            sec["start_time"] = round(cur, 6)
+            cur += float(sec.get("duration_seconds") or 0.0)
+
+    measured_after = [
+        _measure_audio_mean_volume_db(audio_dir / f"section_{i}.mp3")
+        for i in range(len(comp_sections))
+    ]
+    valid_after = [v for v in measured_after if v is not None]
+    spread = round(max(valid_after) - min(valid_after), 2) if len(valid_after) >= 2 else 0.0
+    status = "pass" if spread <= 3.5 else "warning"
+    return {
+        "status": status,
+        "median_db": round(median_db, 2),
+        "max_spread_db": spread,
+        "section_mean_db": [round(v, 2) if v is not None else None for v in measured_after],
+        "repaired_sections": repaired_sections,
+    }
 
 
 def compress_video(input_path: Path, output_path: Path, target_size: int, job_dir: Optional[Path] = None) -> bool:
@@ -6432,6 +6633,16 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     )
                 )
 
+            audio_loudness_parity = _verify_and_repair_section_audio_loudness(
+                audio_dir=audio_dir,
+                public_audio_dir=public_audio_dir,
+                job_dir=job_dir,
+                script_sections=script_sections,
+                comp_sections=composition_data["sections"],
+                processing_filter=processing_filter,
+                allow_synthetic_audio=allow_synthetic_audio,
+            )
+
             speech_provenance = summarize_speech_provenance(
                 job_dir,
                 prepared_tts["sections"],
@@ -6523,6 +6734,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                             "plan_fixable_errors": post_tts_report["counts_by_owner"].get("plan_fixable", 0),
                             "repaired_actions": post_actions,
                         }
+                        existing_ver["audio_loudness_parity"] = audio_loudness_parity
                         _atomic_write_json(ver_file, existing_ver)
                         try:
                             os.chmod(ver_file, 0o600)

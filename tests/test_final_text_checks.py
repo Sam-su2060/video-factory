@@ -386,7 +386,8 @@ class FinalTextPipelineTest(unittest.TestCase):
 
     def test_all_persistent_visual_headers_label_illustrative_examples(self):
         source = (ROOT / "video-factory/remotion/src/compositions/AgentSkillsVideo.tsx").read_text()
-        self.assertEqual(3, source.count('section.content_kind === "illustrative" ? "Illustrative example"'))
+        self.assertEqual(3, source.count("Illustrative example"))
+        self.assertNotIn(": section.visual_hint}", source)
 
     def test_pre_audio_report_exists_and_exact_saved_text_is_passed_to_tts_then_final_report_checks_seo(self):
         server = self.server

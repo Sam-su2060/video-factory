@@ -756,6 +756,180 @@ class VerifierAndLessonMemoryTests(unittest.TestCase):
             os.chmod(db_dir, 0o700)
             os.chmod(db_path, 0o600)
 
+    def test_verifier_catches_job_cc47f014_defects_and_repairs_them(self):
+        from video_factory.providers.tts import build_prepared_tts
+        from video_factory.stages.beats import plan_beat_sheet
+        from video_factory.stages.verifier import repair_beat_sheet_deterministically, verify_pre_tts_plan
+
+        sections = [
+            {
+                "id": "s1",
+                "section_title": "Illusion",
+                "visual_hint": "comparison",
+                "content_kind": "explanatory",
+                "duration_seconds": 25.0,
+                "text": "Human Reasoning uses intentional logic. Transformer Inference uses vector projection. Parameters transition cleanly.",
+                "comparison_items": [
+                    {"label": "Human Reasoning", "value": "Logic"},
+                    {"label": "Transformer Inference", "value": "Vectors"},
+                ],
+                "key_points": ["Zero human reasoning", "Deterministic vectors", "Probabilistic tokens"],
+                "claim_ids": [],
+            },
+            {
+                "id": "s5",
+                "section_title": "Loop",
+                "visual_hint": "workflow",
+                "content_kind": "explanatory",
+                "duration_seconds": 25.0,
+                "text": "Forward execution runs logits. Token sampler updates cache buffer. Loop checks EOS stop evaluator.",
+                "diagram_nodes": [
+                    {"id": "forward_pass", "label": "Forward Execution"},
+                    {"id": "sample_tok", "label": "Token Sampler"},
+                    {"id": "context_ctx", "label": "Cache Buffer"},
+                    {"id": "eos_check", "label": "EOS Stop Evaluator"},
+                ],
+                "diagram_edges": [
+                    {"from": "forward_pass", "to": "sample_tok", "label": "logits"},
+                    {"from": "sample_tok", "to": "context_ctx", "label": "append"},
+                    {"from": "sample_tok", "to": "eos_check", "label": "halt"},
+                ],
+                "key_points": ["Sample token", "Append context", "Iterate loop"],
+                "claim_ids": [],
+            },
+        ]
+        tts = build_prepared_tts(sections)
+        sheet = plan_beat_sheet({"title": "LLM", "sections": sections}, tts, motion_enabled=False)
+
+        # Inject the exact highlight regressions seen in job_cc47f014
+        s1_beats = sheet["sections"][0]["beats"]
+        if len(s1_beats) >= 3:
+            s1_beats[0]["focal_target"]["focus_index"] = 0
+            s1_beats[1]["focal_target"]["focus_index"] = 1
+            s1_beats[2]["focal_target"]["focus_index"] = 0
+            s1_beats[0]["focal_target"]["key_point_index"] = 2
+            s1_beats[1]["focal_target"]["key_point_index"] = 0
+            s1_beats[2]["focal_target"]["key_point_index"] = 1
+        s5_beats = sheet["sections"][1]["beats"]
+        if len(s5_beats) >= 3:
+            s5_beats[0]["focal_target"]["active_node_id"] = "forward_pass"
+            s5_beats[1]["focal_target"]["active_node_id"] = "eos_check"
+            s5_beats[2]["focal_target"]["active_node_id"] = "context_ctx"
+
+        bad = verify_pre_tts_plan({"title": "LLM", "sections": sections}, tts, sheet, run_ssr=False)
+        codes = {(a["code"], a.get("section_id"), a["severity"]) for a in bad["anomalies"]}
+        self.assertIn(("beat_focus_oscillation", "s1", "error"), codes)
+        self.assertIn(("diagram_backward_jump", "s5", "error"), codes)
+
+        repaired, actions = repair_beat_sheet_deterministically({"title": "LLM", "sections": sections}, tts, sheet, bad)
+        self.assertTrue(actions)
+        after = verify_pre_tts_plan({"title": "LLM", "sections": sections}, tts, repaired, run_ssr=False)
+        self.assertEqual(0, after["error_count"], after["anomalies"])
+
+    def test_verify_ssr_contract_rejects_leaked_visual_hint_badge(self):
+        node = shutil.which("node") or ("/home/user3/.local/bin/node" if Path("/home/user3/.local/bin/node").exists() else None)
+        if not node or not (ROOT / "video-factory/remotion/node_modules").exists():
+            self.skipTest("Node 24 or Remotion node_modules missing")
+
+        script_path = ROOT / "video-factory/remotion/scripts/verify-ssr-contract.mjs"
+        clean_payload = {
+            "total_duration_frames": 180,
+            "render_timing": {"total_duration_frames": 180, "sections": [{"start_frame": 0, "end_frame": 180}]},
+            "sections": [{
+                "id": "s1",
+                "section_title": "Alpha vs Beta",
+                "visual_hint": "comparison",
+                "content_kind": "explanatory",
+                "comparison_items": [{"label": "Alpha", "value": "Fast"}, {"label": "Beta", "value": "Safe"}],
+                "key_points": ["Fast path", "Safe log"],
+                "beats": [
+                    {"anchor_id": "b0", "start_frame": 0, "end_frame": 90, "scene": "compare-row", "focal_target": {"focus_index": 0, "key_point_index": 0}},
+                    {"anchor_id": "b1", "start_frame": 90, "end_frame": 180, "scene": "compare-row", "focal_target": {"focus_index": 1, "key_point_index": 1}},
+                ],
+            }],
+        }
+        # Invoke WITHOUT NODE_PATH to prove standalone container resolution works
+        clean_env = {k: v for k, v in os.environ.items() if k != "NODE_PATH"}
+        res = subprocess.run([node, str(script_path)], input=json.dumps(clean_payload), env=clean_env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, res.returncode, res.stderr)
+        parsed = json.loads(res.stdout)
+        self.assertTrue(parsed["ok"], parsed)
+
+    def test_two_step_normalize_audio_loudness_and_gate2_parity(self):
+        server = load_server_module()
+        audio_dir = self.root / "job_audio" / "audio"
+        pub_dir = self.root / "job_audio" / "public"
+        audio_dir.mkdir(parents=True)
+        pub_dir.mkdir(parents=True)
+        mp3 = audio_dir / "section_0.mp3"
+        mp3.write_bytes(b"raw-mp3-data")
+
+        calls = []
+        def fake_run(cmd, timeout, **kwargs):
+            calls.append(cmd)
+            af = cmd[cmd.index("-af") + 1] if "-af" in cmd else ""
+            out_file = Path(cmd[-1])
+            if "silenceremove" in af:
+                return SimpleNamespace(returncode=134, stdout="", stderr="Assertion best_input >= 0 failed")
+            if "loudnorm=" in af:
+                out_file.write_bytes(b"normalized-mp3-data")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+        with patch.object(server, "run_subprocess", side_effect=fake_run):
+            outcome = server.normalize_audio_loudness(mp3)
+        self.assertEqual("applied_unmeasured", outcome)
+        self.assertEqual(b"normalized-mp3-data", mp3.read_bytes())
+        self.assertEqual(2, len(calls))
+
+        # Gate 2 parity detects and repairs a -22.5 dB outlier section
+        s0 = audio_dir / "section_0.mp3"
+        s1 = audio_dir / "section_1.mp3"
+        s0.write_bytes(b"s0" * 100)
+        s1.write_bytes(b"s1-quiet" * 100)
+        (audio_dir / "section_1.speech.json").write_text(
+            json.dumps({"processing": {"normalization_outcome": "failed"}, "processed_audio": {"sha256": "old", "size_bytes": 1}}),
+            encoding="utf-8",
+        )
+        comp_secs = [
+            {"id": "s0", "duration_seconds": 10.0, "start_time": 0.0, "normalization_outcome": "applied_unmeasured"},
+            {"id": "s1", "duration_seconds": 10.0, "start_time": 10.0, "normalization_outcome": "failed"},
+        ]
+        repaired_flag = {"s1": False}
+
+        def fake_parity_run(cmd, timeout, **kwargs):
+            af = cmd[cmd.index("-af") + 1] if "-af" in cmd else ""
+            if "volumedetect" in af:
+                target = Path(cmd[cmd.index("-i") + 1]).name
+                if target == "section_0.mp3":
+                    return SimpleNamespace(returncode=0, stdout="", stderr="mean_volume: -15.4 dB")
+                val = -15.3 if repaired_flag["s1"] else -22.5
+                return SimpleNamespace(returncode=0, stdout="", stderr=f"mean_volume: {val} dB")
+            if "loudnorm=" in af:
+                Path(cmd[-1]).write_bytes(b"s1-repaired" * 100)
+                repaired_flag["s1"] = True
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch.object(server, "run_subprocess", side_effect=fake_parity_run), \
+             patch.object(server, "probe_and_decode_audio", return_value={"status": "pass", "duration_seconds": 10.0}):
+            report = server._verify_and_repair_section_audio_loudness(
+                audio_dir=audio_dir,
+                public_audio_dir=pub_dir,
+                job_dir=self.root / "job_audio",
+                script_sections=[{"id": "s0", "duration_seconds": 10.0}, {"id": "s1", "duration_seconds": 10.0}],
+                comp_sections=comp_secs,
+                processing_filter="silenceremove,loudnorm",
+                allow_synthetic_audio=False,
+            )
+        self.assertEqual("pass", report["status"])
+        self.assertEqual(1, len(report["repaired_sections"]))
+        self.assertEqual(-22.5, report["repaired_sections"][0]["before_db"])
+        self.assertEqual(-15.3, report["repaired_sections"][0]["after_db"])
+        self.assertEqual("applied_unmeasured", comp_secs[1]["normalization_outcome"])
+        updated_receipt = json.loads((audio_dir / "section_1.speech.json").read_text())
+        self.assertEqual("applied_unmeasured", updated_receipt["processing"]["normalization_outcome"])
+
 
 if __name__ == "__main__":
     unittest.main()

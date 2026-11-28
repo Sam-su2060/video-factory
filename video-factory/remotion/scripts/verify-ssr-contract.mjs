@@ -104,6 +104,14 @@ function main() {
   const origLoad = Module._load;
   const React = require("react");
   const { renderToStaticMarkup } = require("react-dom/server");
+  const preloadedLibs = new Map([
+    ["react", React],
+    ["react/jsx-runtime", require("react/jsx-runtime")],
+    ["react-dom", require("react-dom")],
+    ["lucide-react", require("lucide-react")],
+    ["@remotion/three", require("@remotion/three")],
+    ["three", require("three")],
+  ]);
   const interp = (v, inp, out) => {
     const t = Math.max(0, Math.min(1, (v - inp[0]) / Math.max(1e-6, inp[1] - inp[0])));
     return out[0] + t * (out[1] - out[0]);
@@ -133,6 +141,9 @@ function main() {
   Module._load = function (request, parent, isMain) {
     if (request === "remotion") {
       return remotionMock;
+    }
+    if (preloadedLibs.has(request)) {
+      return preloadedLibs.get(request);
     }
     return origLoad.apply(this, arguments);
   };
@@ -245,6 +256,35 @@ function main() {
           section_index: secIdx,
           section_id: String(section.id || `section_${secIdx}`),
           message: "InsightList data-active-insight did not change across distinct key_point_index beats",
+        });
+      }
+    }
+
+    // Visual-hint badge hygiene: non-illustrative sections must never render raw data-visual-hint labels.
+    if (String(section.content_kind || "").trim().toLowerCase() !== "illustrative") {
+      if (renderedByBeat.some((r) => r.html.includes("data-visual-hint"))) {
+        anomalies.push({
+          code: "leaked_visual_hint_badge",
+          owner: "code_defect",
+          severity: "error",
+          section_index: secIdx,
+          section_id: String(section.id || `section_${secIdx}`),
+          message: "Non-illustrative section rendered internal data-visual-hint label",
+        });
+      }
+    }
+
+    // Progressive reveal monotonicity: revealed count across beats must never decrease.
+    if (renderedByBeat.length >= 2) {
+      const counts = renderedByBeat.map((r) => (r.html.match(/data-revealed="true"/g) || []).length);
+      if (counts.some((c, i) => i > 0 && c < counts[i - 1])) {
+        anomalies.push({
+          code: "ui_progressive_reveal_regression",
+          owner: "code_defect",
+          severity: "error",
+          section_index: secIdx,
+          section_id: String(section.id || `section_${secIdx}`),
+          message: `Progressive revealed item count decreased across beats: ${JSON.stringify(counts)}`,
         });
       }
     }

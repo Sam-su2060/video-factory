@@ -1,7 +1,7 @@
 import React from "react";
 import { interpolate, useCurrentFrame } from "remotion";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, requireTextDensity } from "../theme/tokens";
-import type { VisualBeat } from "../visualBeats";
+import { computeProgressiveReveal, type VisualBeat } from "../visualBeats";
 
 export type LeaderboardItem = {
   rank: number;
@@ -16,15 +16,18 @@ export const LeaderboardPanel: React.FC<{
   title?: string;
   accent: string;
   beat?: VisualBeat;
+  beats?: VisualBeat[];
+  sectionStartFrame?: number;
   compact?: boolean;
   monoFontFamily?: string;
-}> = ({ items, title, accent, beat, compact = false, monoFontFamily = "monospace" }) => {
+}> = ({ items, title, accent, beat, beats, sectionStartFrame = 0, compact = false, monoFontFamily = "monospace" }) => {
   const frame = useCurrentFrame();
   const visible = items.slice(0, compact ? 5 : 6);
   const focusedIdx = beat?.focal_target?.focus_index;
   if (focusedIdx !== undefined && focusedIdx >= visible.length) {
     throw new Error("Invalid leaderboard focus");
   }
+  const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", visible.length);
   const maxWidth = compact ? 760 : 1480;
   visible.forEach((item) => {
     requireTextDensity(item.name, compact ? 420 : 860, FONT_SIZE_BODY, 1);
@@ -51,15 +54,20 @@ export const LeaderboardPanel: React.FC<{
       ) : null}
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         {visible.map((item, index) => {
-          const reveal = interpolate(frame, [index * 5, 16 + index * 5], [0, 1], {
-            extrapolateLeft: "clamp",
-            extrapolateRight: "clamp",
-          });
-          const isHero = Boolean(item.highlight) || focusedIdx === index;
-          const dimmed = focusedIdx !== undefined && focusedIdx !== index;
+          const firstFrame = revealState.progressive ? (revealState.firstFrameByIndex.get(index) ?? 0) : 0;
+          const isRevealed = !revealState.progressive || frame >= firstFrame;
+          const reveal = revealState.progressive
+            ? (isRevealed ? interpolate(frame, [firstFrame, firstFrame + 14], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }) : 0)
+            : interpolate(frame, [index * 5, 16 + index * 5], [0, 1], {
+                extrapolateLeft: "clamp",
+                extrapolateRight: "clamp",
+              });
+          const isHero = isRevealed && (Boolean(item.highlight) || focusedIdx === index);
+          const dimmed = isRevealed && focusedIdx !== undefined && focusedIdx !== index;
           return (
             <div
               key={`${item.rank}-${item.name}-${index}`}
+              data-revealed={isRevealed ? "true" : "false"}
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -70,7 +78,7 @@ export const LeaderboardPanel: React.FC<{
                 background: isHero ? `linear-gradient(90deg, ${accent}22, rgba(15, 23, 42, 0.92))` : "rgba(15, 23, 42, 0.56)",
                 border: `1.5px solid ${isHero ? accent : "rgba(148, 163, 184, 0.16)"}`,
                 boxShadow: isHero ? `0 0 24px ${accent}30` : "none",
-                opacity: reveal * (dimmed ? 0.58 : 1),
+                opacity: isRevealed ? reveal * (dimmed ? 0.58 : 1) : 0,
                 transform: `translateY(${interpolate(reveal, [0, 1], [12, 0])}px)`,
               }}
             >

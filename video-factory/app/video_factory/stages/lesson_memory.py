@@ -57,6 +57,10 @@ ANOMALY_LESSON_TEMPLATES: dict[str, tuple[str, str]] = {
         "plan_fixable",
         "Write crisp 10-18 word sentences so each visual beat lands cleanly on a complete sentence boundary.",
     ),
+    "audio_loudness_imbalance": (
+        "render_fixable",
+        "Keep section narration pacing steady and normalize every synthesized section independently before assembly.",
+    ),
 }
 
 _SAFE_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{2,63}$")
