@@ -296,10 +296,89 @@ class YoutubeDeliveryTest(unittest.TestCase):
             with self.assertRaises(self.uploader.UploadError) as err:
                 self.upload(thumbnail_path=thumb, captions_path=srt)
         self.assertEqual("attachment_failed", err.exception.state)
+        self.assertEqual("video-test", err.exception.extra["video_id"])
+        self.assertEqual("https://www.youtube.com/watch?v=video-test", err.exception.extra["url"])
+        self.assertEqual("uploaded", err.exception.extra["attachments"]["thumbnail"]["status"])
+        self.assertEqual("failed", err.exception.extra["attachments"]["captions"]["status"])
         state = json.loads((self.job / "delivery.json").read_text())
         self.assertEqual("uploaded", state["youtube"]["status"])
         self.assertEqual("video-test", state["youtube"]["video_id"])
         self.assertEqual("failed", state["youtube"]["live_attachments"]["captions"]["status"])
+
+    def test_thumbnail_403_does_not_block_captions_and_surfaces_safe_hint_and_video_id(self):
+        thumb = self.job / "thumbnail.png"
+        thumb.write_bytes(b"\x89PNG\r\n\x1a\n" + b"t" * 32)
+        srt = self.job / "subtitles.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:02,000\nHello captions.\n", encoding="utf-8")
+
+        raw_body = json.dumps({
+            "error": {
+                "code": 403,
+                "message": "Untrusted secret Bearer ya29.secret-token https://evil.example/leak",
+                "errors": [{"reason": "forbidden", "domain": "youtube.thumbnail"}],
+            }
+        }).encode("utf-8")
+        thumb_err = urllib.error.HTTPError("https://www.googleapis.com", 403, "Forbidden", {}, io.BytesIO(raw_body))
+        self.addCleanup(thumb_err.close)
+
+        def req_fail_thumb(url, *, method, token, data=None, headers=None, timeout_secs=120):
+            if "thumbnails/set" in url:
+                raise thumb_err
+            if "/youtube/v3/captions" in url:
+                return 200, {"id": "cap-after-thumb-403"}, {}
+            return self.request(url, method=method, token=token, data=data, headers=headers, timeout_secs=timeout_secs)
+
+        with patch.object(self.uploader, "youtube_request", side_effect=req_fail_thumb):
+            with self.assertRaises(self.uploader.UploadError) as err:
+                self.upload(thumbnail_path=thumb, captions_path=srt)
+
+        self.assertEqual(403, err.exception.status_code)
+        self.assertEqual("attachment_failed", err.exception.state)
+        self.assertIn("Intermediate features", str(err.exception))
+        self.assertNotIn("ya29.secret-token", str(err.exception))
+        self.assertNotIn("evil.example", str(err.exception))
+        self.assertEqual("video-test", err.exception.extra["video_id"])
+        self.assertEqual("https://www.youtube.com/watch?v=video-test", err.exception.extra["url"])
+        self.assertEqual("failed", err.exception.extra["attachments"]["thumbnail"]["status"])
+        self.assertEqual("forbidden", err.exception.extra["attachments"]["thumbnail"]["reason"])
+        self.assertEqual("uploaded", err.exception.extra["attachments"]["captions"]["status"])
+
+        state = json.loads((self.job / "delivery.json").read_text())
+        self.assertEqual("uploaded", state["youtube"]["status"])
+        self.assertEqual("video-test", state["youtube"]["video_id"])
+        self.assertEqual("failed", state["youtube"]["live_attachments"]["thumbnail"]["status"])
+        self.assertEqual("forbidden", state["youtube"]["live_attachments"]["thumbnail"]["error_reason"])
+        self.assertNotIn("ya29.secret-token", state["youtube"]["live_attachments"]["thumbnail"]["last_error"])
+        self.assertEqual("uploaded", state["youtube"]["live_attachments"]["captions"]["status"])
+        self.assertEqual("cap-after-thumb-403", state["youtube"]["live_attachments"]["captions"]["caption_id"])
+
+        # Retry after enabling Intermediate features uploads only the thumbnail and reuses video + captions.
+        def req_retry_thumb_only(url, *, method, token, data=None, headers=None, timeout_secs=120):
+            if "thumbnails/set" in url:
+                return 200, {"items": [{}]}, {}
+            raise AssertionError(f"unexpected request on retry: {method} {url}")
+
+        with patch.object(self.uploader, "youtube_request", side_effect=req_retry_thumb_only):
+            retried = self.upload(thumbnail_path=thumb, captions_path=srt)
+        self.assertTrue(retried["reused"])
+        self.assertEqual("video-test", retried["video_id"])
+        self.assertEqual("uploaded", retried["attachments"]["thumbnail"]["status"])
+        self.assertFalse(retried["attachments"]["thumbnail"]["reused"])
+        self.assertTrue(retried["attachments"]["captions"]["reused"])
+
+    def test_attachment_error_classifier_maps_oauth_scope_and_redacts_untrusted_reason(self):
+        scope_body = json.dumps({"error": {"errors": [{"reason": "insufficientPermissions"}]}}).encode("utf-8")
+        scope_err = urllib.error.HTTPError("https://www.googleapis.com", 403, "Forbidden", {}, io.BytesIO(scope_body))
+        self.addCleanup(scope_err.close)
+        code, reason, hint = self.uploader._classify_youtube_attachment_error(scope_err, kind="captions")
+        self.assertEqual((403, "insufficientPermissions"), (code, reason))
+        self.assertIn("youtube.force-ssl", hint)
+
+        bad_body = json.dumps({"error": {"errors": [{"reason": "bad reason Bearer ya29.leak https://x.test"}]}}).encode("utf-8")
+        bad_err = urllib.error.HTTPError("https://www.googleapis.com", 400, "Bad Request", {}, io.BytesIO(bad_body))
+        self.addCleanup(bad_err.close)
+        code2, reason2, hint2 = self.uploader._classify_youtube_attachment_error(bad_err, kind="thumbnail")
+        self.assertEqual((400, "", "HTTP 400"), (code2, reason2, hint2))
 
     def test_attachment_validation_rejects_oversized_and_symlink(self):
         big_thumb = self.job / "big.png"

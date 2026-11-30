@@ -126,10 +126,79 @@ def get_access_token_from_env() -> str:
 
 
 class UploadError(RuntimeError):
-    def __init__(self, message, status_code=502, state="resumable"):
+    def __init__(self, message, status_code=502, state="resumable", *, extra=None):
         super().__init__(message)
         self.status_code = status_code
         self.state = state
+        self.extra = dict(extra) if isinstance(extra, dict) else {}
+
+
+YOUTUBE_ERROR_REASON_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
+MAX_ERROR_BODY_BYTES = 8192
+
+
+def _classify_youtube_attachment_error(exc, *, kind):
+    """Extract only an allowlisted Google API error reason and map to a safe diagnostic hint.
+
+    Never returns raw HTTP bodies, URLs, bearer tokens, or arbitrary remote prose.
+    """
+    code = getattr(exc, "code", None)
+    reason = ""
+    if isinstance(exc, urllib.error.HTTPError):
+        try:
+            raw = exc.read(MAX_ERROR_BODY_BYTES)
+        except Exception:
+            raw = b""
+        finally:
+            try:
+                exc.close()
+            except Exception:
+                pass
+        if raw:
+            try:
+                parsed = json.loads(raw.decode("utf-8", errors="replace"))
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                err_obj = parsed.get("error")
+                if isinstance(err_obj, dict):
+                    errors = err_obj.get("errors")
+                    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+                        cand = str(errors[0].get("reason") or "").strip()
+                        if YOUTUBE_ERROR_REASON_RE.fullmatch(cand):
+                            reason = cand
+                    if not reason:
+                        cand = str(err_obj.get("status") or "").strip()
+                        if YOUTUBE_ERROR_REASON_RE.fullmatch(cand):
+                            reason = cand
+
+    if reason in {"quotaExceeded", "dailyLimitExceeded"}:
+        hint = "YouTube API quota exceeded"
+    elif reason in {"rateLimitExceeded", "userRateLimitExceeded"}:
+        hint = "YouTube API rate limit exceeded"
+    elif reason == "videoNotFound":
+        hint = "video not found on YouTube"
+    elif reason in {"insufficientPermissions", "authError"}:
+        hint = (
+            "missing YouTube OAuth scope (youtube.force-ssl required for captions)"
+            if kind == "captions"
+            else "missing YouTube OAuth scope; re-authorize YouTube in n8n with full scopes"
+        )
+    elif code == 403 and kind == "thumbnail" and (not reason or reason in {"forbidden", "accountUnverified", "thumbnailSetForbidden", "PERMISSION_DENIED"}):
+        hint = "channel lacks custom thumbnail permission (enable Intermediate features / phone verification in YouTube Studio)"
+    elif code == 403 and kind == "captions" and (not reason or reason in {"forbidden", "PERMISSION_DENIED"}):
+        hint = "forbidden by YouTube API (check channel permissions and youtube.force-ssl OAuth scope)"
+    elif code == 401:
+        hint = "YouTube OAuth token rejected or expired; re-authorize in n8n"
+    elif isinstance(code, int) and reason:
+        hint = f"HTTP {code} ({reason})"
+    elif isinstance(code, int):
+        hint = f"HTTP {code}"
+    else:
+        hint = "network or upstream error"
+
+    status_code = code if isinstance(code, int) else 502
+    return status_code, reason, hint
 
 
 def file_sha256(path):
@@ -217,6 +286,7 @@ def _sync_live_attachments_locked(
         return token
 
     summary = {}
+    failures: list[tuple[str, int, str]] = []
     if thumbnail_info is not None:
         thumb_path, _thumb_size, thumb_sha = thumbnail_info
         prev = live.get("thumbnail") if isinstance(live.get("thumbnail"), dict) else {}
@@ -237,15 +307,25 @@ def _sync_live_attachments_locked(
                     timeout_secs=timeout_secs,
                 )
             except Exception as exc:
-                live["thumbnail"] = {
+                err_code, err_reason, err_hint = _classify_youtube_attachment_error(exc, kind="thumbnail")
+                err_msg = f"Thumbnail upload failed: {err_hint}"
+                rec = {
                     "status": "failed", "sha256": thumb_sha, "video_id": video_id,
-                    "last_error": "Thumbnail upload failed", "updated_at": utc_now(),
+                    "last_error": err_msg, "updated_at": utc_now(),
                 }
+                if err_reason:
+                    rec["error_reason"] = err_reason
+                live["thumbnail"] = rec
                 save()
-                raise UploadError("Thumbnail upload failed after video upload", getattr(exc, "code", 502), "attachment_failed") from None
-            live["thumbnail"] = {"status": "uploaded", "sha256": thumb_sha, "video_id": video_id, "uploaded_at": utc_now()}
-            save()
-            summary["thumbnail"] = {"status": "uploaded", "sha256": thumb_sha, "reused": False}
+                summary["thumbnail"] = {
+                    "status": "failed", "sha256": thumb_sha, "error": err_msg,
+                    **({"reason": err_reason} if err_reason else {}),
+                }
+                failures.append(("Thumbnail", err_code, err_hint))
+            else:
+                live["thumbnail"] = {"status": "uploaded", "sha256": thumb_sha, "video_id": video_id, "uploaded_at": utc_now()}
+                save()
+                summary["thumbnail"] = {"status": "uploaded", "sha256": thumb_sha, "reused": False}
 
     if captions_info is not None:
         cap_path, _cap_size, cap_sha = captions_info
@@ -281,23 +361,53 @@ def _sync_live_attachments_locked(
                     timeout_secs=timeout_secs,
                 )
             except Exception as exc:
-                live["captions"] = {
+                err_code, err_reason, err_hint = _classify_youtube_attachment_error(exc, kind="captions")
+                err_msg = f"Caption upload failed: {err_hint}"
+                rec = {
                     "status": "failed", "sha256": cap_sha, "video_id": video_id,
                     "language": caption_language, "name": caption_name,
-                    "last_error": "Caption upload failed", "updated_at": utc_now(),
+                    "last_error": err_msg, "updated_at": utc_now(),
                 }
+                if err_reason:
+                    rec["error_reason"] = err_reason
+                live["captions"] = rec
                 save()
-                raise UploadError("Caption upload failed after video upload", getattr(exc, "code", 502), "attachment_failed") from None
-            caption_id = str(cap_payload.get("id") or "").strip() if isinstance(cap_payload, dict) else ""
-            record = {
-                "status": "uploaded", "sha256": cap_sha, "video_id": video_id,
-                "language": caption_language, "name": caption_name, "uploaded_at": utc_now(),
-            }
-            if caption_id:
-                record["caption_id"] = caption_id
-            live["captions"] = record
-            save()
-            summary["captions"] = {"status": "uploaded", "sha256": cap_sha, "language": caption_language, "reused": False}
+                summary["captions"] = {
+                    "status": "failed", "sha256": cap_sha, "language": caption_language, "error": err_msg,
+                    **({"reason": err_reason} if err_reason else {}),
+                }
+                failures.append(("Caption", err_code, err_hint))
+            else:
+                caption_id = str(cap_payload.get("id") or "").strip() if isinstance(cap_payload, dict) else ""
+                record = {
+                    "status": "uploaded", "sha256": cap_sha, "video_id": video_id,
+                    "language": caption_language, "name": caption_name, "uploaded_at": utc_now(),
+                }
+                if caption_id:
+                    record["caption_id"] = caption_id
+                live["captions"] = record
+                save()
+                summary["captions"] = {"status": "uploaded", "sha256": cap_sha, "language": caption_language, "reused": False}
+
+    if failures:
+        if len(failures) == 1:
+            label, err_code, err_hint = failures[0]
+            msg = f"{label} upload failed after video upload: {err_hint}"
+        else:
+            err_code = failures[0][1]
+            detail = "; ".join(f"{label}: {hint}" for label, _, hint in failures)
+            msg = f"Attachment upload failed after video upload ({detail})"
+        raise UploadError(
+            msg,
+            err_code,
+            "attachment_failed",
+            extra={
+                "video_id": video_id,
+                "url": f"https://www.youtube.com/watch?v={video_id}",
+                "privacy_status": youtube.get("privacy_status", "private"),
+                "attachments": summary,
+            },
+        )
 
     return summary
 
@@ -596,7 +706,7 @@ def main() -> int:
         thumbnail_path = _resolve_optional_attachment(args.thumbnail, "Thumbnail")
         captions_path = _resolve_optional_attachment(args.captions, "Captions")
     except UploadError as exc:
-        return fail(str(exc), status_code=exc.status_code, status=exc.state)
+        return fail(str(exc), status_code=exc.status_code, status=exc.state, **exc.extra)
 
     size = video_path.stat().st_size if video_path.is_file() else None
     mime_type = mimetypes.guess_type(video_path.name)[0] or "video/mp4"
@@ -681,7 +791,7 @@ def main() -> int:
         emit(result)
         return 0
     except UploadError as exc:
-        return fail(str(exc), status_code=exc.status_code, status=exc.state)
+        return fail(str(exc), status_code=exc.status_code, status=exc.state, **exc.extra)
     except StateConflict as exc:
         return fail(str(exc), status_code=409)
     except StateError as exc:

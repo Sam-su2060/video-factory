@@ -2046,7 +2046,18 @@ document.getElementById("btn-upload-yt").onclick = async () => {
     });
     const data = await resp.json();
     if (!resp.ok) {
-      statusEl.textContent = `Upload failed (${resp.status}): ${data.error || data.detail || "unknown"}`;
+      if (data.video_id) {
+        const att = data.attachments || {};
+        const attParts = [];
+        if (att.thumbnail) attParts.push(`thumb=${att.thumbnail.status}`);
+        if (att.captions) attParts.push(`cc=${att.captions.status}`);
+        const attSuffix = attParts.length ? ` (${attParts.join(", ")})` : "";
+        const videoUrl = data.url || `https://www.youtube.com/watch?v=${data.video_id}`;
+        statusEl.textContent = `Uploaded Private: ${videoUrl}${attSuffix} — attachment error (${resp.status}): ${data.error || data.detail || "unknown"}`;
+        await selectJob(selectedJobId, false);
+      } else {
+        statusEl.textContent = `Upload failed (${resp.status}): ${data.error || data.detail || "unknown"}`;
+      }
       return;
     }
     if (data.status === "dry_run") {

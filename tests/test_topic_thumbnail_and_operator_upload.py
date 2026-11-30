@@ -710,6 +710,40 @@ class StudioEditableUploadAndThumbnailRegenTest(unittest.TestCase):
         )
         self.assertEqual(403, csrf_code)
 
+        # Partial attachment failure preserves video_id/url/attachments through Studio upload route,
+        # and the embedded UI refreshes the job when data.video_id is present on a non-OK response.
+        partial_payload = json.dumps({
+            "ok": False,
+            "status": "attachment_failed",
+            "status_code": 403,
+            "video_id": "yt-partial-1",
+            "url": "https://www.youtube.com/watch?v=yt-partial-1",
+            "attachments": {
+                "thumbnail": {"status": "failed", "reason": "forbidden"},
+                "captions": {"status": "uploaded"},
+            },
+            "error": "Thumbnail upload failed after video upload: channel lacks custom thumbnail permission",
+        }).encode("utf-8")
+
+        def fake_partial_err(req, timeout=10):
+            raise self.studio.urllib.error.HTTPError(
+                req.full_url, 403, "Forbidden", {}, io.BytesIO(partial_payload)
+            )
+
+        with patch.object(self.studio.urllib.request, "urlopen", side_effect=fake_partial_err):
+            pcode, _, praw = _http_request(
+                f"{self.base_url}/api/jobs/job_55aa66bb/upload",
+                method="POST",
+                headers=self.csrf_headers,
+                body=json.dumps({"confirm": True, "privacy_status": "private", "title": "My Edited Title"}).encode("utf-8"),
+            )
+        self.assertEqual(403, pcode)
+        pdata = json.loads(praw)
+        self.assertEqual("yt-partial-1", pdata["video_id"])
+        self.assertEqual("uploaded", pdata["attachments"]["captions"]["status"])
+        self.assertIn("if (data.video_id)", self.studio.STUDIO_HTML)
+        self.assertIn("await selectJob(selectedJobId, false);", self.studio.STUDIO_HTML)
+
     @unittest.skipUnless(shutil.which("node"), "Node required to evaluate n8n upload workflow expressions")
     def test_upload_workflow_forwards_operator_approved_and_editable_metadata(self) -> None:
         wf = json.loads((ROOT / "workflows/video-factory-upload-approved.json").read_text(encoding="utf-8"))
