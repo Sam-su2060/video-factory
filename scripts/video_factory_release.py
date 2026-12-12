@@ -50,7 +50,7 @@ def release_sources(repo):
         sources[f"helpers/{name}"] = repo / "scripts" / name
     for name in ("video-factory.service", "n8n-bridge.service", "kokoro-tts.service", "video-factory-studio.service", "video-factory-prune.service"):
         sources[f"systemd/{name}"] = repo / "systemd" / name
-    for name in ("video-factory-start-render.json", "video-factory-run-and-preview.json", "video-factory-feature-preview.json", "video-factory-production.json", "video-factory-upload-approved.json"):
+    for name in ("video-factory-start-render.json", "video-factory-run-and-preview.json", "video-factory-feature-preview.json", "video-factory-production.json", "video-factory-upload-approved.json", "video-factory-topic-scout.json"):
         sources[f"workflows/{name}"] = repo / "workflows" / name
     if not sources or any(p.is_symlink() or any(parent.is_symlink() for parent in p.parents if parent != repo.parent)
                           for p in sources.values()):

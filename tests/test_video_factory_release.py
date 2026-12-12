@@ -69,6 +69,8 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("workflows/video-factory-feature-preview.json", manifest["files"])
         self.assertIn("workflows/video-factory-production.json", manifest["files"])
         self.assertIn("workflows/video-factory-upload-approved.json", manifest["files"])
+        self.assertIn("workflows/video-factory-topic-scout.json", manifest["files"])
+        self.assertIn("app/video_factory/stages/topic_scout.py", manifest["files"])
         self.assertIn("app/video_factory/stages/sound.py", manifest["files"])
         self.assertIn("helpers/mix_video_assets.py", manifest["files"])
         self.assertIn("helpers/prepare_video_attachments.py", manifest["files"])

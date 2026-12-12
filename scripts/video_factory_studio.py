@@ -17,7 +17,7 @@ import sqlite3
 import sys
 import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 import uuid
 from typing import Any
 
@@ -28,6 +28,15 @@ for _app in (_source_root / "video-factory/app", _source_root / "app"):
         break
 from video_factory.state import StateError, atomic_write_json, file_lock, read_json, utc_now
 from video_factory.stages.lesson_memory import LessonMemoryError, list_lessons, record_operator_lesson
+from video_factory.stages.topic_scout import (
+    TOPIC_ID_RE,
+    TopicScoutError,
+    apply_topic_action,
+    get_topic,
+    list_topics,
+    mark_topic_queued,
+    record_manual_job_topic,
+)
 
 
 DEFAULT_HOST = "127.0.0.1"
@@ -912,6 +921,13 @@ class JobReader:
         raise RequestValidationError(HTTPStatus.NOT_FOUND, "media_not_found")
 
 
+def _topic_db_path(srv: StudioHTTPServer) -> Path:
+    override = os.environ.get("VIDEO_FACTORY_TOPIC_MEMORY_PATH", "").strip()
+    if override:
+        return Path(override)
+    return srv.job_reader.data_root / "_memory" / "topics.sqlite"
+
+
 def _format_duration_label(seconds: Any) -> str:
     val = _bounded_number(seconds, max_val=86400)
     if val is None:
@@ -928,8 +944,35 @@ def _build_telegram_caption(
     public_url: str,
 ) -> tuple[str, str]:
     event = str(payload.get("event") or "completed").strip().lower()
-    if event not in {"completed", "failed"}:
+    if event not in {"completed", "failed", "topic_digest"}:
         raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_telegram_event")
+
+    if event == "topic_digest":
+        topics_url = f"{public_url.rstrip('/')}/#topics"
+        lines = ["<b>Trending AI Topics Ready for Review</b>"]
+        fetched = payload.get("fetched_count")
+        deduped = payload.get("deduped_count")
+        if type(fetched) is int and type(deduped) is int:
+            lines.append(f"<b>Scanned:</b> {fetched} items · <b>Novel:</b> {deduped}")
+        candidates = payload.get("candidates")
+        if isinstance(candidates, list):
+            for idx, item in enumerate(candidates[:5], start=1):
+                if not isinstance(item, dict):
+                    continue
+                t_title = str(item.get("title") or item.get("suggested_topic") or "").strip()
+                if not t_title:
+                    continue
+                score = item.get("video_fit_score")
+                cat = str(item.get("request_category") or "").strip()
+                why = str(item.get("why_trending") or "").strip()
+                score_lbl = f" [{int(score)}/100]" if type(score) is int else ""
+                cat_lbl = f" ({html.escape(cat[:28])})" if cat else ""
+                lines.append(f"{idx}. <b>{html.escape(t_title[:110])}</b>{score_lbl}{cat_lbl}")
+                if why:
+                    lines.append(f"   <i>{html.escape(why[:120])}</i>")
+        lines.append(f'<a href="{html.escape(topics_url, quote=True)}">Review Topics in Studio</a>')
+        return "\n".join(lines)[:900], topics_url
+
     job_id = str(payload.get("job_id") or "").strip()
     if job_id and JOB_ID_RE.fullmatch(job_id) is None:
         raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_job_id")
@@ -1249,6 +1292,21 @@ STUDIO_HTML = """<!doctype html>
   }
   .job-item.active { border-color: var(--cyan); box-shadow: 0 0 18px rgba(56, 189, 248, 0.2); }
   .job-id { font-family: ui-monospace, monospace; font-size: 12px; color: #93c5fd; }
+  .topic-list { display: grid; gap: 10px; max-height: 440px; overflow-y: auto; margin-top: 10px; }
+  .topic-item {
+    padding: 12px 14px; border-radius: 12px;
+    background: var(--card); border: 1px solid rgba(148, 163, 184, 0.22);
+    display: grid; gap: 8px;
+  }
+  .topic-item.covered { border-color: rgba(52, 211, 153, 0.35); }
+  .topic-sources { display: flex; flex-wrap: wrap; gap: 6px; }
+  .topic-source-link {
+    font-size: 11px; color: #7dd3fc; text-decoration: none;
+    padding: 2px 8px; border-radius: 999px;
+    background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.3);
+  }
+  .topic-kps { margin: 0; padding-left: 18px; color: #cbd5e1; font-size: 12px; display: grid; gap: 2px; }
+  .btn.sm { padding: 6px 10px; font-size: 12px; }
   video { width: 100%; border-radius: 12px; background: #000; max-height: 460px; }
   .thumb { width: 100%; max-width: 340px; border-radius: 12px; border: 1px solid rgba(148, 163, 184, 0.25); }
   .seo-box { background: #060d1f; border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 10px; padding: 10px 12px; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
@@ -1299,6 +1357,28 @@ STUDIO_HTML = """<!doctype html>
             <span class="status-msg" id="defaults-status"></span>
           </div>
         </div>
+      </div>
+
+      <div class="card" id="topics">
+        <div class="row" style="justify-content:space-between;">
+          <div class="row">
+            <h2 class="section-title" style="margin:0;">Trending AI Topics</h2>
+            <span class="badge" id="topics-count-badge">0 pending</span>
+          </div>
+          <div class="row">
+            <select id="topic-filter" style="width:auto;padding:6px 10px;font-size:12px;">
+              <option value="candidate">Queue</option>
+              <option value="covered">Covered</option>
+              <option value="dismissed">Snoozed / Dismissed</option>
+              <option value="all">All</option>
+            </select>
+            <button type="button" class="btn primary sm" id="btn-scout-topics">Scout Now</button>
+            <button type="button" class="btn secondary sm" id="btn-refresh-topics">Refresh</button>
+          </div>
+        </div>
+        <div class="subtitle" id="topics-run-meta" style="margin-top:6px;">Scheduled discovery queue deduplicated across feeds and existing jobs.</div>
+        <div class="status-msg" id="topics-status" style="margin-top:6px;"></div>
+        <div class="topic-list" id="topic-list"></div>
       </div>
 
       <div class="card">
@@ -1466,6 +1546,15 @@ let uploadFormDirty = false;
 let activeVariant = "std";
 let pollTimer = null;
 let defaultsFormTouched = false;
+let activeTopicFilter = "candidate";
+
+function safeHttpUrl(raw) {
+  try {
+    const parsed = new URL(String(raw || ""));
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed.href;
+  } catch (_err) {}
+  return "";
+}
 
 function el(tag, props, text) {
   const node = document.createElement(tag);
@@ -2088,11 +2177,205 @@ document.getElementById("btn-variant-std").onclick = () => { activeVariant = "st
 document.getElementById("btn-variant-yt").onclick = () => { activeVariant = "yt"; if (selectedJobId) selectJob(selectedJobId, false); };
 document.getElementById("btn-refresh-jobs").onclick = () => refreshJobs().catch(() => {});
 
+function renderTopicList(topics, counts, lastRun) {
+  const badge = document.getElementById("topics-count-badge");
+  const pending = (counts && typeof counts.candidate === "number") ? counts.candidate : 0;
+  badge.textContent = `${pending} pending`;
+  badge.className = "badge " + (pending > 0 ? "ok" : "");
+
+  const metaEl = document.getElementById("topics-run-meta");
+  if (lastRun && lastRun.created_at) {
+    metaEl.textContent = `Last scout: ${lastRun.created_at} · scanned ${lastRun.fetched_count} · novel ${lastRun.deduped_count} · saved ${lastRun.saved_count}`;
+  } else {
+    metaEl.textContent = "No scout runs recorded yet. Click Scout Now or run the scheduled n8n scout.";
+  }
+
+  const host = document.getElementById("topic-list");
+  host.replaceChildren();
+  if (!topics.length) {
+    host.appendChild(el("div", { className: "subtitle" }, "No topics in this view."));
+    return;
+  }
+
+  for (const t of topics) {
+    const card = el("div", {
+      className: "topic-item" + (t.status === "rendered" || t.status === "queued" ? " covered" : ""),
+    });
+    const topRow = el("div", { className: "row", style: "justify-content:space-between;align-items:flex-start;" });
+    const titleWrap = el("div", { style: "flex:1;min-width:200px;" });
+    titleWrap.append(
+      el("div", { style: "font-weight:700;font-size:14px;" }, t.title || t.suggested_topic || "(Untitled)"),
+      el("div", { className: "job-id" }, `${t.canonical_entity || ""} · ${t.angle || ""} · ${t.request_category || ""} · status=${t.status}`)
+    );
+    const pillRow = el("div", { className: "row" });
+    if (typeof t.video_fit_score === "number" && t.video_fit_score > 0) {
+      pillRow.appendChild(el("span", { className: "pill" }, `${t.video_fit_score}/100`));
+    }
+    if (typeof t.source_count === "number" && t.source_count > 0) {
+      pillRow.appendChild(el("span", { className: "pill" }, `${t.source_count} src`));
+    }
+    topRow.append(titleWrap, pillRow);
+    card.appendChild(topRow);
+
+    if (t.why_trending) {
+      card.appendChild(el("div", { className: "subtitle", style: "margin-top:0;" }, t.why_trending));
+    }
+    if (Array.isArray(t.key_points) && t.key_points.length) {
+      const ul = el("ul", { className: "topic-kps" });
+      for (const kp of t.key_points.slice(0, 4)) {
+        ul.appendChild(el("li", null, kp));
+      }
+      card.appendChild(ul);
+    }
+    if (Array.isArray(t.source_urls) && t.source_urls.length) {
+      const linksRow = el("div", { className: "topic-sources" });
+      for (const src of t.source_urls.slice(0, 4)) {
+        const href = safeHttpUrl(src && src.url);
+        if (!href) continue;
+        const label = (src.source || "source") + (src.title ? ": " + String(src.title).slice(0, 34) : "");
+        linksRow.appendChild(el("a", {
+          className: "topic-source-link",
+          href,
+          target: "_blank",
+          rel: "noopener noreferrer",
+        }, label));
+      }
+      if (linksRow.childNodes.length) card.appendChild(linksRow);
+    }
+
+    const btnRow = el("div", { className: "row" });
+    const canGenerate = t.status === "candidate" || t.status === "failed" || t.live_job_status === "failed";
+    if (canGenerate) {
+      const genBtn = el("button", { type: "button", className: "btn primary sm" }, t.status === "failed" ? "Retry Video" : "Generate Video");
+      genBtn.onclick = () => generateFromTopic(t.topic_id, genBtn);
+      const loadBtn = el("button", { type: "button", className: "btn secondary sm" }, "Load in Form");
+      loadBtn.onclick = () => {
+        document.getElementById("topic-input").value = t.suggested_topic || t.title || "";
+        document.getElementById("keypoints-input").value = Array.isArray(t.key_points) ? t.key_points.join("\\n") : "";
+        document.getElementById("topic-input").focus();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      };
+      const snoozeBtn = el("button", { type: "button", className: "btn secondary sm" }, "Snooze 14d");
+      snoozeBtn.onclick = () => topicAction(t.topic_id, "snooze", 14);
+      const dismissBtn = el("button", { type: "button", className: "btn secondary sm" }, "Dismiss");
+      dismissBtn.onclick = () => topicAction(t.topic_id, "dismiss");
+      btnRow.append(genBtn, loadBtn, snoozeBtn, dismissBtn);
+    } else if (t.status === "dismissed" || t.status === "snoozed") {
+      const restoreBtn = el("button", { type: "button", className: "btn secondary sm" }, "Restore to Queue");
+      restoreBtn.onclick = () => topicAction(t.topic_id, "restore");
+      btnRow.appendChild(restoreBtn);
+    }
+    if (t.job_id) {
+      const openJobBtn = el("button", { type: "button", className: "btn secondary sm" }, `Open ${t.job_id}`);
+      openJobBtn.onclick = () => selectJob(t.job_id);
+      btnRow.appendChild(openJobBtn);
+    }
+    if (btnRow.childNodes.length) card.appendChild(btnRow);
+    host.appendChild(card);
+  }
+}
+
+async function refreshTopics() {
+  const statusEl = document.getElementById("topics-status");
+  try {
+    const resp = await fetch("/api/topics?status=" + encodeURIComponent(activeTopicFilter));
+    const data = await resp.json();
+    if (!resp.ok) {
+      statusEl.textContent = "Topics unavailable: " + (data.error || resp.status);
+      return;
+    }
+    renderTopicList(data.topics || [], data.counts || {}, data.last_run || null);
+  } catch (_err) {
+    statusEl.textContent = "Failed to load topics.";
+  }
+}
+
+async function runTopicScout() {
+  const statusEl = document.getElementById("topics-status");
+  const btn = document.getElementById("btn-scout-topics");
+  btn.disabled = true;
+  statusEl.textContent = "Scouting trending AI sources (HN, HF Papers, RSS, Tavily)...";
+  try {
+    const resp = await fetch("/api/topics/scout", {
+      method: "POST",
+      headers: STUDIO_HEADERS,
+      body: JSON.stringify({ max_candidates: 5, use_tavily: true, use_llm: true })
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      statusEl.textContent = "Scout failed: " + (data.error || data.detail || resp.status);
+      return;
+    }
+    statusEl.textContent = `Scout complete: scanned ${data.fetched_count || 0}, novel ${data.deduped_count || 0}, saved ${data.saved_count || 0}.`;
+    activeTopicFilter = "candidate";
+    document.getElementById("topic-filter").value = "candidate";
+    await refreshTopics();
+  } catch (_err) {
+    statusEl.textContent = "Topic scout request failed.";
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function generateFromTopic(topicId, btnEl) {
+  const statusEl = document.getElementById("topics-status");
+  if (btnEl) btnEl.disabled = true;
+  statusEl.textContent = `Starting video generation for ${topicId}...`;
+  try {
+    const resp = await fetch(`/api/topics/${encodeURIComponent(topicId)}/generate`, {
+      method: "POST",
+      headers: STUDIO_HEADERS,
+      body: JSON.stringify({ overrides: collectChangedOverrides() })
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      statusEl.textContent = "Generate failed: " + (data.error || resp.status);
+      if (btnEl) btnEl.disabled = false;
+      return;
+    }
+    statusEl.textContent = `Queued ${data.job_id || "job"} from topic ${topicId}!`;
+    await Promise.all([refreshTopics(), refreshJobs()]);
+    if (data.job_id) await selectJob(data.job_id);
+  } catch (_err) {
+    statusEl.textContent = "Failed to start job from topic.";
+    if (btnEl) btnEl.disabled = false;
+  }
+}
+
+async function topicAction(topicId, action, days) {
+  const statusEl = document.getElementById("topics-status");
+  const payload = { action };
+  if (typeof days === "number") payload.days = days;
+  try {
+    const resp = await fetch(`/api/topics/${encodeURIComponent(topicId)}/action`, {
+      method: "POST",
+      headers: STUDIO_HEADERS,
+      body: JSON.stringify(payload)
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      statusEl.textContent = "Topic action failed: " + (data.error || resp.status);
+      return;
+    }
+    statusEl.textContent = `Updated ${topicId} (${action}).`;
+    await refreshTopics();
+  } catch (_err) {
+    statusEl.textContent = "Topic action request failed.";
+  }
+}
+
+document.getElementById("topic-filter").onchange = (ev) => {
+  activeTopicFilter = ev.target.value || "candidate";
+  refreshTopics().catch(() => {});
+};
+document.getElementById("btn-scout-topics").onclick = () => runTopicScout();
+document.getElementById("btn-refresh-topics").onclick = () => refreshTopics().catch(() => {});
+
 (async function boot() {
   await loadDefaults();
   const initialJob = parseJobIdFromPath();
   if (initialJob) selectedJobId = initialJob;
-  await refreshJobs();
+  await Promise.all([refreshJobs(), refreshTopics().catch(() => {})]);
   if (initialJob) await selectJob(initialJob, false);
 })().catch(() => { document.getElementById("studio-meta").textContent = "Failed to load Studio API"; });
 </script>
@@ -2396,6 +2679,40 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"ok": True, "lessons": lessons})
             return
 
+        if path == "/api/topics":
+            qs = parse_qs(parsed.query, keep_blank_values=False)
+            status_filter = (qs.get("status", ["candidate"])[0] or "candidate").strip().lower()
+            raw_limit = (qs.get("limit", ["50"])[0] or "50").strip()
+            try:
+                limit_val = int(raw_limit)
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_limit"})
+                return
+            try:
+                result = list_topics(_topic_db_path(srv), status_filter=status_filter, limit=limit_val)
+            except TopicScoutError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+            except (OSError, sqlite3.Error):
+                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "topic_store_unavailable"})
+                return
+            for item in result.get("topics", []):
+                jid = str(item.get("job_id") or "").strip()
+                if jid and JOB_ID_RE.fullmatch(jid):
+                    try:
+                        job_detail = srv.job_reader.get_job(jid)
+                    except RequestValidationError:
+                        continue
+                    item["live_job_status"] = job_detail["status"]
+                    item["live_job_stage"] = job_detail["stage"]
+                    if item.get("status") == "queued":
+                        if job_detail["status"] == "completed":
+                            item["status"] = "rendered"
+                        elif job_detail["status"] == "failed":
+                            item["status"] = "failed"
+            self._send_json(HTTPStatus.OK, {"ok": True, **result})
+            return
+
         if path.startswith("/api/jobs/"):
             job_id = path.removeprefix("/api/jobs/").strip("/")
             try:
@@ -2468,6 +2785,14 @@ class StudioHandler(BaseHTTPRequestHandler):
         job_id = str(resp_payload.get("job_id") or "").strip()
         if job_id and JOB_ID_RE.fullmatch(job_id) is None:
             job_id = ""
+        try:
+            record_manual_job_topic(
+                _topic_db_path(srv),
+                topic=payload["topic"],
+                job_id=job_id,
+            )
+        except (TopicScoutError, OSError, sqlite3.Error):
+            pass
         self._send_json(
             HTTPStatus.OK,
             {
@@ -2656,8 +2981,9 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
 
         thumb_path: Path | None = None
+        event_name = str(body.get("event") or "completed").strip().lower()
         job_id = str(body.get("job_id") or "").strip()
-        if str(body.get("event") or "completed").strip().lower() == "completed" and job_id:
+        if event_name == "completed" and job_id:
             try:
                 job_dir = srv.job_reader.safe_job_dir(job_id)
                 thumb_path = srv.job_reader.safe_job_file(job_dir, "thumbnail.png")
@@ -2670,8 +2996,117 @@ class StudioHandler(BaseHTTPRequestHandler):
             text_html=text_html,
             preview_url=preview_url,
             thumbnail_path=thumb_path,
+            button_text="Review Topics in Studio" if event_name == "topic_digest" else "Open Tailnet Preview",
         )
         self._send_json(HTTPStatus.OK, result)
+
+    def _handle_topics_scout(self, body: dict[str, Any]) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        scout_payload: dict[str, Any] = {}
+        if "max_candidates" in body and body["max_candidates"] is not None:
+            val = body["max_candidates"]
+            if isinstance(val, bool) or type(val) is not int or not 1 <= val <= 10:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_max_candidates"})
+                return
+            scout_payload["max_candidates"] = val
+        for key in ("use_tavily", "use_llm", "dry_run"):
+            if key in body and body[key] is not None:
+                if type(body[key]) is not bool:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"invalid_{key}"})
+                    return
+                scout_payload[key] = body[key]
+        status_code, resp_payload = _post_factory_json(
+            f"{srv.video_factory_url}/topics/scout",
+            scout_payload,
+            bridge_token=srv.bridge_token,
+            timeout=180.0,
+        )
+        self._send_json(status_code, resp_payload)
+
+    def _handle_topic_generate(self, topic_id: str, body: dict[str, Any]) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        db_path = _topic_db_path(srv)
+        try:
+            topic = get_topic(db_path, topic_id)
+        except TopicScoutError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+        except (OSError, sqlite3.Error):
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "topic_store_unavailable"})
+            return
+        if topic is None:
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "topic_not_found"})
+            return
+        if topic["status"] in {"queued", "rendered"}:
+            live_failed = False
+            if topic.get("job_id"):
+                try:
+                    live_detail = srv.job_reader.get_job(topic["job_id"])
+                    live_failed = live_detail["status"] == "failed"
+                except RequestValidationError:
+                    live_failed = False
+            if not live_failed:
+                self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "topic_already_covered"})
+                return
+        try:
+            current_defaults = srv.defaults_store.load()["defaults"]
+            payload = build_start_payload(
+                topic=topic["suggested_topic"],
+                defaults=current_defaults,
+                overrides=body.get("overrides"),
+                key_points=topic.get("key_points"),
+            )
+        except RequestValidationError as exc:
+            self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+
+        status_code, resp_payload = _post_loopback_webhook(
+            srv.create_webhook_url,
+            payload,
+            timeout=30.0,
+            webhook_token=srv.webhook_token,
+        )
+        if status_code < 200 or status_code >= 300:
+            err = str(resp_payload.get("error") or resp_payload.get("message") or "n8n_create_failed")
+            self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": err[:200]})
+            return
+        job_id = str(resp_payload.get("job_id") or "").strip()
+        if job_id and JOB_ID_RE.fullmatch(job_id) is None:
+            job_id = ""
+        try:
+            mark_topic_queued(db_path, topic_id, job_id=job_id)
+        except (TopicScoutError, OSError, sqlite3.Error):
+            pass
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "topic_id": topic_id,
+                "job_id": job_id,
+                "status": str(resp_payload.get("status") or "queued"),
+                "preview_url": f"{srv.public_url}/jobs/{job_id}" if job_id else srv.public_url,
+            },
+        )
+
+    def _handle_topic_action(self, topic_id: str, body: dict[str, Any]) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        action = str(body.get("action") or "").strip().lower()
+        days = body.get("days")
+        try:
+            updated = apply_topic_action(
+                _topic_db_path(srv),
+                topic_id,
+                action=action,
+                days=days,
+            )
+        except TopicScoutError as exc:
+            code = HTTPStatus.NOT_FOUND if str(exc) == "topic_not_found" else HTTPStatus.BAD_REQUEST
+            self._send_json(code, {"ok": False, "error": str(exc)})
+            return
+        except (OSError, sqlite3.Error):
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "topic_store_unavailable"})
+            return
+        self._send_json(HTTPStatus.OK, {"ok": True, "topic": updated})
 
     def _handle_telegram_test(self) -> None:
         srv: StudioHTTPServer = self.server  # type: ignore[assignment]
@@ -2725,11 +3160,28 @@ class StudioHandler(BaseHTTPRequestHandler):
         if not self._require_csrf():
             return
 
-        allow_empty = path in {"/api/defaults/reset", "/api/telegram/test"}
+        allow_empty = path in {"/api/defaults/reset", "/api/telegram/test", "/api/topics/scout"} or bool(
+            re.fullmatch(r"/api/topics/topic_[0-9a-f]{12}/generate", path)
+        )
         try:
             body = self._read_json_body(allow_empty=allow_empty)
         except RequestValidationError as exc:
             self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+
+        if path == "/api/topics/scout":
+            self._handle_topics_scout(body)
+            return
+        topic_gen_match = re.fullmatch(r"/api/topics/(topic_[0-9a-f]{12})/generate", path)
+        if topic_gen_match:
+            self._handle_topic_generate(topic_gen_match.group(1), body)
+            return
+        topic_action_match = re.fullmatch(r"/api/topics/(topic_[0-9a-f]{12})/action", path)
+        if topic_action_match:
+            self._handle_topic_action(topic_action_match.group(1), body)
+            return
+        if path.startswith("/api/topics/") and (path.endswith("/generate") or path.endswith("/action")):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_topic_id"})
             return
 
         if path == "/api/defaults":

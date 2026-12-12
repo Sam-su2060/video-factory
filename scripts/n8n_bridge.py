@@ -19,7 +19,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 _source_root = Path(__file__).resolve().parents[1]
 for _app in (_source_root / "video-factory/app", _source_root / "app"):
@@ -327,6 +327,50 @@ def _proxy_asset_get(handler: BaseHTTPRequestHandler, job_id: str, factory_path_
         http_status = HTTPStatus(exc.code) if 400 <= exc.code < 500 else HTTPStatus.BAD_GATEWAY
         _json_response(handler, http_status, {"ok": False, "error": f"{label} http {exc.code}", "detail": detail[:500]})
     except urllib.error.URLError as exc:
+        _json_response(handler, HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
+
+
+def _proxy_factory_json(
+    handler: BaseHTTPRequestHandler,
+    method: str,
+    factory_path: str,
+    body: dict[str, Any] | None = None,
+    *,
+    timeout: int = 180,
+) -> None:
+    headers: dict[str, str] = {}
+    if TOKEN:
+        headers["X-N8N-Bridge-Token"] = TOKEN
+    data: bytes | None = None
+    if method == "POST":
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body or {}, ensure_ascii=True).encode("utf-8")
+    req = urllib.request.Request(
+        f"{VIDEO_FACTORY_BASE_URL}{factory_path}",
+        data=data,
+        method=method,
+        headers=headers,
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            payload = json.loads(raw) if raw.strip() else {}
+            if not isinstance(payload, dict):
+                raise ValueError("invalid factory json response")
+            _json_response(handler, HTTPStatus(resp.status), payload)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        exc.close()
+        http_status = HTTPStatus(exc.code) if 400 <= exc.code < 500 else HTTPStatus.BAD_GATEWAY
+        try:
+            err_obj = json.loads(detail) if detail.strip() else {}
+        except ValueError:
+            err_obj = {}
+        if isinstance(err_obj, dict) and err_obj.get("detail"):
+            _json_response(handler, http_status, {"ok": False, "error": str(err_obj["detail"])[:300]})
+        else:
+            _json_response(handler, http_status, {"ok": False, "error": f"factory http {exc.code}", "detail": detail[:500]})
+    except (urllib.error.URLError, ValueError, json.JSONDecodeError) as exc:
         _json_response(handler, HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
 
 
@@ -826,6 +870,31 @@ class Handler(BaseHTTPRequestHandler):
         if not _require_auth(self):
             return
 
+        if parsed.path == "/topics":
+            try:
+                qs = parse_qs(parsed.query, keep_blank_values=False)
+                params: dict[str, str] = {}
+                if "status" in qs and qs["status"]:
+                    raw_status = str(qs["status"][0]).strip().lower()
+                    if raw_status not in {"candidate", "covered", "dismissed", "all"}:
+                        raise BridgeRequestError("invalid status filter", 400)
+                    params["status"] = raw_status
+                if "limit" in qs and qs["limit"]:
+                    raw_limit = str(qs["limit"][0]).strip()
+                    try:
+                        limit_val = int(raw_limit)
+                    except ValueError:
+                        raise BridgeRequestError("invalid limit", 400) from None
+                    if not 1 <= limit_val <= 200:
+                        raise BridgeRequestError("limit must be between 1 and 200", 400)
+                    params["limit"] = str(limit_val)
+                target = f"/topics?{urlencode(params)}" if params else "/topics"
+            except BridgeRequestError as exc:
+                _json_response(self, HTTPStatus(exc.status_code), {"ok": False, "error": str(exc)})
+                return
+            _proxy_factory_json(self, "GET", target, timeout=30)
+            return
+
         if parsed.path.startswith("/videojob/status/"):
             if parsed.query or "?" in self.path:
                 _preview_status(self, parsed.path, parsed.query)
@@ -873,6 +942,25 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         parsed = urlparse(self.path)
+        if parsed.path == "/topics/scout":
+            try:
+                scout_body: dict[str, Any] = {}
+                if "max_candidates" in body and body["max_candidates"] is not None:
+                    val = body["max_candidates"]
+                    if isinstance(val, bool) or type(val) is not int or not 1 <= val <= 10:
+                        raise BridgeRequestError("max_candidates must be an integer between 1 and 10", 400)
+                    scout_body["max_candidates"] = val
+                for bool_key in ("use_tavily", "use_llm", "dry_run"):
+                    if bool_key in body and body[bool_key] is not None:
+                        if type(body[bool_key]) is not bool:
+                            raise BridgeRequestError(f"{bool_key} must be a boolean", 400)
+                        scout_body[bool_key] = body[bool_key]
+            except BridgeRequestError as exc:
+                _json_response(self, HTTPStatus(exc.status_code), {"ok": False, "error": str(exc)})
+                return
+            _proxy_factory_json(self, "POST", "/topics/scout", scout_body, timeout=180)
+            return
+
         if parsed.path == "/videojob/requeue":
             _requeue_video_job(self, body)
             return

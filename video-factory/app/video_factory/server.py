@@ -92,6 +92,11 @@ from .stages.lesson_memory import (
     get_active_lessons,
     record_verification_outcome,
 )
+from .stages.topic_scout import (
+    TopicScoutError,
+    list_topics,
+    run_topic_scout,
+)
 from .stages.thumbnail import (
     DEFAULT_THUMBNAIL_IMAGE_MODEL,
     DEFAULT_THUMBNAIL_MODE,
@@ -708,6 +713,13 @@ class ThumbnailRegenerateRequest(BaseModel):
     model: Optional[str] = None
     frame_color: Optional[str] = None
     reuse_background: StrictBool = False
+
+
+class TopicScoutRequest(BaseModel):
+    max_candidates: int = 5
+    use_tavily: StrictBool = True
+    use_llm: StrictBool = True
+    dry_run: StrictBool = False
 
 
 SPINE_TEMPLATES = {
@@ -7681,6 +7693,85 @@ def _regenerate_job_thumbnail_locked(
 async def regenerate_thumbnail_endpoint(job_id: str, req: Optional[ThumbnailRegenerateRequest] = None):
     payload = req or ThumbnailRegenerateRequest()
     return await asyncio.to_thread(_regenerate_job_thumbnail_locked, job_id, payload)
+
+
+def _topic_memory_db_path() -> Path:
+    override = os.environ.get("VIDEO_FACTORY_TOPIC_MEMORY_PATH", "").strip()
+    if override:
+        return Path(override)
+    return DATA_DIR / "_memory" / "topics.sqlite"
+
+
+def _run_topic_scout_sync(
+    req: TopicScoutRequest,
+    *,
+    fetchers=None,
+    tavily_fn=None,
+    llm_fn=None,
+) -> dict[str, Any]:
+    max_candidates = getattr(req, "max_candidates", 5)
+    if isinstance(max_candidates, bool) or type(max_candidates) is not int or not 1 <= max_candidates <= 10:
+        raise HTTPException(status_code=422, detail="max_candidates must be between 1 and 10")
+    use_tavily = bool(getattr(req, "use_tavily", True))
+    use_llm = bool(getattr(req, "use_llm", True))
+    dry_run = bool(getattr(req, "dry_run", False))
+
+    effective_tavily_fn = tavily_fn
+    if effective_tavily_fn is None and use_tavily and RESEARCH_PROVIDER == "tavily" and TAVILY_API_KEY:
+        def effective_tavily_fn(query: str, *, max_results: int = 6, recency_days: int = 3):
+            return _tavily_search(
+                query,
+                max_results=max_results,
+                include_domains=[],
+                recency_days=recency_days,
+            )
+
+    effective_llm_fn = llm_fn
+    if effective_llm_fn is None and use_llm and OPENROUTER_API_KEY:
+        def effective_llm_fn(system_prompt: str, user_prompt: str) -> str:
+            client = make_openrouter_client(OPENROUTER_API_KEY)
+            response = _create_openrouter_completion(
+                client,
+                reasoning_effort=OPENROUTER_REASONING_EFFORT,
+                model=OPENROUTER_SCRIPT_MODEL,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                response_format={"type": "json_object"},
+                max_tokens=2200,
+                temperature=0.2,
+            )
+            msg = response.choices[0].message if getattr(response, "choices", None) else None
+            return str(getattr(msg, "content", "") or "")
+
+    try:
+        return run_topic_scout(
+            db_path=_topic_memory_db_path(),
+            data_root=DATA_DIR,
+            max_candidates=max_candidates,
+            fetchers=fetchers,
+            tavily_fn=effective_tavily_fn,
+            llm_fn=effective_llm_fn,
+            dry_run=dry_run,
+        )
+    except TopicScoutError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@app.post("/topics/scout")
+async def scout_topics_endpoint(req: Optional[TopicScoutRequest] = None):
+    payload = req or TopicScoutRequest()
+    return await asyncio.to_thread(_run_topic_scout_sync, payload)
+
+
+@app.get("/topics")
+async def list_topics_endpoint(status: str = "candidate", limit: int = 50):
+    try:
+        result = list_topics(_topic_memory_db_path(), status_filter=status, limit=limit)
+    except TopicScoutError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {"ok": True, **result}
 
 
 @app.get("/subtitles/{job_id}")

@@ -1,0 +1,261 @@
+{
+  "id": "79784044-7051-5f6d-911d-31f1b3e0d417",
+  "name": "Video Factory - AI Topic Scout",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "id": "7d9852d3-5832-5038-a592-79db0045f665",
+      "name": "Daily AI Topic Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        160,
+        200
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "7f29e2d5-9d01-50bb-ac15-0cdc5a82c87f",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        160,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.2.2:50092/topics/scout",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ max_candidates: 5, use_tavily: true, use_llm: true }) }}",
+        "options": {
+          "timeout": 180000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "3e50a0b2-fe97-5583-93cf-e11367878942",
+      "name": "Scout Trending AI Topics",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        420,
+        280
+      ],
+      "retryOnFail": false,
+      "notes": "Fetches HN AI, Hugging Face Daily Papers, curated AI lab/OSS RSS feeds, and optional Tavily news; deduplicates in 3 layers against topics.sqlite and existing video-factory jobs; stores top novel candidates for review in Video Factory Studio.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Array.isArray($json.candidates) && $json.candidates.length > 0 }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "90b745e0-93ee-5d3e-8225-25849a7f12e1",
+      "name": "Has New Candidates?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        680,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.2.2:50094/internal/notify/telegram",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n    event: \"topic_digest\",\n    run_id: $node[\"Scout Trending AI Topics\"].json.run_id || \"\",\n    fetched_count: Number($node[\"Scout Trending AI Topics\"].json.fetched_count || 0),\n    deduped_count: Number($node[\"Scout Trending AI Topics\"].json.deduped_count || 0),\n    saved_count: Number($node[\"Scout Trending AI Topics\"].json.saved_count || 0),\n    candidates: Array.isArray($node[\"Scout Trending AI Topics\"].json.candidates) ? $node[\"Scout Trending AI Topics\"].json.candidates : []\n  }) }}",
+        "options": {
+          "timeout": 20000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "bf0b811d-29e2-5526-a7da-5130090399e6",
+      "name": "Send Telegram Topic Digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        940,
+        180
+      ],
+      "retryOnFail": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "efd1ca1e-b888-5fdc-b480-d5f8b5a97a45",
+              "name": "run_id",
+              "type": "string",
+              "value": "={{ String($node[\"Scout Trending AI Topics\"].json.run_id || \"\") }}"
+            },
+            {
+              "id": "ae26ca86-08a4-5fef-9575-8e45506d8b2e",
+              "name": "fetched_count",
+              "type": "number",
+              "value": "={{ Number($node[\"Scout Trending AI Topics\"].json.fetched_count || 0) }}"
+            },
+            {
+              "id": "7ac6a882-1313-56ba-a3dd-95256612fc50",
+              "name": "deduped_count",
+              "type": "number",
+              "value": "={{ Number($node[\"Scout Trending AI Topics\"].json.deduped_count || 0) }}"
+            },
+            {
+              "id": "3c988b97-6fef-5aa9-a46b-b72376e6c703",
+              "name": "saved_count",
+              "type": "number",
+              "value": "={{ Number($node[\"Scout Trending AI Topics\"].json.saved_count || 0) }}"
+            },
+            {
+              "id": "dd66f0b7-bd75-5d7e-a824-48a5d69d028e",
+              "name": "telegram_sent",
+              "type": "boolean",
+              "value": "={{ $json.sent === true }}"
+            }
+          ]
+        }
+      },
+      "id": "9441e02f-70e1-51c2-bada-87a8fb89faf2",
+      "name": "Scout Summary",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1200,
+        280
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Daily AI Topic Schedule": {
+      "main": [
+        [
+          {
+            "node": "Scout Trending AI Topics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Scout Trending AI Topics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scout Trending AI Topics": {
+      "main": [
+        [
+          {
+            "node": "Has New Candidates?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has New Candidates?": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Topic Digest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Scout Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Telegram Topic Digest": {
+      "main": [
+        [
+          {
+            "node": "Scout Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionTimeout": 300,
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}
