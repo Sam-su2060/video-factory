@@ -143,6 +143,7 @@ Stable bridge routes used by workflows:
 
 - `Video Factory - Run And Preview`: `4c6f5e9c-9a88-4694-8ba8-fe6d0b00bc1b` (tracks the repo template; inactive by default)
 - `Video Factory - Run And Preview - Start Poll`: `5NdxBWVPaM8B63GP` (start+poll variant used for manual retests; inactive by default)
+- `Video Factory - AI Topic Scout`: `9WGjdnJAjgf2tFx1` (scheduled daily 09:00 UTC + manual trigger; active)
 
 Template workflows in this repository can be imported into live n8n and may receive environment-specific runtime IDs.
 
