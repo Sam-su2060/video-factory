@@ -1,4 +1,5 @@
-import { dmSansFontFamily, jetBrainsFontFamily } from "../fonts";
+import { dmSansFontFamily, jetBrainsFontFamily, editorialSerifFontFamily } from "../fonts";
+import { EditorialHeadline } from "../components/EditorialHeadline";
 import { validatePrecomputedCodeTokens, type PrecomputedCodeTokens } from "../codeTokens";
 import { validatePrecomputedElkLayout, type PrecomputedElkLayout } from "../elkLayout";
 import { validatePrecomputedTerminalRecording, type PrecomputedTerminalRecording } from "../terminalRecording";
@@ -17,6 +18,11 @@ import { BenchmarkChart, type BenchmarkChartData } from "../scenes/BenchmarkChar
 import { LeaderboardPanel, type LeaderboardItem } from "../scenes/LeaderboardPanel";
 import { MetricScorecard, type MetricCardItem } from "../scenes/MetricScorecard";
 import { DocumentHighlightSplit, type EditorialClipping } from "../scenes/DocumentHighlightSplit";
+import { KineticStatContrast, type StatContrastData } from "../scenes/KineticStatContrast";
+import { QuoteReactionWall, type QuoteReactionItem } from "../scenes/QuoteReactionWall";
+import { ScoreboardTracker, type ScoreboardData } from "../scenes/ScoreboardTracker";
+import { VisualMetaphorCard, type VisualMetaphorData } from "../scenes/VisualMetaphorCard";
+import { ChapterStinger, type ChapterStingerData } from "../scenes/ChapterStinger";
 import { MotionArchitectureScene, normalizeMotionStages, type Motion2DVariant } from "../scenes/MotionArchitectureScene";
 import { ThreeArchitecturePilot } from "../scenes/ThreeArchitecturePilot";
 import { evolvePath, getLength, getPointAtLength } from "@remotion/paths";
@@ -69,6 +75,11 @@ export type AgentVideoSection = {
   leaderboard_items?: LeaderboardItem[];
   metric_cards?: MetricCardItem[];
   editorial_clipping?: EditorialClipping;
+  stat_contrast?: StatContrastData;
+  quote_wall?: QuoteReactionItem[];
+  scoreboard?: ScoreboardData;
+  metaphor?: VisualMetaphorData;
+  stinger_data?: ChapterStingerData;
   code_callouts?: Array<{ line: number; label: string; tone?: "risk" | "accent" | "info" }>;
   source_citation?: string;
   section_title: string;
@@ -111,10 +122,19 @@ const OUTRO_SECONDS = 5;
 const SECTION_FADE_IN_FRAMES = SECTION_AUDIO_LEAD_IN_FRAMES;
 const SECTION_FADE_OUT_FRAMES = 10;
 
-type VideoTheme = {
+const serifFontFamilyFallback = editorialSerifFontFamily || "Instrument Serif, Georgia, serif";
+
+export type VideoTheme = {
   bg1: string;
   bg2: string;
   accent: string;
+  surfaceMode?: "dark" | "light_cards" | "cobalt_studio";
+  cardBg?: string;
+  cardText?: string;
+  cardMuted?: string;
+  cardBorder?: string;
+  secondaryAccent?: string;
+  creamBg?: string;
 };
 
 type DiagramNode = {
@@ -233,6 +253,11 @@ export const normalizeSections = (sections: AgentVideoSection[], claimCatalog: C
       leaderboard_items: Array.isArray(s.leaderboard_items) ? s.leaderboard_items.slice(0, 6) : undefined,
       metric_cards: Array.isArray(s.metric_cards) ? s.metric_cards.slice(0, 4) : undefined,
       editorial_clipping: s.editorial_clipping,
+      stat_contrast: s.stat_contrast,
+      quote_wall: Array.isArray(s.quote_wall) ? s.quote_wall.slice(0, 3) : undefined,
+      scoreboard: s.scoreboard,
+      metaphor: s.metaphor,
+      stinger_data: s.stinger_data,
       code_callouts: Array.isArray(s.code_callouts) ? s.code_callouts.slice(0, 4) : undefined,
       source_citation: typeof s.source_citation === "string" && s.source_citation.trim() ? s.source_citation.trim() : undefined,
       section_title: s.section_title || `Section ${index + 1}`,
@@ -255,6 +280,17 @@ export const getAgentSkillsDurationInFrames = (sections: AgentVideoSection[] = [
   return resolved.total_duration_frames;
 };
 
+const CLASSIC_HASH_PALETTE_KEYS = [
+  "midnight-cyan",
+  "teal-frost",
+  "indigo-violet",
+  "emerald-ops",
+  "purple-neon",
+  "amber-incident",
+  "rose-pulse",
+  "editorial-obsidian",
+] as const;
+
 export const THEME_PALETTES: Record<string, VideoTheme> = {
   "midnight-cyan": { bg1: "#050a18", bg2: "#0f1e3a", accent: "#38bdf8" },
   "teal-frost": { bg1: "#060b19", bg2: "#102542", accent: "#22d3ee" },
@@ -264,14 +300,42 @@ export const THEME_PALETTES: Record<string, VideoTheme> = {
   "amber-incident": { bg1: "#070c19", bg2: "#1e2038", accent: "#f59e0b" },
   "rose-pulse": { bg1: "#080b19", bg2: "#211638", accent: "#f472b6" },
   "editorial-obsidian": { bg1: "#050608", bg2: "#0b0f19", accent: "#3b82f6" },
+  "editorial-contrast": {
+    bg1: "#0d0d0f",
+    bg2: "#16181f",
+    accent: "#2563eb",
+    surfaceMode: "light_cards",
+    cardBg: "#ffffff",
+    cardText: "#0f172a",
+    cardMuted: "#475569",
+    cardBorder: "rgba(15, 23, 42, 0.12)",
+    secondaryAccent: "#f59e0b",
+    creamBg: "#f5f2ea",
+  },
+  "studio-cobalt": {
+    bg1: "#1b4fd6",
+    bg2: "#2563eb",
+    accent: "#10b981",
+    surfaceMode: "cobalt_studio",
+    cardBg: "#ffffff",
+    cardText: "#0f172a",
+    cardMuted: "#475569",
+    cardBorder: "rgba(15, 23, 42, 0.10)",
+    secondaryAccent: "#e05a47",
+    creamBg: "#f5f2ea",
+  },
 };
+
+export function isLightCardTheme(theme: VideoTheme): boolean {
+  return theme.surfaceMode === "light_cards" || theme.surfaceMode === "cobalt_studio";
+}
 
 export function getTheme(topic: string, themePalette?: string): VideoTheme {
   const override = (themePalette || "").trim().toLowerCase();
   if (override && override !== "auto" && THEME_PALETTES[override]) {
     return THEME_PALETTES[override];
   }
-  const palettes = Object.values(THEME_PALETTES);
+  const palettes = CLASSIC_HASH_PALETTE_KEYS.map((k) => THEME_PALETTES[k]);
   const t = (topic || "").trim().toLowerCase();
   if (!t) {
     return palettes[0];
@@ -381,23 +445,31 @@ const toPascalCase = (str: string) => {
 };
 
 const AnimatedBackground: React.FC<{ theme: VideoTheme; editorial?: boolean }> = ({ theme, editorial = false }) => {
+  const surfaceMode = theme.surfaceMode || "dark";
+  const backdrop =
+    surfaceMode === "cobalt_studio"
+      ? "radial-gradient(circle at 75% 20%, rgba(147, 197, 253, 0.28) 0%, transparent 52%), linear-gradient(135deg, #1640b8 0%, #2563eb 52%, #1d4ed8 100%)"
+      : surfaceMode === "light_cards"
+        ? `radial-gradient(circle at 50% 18%, ${theme.bg2} 0%, transparent 64%)`
+        : editorial
+          ? `radial-gradient(circle at 50% 18%, ${theme.bg2} 0%, transparent 64%)`
+          : `radial-gradient(circle at 28% 24%, ${theme.bg2} 0%, transparent 60%), radial-gradient(circle at 74% 68%, ${theme.accent}1f 0%, transparent 52%)`;
+
   return (
-    <AbsoluteFill style={{ backgroundColor: theme.bg1 }}>
+    <AbsoluteFill data-palette-surface={surfaceMode} style={{ backgroundColor: theme.bg1 }}>
       <div
         style={{
           position: "absolute",
           width: "100%",
           height: "100%",
-          background: editorial
-            ? `radial-gradient(circle at 50% 18%, ${theme.bg2} 0%, transparent 64%)`
-            : `radial-gradient(circle at 28% 24%, ${theme.bg2} 0%, transparent 60%), radial-gradient(circle at 74% 68%, ${theme.accent}1f 0%, transparent 52%)`,
+          background: backdrop,
         }}
       />
       <div
         style={{
           position: "absolute",
           inset: 0,
-          opacity: 0.04,
+          opacity: surfaceMode === "dark" ? 0.04 : 0.025,
           backgroundImage: `url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E")`,
         }}
       />
@@ -952,6 +1024,7 @@ const InsightList: React.FC<{
 }) => {
   const frame = useCurrentFrame();
   const visible = points.slice(0, compact ? 3 : 4);
+  const lightCard = isLightCardTheme(theme);
   const hasFocus =
     activeIndex !== undefined &&
     activeIndex !== null &&
@@ -981,6 +1054,19 @@ const InsightList: React.FC<{
           : 1;
         const isFocused = isRevealed && hasFocus && index === clampedActive;
         const isDimmed = isRevealed && hasFocus && index !== clampedActive;
+        const cardBg = lightCard
+          ? (isFocused ? "#eff6ff" : "#f8fafc")
+          : isFocused
+            ? `linear-gradient(180deg, ${pal.bg}, rgba(10, 18, 36, 0.96))`
+            : compact
+              ? "linear-gradient(180deg, rgba(10, 18, 36, 0.92), rgba(6, 11, 24, 0.96))"
+              : "linear-gradient(180deg, rgba(11, 20, 40, 0.88), rgba(6, 11, 24, 0.95))";
+        const cardBorder = lightCard
+          ? `1.5px solid ${isFocused ? theme.accent : "#cbd5e1"}`
+          : `1.5px solid ${isFocused ? pal.border : isDimmed ? `${pal.border}40` : `${pal.border}66`}`;
+        const textColor = lightCard
+          ? (isFocused ? "#0f172a" : isDimmed ? "#475569" : "#1e293b")
+          : (isFocused ? "#ffffff" : isDimmed ? "#cbd5e1" : "#e2e8f0");
         return (
           <div
             key={`${point}-${index}`}
@@ -990,15 +1076,13 @@ const InsightList: React.FC<{
             style={{
               padding: compact ? "10px 16px" : "14px 18px",
               borderRadius: 14,
-              border: `1.5px solid ${isFocused ? pal.border : isDimmed ? `${pal.border}40` : `${pal.border}66`}`,
-              background: isFocused
-                ? `linear-gradient(180deg, ${pal.bg}, rgba(10, 18, 36, 0.96))`
-                : compact
-                  ? "linear-gradient(180deg, rgba(10, 18, 36, 0.92), rgba(6, 11, 24, 0.96))"
-                  : "linear-gradient(180deg, rgba(11, 20, 40, 0.88), rgba(6, 11, 24, 0.95))",
-              boxShadow: isFocused
-                ? `0 0 24px ${pal.glow}, inset 0 1px 0 ${pal.border}66`
-                : `0 10px 24px rgba(0,0,0,0.28), inset 0 1px 0 ${theme.accent}1a`,
+              border: cardBorder,
+              background: cardBg,
+              boxShadow: lightCard
+                ? (isFocused ? "0 8px 20px rgba(37, 99, 235, 0.14)" : "0 4px 12px rgba(15, 23, 42, 0.06)")
+                : isFocused
+                  ? `0 0 24px ${pal.glow}, inset 0 1px 0 ${pal.border}66`
+                  : `0 10px 24px rgba(0,0,0,0.28), inset 0 1px 0 ${theme.accent}1a`,
               opacity: isRevealed ? itemReveal * (isDimmed ? 0.58 : 1) : 0,
               transform: isFocused
                 ? "translateY(-2px)"
@@ -1015,15 +1099,15 @@ const InsightList: React.FC<{
                   height: 8,
                   borderRadius: 999,
                   flexShrink: 0,
-                  background: isFocused ? pal.border : `${pal.border}66`,
-                  boxShadow: isFocused ? `0 0 10px ${pal.border}` : "none",
+                  background: isFocused ? (lightCard ? theme.accent : pal.border) : (lightCard ? "#94a3b8" : `${pal.border}66`),
+                  boxShadow: isFocused && !lightCard ? `0 0 10px ${pal.border}` : "none",
                 }}
               />
               <div
                 style={{
                   fontSize: FONT_SIZE_SECONDARY,
                   lineHeight: 1.35,
-                  color: isFocused ? "#ffffff" : isDimmed ? "#cbd5e1" : "#e2e8f0",
+                  color: textColor,
                   fontWeight: isFocused ? 700 : 600,
                   letterSpacing: 0.2,
                 }}
@@ -2010,18 +2094,22 @@ const ComparisonPanel: React.FC<{
     if (item.detail) requireTextDensity(item.detail, (1500 / columns) - 56, FONT_SIZE_BODY, 4);
   });
   const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", items.length);
+  const lightCard = isLightCardTheme(theme);
 
   return (
     <div
       data-scene="comparison-panel"
+      data-card-surface={lightCard ? "light" : "dark"}
       style={{
         width: "100%",
         maxWidth: 1600,
         borderRadius: 24,
         padding: 28,
-        background: "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
-        border: `1.5px solid ${theme.accent}44`,
-        boxShadow: `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18, inset 0 1px 0 rgba(255,255,255,0.1)`,
+        background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
+        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1.5px solid ${theme.accent}44`,
+        boxShadow: lightCard
+          ? "0 24px 60px rgba(0, 0, 0, 0.24)"
+          : `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18, inset 0 1px 0 rgba(255,255,255,0.1)`,
       }}
     >
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${columns}, 1fr)`, gap: 18 }}>
@@ -2033,6 +2121,8 @@ const ComparisonPanel: React.FC<{
             : interpolate(frame, [10 + index * 12, 28 + index * 12], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
           const pal = SEMANTIC_CARD_PALETTE[index % SEMANTIC_CARD_PALETTE.length];
           const isFocused = isRevealed && beat?.focal_target?.focus_index === index;
+          const lightAccents = ["#047857", "#b45309", "#1d4ed8", "#b91c1c"];
+          const lightLabelColor = lightAccents[index % lightAccents.length];
           return (
             <div
               key={`${item.label}-${index}`}
@@ -2043,34 +2133,40 @@ const ComparisonPanel: React.FC<{
                 minHeight: 320,
                 borderRadius: 20,
                 padding: 24,
-                background: isFocused
-                  ? `linear-gradient(180deg, ${pal.bg}, rgba(11,20,40,0.95))`
-                  : "linear-gradient(180deg, rgba(11,20,40,0.92), rgba(7,13,28,0.96))",
-                border: `1.5px solid ${isFocused ? pal.border : `${pal.border}66`}`,
-                boxShadow: isFocused ? `0 0 30px ${pal.glow}` : "0 14px 28px rgba(0,0,0,0.35)",
+                background: lightCard
+                  ? (isFocused ? "#f0f9ff" : "#f8fafc")
+                  : isFocused
+                    ? `linear-gradient(180deg, ${pal.bg}, rgba(11,20,40,0.95))`
+                    : "linear-gradient(180deg, rgba(11,20,40,0.92), rgba(7,13,28,0.96))",
+                border: lightCard
+                  ? `2px solid ${isFocused ? theme.accent : "#e2e8f0"}`
+                  : `1.5px solid ${isFocused ? pal.border : `${pal.border}66`}`,
+                boxShadow: lightCard
+                  ? (isFocused ? "0 14px 28px rgba(37, 99, 235, 0.14)" : "0 8px 18px rgba(15, 23, 42, 0.06)")
+                  : isFocused ? `0 0 30px ${pal.glow}` : "0 14px 28px rgba(0,0,0,0.35)",
                 opacity: isRevealed ? reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66) : 0,
                 transform: `translateY(${interpolate(reveal, [0, 1], [18, 0])}px)`,
                 display: "flex",
                 flexDirection: "column",
               }}
             >
-              <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, letterSpacing: 1.5, textTransform: "uppercase", color: pal.text }}>
+              <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, letterSpacing: 1.5, textTransform: "uppercase", color: lightCard ? lightLabelColor : pal.text }}>
                 {item.label}
               </div>
-              <div style={{ marginTop: 14, width: "100%", height: 6, borderRadius: 999, background: "rgba(255,255,255,0.06)", overflow: "hidden" }}>
+              <div style={{ marginTop: 14, width: "100%", height: 6, borderRadius: 999, background: lightCard ? "#e2e8f0" : "rgba(255,255,255,0.06)", overflow: "hidden" }}>
                 <div
                   style={{
                     width: `${Math.round(reveal * 100)}%`,
                     height: "100%",
                     borderRadius: 999,
-                    background: `linear-gradient(90deg, ${pal.border}, ${pal.text})`,
+                    background: lightCard ? lightLabelColor : `linear-gradient(90deg, ${pal.border}, ${pal.text})`,
                   }}
                 />
               </div>
-              <div style={{ marginTop: 20, fontSize: 48, lineHeight: 1.15, fontWeight: 800, color: "#f8fafc" }}>
+              <div style={{ marginTop: 20, fontSize: 48, lineHeight: 1.15, fontWeight: 800, color: lightCard ? "#0f172a" : "#f8fafc" }}>
                 {item.value}
               </div>
-              {item.detail ? <div style={{ marginTop: 18, fontSize: FONT_SIZE_BODY, lineHeight: 1.3, color: "#cbd5e1" }}>{item.detail}</div> : null}
+              {item.detail ? <div style={{ marginTop: 18, fontSize: FONT_SIZE_BODY, lineHeight: 1.3, color: lightCard ? "#334155" : "#cbd5e1" }}>{item.detail}</div> : null}
             </div>
           );
         })}
@@ -2104,26 +2200,30 @@ const TablePanel: React.FC<{
   if (beat?.focal_target?.focus_index !== undefined && beat.focal_target.focus_index >= rows.length) throw new Error("Invalid table focus");
   rows.forEach(row => row.forEach(cell => requireTextDensity(cell, 1560 / columnCount - 40, FONT_SIZE_BODY, 2)));
   const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", rows.length);
+  const lightCard = isLightCardTheme(theme);
 
   return (
     <div
       data-scene="table-panel"
+      data-card-surface={lightCard ? "light" : "dark"}
       style={{
         width: "100%",
         maxWidth: 1600,
         borderRadius: 24,
         overflow: "hidden",
-        background: "linear-gradient(180deg, rgba(7,13,28,0.95), rgba(4,8,18,0.98))",
-        border: `1.5px solid ${theme.accent}44`,
-        boxShadow: `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18, inset 0 1px 0 rgba(255,255,255,0.1)`,
+        background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(7,13,28,0.95), rgba(4,8,18,0.98))",
+        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1.5px solid ${theme.accent}44`,
+        boxShadow: lightCard
+          ? "0 24px 60px rgba(0, 0, 0, 0.24)"
+          : `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18, inset 0 1px 0 rgba(255,255,255,0.1)`,
       }}
     >
-      <div style={{ padding: "20px 26px", borderBottom: `1px solid ${theme.accent}33`, color: theme.accent, fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, letterSpacing: 1.6, textTransform: "uppercase" }}>
+      <div style={{ padding: "20px 26px", borderBottom: lightCard ? "1px solid #e2e8f0" : `1px solid ${theme.accent}33`, color: lightCard ? theme.accent : theme.accent, fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, letterSpacing: 1.6, textTransform: "uppercase" }}>
         Operational Snapshot
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: `repeat(${columnCount}, 1fr)`, background: `${theme.accent}1a` }}>
+      <div style={{ display: "grid", gridTemplateColumns: `repeat(${columnCount}, 1fr)`, background: lightCard ? "#f1f5f9" : `${theme.accent}1a` }}>
         {headers.map((header) => (
-          <div key={header} style={{ padding: "16px 20px", fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, color: "#f8fafc", borderRight: "1px solid rgba(255,255,255,0.08)" }}>
+          <div key={header} style={{ padding: "16px 20px", fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, color: lightCard ? "#0f172a" : "#f8fafc", borderRight: lightCard ? "1px solid #e2e8f0" : "1px solid rgba(255,255,255,0.08)" }}>
             {header}
           </div>
         ))}
@@ -2145,19 +2245,21 @@ const TablePanel: React.FC<{
             style={{
               display: "grid",
               gridTemplateColumns: `repeat(${columnCount}, 1fr)`,
-              background: isFocused
-                ? `linear-gradient(90deg, ${pal.bg}, rgba(15,23,42,0.88))`
-                : rowIndex % 2 === 0
-                  ? "rgba(11,20,40,0.86)"
-                  : "rgba(15,23,42,0.68)",
-              borderLeft: `4px solid ${isFocused ? pal.border : `${pal.border}88`}`,
-              boxShadow: isFocused ? `inset 0 0 24px ${pal.glow}` : undefined,
+              background: lightCard
+                ? (isFocused ? "#eff6ff" : rowIndex % 2 === 0 ? "#ffffff" : "#f8fafc")
+                : isFocused
+                  ? `linear-gradient(90deg, ${pal.bg}, rgba(15,23,42,0.88))`
+                  : rowIndex % 2 === 0
+                    ? "rgba(11,20,40,0.86)"
+                    : "rgba(15,23,42,0.68)",
+              borderLeft: `4px solid ${lightCard ? (isFocused ? theme.accent : "#cbd5e1") : (isFocused ? pal.border : `${pal.border}88`)}`,
+              boxShadow: isFocused && !lightCard ? `inset 0 0 24px ${pal.glow}` : undefined,
               opacity: isRevealed ? reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66) : 0,
               transform: revealState.progressive ? `translateY(${interpolate(reveal, [0, 1], [12, 0])}px)` : undefined,
             }}
           >
             {headers.map((_, colIndex) => (
-              <div key={`${rowIndex}-${colIndex}`} style={{ padding: "18px 20px", fontSize: FONT_SIZE_BODY, lineHeight: 1.25, color: colIndex === 0 ? "#f8fafc" : "#cbd5e1", fontWeight: colIndex === 0 ? 800 : 500, borderRight: "1px solid rgba(255,255,255,0.06)", borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+              <div key={`${rowIndex}-${colIndex}`} style={{ padding: "18px 20px", fontSize: FONT_SIZE_BODY, lineHeight: 1.25, color: lightCard ? (colIndex === 0 ? "#0f172a" : "#334155") : (colIndex === 0 ? "#f8fafc" : "#cbd5e1"), fontWeight: colIndex === 0 ? 800 : 500, borderRight: lightCard ? "1px solid #e2e8f0" : "1px solid rgba(255,255,255,0.06)", borderTop: lightCard ? "1px solid #e2e8f0" : "1px solid rgba(255,255,255,0.06)" }}>
                 {row[colIndex] || ""}
               </div>
             ))}
@@ -2514,6 +2616,7 @@ export const SectionVisual: React.FC<{
   sectionStartFrame: number;
   sectionDurationFrames?: number;
   sectionIndex?: number;
+  totalSections?: number;
   evidence: VisualEvidence[];
   receipts?: EvidenceShotReceipt[];
   editorialStyle?: boolean;
@@ -2524,6 +2627,7 @@ export const SectionVisual: React.FC<{
   sectionStartFrame,
   sectionDurationFrames,
   sectionIndex = 0,
+  totalSections = 5,
   evidence,
   receipts,
   editorialStyle = false,
@@ -2566,6 +2670,11 @@ export const SectionVisual: React.FC<{
   const configCode = beat?.focal_target?.source_field === "code" ? (section.code || "") : (section.config_snippet || section.code || "");
   const toolLabel = detectToolLabel(commandList);
   const keyPoints = buildKeyPoints(section);
+  const stingerMode = Boolean(section.stinger_data?.chapter_title?.trim());
+  const statContrastMode = Boolean(section.stat_contrast?.before_value?.trim() && section.stat_contrast?.after_value?.trim());
+  const quoteWallMode = Boolean(section.quote_wall && section.quote_wall.length >= 1);
+  const scoreboardMode = Boolean(section.scoreboard?.rounds && section.scoreboard.rounds.length >= 1);
+  const metaphorMode = Boolean(section.metaphor?.headline?.trim());
   const editorialSplitMode = Boolean(section.editorial_clipping?.excerpt?.trim());
   const benchmarkMode = Boolean(section.benchmark_chart?.items && section.benchmark_chart.items.length >= 2);
   const leaderboardMode = Boolean(section.leaderboard_items && section.leaderboard_items.length >= 2);
@@ -2575,6 +2684,11 @@ export const SectionVisual: React.FC<{
   const conceptMode =
     !diagramMode &&
     !hasDiagramAsset &&
+    !stingerMode &&
+    !statContrastMode &&
+    !quoteWallMode &&
+    !scoreboardMode &&
+    !metaphorMode &&
     !editorialSplitMode &&
     !benchmarkMode &&
     !leaderboardMode &&
@@ -2588,6 +2702,7 @@ export const SectionVisual: React.FC<{
   const conceptVariant: ConceptLayoutVariant = section.layout_variant ?? conceptVariants[sectionIndex % conceptVariants.length];
   const iconMap = icons as Record<string, LucideIcon>;
   const SectionIcon = iconMap[toPascalCase(section.visual_icon)] ?? icons.Zap;
+  const lightCard = isLightCardTheme(theme);
   const scene = beat?.scene ?? beat?.beat_type;
   const activeMotionScene: MotionSceneName | undefined =
     (scene && (MOTION_SCENES as readonly string[]).includes(scene) ? (scene as MotionSceneName) : undefined) ??
@@ -2663,7 +2778,12 @@ export const SectionVisual: React.FC<{
                 minWidth: 0,
               }}
             >
-              {section.section_title}
+              <EditorialHeadline
+                text={section.section_title}
+                sansFontFamily={dmSansFontFamily}
+                serifFontFamily={serifFontFamilyFallback}
+                accentColor={theme.secondaryAccent || theme.accent}
+              />
             </h1>
           </div>
           {section.content_kind === "illustrative" ? (
@@ -2716,7 +2836,12 @@ export const SectionVisual: React.FC<{
             textShadow: `0 10px 30px rgba(0,0,0,0.5)`,
           }}
         >
-          {section.section_title}
+          <EditorialHeadline
+            text={section.section_title}
+            sansFontFamily={dmSansFontFamily}
+            serifFontFamily={serifFontFamilyFallback}
+            accentColor={theme.secondaryAccent || theme.accent}
+          />
         </h1>
         {section.content_kind === "illustrative" ? (
           <div data-visual-hint style={{ ...(editorialStyle ? { ...visualHintPillStyle("#94a3b8"), background: "rgba(148, 163, 184, 0.08)", border: "1px solid rgba(148, 163, 184, 0.25)" } : visualHintPillStyle(theme.accent)), alignSelf: "center" }}>
@@ -2759,7 +2884,69 @@ export const SectionVisual: React.FC<{
             />
           );
         })() : null}
-        {!activeMotionScene && editorialSplitMode && section.editorial_clipping ? (
+        {!activeMotionScene && stingerMode && section.stinger_data ? (
+          <ChapterStinger
+            stinger={section.stinger_data}
+            accent={theme.accent}
+            creamBg={theme.creamBg}
+            sectionIndex={sectionIndex}
+            totalSections={totalSections}
+            beat={beat}
+            sansFontFamily={dmSansFontFamily}
+            serifFontFamily={serifFontFamilyFallback}
+            monoFontFamily={jetBrainsFontFamily}
+          />
+        ) : null}
+        {!activeMotionScene && !stingerMode && statContrastMode && section.stat_contrast ? (
+          <KineticStatContrast
+            data={section.stat_contrast}
+            accent={theme.accent}
+            secondaryAccent={theme.secondaryAccent}
+            beat={beat}
+            beats={section.beats}
+            sectionStartFrame={sectionStartFrame}
+            monoFontFamily={jetBrainsFontFamily}
+            serifFontFamily={serifFontFamilyFallback}
+            lightCard={lightCard}
+          />
+        ) : null}
+        {!activeMotionScene && !stingerMode && !statContrastMode && quoteWallMode && section.quote_wall ? (
+          <QuoteReactionWall
+            quotes={section.quote_wall}
+            accent={theme.accent}
+            beat={beat}
+            beats={section.beats}
+            sectionStartFrame={sectionStartFrame}
+            serifFontFamily={serifFontFamilyFallback}
+            lightCard={lightCard}
+          />
+        ) : null}
+        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && scoreboardMode && section.scoreboard ? (
+          <ScoreboardTracker
+            board={section.scoreboard}
+            accent={theme.accent}
+            secondaryAccent={theme.secondaryAccent}
+            beat={beat}
+            beats={section.beats}
+            sectionStartFrame={sectionStartFrame}
+            monoFontFamily={jetBrainsFontFamily}
+            lightCard={lightCard}
+          />
+        ) : null}
+        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && metaphorMode && section.metaphor ? (
+          <VisualMetaphorCard
+            metaphor={section.metaphor}
+            accent={theme.accent}
+            secondaryAccent={theme.secondaryAccent}
+            beat={beat}
+            beats={section.beats}
+            sectionStartFrame={sectionStartFrame}
+            monoFontFamily={jetBrainsFontFamily}
+            serifFontFamily={serifFontFamilyFallback}
+            lightCard={lightCard}
+          />
+        ) : null}
+        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && editorialSplitMode && section.editorial_clipping ? (
           <DocumentHighlightSplit
             clipping={section.editorial_clipping}
             accent={theme.accent}
@@ -2770,20 +2957,21 @@ export const SectionVisual: React.FC<{
             leaderboardItems={section.leaderboard_items}
             metricCards={section.metric_cards}
             monoFontFamily={jetBrainsFontFamily}
+            lightCard={lightCard}
           />
         ) : null}
-        {!activeMotionScene && !editorialSplitMode && benchmarkMode && section.benchmark_chart ? (
-          <BenchmarkChart chart={section.benchmark_chart} accent={theme.accent} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} />
+        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && benchmarkMode && section.benchmark_chart ? (
+          <BenchmarkChart chart={section.benchmark_chart} accent={theme.accent} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} lightCard={lightCard} />
         ) : null}
-        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && leaderboardMode && section.leaderboard_items ? (
-          <LeaderboardPanel items={section.leaderboard_items} title={section.section_title} accent={theme.accent} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} />
+        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && leaderboardMode && section.leaderboard_items ? (
+          <LeaderboardPanel items={section.leaderboard_items} title={section.section_title} accent={theme.accent} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} lightCard={lightCard} />
         ) : null}
-        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && scorecardMode && section.metric_cards ? (
-          <MetricScorecard items={section.metric_cards} accent={theme.accent} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} />
+        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && scorecardMode && section.metric_cards ? (
+          <MetricScorecard items={section.metric_cards} accent={theme.accent} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} lightCard={lightCard} />
         ) : null}
-        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && tableMode ? <TablePanel headers={section.table_headers || []} rows={section.table_rows || []} theme={theme} keyPoints={keyPoints} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} /> : null}
-        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && comparisonMode ? <ComparisonPanel items={section.comparison_items || []} theme={theme} keyPoints={keyPoints} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} /> : null}
-        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && !comparisonMode && !diagramMode && terminalMode ? (
+        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && tableMode ? <TablePanel headers={section.table_headers || []} rows={section.table_rows || []} theme={theme} keyPoints={keyPoints} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} /> : null}
+        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && comparisonMode ? <ComparisonPanel items={section.comparison_items || []} theme={theme} keyPoints={keyPoints} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} /> : null}
+        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && !comparisonMode && !diagramMode && terminalMode ? (
           <TerminalPanel
             commands={commandList}
             theme={theme}
@@ -2796,7 +2984,7 @@ export const SectionVisual: React.FC<{
             recording={section.terminal_recording}
           />
         ) : null}
-        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && !comparisonMode && !diagramMode && !terminalMode && configMode ? (
+        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && !comparisonMode && !diagramMode && !terminalMode && configMode ? (
           <CodeBlock
             code={configCode}
             theme={theme}
@@ -2808,7 +2996,7 @@ export const SectionVisual: React.FC<{
             callouts={section.code_callouts}
           />
         ) : null}
-        {!activeMotionScene && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && !comparisonMode && !diagramMode && !terminalMode && !configMode && hasCode ? (
+        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && !comparisonMode && !diagramMode && !terminalMode && !configMode && hasCode ? (
           <CodeBlock code={section.code || ""} theme={theme} keyPoints={keyPoints} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} precomputedTokens={section.code_tokens} callouts={section.code_callouts} />
         ) : null}
         {!activeMotionScene && conceptMode ? <div style={{ width: "100%" }}>
@@ -2997,14 +3185,17 @@ const IntroSequence: React.FC<{ title: string; subtitle?: string; presenter?: st
   );
 };
 
-const EndScreenWithSubscribe: React.FC<{ callToAction: string; theme: VideoTheme; editorial?: boolean }> = ({ callToAction, theme, editorial = false }) => {
+const EndScreenWithSubscribe: React.FC<{ callToAction: string; theme: VideoTheme; editorial?: boolean; paletteKey?: string }> = ({ callToAction, theme, editorial = false, paletteKey }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const titlePop = spring({ frame: Math.max(0, frame - 5), fps, config: { damping: 18, stiffness: 100, mass: 0.8 } });
   const btnPop = spring({ frame: Math.max(0, frame - 25), fps, config: { damping: 20, stiffness: 120 } });
   const ctaPop = spring({ frame: Math.max(0, frame - 40), fps, config: { damping: 22, stiffness: 90 } });
+  const outroStyle = editorial
+    ? (paletteKey === "editorial-contrast" || paletteKey === "studio-cobalt" ? paletteKey : "editorial-obsidian")
+    : "studio";
   return (
-    <AbsoluteFill data-outro-style={editorial ? "editorial-obsidian" : "studio"} style={{ justifyContent: "center", alignItems: "center" }}>
+    <AbsoluteFill data-outro-style={outroStyle} style={{ justifyContent: "center", alignItems: "center" }}>
       <AnimatedBackground theme={theme} editorial={editorial} />
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 32, zIndex: 10, transform: `scale(${interpolate(titlePop, [0, 1], [0.85, 1])})`, opacity: titlePop }}>
         {!editorial ? (
@@ -3116,9 +3307,12 @@ const VIDEO_FRAME_COLORS: Record<string, { border: string; glow: string; innerGl
   },
 };
 
-const VideoFrameOverlay: React.FC<{ frameColor?: string; themeAccent: string }> = ({ frameColor, themeAccent }) => {
+const VideoFrameOverlay: React.FC<{ frameColor?: string; themeAccent: string; surfaceMode?: VideoTheme["surfaceMode"] }> = ({ frameColor, themeAccent, surfaceMode }) => {
   const raw = (frameColor || "").trim().toLowerCase();
   if (raw === "none") {
+    return null;
+  }
+  if (raw === "theme" && (surfaceMode === "light_cards" || surfaceMode === "cobalt_studio")) {
     return null;
   }
   const resolvedName = !raw || raw === "default" || raw === "auto" ? "purple" : raw;
@@ -3209,7 +3403,11 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
   const timing = resolveRenderTiming(effective, render_timing);
   effective.forEach((section, index) => validateVisualBeats(section.beats, section, timing.sections[index]));
   const theme = getTheme(title, theme_palette);
-  const editorialStyle = (theme_palette || "").trim().toLowerCase() === "editorial-obsidian";
+  const paletteKey = (theme_palette || "").trim().toLowerCase();
+  const editorialStyle =
+    paletteKey === "editorial-obsidian" ||
+    paletteKey === "editorial-contrast" ||
+    paletteKey === "studio-cobalt";
 
   return (
     <AbsoluteFill style={pageStyle}>
@@ -3241,6 +3439,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
                    sectionStartFrame={range.start_frame}
                    sectionDurationFrames={dur}
                    sectionIndex={index}
+                   totalSections={effective.length}
                     evidence={visual_evidence}
                     receipts={evidence_shots}
                     editorialStyle={editorialStyle}
@@ -3252,9 +3451,9 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
 
         {/* End screen with subscribe CTA */}
         <Sequence from={timing.outro.start_frame} durationInFrames={timing.outro.end_frame - timing.outro.start_frame}>
-          <EndScreenWithSubscribe callToAction={callToAction} theme={theme} editorial={editorialStyle} />
+          <EndScreenWithSubscribe callToAction={callToAction} theme={theme} editorial={editorialStyle} paletteKey={paletteKey} />
         </Sequence>
-        <VideoFrameOverlay frameColor={frame_color} themeAccent={theme.accent} />
+        <VideoFrameOverlay frameColor={frame_color} themeAccent={theme.accent} surfaceMode={theme.surfaceMode} />
         <CaptionBar enabled={captions_enabled} cues={caption_cues} timingMode={caption_timing_mode} fontFamily={dmSansFontFamily} />
         <BottomProgressBar totalFrames={timing.total_duration_frames} accent={theme.accent} />
     </AbsoluteFill>

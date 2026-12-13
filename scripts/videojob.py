@@ -32,6 +32,7 @@ _TTS_VOICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 THEME_PALETTES = {
     "midnight-cyan", "teal-frost", "indigo-violet", "emerald-ops",
     "purple-neon", "amber-incident", "rose-pulse", "editorial-obsidian",
+    "editorial-contrast", "studio-cobalt",
 }
 _OPENROUTER_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}/[a-z0-9][a-z0-9._:-]{0,80}$")
 ALLOWED_SCRIPT_MODELS = {
@@ -44,6 +45,8 @@ ALLOWED_SCRIPT_MODELS = {
 ALLOWED_REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh"}
 FRAME_COLORS = {"purple", "cyan", "emerald", "blue", "amber", "rose", "theme", "none"}
 VISUAL_FOCUS_VALUES = {"diagrams", "code", "motion", "tables", "editorial"}
+ALLOWED_ASPECT_RATIOS = {"16:9", "9:16"}
+_JOB_ID_RE = re.compile(r"^job_[0-9a-f]{8}$")
 CREATIVE_BRIEF_FIELDS = {
     "audience", "key_points", "tone", "draft", "background_music",
     "captions_enabled", "three_pilot_enabled", "visual_test_preset",
@@ -53,6 +56,7 @@ CREATIVE_BRIEF_FIELDS = {
     "reasoning_effort", "frame_color",
     "research_enabled", "research_recency_days", "visual_focus",
     "motion_mode", "three_d_mode", "diagram_engine", "thumbnail_mode",
+    "aspect_ratio", "source_job_id",
 }
 
 
@@ -122,6 +126,7 @@ def _validated_brief(brief: dict[str, object] | None) -> dict[str, object]:
         raise ValueError("creative brief must be a JSON object")
     if set(brief) - CREATIVE_BRIEF_FIELDS:
         raise ValueError("unsupported creative brief field; credentials and request overrides are not allowed")
+    brief_aspect_ratio = str(brief.get("aspect_ratio") or "").strip().lower()
     for name, value in brief.items():
         if name in {"captions_enabled", "three_pilot_enabled"}:
             if type(value) is not bool:
@@ -171,6 +176,10 @@ def _validated_brief(brief: dict[str, object] | None) -> dict[str, object]:
             valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "remotion_elk", "drawio", "off"}
         elif name == "thumbnail_mode":
             valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "default", "ai_hybrid", "bold_banner", "split_vs", "remotion_template"}
+        elif name == "aspect_ratio":
+            valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "default", *ALLOWED_ASPECT_RATIOS}
+        elif name == "source_job_id":
+            valid = isinstance(value, str) and (value.strip() == "" or bool(_JOB_ID_RE.fullmatch(value.strip())))
         elif name == "tts_speed":
             valid = (
                 not isinstance(value, bool)
@@ -179,7 +188,10 @@ def _validated_brief(brief: dict[str, object] | None) -> dict[str, object]:
                 and (float(value) == 0.0 or 0.75 <= float(value) <= 1.35)
             )
         elif name == "target_duration_seconds":
-            valid = type(value) is int and (value == 0 or 60 <= value <= 600)
+            if brief_aspect_ratio == "9:16":
+                valid = type(value) is int and (value == 0 or 45 <= value <= 90)
+            else:
+                valid = type(value) is int and (value == 0 or 60 <= value <= 600)
         else:
             valid = isinstance(value, list) and all(isinstance(item, str) for item in value)
             if name == "key_points" and isinstance(value, str):
@@ -228,6 +240,8 @@ def _canonical_reuse_brief(brief: dict[str, object] | None) -> dict[str, object]
         "three_d_mode": "",
         "diagram_engine": "",
         "thumbnail_mode": "",
+        "aspect_ratio": "",
+        "source_job_id": "",
         **normalized,
     }
     merged["tts_voice"] = str(merged.get("tts_voice") or "").strip()
@@ -259,6 +273,10 @@ def _canonical_reuse_brief(brief: dict[str, object] | None) -> dict[str, object]
     merged["diagram_engine"] = "" if diag_eng in {"", "auto"} else diag_eng
     t_mode = str(merged.get("thumbnail_mode") or "").strip().lower()
     merged["thumbnail_mode"] = "" if t_mode in {"", "auto", "default"} else t_mode
+    ar_val = str(merged.get("aspect_ratio") or "").strip().lower()
+    merged["aspect_ratio"] = "9:16" if ar_val == "9:16" else ""
+    src_jid = str(merged.get("source_job_id") or "").strip()
+    merged["source_job_id"] = src_jid
     spd = merged.get("tts_speed")
     merged["tts_speed"] = None if spd is None or float(spd) == 0.0 else round(float(spd), 3)
     return merged

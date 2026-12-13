@@ -28,7 +28,8 @@ export const BenchmarkChart: React.FC<{
   sectionStartFrame?: number;
   compact?: boolean;
   monoFontFamily?: string;
-}> = ({ chart, accent, beat, beats, sectionStartFrame = 0, compact = false, monoFontFamily = "monospace" }) => {
+  lightCard?: boolean;
+}> = ({ chart, accent, beat, beats, sectionStartFrame = 0, compact = false, monoFontFamily = "monospace", lightCard = false }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const items = chart.items.slice(0, compact ? 4 : 6);
@@ -49,34 +50,44 @@ export const BenchmarkChart: React.FC<{
   }
   const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", items.length);
 
+  const surfaceBg = lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(10, 14, 24, 0.96), rgba(6, 9, 16, 0.98))";
+  const surfaceBorder = lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : "1px solid rgba(148, 163, 184, 0.18)";
+  const surfaceShadow = lightCard ? "0 24px 60px rgba(0, 0, 0, 0.24)" : "0 24px 60px rgba(0,0,0,0.55)";
+  const titleColor = lightCard ? "#0f172a" : "#f8fafc";
+  const mutedColor = lightCard ? "#475569" : "#94a3b8";
+  const heroLabelColor = lightCard ? "#0f172a" : "#ffffff";
+  const normalLabelColor = lightCard ? "#334155" : "#cbd5e1";
+  const trackBg = lightCard ? "#e2e8f0" : "rgba(255, 255, 255, 0.06)";
+
   return (
     <div
       data-scene="benchmark-chart"
       data-chart-orientation={orientation}
+      data-card-surface={lightCard ? "light" : "dark"}
       style={{
         width: "100%",
         maxWidth,
-        borderRadius: 22,
+        borderRadius: lightCard ? 24 : 22,
         padding: compact ? "24px 28px" : "30px 36px",
-        background: "linear-gradient(180deg, rgba(10, 14, 24, 0.96), rgba(6, 9, 16, 0.98))",
-        border: "1px solid rgba(148, 163, 184, 0.18)",
-        boxShadow: "0 24px 60px rgba(0,0,0,0.55)",
+        background: surfaceBg,
+        border: surfaceBorder,
+        boxShadow: surfaceShadow,
         boxSizing: "border-box",
       }}
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 16, marginBottom: compact ? 18 : 24 }}>
         <div>
-          <div style={{ fontSize: FONT_SIZE_BODY, fontWeight: 700, color: "#f8fafc", lineHeight: 1.15 }}>
+          <div style={{ fontSize: FONT_SIZE_BODY, fontWeight: 700, color: titleColor, lineHeight: 1.15 }}>
             {chart.title}
           </div>
           {chart.subtitle ? (
-            <div style={{ fontSize: FONT_SIZE_SECONDARY, color: "#94a3b8", marginTop: 6 }}>
+            <div style={{ fontSize: FONT_SIZE_SECONDARY, color: mutedColor, marginTop: 6 }}>
               {chart.subtitle}
             </div>
           ) : null}
         </div>
         {chart.unit ? (
-          <div style={{ fontSize: FONT_SIZE_SECONDARY, color: "#94a3b8", fontWeight: 600, flexShrink: 0 }}>
+          <div style={{ fontSize: FONT_SIZE_SECONDARY, color: mutedColor, fontWeight: 600, flexShrink: 0 }}>
             {chart.unit}
           </div>
         ) : null}
@@ -116,9 +127,9 @@ export const BenchmarkChart: React.FC<{
                     style={{
                       padding: "4px 12px",
                       borderRadius: 999,
-                      background: isHero ? "rgba(59, 130, 246, 0.20)" : "rgba(239, 68, 68, 0.16)",
+                      background: lightCard ? (isHero ? "#dbeafe" : "#fee2e2") : (isHero ? "rgba(59, 130, 246, 0.20)" : "rgba(239, 68, 68, 0.16)"),
                       border: `1px solid ${isHero ? accent : "#ef4444"}88`,
-                      color: isHero ? "#93c5fd" : "#fca5a5",
+                      color: lightCard ? (isHero ? "#1d4ed8" : "#b91c1c") : (isHero ? "#93c5fd" : "#fca5a5"),
                       fontSize: FONT_SIZE_SECONDARY,
                       fontWeight: 700,
                       fontFamily: monoFontFamily,
@@ -127,7 +138,7 @@ export const BenchmarkChart: React.FC<{
                     {item.delta}
                   </div>
                 ) : null}
-                <div style={{ fontSize: FONT_SIZE_BODY, fontWeight: 800, color: isHero ? "#ffffff" : "#cbd5e1", fontFamily: monoFontFamily }}>
+                <div style={{ fontSize: FONT_SIZE_BODY, fontWeight: 800, color: isHero ? heroLabelColor : normalLabelColor, fontFamily: monoFontFamily }}>
                   {valueText}
                 </div>
                 <div style={{ width: "100%", height: compact ? 230 : 290, display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
@@ -138,16 +149,18 @@ export const BenchmarkChart: React.FC<{
                       borderRadius: "12px 12px 4px 4px",
                       background: isHero
                         ? `linear-gradient(180deg, ${accent}, #2563eb)`
-                        : "linear-gradient(180deg, rgba(100, 116, 139, 0.72), rgba(51, 65, 85, 0.65))",
-                      boxShadow: isHero ? `0 0 28px ${accent}55` : "none",
+                        : lightCard
+                          ? "linear-gradient(180deg, #94a3b8, #cbd5e1)"
+                          : "linear-gradient(180deg, rgba(100, 116, 139, 0.72), rgba(51, 65, 85, 0.65))",
+                      boxShadow: isHero && !lightCard ? `0 0 28px ${accent}55` : "none",
                     }}
                   />
                 </div>
-                <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: isHero ? 700 : 500, color: isHero ? "#f8fafc" : "#cbd5e1", textAlign: "center" }}>
+                <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: isHero ? 700 : 500, color: isHero ? heroLabelColor : normalLabelColor, textAlign: "center" }}>
                   {item.label}
                 </div>
                 {item.tag ? (
-                  <div style={{ fontSize: FONT_SIZE_SECONDARY, color: "#94a3b8", textAlign: "center" }}>
+                  <div style={{ fontSize: FONT_SIZE_SECONDARY, color: mutedColor, textAlign: "center" }}>
                     {item.tag}
                   </div>
                 ) : null}
@@ -178,27 +191,27 @@ export const BenchmarkChart: React.FC<{
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12 }}>
                   <div style={{ display: "flex", alignItems: "baseline", gap: 12, minWidth: 0 }}>
-                    <span style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: isHero ? 700 : 500, color: isHero ? "#ffffff" : "#cbd5e1" }}>
+                    <span style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: isHero ? 700 : 500, color: isHero ? heroLabelColor : normalLabelColor }}>
                       {item.label}
                     </span>
                     {item.tag ? (
-                      <span style={{ fontSize: FONT_SIZE_SECONDARY, color: "#94a3b8" }}>
+                      <span style={{ fontSize: FONT_SIZE_SECONDARY, color: mutedColor }}>
                         {item.tag}
                       </span>
                     ) : null}
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
                     {item.delta ? (
-                      <span style={{ fontSize: FONT_SIZE_SECONDARY, color: "#93c5fd", fontWeight: 700, fontFamily: monoFontFamily }}>
+                      <span style={{ fontSize: FONT_SIZE_SECONDARY, color: lightCard ? accent : "#93c5fd", fontWeight: 700, fontFamily: monoFontFamily }}>
                         {item.delta}
                       </span>
                     ) : null}
-                    <span style={{ fontSize: FONT_SIZE_BODY, fontWeight: 800, color: isHero ? "#ffffff" : "#cbd5e1", fontFamily: monoFontFamily }}>
+                    <span style={{ fontSize: FONT_SIZE_BODY, fontWeight: 800, color: isHero ? heroLabelColor : normalLabelColor, fontFamily: monoFontFamily }}>
                       {valueText}
                     </span>
                   </div>
                 </div>
-                <div style={{ width: "100%", height: compact ? 26 : 34, borderRadius: 10, background: "rgba(255, 255, 255, 0.06)", overflow: "hidden" }}>
+                <div style={{ width: "100%", height: compact ? 26 : 34, borderRadius: 10, background: trackBg, overflow: "hidden" }}>
                   <div
                     style={{
                       width: `${Math.round(ratio * grow * 100)}%`,
@@ -206,8 +219,10 @@ export const BenchmarkChart: React.FC<{
                       borderRadius: 10,
                       background: isHero
                         ? `linear-gradient(90deg, ${accent}, #60a5fa)`
-                        : "linear-gradient(90deg, rgba(100, 116, 139, 0.72), rgba(71, 85, 105, 0.78))",
-                      boxShadow: isHero ? `0 0 20px ${accent}55` : "none",
+                        : lightCard
+                          ? "linear-gradient(90deg, #94a3b8, #64748b)"
+                          : "linear-gradient(90deg, rgba(100, 116, 139, 0.72), rgba(71, 85, 105, 0.78))",
+                      boxShadow: isHero && !lightCard ? `0 0 20px ${accent}55` : "none",
                     }}
                   />
                 </div>

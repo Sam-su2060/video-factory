@@ -34,6 +34,8 @@ VALID_THEME_PALETTES = (
     "amber-incident",
     "rose-pulse",
     "editorial-obsidian",
+    "editorial-contrast",
+    "studio-cobalt",
 )
 
 AUTO_THREE_D_MIN_SECONDS = 90
@@ -276,6 +278,14 @@ def analyze_topic_signals(
     else:
         rec_duration = 120
 
+    # Theme palette recommendation
+    if category == "head_to_head_comparison" or (general_public_audience and rec_focus in {"tables", "editorial"}):
+        rec_theme = "studio-cobalt"
+    elif category == "model_release" or rec_focus == "editorial":
+        rec_theme = "editorial-contrast"
+    else:
+        rec_theme = str(intake.get("recommended_theme_palette") or "")
+
     queries = _build_decision_research_queries(
         category,
         subject,
@@ -293,6 +303,7 @@ def analyze_topic_signals(
         "code_cli_score": code_cli_score,
         "non_system_topic": non_system,
         "recommended_visual_focus": rec_focus,
+        "recommended_theme_palette": rec_theme,
         "recommended_motion_enabled": rec_motion,
         "recommended_three_d_enabled": rec_three_d,
         "recommended_diagram_engine": rec_diagram_engine,
@@ -340,7 +351,7 @@ def build_decision_triage_prompt(
         "\"research_queries\":[{\"angle\":\"short_tag\",\"query\":\"concrete search query\"}],"
         "\"recommended_spine\":\"how_it_works|walkthrough|comparison|release_explainer|incident_analysis\","
         "\"recommended_visual_focus\":\"|diagrams|code|motion|tables|editorial\","
-        "\"recommended_theme_palette\":\"|midnight-cyan|teal-frost|indigo-violet|emerald-ops|purple-neon|amber-incident|rose-pulse|editorial-obsidian\","
+        "\"recommended_theme_palette\":\"|midnight-cyan|teal-frost|indigo-violet|emerald-ops|purple-neon|amber-incident|rose-pulse|editorial-obsidian|editorial-contrast|studio-cobalt\","
         "\"recommended_motion_enabled\":false,"
         "\"recommended_three_d_enabled\":false,"
         "\"spatial_architecture_score\":0.0,"

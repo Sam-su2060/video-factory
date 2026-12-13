@@ -31,6 +31,7 @@ export const DocumentHighlightSplit: React.FC<{
   leaderboardItems?: LeaderboardItem[];
   metricCards?: MetricCardItem[];
   monoFontFamily?: string;
+  lightCard?: boolean;
 }> = ({
   clipping,
   accent,
@@ -41,6 +42,7 @@ export const DocumentHighlightSplit: React.FC<{
   leaderboardItems,
   metricCards,
   monoFontFamily = "monospace",
+  lightCard = false,
 }) => {
   const frame = useCurrentFrame();
   requireTextDensity(clipping.excerpt, 700, FONT_SIZE_SECONDARY, LINE_BUDGETS.quote + 2);
@@ -130,24 +132,24 @@ export const DocumentHighlightSplit: React.FC<{
 
       <div style={{ width: "100%", display: "flex", flexDirection: "column", justifyContent: "center" }}>
         {benchmarkChart && benchmarkChart.items.length >= 2 ? (
-          <BenchmarkChart chart={benchmarkChart} accent={accent} beat={beat} compact monoFontFamily={monoFontFamily} />
+          <BenchmarkChart chart={benchmarkChart} accent={accent} beat={beat} compact monoFontFamily={monoFontFamily} lightCard={lightCard} />
         ) : leaderboardItems && leaderboardItems.length >= 2 ? (
-          <LeaderboardPanel items={leaderboardItems} accent={accent} beat={beat} compact monoFontFamily={monoFontFamily} />
+          <LeaderboardPanel items={leaderboardItems} accent={accent} beat={beat} compact monoFontFamily={monoFontFamily} lightCard={lightCard} />
         ) : metricCards && metricCards.length >= 2 ? (
-          <MetricScorecard items={metricCards} accent={accent} beat={beat} layout="stacked" monoFontFamily={monoFontFamily} />
+          <MetricScorecard items={metricCards} accent={accent} beat={beat} layout="stacked" monoFontFamily={monoFontFamily} lightCard={lightCard} />
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             {keyPoints.slice(0, 4).map((pt, idx) => (
               <div
                 key={`${pt}-${idx}`}
                 style={{
-                  borderRadius: 16,
+                  borderRadius: lightCard ? 20 : 16,
                   padding: "20px 24px",
-                  background: "linear-gradient(180deg, rgba(11, 16, 28, 0.96), rgba(7, 10, 18, 0.98))",
-                  border: `1.5px solid ${idx === 0 ? accent : "rgba(148, 163, 184, 0.22)"}`,
+                  background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(11, 16, 28, 0.96), rgba(7, 10, 18, 0.98))",
+                  border: lightCard ? `2px solid ${idx === 0 ? accent : "#e2e8f0"}` : `1.5px solid ${idx === 0 ? accent : "rgba(148, 163, 184, 0.22)"}`,
                   fontSize: FONT_SIZE_BODY,
                   fontWeight: 600,
-                  color: "#f8fafc",
+                  color: lightCard ? "#0f172a" : "#f8fafc",
                 }}
               >
                 {pt}

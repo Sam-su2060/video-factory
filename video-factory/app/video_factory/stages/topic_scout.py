@@ -362,6 +362,7 @@ def init_topic_store(db_path: Path | str) -> Path:
                     status TEXT NOT NULL,
                     origin TEXT NOT NULL,
                     job_id TEXT NOT NULL DEFAULT '',
+                    short_job_id TEXT NOT NULL DEFAULT '',
                     first_seen_at TEXT NOT NULL,
                     last_seen_at TEXT NOT NULL,
                     covered_at TEXT NOT NULL DEFAULT '',
@@ -377,6 +378,7 @@ def init_topic_store(db_path: Path | str) -> Path:
                 ("public_title", "TEXT NOT NULL DEFAULT ''"),
                 ("public_suggested_topic", "TEXT NOT NULL DEFAULT ''"),
                 ("public_key_points_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("short_job_id", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if col_name not in existing_cols:
                     conn.execute(f"ALTER TABLE topics ADD COLUMN {col_name} {col_def}")
@@ -459,6 +461,7 @@ def _row_to_topic_dict(row: sqlite3.Row) -> dict[str, Any]:
         "status": row["status"],
         "origin": row["origin"],
         "job_id": row["job_id"],
+        "short_job_id": str(row["short_job_id"] or "").strip() if "short_job_id" in row_keys else "",
         "first_seen_at": row["first_seen_at"],
         "last_seen_at": row["last_seen_at"],
         "covered_at": row["covered_at"],
@@ -502,6 +505,7 @@ def _scan_job_records(data_root: Path | str) -> dict[str, dict[str, str]]:
             "job_id": child.name,
             "job_status": job_status,
             "topic": topic,
+            "source_job_id": str(request_data.get("source_job_id") or "").strip(),
             "created_at": _format_utc(created_dt) if created_dt else "",
             "updated_at": _format_utc(updated_dt) if updated_dt else "",
         }
@@ -575,9 +579,11 @@ def sync_jobs_to_topic_ledger(
 
     with closing(_open_db(path)) as conn:
         with conn:
-            rows = conn.execute("SELECT topic_id, status, job_id, covered_at FROM topics").fetchall()
+            rows = conn.execute("SELECT topic_id, status, job_id, short_job_id, covered_at FROM topics").fetchall()
             existing_ids = {str(r["topic_id"]) for r in rows}
-            linked_job_ids = {str(r["job_id"]) for r in rows if r["job_id"]}
+            linked_job_ids = {str(r["job_id"]) for r in rows if r["job_id"]} | {
+                str(r["short_job_id"]) for r in rows if r["short_job_id"]
+            }
 
             for row in rows:
                 job_id = str(row["job_id"] or "")
@@ -613,6 +619,8 @@ def sync_jobs_to_topic_ledger(
                 if job_id in linked_job_ids:
                     continue
                 job_rec = disk_jobs[job_id]
+                if job_rec.get("source_job_id"):
+                    continue
                 if job_rec["job_status"] not in {"completed", "queued", "processing", "running"}:
                     continue
                 if not job_rec["topic"]:
@@ -1682,6 +1690,41 @@ def mark_topic_queued(
                 WHERE topic_id = ?
                 """,
                 (clean_job, now_iso, cooldown, now_iso, tid),
+            )
+            updated = conn.execute("SELECT * FROM topics WHERE topic_id = ?", (tid,)).fetchone()
+    assert updated is not None
+    return _row_to_topic_dict(updated)
+
+
+def mark_topic_short_queued(
+    db_path: Path | str,
+    topic_id: str,
+    *,
+    short_job_id: str = "",
+    now_utc: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """Attach a 9:16 Short job_id to a topic without clobbering its long-form status/job_id."""
+    tid = str(topic_id or "").strip()
+    if TOPIC_ID_RE.fullmatch(tid) is None:
+        raise TopicScoutError("invalid_topic_id")
+    clean_job = str(short_job_id or "").strip()
+    if clean_job and JOB_ID_RE.fullmatch(clean_job) is None:
+        raise TopicScoutError("invalid_job_id")
+    now_iso = _format_utc(_utc_now(now_utc))
+
+    path = init_topic_store(db_path)
+    with closing(_open_db(path)) as conn:
+        with conn:
+            row = conn.execute("SELECT * FROM topics WHERE topic_id = ?", (tid,)).fetchone()
+            if row is None:
+                raise TopicScoutError("topic_not_found")
+            conn.execute(
+                """
+                UPDATE topics
+                SET short_job_id = ?, updated_at = ?
+                WHERE topic_id = ?
+                """,
+                (clean_job, now_iso, tid),
             )
             updated = conn.execute("SELECT * FROM topics WHERE topic_id = ?", (tid,)).fetchone()
     assert updated is not None

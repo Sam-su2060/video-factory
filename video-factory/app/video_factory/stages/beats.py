@@ -52,6 +52,11 @@ VALID_BEAT_TYPES = {
     "benchmark-bar",
     "leaderboard-row",
     "metric-card",
+    "stat-contrast",
+    "quote-wall",
+    "scoreboard-round",
+    "visual-metaphor",
+    "chapter-stinger",
     "code-line-focus",
     "terminal-step",
     "diagram-reveal-node",
@@ -1326,10 +1331,50 @@ def _precompute_section_beat_sync(
         benchmark_chart = section.get("benchmark_chart")
         leaderboard_items = section.get("leaderboard_items")
         metric_cards = section.get("metric_cards")
+        stat_contrast = section.get("stat_contrast")
+        quote_wall = section.get("quote_wall")
+        scoreboard = section.get("scoreboard")
+        metaphor = section.get("metaphor")
         comparisons = section.get("comparison_items")
         table_rows = section.get("table_rows")
         focus_items: list[Any] = []
-        if isinstance(benchmark_chart, dict) and isinstance(benchmark_chart.get("items"), list) and len(benchmark_chart["items"]) >= 2:
+        strict_seq = False
+        if isinstance(stat_contrast, dict) and str(stat_contrast.get("before_value", "")).strip() and str(stat_contrast.get("after_value", "")).strip():
+            focus_items = [
+                str(stat_contrast.get("before_label") or "Before").strip(),
+                str(stat_contrast.get("after_label") or "After").strip(),
+            ]
+            strict_seq = True
+        elif isinstance(quote_wall, list) and len(quote_wall) >= 1:
+            focus_items = [
+                f"{q.get('author', '')} {q.get('quote', '')}".strip()
+                for q in quote_wall[:3]
+                if isinstance(q, dict)
+            ]
+        elif isinstance(scoreboard, dict) and isinstance(scoreboard.get("rounds"), list) and scoreboard["rounds"]:
+            focus_items = [
+                f"{r.get('category', '')} {r.get('note', '')}".strip()
+                for r in scoreboard["rounds"][:5]
+                if isinstance(r, dict)
+            ]
+            strict_seq = True
+        elif isinstance(metaphor, dict) and str(metaphor.get("headline", "")).strip():
+            m_kind = str(metaphor.get("kind") or "").strip().lower()
+            m_items = [str(x).strip() for x in (metaphor.get("items") or []) if str(x).strip()]
+            if m_kind == "ratio_strip":
+                total = max(2, min(8, int(metaphor.get("ratio_total") or len(m_items) or 5)))
+                focus_items = [m_items[i] if i < len(m_items) else f"slot {i + 1}" for i in range(total)]
+            elif m_kind == "replaces_crossing":
+                focus_items = [
+                    str(metaphor.get("legacy_label") or "Legacy").strip(),
+                    str(metaphor.get("modern_label") or "Modern").strip(),
+                ]
+                strict_seq = True
+            else:
+                # radial_timer has a single focal dial -> stay at focus_index 0.
+                sync_plan["focus_indices"] = [0] * n_beats
+                sync_plan["focus_item_count"] = 1
+        elif isinstance(benchmark_chart, dict) and isinstance(benchmark_chart.get("items"), list) and len(benchmark_chart["items"]) >= 2:
             focus_items = benchmark_chart["items"]
         elif isinstance(leaderboard_items, list) and len(leaderboard_items) >= 2:
             focus_items = leaderboard_items
@@ -1337,18 +1382,18 @@ def _precompute_section_beat_sync(
             focus_items = metric_cards
         elif isinstance(comparisons, list) and len(comparisons) >= 2:
             focus_items = comparisons
+            strict_seq = True
         elif isinstance(table_rows, list) and table_rows:
             focus_items = table_rows
         if focus_items:
-            is_comparison = bool(isinstance(comparisons, list) and len(comparisons) >= 2 and focus_items is comparisons)
             seq, stats = _assign_section_focus_sequence(
                 beat_texts,
                 [_item_text_for_sync(x) for x in focus_items],
-                allow_overview_beat0=False if is_comparison else True,
-                fallback_sequential=is_comparison,
+                allow_overview_beat0=False if strict_seq else True,
+                fallback_sequential=True if strict_seq else False,
                 anti_oscillate=True,
                 ensure_coverage=True,
-                strict_monotonic=is_comparison,
+                strict_monotonic=strict_seq,
             )
             sync_plan["focus_indices"] = seq
             sync_plan["focus_item_count"] = len(focus_items)
@@ -1560,6 +1605,56 @@ def _select_beat_type_and_focus(
         else:
             payload["focus_index"] = min(item_count - 1, beat_index)
         return payload
+
+    stinger_data = section.get("stinger_data")
+    if isinstance(stinger_data, dict) and str(stinger_data.get("chapter_title", "")).strip():
+        return (
+            "chapter-stinger",
+            {"focus_index": 0, "total_items": 1},
+            {"mode": "push-in", "start_scale": 1.0, "end_scale": MAX_CAMERA_SCALE, "focus_box": {"x": 0.08, "y": 0.16, "width": 0.84, "height": 0.68}},
+        )
+
+    stat_contrast = section.get("stat_contrast")
+    if isinstance(stat_contrast, dict) and str(stat_contrast.get("before_value", "")).strip() and str(stat_contrast.get("after_value", "")).strip():
+        return (
+            "stat-contrast",
+            _build_focus_target(2),
+            {"mode": "pan-focus", "start_scale": 1.0, "end_scale": MAX_CAMERA_SCALE, "focus_box": {"x": 0.08, "y": 0.18, "width": 0.84, "height": 0.64}},
+        )
+
+    quote_wall = section.get("quote_wall")
+    if isinstance(quote_wall, list) and len(quote_wall) >= 1:
+        item_count = min(3, len(quote_wall))
+        return (
+            "quote-wall",
+            _build_focus_target(item_count),
+            {"mode": "pan-focus", "start_scale": 1.0, "end_scale": MAX_CAMERA_SCALE, "focus_box": {"x": 0.08, "y": 0.18, "width": 0.84, "height": 0.64}},
+        )
+
+    scoreboard = section.get("scoreboard")
+    if isinstance(scoreboard, dict) and isinstance(scoreboard.get("rounds"), list) and scoreboard["rounds"]:
+        item_count = min(5, len(scoreboard["rounds"]))
+        return (
+            "scoreboard-round",
+            _build_focus_target(item_count),
+            {"mode": "pan-focus", "start_scale": 1.0, "end_scale": MAX_CAMERA_SCALE, "focus_box": {"x": 0.08, "y": 0.16, "width": 0.84, "height": 0.68}},
+        )
+
+    metaphor = section.get("metaphor")
+    if isinstance(metaphor, dict) and str(metaphor.get("headline", "")).strip():
+        m_kind = str(metaphor.get("kind") or "").strip().lower()
+        m_items = [str(x).strip() for x in (metaphor.get("items") or []) if str(x).strip()]
+        if m_kind == "ratio_strip":
+            metaphor_count = max(2, min(8, int(metaphor.get("ratio_total") or len(m_items) or 5)))
+        elif m_kind == "replaces_crossing":
+            metaphor_count = 2
+        else:
+            metaphor_count = 1
+        return (
+            "visual-metaphor",
+            _build_focus_target(metaphor_count),
+            {"mode": "push-in", "start_scale": 1.0, "end_scale": MAX_CAMERA_SCALE, "focus_box": {"x": 0.1, "y": 0.18, "width": 0.8, "height": 0.64}},
+        )
 
     benchmark_chart = section.get("benchmark_chart")
     if isinstance(benchmark_chart, dict) and isinstance(benchmark_chart.get("items"), list) and len(benchmark_chart["items"]) >= 2:

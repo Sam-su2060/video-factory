@@ -1,0 +1,94 @@
+import React from "react";
+
+export type EditorialTextSegment = {
+  text: string;
+  italic: boolean;
+};
+
+/**
+ * Parse single-asterisk `*emphasis*` spans into safe plain-text segments without HTML injection.
+ * Unbalanced asterisks or empty markers remain literal characters.
+ */
+export function parseEditorialSegments(raw: string): EditorialTextSegment[] {
+  const input = String(raw || "");
+  if (!input.includes("*")) {
+    return input ? [{ text: input, italic: false }] : [];
+  }
+  const segments: EditorialTextSegment[] = [];
+  const pattern = /\*([^\n*]{1,80})\*/g;
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(input)) !== null) {
+    const start = match.index;
+    const inner = match[1];
+    if (!inner.trim()) {
+      continue;
+    }
+    if (start > cursor) {
+      segments.push({ text: input.slice(cursor, start), italic: false });
+    }
+    segments.push({ text: inner, italic: true });
+    cursor = start + match[0].length;
+  }
+  if (cursor < input.length) {
+    segments.push({ text: input.slice(cursor), italic: false });
+  }
+  return segments;
+}
+
+export type EditorialHeadlineProps = {
+  text: string;
+  sansFontFamily?: string;
+  serifFontFamily?: string;
+  accentColor?: string;
+  italicColor?: string;
+  italicWeight?: number;
+  style?: React.CSSProperties;
+};
+
+/**
+ * Mixed modern sans + editorial italic serif display headline.
+ * Does not import `../fonts` directly so isolated SSR contract harnesses can inject font families cleanly.
+ */
+export const EditorialHeadline: React.FC<EditorialHeadlineProps> = ({
+  text,
+  sansFontFamily = "DM Sans, sans-serif",
+  serifFontFamily = "Instrument Serif, Georgia, serif",
+  accentColor,
+  italicColor,
+  italicWeight = 400,
+  style,
+}) => {
+  const segments = parseEditorialSegments(text);
+  const resolvedItalicColor = italicColor || accentColor || style?.color || "inherit";
+
+  return (
+    <span
+      data-editorial-headline="true"
+      style={{
+        fontFamily: sansFontFamily,
+        ...style,
+      }}
+    >
+      {segments.map((seg, idx) =>
+        seg.italic ? (
+          <span
+            key={idx}
+            data-editorial-emphasis="true"
+            style={{
+              fontFamily: serifFontFamily,
+              fontStyle: "italic",
+              fontWeight: italicWeight,
+              letterSpacing: "0em",
+              color: resolvedItalicColor,
+            }}
+          >
+            {seg.text}
+          </span>
+        ) : (
+          <React.Fragment key={idx}>{seg.text}</React.Fragment>
+        ),
+      )}
+    </span>
+  );
+};

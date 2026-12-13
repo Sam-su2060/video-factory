@@ -21,6 +21,7 @@ function collectSourceDigest() {
   const hash = crypto.createHash("sha256");
   const roots = [
     path.join(remotionDir, "src", "compositions", "AgentSkillsVideo.tsx"),
+    path.join(remotionDir, "src", "fonts.ts"),
     path.join(remotionDir, "src", "visualBeats.ts"),
     path.join(remotionDir, "src", "theme", "tokens.ts"),
   ];
@@ -148,13 +149,19 @@ function main() {
     return origLoad.apply(this, arguments);
   };
 
-  const { SectionVisual } = require(bundlePath);
+  const { SectionVisual, getTheme } = require(bundlePath);
   const sections = Array.isArray(props.sections) ? props.sections : [];
   const timingSections = Array.isArray(props.render_timing?.sections) ? props.render_timing.sections : [];
   const evidence = Array.isArray(props.visual_evidence) ? props.visual_evidence : [];
   const receipts = Array.isArray(props.evidence_shots) ? props.evidence_shots : [];
-  const theme = { bg1: "#070b14", bg2: "#0f172a", accent: "#38bdf8" };
-  const editorialStyle = String(props.theme_palette || "").trim().toLowerCase() === "editorial-obsidian";
+  const paletteKey = String(props.theme_palette || "").trim().toLowerCase();
+  const theme = typeof getTheme === "function"
+    ? getTheme(String(props.title || "Video"), paletteKey)
+    : { bg1: "#070b14", bg2: "#0f172a", accent: "#38bdf8" };
+  const editorialStyle =
+    paletteKey === "editorial-obsidian" ||
+    paletteKey === "editorial-contrast" ||
+    paletteKey === "studio-cobalt";
 
   const anomalies = [];
   let beatsChecked = 0;
@@ -190,6 +197,7 @@ function main() {
             sectionStartFrame: secStart,
             sectionDurationFrames: secDur,
             sectionIndex: secIdx,
+            totalSections: sections.length,
             evidence,
             receipts,
             editorialStyle,

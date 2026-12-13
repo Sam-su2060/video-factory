@@ -177,6 +177,11 @@ class FinalTextReportTest(unittest.TestCase):
                     "leaderboard_items": [{"rank": 1, "name": "Model", "score": "99 percent"}],
                     "metric_cards": [{"label": "Latency", "value": "99 seconds"}],
                     "editorial_clipping": {"excerpt": "Score is 99 percent.", "source_label": "Official 99"},
+                    "stat_contrast": {"before_label": "Old", "before_value": "99 seconds", "after_label": "New", "after_value": "1 second", "kicker": "99 percent faster"},
+                    "quote_wall": [{"quote": "99 percent faster build.", "author": "Engineer"}],
+                    "scoreboard": {"left_name": "A", "right_name": "B", "left_score": 1, "right_score": 0, "rounds": [{"category": "Speed", "winner": "left", "note": "99 percent faster"}]},
+                    "metaphor": {"kind": "radial_timer", "headline": "99 seconds saved", "timer_value": "99 seconds"},
+                    "stinger_data": {"chapter_number": "01", "chapter_title": "99 percent Shift"},
                     "code_callouts": [{"line": 1, "label": "99 seconds"}],
                     "source_citation": "Source 99"}
         self.assertEqual(set(VISIBLE_FIELDS), set(payloads))

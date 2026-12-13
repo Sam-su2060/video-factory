@@ -588,6 +588,11 @@ VALID_VISUAL_HINTS = {
     "leaderboard",
     "scorecard",
     "editorial",
+    "stat_contrast",
+    "quote_wall",
+    "scoreboard",
+    "metaphor",
+    "stinger",
 }
 
 VISUAL_HINT_ALIASES = {
@@ -609,6 +614,11 @@ VISUAL_HINT_ALIASES = {
     "clipping": "editorial",
     "document": "editorial",
     "evidence_split": "editorial",
+    "before_after": "stat_contrast",
+    "reactions": "quote_wall",
+    "quotes": "quote_wall",
+    "score": "scoreboard",
+    "chapter": "stinger",
 }
 
 # 'diagram', 'architecture', and 'workflow' all render as a diagram panel, so
@@ -706,6 +716,8 @@ class VideoRequest(BaseModel):
     three_d_mode: Optional[str] = None
     diagram_engine: Optional[str] = None
     thumbnail_mode: Optional[str] = None
+    aspect_ratio: Optional[str] = None
+    source_job_id: Optional[str] = None
     three_pilot_enabled: StrictBool = False
     captions_enabled: Optional[StrictBool] = False
     visual_test_preset: Literal["", "lease-showcase-v1"] = ""
@@ -749,6 +761,8 @@ THEME_PALETTES = (
     "amber-incident",
     "rose-pulse",
     "editorial-obsidian",
+    "editorial-contrast",
+    "studio-cobalt",
 )
 
 ALLOWED_SCRIPT_MODELS = (
@@ -821,9 +835,42 @@ def normalize_spine_template(value) -> str:
     return value.strip().lower()
 
 
-def normalize_target_seconds(value) -> int:
+ALLOWED_ASPECT_RATIOS = ("16:9", "9:16")
+
+
+def normalize_aspect_ratio(value) -> str:
+    if value is None or value == "":
+        return "16:9"
+    if not isinstance(value, str):
+        raise HTTPException(status_code=422, detail="Invalid aspect_ratio")
+    cleaned = value.strip().lower()
+    if cleaned in {"", "auto", "default", "16:9"}:
+        return "16:9"
+    if cleaned == "9:16":
+        return "9:16"
+    raise HTTPException(status_code=422, detail="aspect_ratio must be '16:9' or '9:16'")
+
+
+def normalize_source_job_id(value) -> str:
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise HTTPException(status_code=422, detail="Invalid source_job_id")
+    cleaned = value.strip()
+    if not cleaned:
+        return ""
+    if not JOB_ID_RE.fullmatch(cleaned):
+        raise HTTPException(status_code=422, detail="Invalid source_job_id")
+    return cleaned
+
+
+def normalize_target_seconds(value, *, aspect_ratio: str = "16:9") -> int:
     if value is None or value == 0:
         return 0
+    if normalize_aspect_ratio(aspect_ratio) == "9:16":
+        if type(value) is not int or not 45 <= value <= 90:
+            raise HTTPException(status_code=422, detail="target_duration_seconds for 9:16 Shorts must be 0 (auto) or 45-90")
+        return value
     if type(value) is not int or not 60 <= value <= 600:
         raise HTTPException(status_code=422, detail="target_duration_seconds must be 0 (auto) or 60-600")
     return value
@@ -1288,6 +1335,11 @@ def normalized_request_metadata(req: VideoRequest, topic: str, duration_minutes:
         payload["captions_enabled"] = True
     if preset := getattr(req, "visual_test_preset", ""):
         payload["visual_test_preset"] = preset
+    aspect_ratio = normalize_aspect_ratio(getattr(req, "aspect_ratio", None))
+    if aspect_ratio == "9:16":
+        payload["aspect_ratio"] = "9:16"
+    if source_job_id := normalize_source_job_id(getattr(req, "source_job_id", None)):
+        payload["source_job_id"] = source_job_id
     return payload
 
 
@@ -2176,16 +2228,21 @@ def build_youtube_export_command(
     audio_filter: Optional[str] = None,
     metadata: Optional[tuple[str, ...]] = None,
     copy_audio: bool = False,
+    aspect_ratio: str = "16:9",
 ) -> list[str]:
+    is_short = str(aspect_ratio or "").strip() == "9:16"
+    audio_bitrate = "128k" if is_short else "192k"
     cmd = ["ffmpeg", "-y", "-i", str(input_path), "-c:v", "libx264", "-b:v", YOUTUBE_BITRATE, "-preset", YOUTUBE_PRESET, "-pix_fmt", "yuv420p"]
+    if is_short:
+        cmd += ["-profile:v", "high"]
     if COLOR_GRADE_ENABLED and COLOR_GRADE_FILTER.strip():
         cmd += ["-vf", COLOR_GRADE_FILTER.strip()]
     if audio_filter:
-        cmd += ["-af", audio_filter, "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+        cmd += ["-af", audio_filter, "-c:a", "aac", "-b:a", audio_bitrate, "-ar", "48000"]
     elif copy_audio:
         cmd += ["-c:a", "copy"]
     else:
-        cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+        cmd += ["-c:a", "aac", "-b:a", audio_bitrate, "-ar", "48000"]
     if metadata is not None:
         cmd += _video_metadata_args(*metadata)
     cmd += ["-movflags", "+faststart", str(output_path)]
@@ -2199,10 +2256,16 @@ def export_youtube_version(
     audio_filter: Optional[str] = None,
     metadata: Optional[tuple[str, ...]] = None,
     copy_audio: bool = False,
+    aspect_ratio: str = "16:9",
 ) -> bool:
-    if audio_filter is not None or metadata is not None or copy_audio:
+    if audio_filter is not None or metadata is not None or copy_audio or str(aspect_ratio or "").strip() == "9:16":
         cmd = build_youtube_export_command(
-            input_path, output_path, audio_filter=audio_filter, metadata=metadata, copy_audio=copy_audio
+            input_path,
+            output_path,
+            audio_filter=audio_filter,
+            metadata=metadata,
+            copy_audio=copy_audio,
+            aspect_ratio=aspect_ratio,
         )
     else:
         cmd = build_youtube_export_command(input_path, output_path)
@@ -2239,13 +2302,19 @@ def export_youtube_deliverable(
     audio_filter: Optional[str] = None,
     metadata: Optional[tuple[str, ...]] = None,
     copy_audio: bool = False,
+    aspect_ratio: str = "16:9",
 ) -> bool:
     try:
         if not input_path:
             return False
-        if audio_filter is not None or metadata is not None or copy_audio:
+        if audio_filter is not None or metadata is not None or copy_audio or str(aspect_ratio or "").strip() == "9:16":
             return export_youtube_version(
-                input_path, output_path, audio_filter=audio_filter, metadata=metadata, copy_audio=copy_audio
+                input_path,
+                output_path,
+                audio_filter=audio_filter,
+                metadata=metadata,
+                copy_audio=copy_audio,
+                aspect_ratio=aspect_ratio,
             )
         return export_youtube_version(input_path, output_path)
     finally:
@@ -2646,21 +2715,25 @@ def build_render_command(
     frame_range: str,
     draft: bool = False,
     gl_mode: Optional[str] = None,
+    *,
+    composition_id: str = "AgentSkillsVideo",
+    entry_point: str = "",
+    scale_override: Optional[str] = None,
 ) -> list[str]:
     """Assemble the Remotion render command.
 
     Draft renders trade fidelity for speed: lower scale and JPEG frames so a full
     pipeline can be previewed quickly before committing to the high-quality pass.
     """
-    scale = DRAFT_RENDER_SCALE if draft else RENDER_SCALE
+    scale = scale_override if scale_override is not None else (DRAFT_RENDER_SCALE if draft else RENDER_SCALE)
     image_format = "jpeg" if draft else RENDER_IMAGE_FORMAT
     render_concurrency = str(min(int(RENDER_CONCURRENCY), os.cpu_count() or int(RENDER_CONCURRENCY)))
     effective_gl = gl_mode or RENDER_GL_MODE
-    cmd = [
-        "npx",
-        "remotion",
-        "render",
-        "AgentSkillsVideo",
+    cmd = ["npx", "remotion", "render"]
+    if entry_point:
+        cmd.append(entry_point)
+    cmd += [
+        composition_id,
         str(output_mp4),
         "--props",
         str(props_file),
@@ -3041,7 +3114,9 @@ def validate_request(req: VideoRequest) -> tuple[str, Optional[float]]:
     if len(topic) > MAX_TOPIC_CHARS:
         raise HTTPException(status_code=422, detail=f"topic is too long (max {MAX_TOPIC_CHARS} chars)")
 
-    seconds = normalize_target_seconds(getattr(req, "target_duration_seconds", None))
+    aspect_ratio = normalize_aspect_ratio(getattr(req, "aspect_ratio", None))
+    normalize_source_job_id(getattr(req, "source_job_id", None))
+    seconds = normalize_target_seconds(getattr(req, "target_duration_seconds", None), aspect_ratio=aspect_ratio)
     spine = normalize_spine_template(getattr(req, "spine_template", None))
     normalize_tts_voice(getattr(req, "tts_voice", None))
     normalize_tts_speed(getattr(req, "tts_speed", None))
@@ -3069,6 +3144,9 @@ def validate_request(req: VideoRequest) -> tuple[str, Optional[float]]:
             raise HTTPException(status_code=422, detail="Conflicting minute and second targets; use duration_minutes=0 with seconds")
         return topic, _minutes_from_seconds(seconds)
 
+    if aspect_ratio == "9:16" and (req.duration_minutes is None or int(req.duration_minutes) <= 0):
+        return topic, _minutes_from_seconds(60)
+
     duration: Optional[int] = req.duration_minutes
     if duration is not None and int(duration) <= 0:
         duration = None
@@ -3076,6 +3154,11 @@ def validate_request(req: VideoRequest) -> tuple[str, Optional[float]]:
         duration = int(duration)
         if duration < 1 or duration > 10:
             raise HTTPException(status_code=422, detail="duration_minutes must be between 1 and 10")
+        if aspect_ratio == "9:16" and duration > 1:
+            raise HTTPException(
+                status_code=422,
+                detail="duration_minutes must be 1 for 9:16 Shorts (or set target_duration_seconds between 45 and 90)",
+            )
     else:
         # No explicit duration: honour one written into the topic prompt
         # ("a 6 minute explainer", "4-8 minute video"); otherwise leave it to
@@ -3949,6 +4032,7 @@ def build_architect_prompt(
     motion_enabled: Optional[bool] = None,
     diagram_engine: str = "",
     learned_lessons: Optional[list[dict[str, Any]]] = None,
+    aspect_ratio: str = "16:9",
 ) -> str:
     """Storyboard/design pass: a director plans structure and visuals before any narration is written."""
     motion_guidance = ""
@@ -3961,12 +4045,22 @@ def build_architect_prompt(
         motion_guidance = (
             "DIAGRAM POLICY: Diagrams are OFF for this non-system topic — never choose diagram/architecture/workflow. "
         )
+    shorts_guidance = ""
+    is_short = normalize_aspect_ratio(aspect_ratio) == "9:16"
+    if is_short:
+        shorts_guidance = (
+            "VERTICAL SHORTS FORMAT (9:16, 45-75s): Plan 4-6 brisk, high-contrast beats (8-14 seconds each). "
+            "Open with the strongest contrast or hook in the first 2 seconds. Favor 'stat_contrast', 'metaphor', "
+            "'scoreboard', 'quote_wall', 'scorecard', 'benchmark', and 'comparison' — avoid wide multi-column tables "
+            "or dense multi-node architecture diagrams. "
+        )
     brief = (
         _format_brief(audience, key_points, tone)
         + _format_spine(spine_template)
         + _format_visual_focus(visual_focus)
         + _format_three_pilot_guidance(three_pilot_enabled)
         + motion_guidance
+        + shorts_guidance
         + format_lessons_for_prompt(learned_lessons)
     )
     if evidence_brief:
@@ -3976,7 +4070,10 @@ def build_architect_prompt(
             f"REQUEST CATEGORY: {intake_plan['request_category']}. "
             f"EDITORIAL ANGLE: {intake_plan.get('editorial_angle', '')} "
         )
-    min_sections, max_sections = _editorial_section_range(duration_minutes or DEFAULT_AUTO_DURATION_MINUTES)
+    if is_short:
+        min_sections, max_sections = 4, 6
+    else:
+        min_sections, max_sections = _editorial_section_range(duration_minutes or DEFAULT_AUTO_DURATION_MINUTES)
     max_diagrams = 0 if diagram_engine == "off" else max(1, int(max_sections * 0.4 + 0.5))
     if duration_minutes:
         duration_clause = f"planning a {_duration_label(duration_minutes)} "
@@ -4025,8 +4122,8 @@ def build_architect_prompt(
         + "Plan tool-specific examples only where supported; otherwise use disclosed non-executable pseudocode "
         + "or a conceptual visual, never invented monitoring-tool/dashboard commands. "
         + f"Return ONLY valid JSON: {{\"title\":\"...\",\"subtitle\":\"...\",\"narrative_arc\":\"one-sentence story spine\","
-        + "\"sections\":[{\"section_title\":\"2-5 words\",\"objective\":\"one sentence: what the viewer learns\","
-        + "\"visual_hint\":\"diagram|architecture|workflow|terminal|config|code|table|comparison|benchmark|leaderboard|scorecard|editorial|motion|concept\","
+        + "\"sections\":[{\"section_title\":\"2-5 words (wrap key emphasis word in ==phrase== for serif italic contrast)\",\"objective\":\"one sentence: what the viewer learns\","
+        + "\"visual_hint\":\"diagram|architecture|workflow|terminal|config|code|table|comparison|benchmark|leaderboard|scorecard|editorial|stat_contrast|quote_wall|scoreboard|metaphor|stinger|motion|concept\","
         + "\"visual_reason\":\"why this visual teaches this section best\","
         + "\"diagram_archetype\":\"layered-architecture|request-flow|pipeline|feedback-loop|hub-and-spoke\"}]}. "
         + f"Plan {min_sections}-{max_sections} crisp sections (target ~20-28 seconds per section so visuals stay brisk and engaging). "
@@ -4036,6 +4133,11 @@ def build_architect_prompt(
         + "Use a diagram ONLY where spatial structure (components, data flow, feedback) is the lesson itself. "
         + "Use 'benchmark' for quantitative model/tool score comparisons, 'leaderboard' for ranked evaluations, "
         + "'scorecard' for pricing/latency/safety metrics, 'editorial' for official doc/model-card excerpts paired with data, "
+        + "'stat_contrast' for bold big-number before/after leaps with a clear 'Impact:' takeaway, "
+        + "'quote_wall' for 1-3 real sourced investor/founder/developer reaction cards, "
+        + "'scoreboard' for head-to-head Model A vs Model B category rounds, "
+        + "'metaphor' for visual explanations using ratio strips, countdown timers, or crossed-out legacy workflows, "
+        + "'stinger' for crisp full-card chapter dividers (1 max per video), "
         + "'table' for criteria/feature/option matrices, 'comparison' for before/after or trade-off contrasts, "
         + "'terminal' for hands-on command walkthroughs, 'config' or 'code' for files a practitioner would write, "
         + "'concept' for big-idea framing with key bullets. "
@@ -4136,6 +4238,7 @@ def generate_video_blueprint(
     motion_enabled: Optional[bool] = None,
     diagram_engine: str = "",
     learned_lessons: Optional[list[dict[str, Any]]] = None,
+    aspect_ratio: str = "16:9",
 ) -> Optional[dict[str, Any]]:
     """Run the architect pass. Returns None (single-pass fallback) on any failure."""
     if not ARCHITECT_ENABLED:
@@ -4145,7 +4248,7 @@ def generate_video_blueprint(
                                     three_pilot_enabled=three_pilot_enabled,
                                     intake_plan=intake_plan, evidence_brief=evidence_brief,
                                     motion_enabled=motion_enabled, diagram_engine=diagram_engine,
-                                    learned_lessons=learned_lessons)
+                                    learned_lessons=learned_lessons, aspect_ratio=aspect_ratio)
     candidates = get_script_candidates(openai_api_key, model_override=model_override) if model_override else get_script_candidates(openai_api_key)
     for client, model, _provider in candidates:
         try:
@@ -4224,16 +4327,18 @@ def build_prompt(
     motion_enabled: Optional[bool] = None,
     diagram_engine: str = "",
     learned_lessons: Optional[list[dict[str, Any]]] = None,
+    aspect_ratio: str = "16:9",
 ) -> str:
     catalog = compact_claim_catalog(claim_catalog)
+    is_short = normalize_aspect_ratio(aspect_ratio) == "9:16"
     planned_sections = len(blueprint["sections"]) if blueprint and blueprint.get("sections") else 0
-    section_count = planned_sections or _target_section_count(duration_minutes)
+    section_count = planned_sections or (5 if is_short else _target_section_count(duration_minutes))
     target_seconds = _target_narration_seconds(duration_minutes)
     target_words = int(target_seconds * effective_narration_wps())
-    words_per_section = max(24, target_words // max(1, section_count))
+    words_per_section = max(18 if is_short else 24, target_words // max(1, section_count))
     min_section_words, max_section_words = _section_word_range(words_per_section)
     section_seconds = max(8, target_seconds // max(1, section_count))
-    section_range = f"exactly {section_count} sections" if planned_sections else f"{max(4, section_count - 1)}-{section_count} sections"
+    section_range = f"exactly {section_count} sections" if planned_sections else ("4-6 sections" if is_short else f"{max(4, section_count - 1)}-{section_count} sections")
     intake_brief = ""
     if isinstance(intake_plan, dict) and intake_plan.get("request_category"):
         intake_brief = (
@@ -4248,6 +4353,12 @@ def build_prompt(
     if diagram_engine == "off":
         policy_guidance += (
             "DIAGRAM POLICY: Diagrams are OFF — NEVER set visual_hint to 'diagram', 'architecture', or 'workflow'. "
+        )
+    if is_short:
+        policy_guidance += (
+            "VERTICAL SHORTS MODE (9:16): Keep every section punchy (8-14s), hook the viewer in the first 2 seconds, "
+            "and use mobile-friendly vertical scenes ('stat_contrast', 'metaphor', 'scoreboard', 'quote_wall', "
+            "'scorecard', 'benchmark', 'comparison', or crisp 'concept' cards). Avoid wide multi-column tables or dense diagrams. "
         )
     brief = (
         _format_brief(audience, key_points, tone)
@@ -4339,7 +4450,7 @@ def build_prompt(
         + "Deepen supported mechanisms and trade-offs, not invented facts or unsupported advanced tips. "
         + f"{brief}"
         + "Return ONLY valid JSON with schema: "
-        + "{\"title\":\"...\",\"subtitle\":\"...\",\"sections\":[{\"id\":\"s1\",\"text\":\"...\",\"content_kind\":\"unknown\",\"claim_ids\":[],\"code\":\"...\",\"config_snippet\":\"...\",\"command_list\":[\"...\"],\"key_points\":[\"...\"],\"table_headers\":[\"Area\",\"Before\",\"After\"],\"table_rows\":[[\"Triage\",\"Manual\",\"AI-assisted\"]],\"comparison_items\":[{\"label\":\"Before\",\"value\":\"Manual\",\"detail\":\"Raw alert review\"}],\"benchmark_chart\":{\"title\":\"...\",\"orientation\":\"horizontal\",\"items\":[{\"label\":\"Model A\",\"value\":61,\"display_value\":\"61\",\"tag\":\"thinking: xhigh\",\"highlight\":true}]},\"leaderboard_items\":[{\"rank\":1,\"name\":\"Model A\",\"score\":\"1,453\",\"highlight\":true}],\"metric_cards\":[{\"label\":\"Input Price\",\"value\":\"$3\",\"sublabel\":\"per 1M tokens\",\"badge\":\"Launch\",\"tone\":\"hero\"}],\"editorial_clipping\":{\"headline\":\"...\",\"excerpt\":\"...\",\"highlight_phrase\":\"...\",\"highlight_tone\":\"blue\",\"source_label\":\"Official Blog\"},\"code_callouts\":[{\"line\":3,\"label\":\"Key check\",\"tone\":\"risk\"}],\"source_citation\":\"Official Docs · Nov 2026\",\"diagram_nodes\":[{\"id\":\"n1\",\"label\":\"...\",\"kind\":\"service\",\"tone\":\"control\"}],\"diagram_edges\":[{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"...\"}],\"visual_hint\":\"code\",\"visual_icon\":\"terminal\",\"section_title\":\"Short Title\",\"duration_seconds\":15}]}. "
+        + "{\"title\":\"...\",\"subtitle\":\"...\",\"sections\":[{\"id\":\"s1\",\"text\":\"...\",\"content_kind\":\"unknown\",\"claim_ids\":[],\"code\":\"...\",\"config_snippet\":\"...\",\"command_list\":[\"...\"],\"key_points\":[\"...\"],\"table_headers\":[\"Area\",\"Before\",\"After\"],\"table_rows\":[[\"Triage\",\"Manual\",\"AI-assisted\"]],\"comparison_items\":[{\"label\":\"Before\",\"value\":\"Manual\",\"detail\":\"Raw alert review\"}],\"benchmark_chart\":{\"title\":\"...\",\"orientation\":\"horizontal\",\"items\":[{\"label\":\"Model A\",\"value\":61,\"display_value\":\"61\",\"tag\":\"thinking: xhigh\",\"highlight\":true}]},\"leaderboard_items\":[{\"rank\":1,\"name\":\"Model A\",\"score\":\"1,453\",\"highlight\":true}],\"metric_cards\":[{\"label\":\"Input Price\",\"value\":\"$3\",\"sublabel\":\"per 1M tokens\",\"badge\":\"Launch\",\"tone\":\"hero\"}],\"editorial_clipping\":{\"headline\":\"...\",\"excerpt\":\"...\",\"highlight_phrase\":\"...\",\"highlight_tone\":\"blue\",\"source_label\":\"Official Blog\"},\"stat_contrast\":{\"before_label\":\"Previous\",\"before_value\":\"$6.00\",\"after_label\":\"New\",\"after_value\":\"$2.00\",\"delta_badge\":\"-67%\",\"kicker\":\"Cuts daily run cost\",\"tone\":\"positive\"},\"quote_wall\":[{\"quote\":\"...\",\"author\":\"...\",\"role\":\"...\",\"source\":\"...\",\"highlight_phrase\":\"...\"}],\"scoreboard\":{\"left_name\":\"Model A\",\"right_name\":\"Model B\",\"left_score\":3,\"right_score\":2,\"rounds\":[{\"category\":\"Coding\",\"winner\":\"left\",\"note\":\"...\"}],\"verdict\":\"...\"},\"metaphor\":{\"kind\":\"ratio_strip\",\"headline\":\"...\",\"ratio_filled\":4,\"ratio_total\":5,\"items\":[\"Step 1\"]},\"stinger_data\":{\"chapter_number\":\"02\",\"chapter_title\":\"Why ==Cost== Matters\",\"kicker\":\"...\",\"surface\":\"cream\"},\"code_callouts\":[{\"line\":3,\"label\":\"Key check\",\"tone\":\"risk\"}],\"source_citation\":\"Official Docs · Nov 2026\",\"diagram_nodes\":[{\"id\":\"n1\",\"label\":\"...\",\"kind\":\"service\",\"tone\":\"control\"}],\"diagram_edges\":[{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"...\"}],\"visual_hint\":\"code\",\"visual_icon\":\"terminal\",\"section_title\":\"Short ==Title==\",\"duration_seconds\":15}]}. "
         + f"Use {section_range}. Hard duration budget: total narration must fit within {target_seconds} seconds, leaving room for transitions and outro. "
         + f"Target narration words: about {target_words} words total. "
         + f"NARRATION LENGTH (MANDATORY): each section's 'text' must contain {min_section_words}-{max_section_words} words of narration. "
@@ -4348,21 +4459,26 @@ def build_prompt(
         + "The 'code' field is optional. If the topic involves programming, scripts, or technical tutorials, include a 'code' field with the relevant code snippet to display alongside the narration text. "
         + "If the topic is non-technical, omit the 'code' field. Do not force code snippets if they aren't relevant. "
         + "VISUAL FIELDS (REQUIRED for every section): "
-        + "- 'section_title': A short 2-5 word title for this section (displayed on screen while narrator speaks). "
-        + "- 'visual_hint': One of: 'code', 'diagram', 'architecture', 'terminal', 'concept', 'motion', 'comparison', 'benchmark', 'leaderboard', 'scorecard', 'editorial', 'list', 'demo', 'workflow', 'config', 'timeline', 'table'. "
+        + "- 'section_title': A short 2-5 word title for this section (optional: wrap 1-2 emphasis words in ==phrase== for serif italic contrast). "
+        + "- 'visual_hint': One of: 'code', 'diagram', 'architecture', 'terminal', 'concept', 'motion', 'comparison', 'benchmark', 'leaderboard', 'scorecard', 'editorial', 'stat_contrast', 'quote_wall', 'scoreboard', 'metaphor', 'stinger', 'list', 'demo', 'workflow', 'config', 'timeline', 'table'. "
         + "  Choose the most fitting hint for each section and vary hints across sections instead of repeating one style. "
-        + "  Use 'benchmark' for quantitative score bars, 'leaderboard' for ranked results, 'scorecard' for metric/pricing cards, 'editorial' for official clipping + data split-screen, 'architecture' or 'diagram' when explaining systems/components, 'workflow' for step-by-step flows, 'terminal' for commands, 'config' for YAML/JSON/TOML snippets. "
+        + "  Use 'benchmark' for quantitative score bars, 'leaderboard' for ranked results, 'scorecard' for metric/pricing cards, 'editorial' for official clipping + data split-screen, 'stat_contrast' for before/after hero metric leaps, 'quote_wall' for sourced reaction quotes, 'scoreboard' for round-by-round head-to-head comparisons, 'metaphor' for ratio strips / timers / replaces crossing cards, 'stinger' for chapter dividers, 'architecture' or 'diagram' when explaining systems/components, 'workflow' for step-by-step flows, 'terminal' for commands, 'config' for YAML/JSON/TOML snippets. "
         + "PROFESSIONAL VISUAL MIX (MANDATORY): Use at least 3 different visual_hint values across the video. "
         + "'diagram', 'architecture', and 'workflow' ALL render as a diagram on screen — they count as ONE visual family. "
         + "No more than 40% of sections may be diagram-family in total, and no two consecutive sections may both be diagram-family. "
         + "Reserve diagrams for sections where spatial structure (components, data flow, feedback) is itself the lesson; "
-        + "elsewhere prefer benchmarks, editorial split-screens, scorecards, leaderboards, tables, comparisons, terminal walkthroughs, config/code files, or concept bullets. "
+        + "elsewhere prefer benchmarks, editorial split-screens, stat_contrast, quote_wall, scoreboard, metaphor, scorecards, leaderboards, tables, comparisons, terminal walkthroughs, config/code files, or concept bullets. "
         + visual_depth_rule
         + "Never make every section a diagram. "
         + "If visual_hint is 'table', provide table_headers with 2-4 headers and table_rows with 2-5 rows. "
         + "If visual_hint is 'comparison', provide comparison_items with 2-4 objects containing label, value, and detail. "
         + "If visual_hint is 'benchmark', provide benchmark_chart (ONLY with numeric values supported by catalog claims or explicitly disclosed illustrative numbers). "
         + "If visual_hint is 'leaderboard', provide leaderboard_items (2-6 ranked rows). If visual_hint is 'scorecard', provide metric_cards (2-4 cards). If visual_hint is 'editorial', provide editorial_clipping with an exact/faithful short excerpt and highlight_phrase, optionally paired with benchmark_chart/metric_cards/leaderboard_items. "
+        + "If visual_hint is 'stat_contrast', provide stat_contrast with before_label, before_value, after_label, after_value, optional delta_badge, and kicker. "
+        + "If visual_hint is 'quote_wall', provide quote_wall (1-3 sourced cards with quote, author, optional role/source/highlight_phrase). "
+        + "If visual_hint is 'scoreboard', provide scoreboard (left_name, right_name, left_score, right_score, 1-5 rounds with category/winner/note). "
+        + "If visual_hint is 'metaphor', provide metaphor (kind='ratio_strip'|'radial_timer'|'replaces_crossing', headline, plus kind-specific fields). "
+        + "If visual_hint is 'stinger', provide stinger_data (chapter_number, chapter_title, optional kicker, surface='cream'|'accent'|'dark'). "
         + "DIAGRAM QUALITY: Never use only 2 nodes. Diagram, architecture, and workflow sections should have 4-5 concrete nodes (minimum 3). "
         + "- 'visual_icon': A single keyword for the section's icon (e.g. 'server', 'database', 'lock', 'code', 'terminal', 'cloud', 'cpu', 'network', 'file', 'shield', 'rocket', 'settings', 'layers', 'zap', 'globe', 'git-branch'). Must be a valid lucide icon name. "
         + "- 'key_points': 2-4 short on-screen bullets (2-6 words each) that make the scene clearer and more concrete. "
@@ -5110,6 +5226,176 @@ def _sanitize_code_callouts(value: Any, max_lines: int) -> list[dict[str, Any]]:
     return callouts
 
 
+def _sanitize_stat_contrast(value: Any) -> Optional[dict[str, str]]:
+    if not isinstance(value, dict):
+        return None
+    before_label = " ".join(str(value.get("before_label", "")).split()).strip()[:60]
+    before_value = " ".join(str(value.get("before_value", "")).split()).strip()[:32]
+    after_label = " ".join(str(value.get("after_label", "")).split()).strip()[:60]
+    after_value = " ".join(str(value.get("after_value", "")).split()).strip()[:32]
+    kicker = " ".join(str(value.get("kicker", "")).split()).strip()[:120]
+    if not (before_label and before_value and after_label and after_value and kicker):
+        return None
+    out: dict[str, str] = {
+        "before_label": before_label,
+        "before_value": before_value,
+        "after_label": after_label,
+        "after_value": after_value,
+        "kicker": kicker,
+    }
+    delta_badge = " ".join(str(value.get("delta_badge", "")).split()).strip()[:32]
+    if delta_badge:
+        out["delta_badge"] = delta_badge
+    tone = str(value.get("tone", "")).strip().lower()
+    if tone in {"positive", "warning", "neutral"}:
+        out["tone"] = tone
+    return out
+
+
+def _sanitize_quote_wall(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    quotes: list[dict[str, str]] = []
+    for raw in value:
+        if not isinstance(raw, dict):
+            continue
+        quote = " ".join(str(raw.get("quote", "")).split()).strip()[:220]
+        author = " ".join(str(raw.get("author", "")).split()).strip()[:60]
+        if not quote or not author:
+            continue
+        entry: dict[str, str] = {"quote": quote, "author": author}
+        role = " ".join(str(raw.get("role", "")).split()).strip()[:60]
+        if role:
+            entry["role"] = role
+        source = " ".join(str(raw.get("source", "")).split()).strip()[:60]
+        if source:
+            entry["source"] = source
+        highlight_phrase = " ".join(str(raw.get("highlight_phrase", "")).split()).strip()[:80]
+        if highlight_phrase:
+            entry["highlight_phrase"] = highlight_phrase
+        quotes.append(entry)
+        if len(quotes) >= 3:
+            break
+    return quotes
+
+
+def _sanitize_scoreboard(value: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(value, dict):
+        return None
+    left_name = " ".join(str(value.get("left_name", "")).split()).strip()[:48]
+    right_name = " ".join(str(value.get("right_name", "")).split()).strip()[:48]
+    raw_rounds = value.get("rounds")
+    if not left_name or not right_name or not isinstance(raw_rounds, list):
+        return None
+    rounds: list[dict[str, str]] = []
+    computed_left = 0
+    computed_right = 0
+    for raw in raw_rounds:
+        if not isinstance(raw, dict):
+            continue
+        category = " ".join(str(raw.get("category", "")).split()).strip()[:64]
+        winner = str(raw.get("winner", "")).strip().lower()
+        if not category or winner not in {"left", "right", "tie"}:
+            continue
+        if winner == "left":
+            computed_left += 1
+        elif winner == "right":
+            computed_right += 1
+        r_entry: dict[str, str] = {"category": category, "winner": winner}
+        note = " ".join(str(raw.get("note", "")).split()).strip()[:72]
+        if note:
+            r_entry["note"] = note
+        rounds.append(r_entry)
+        if len(rounds) >= 5:
+            break
+    if not rounds:
+        return None
+    try:
+        left_score = int(value.get("left_score")) if value.get("left_score") is not None else computed_left
+    except (TypeError, ValueError):
+        left_score = computed_left
+    try:
+        right_score = int(value.get("right_score")) if value.get("right_score") is not None else computed_right
+    except (TypeError, ValueError):
+        right_score = computed_right
+    left_score = max(0, min(20, left_score))
+    right_score = max(0, min(20, right_score))
+    out: dict[str, Any] = {
+        "left_name": left_name,
+        "right_name": right_name,
+        "left_score": left_score,
+        "right_score": right_score,
+        "rounds": rounds,
+    }
+    verdict = " ".join(str(value.get("verdict", "")).split()).strip()[:120]
+    if verdict:
+        out["verdict"] = verdict
+    return out
+
+
+def _sanitize_metaphor(value: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(value, dict):
+        return None
+    kind = str(value.get("kind", "")).strip().lower()
+    headline = " ".join(str(value.get("headline", "")).split()).strip()[:96]
+    if kind not in {"ratio_strip", "radial_timer", "replaces_crossing"} or not headline:
+        return None
+    out: dict[str, Any] = {"kind": kind, "headline": headline}
+    sublabel = " ".join(str(value.get("sublabel", "")).split()).strip()[:110]
+    if sublabel:
+        out["sublabel"] = sublabel
+    if value.get("ratio_total") is not None:
+        try:
+            ratio_total = max(2, min(8, int(value["ratio_total"])))
+            out["ratio_total"] = ratio_total
+        except (TypeError, ValueError):
+            pass
+    if value.get("ratio_filled") is not None:
+        try:
+            cap = int(out.get("ratio_total", 8))
+            ratio_filled = max(1, min(cap, int(value["ratio_filled"])))
+            out["ratio_filled"] = ratio_filled
+        except (TypeError, ValueError):
+            pass
+    timer_value = " ".join(str(value.get("timer_value", "")).split()).strip()[:24]
+    if timer_value:
+        out["timer_value"] = timer_value
+    timer_unit = " ".join(str(value.get("timer_unit", "")).split()).strip()[:36]
+    if timer_unit:
+        out["timer_unit"] = timer_unit
+    legacy_label = " ".join(str(value.get("legacy_label", "")).split()).strip()[:64]
+    if legacy_label:
+        out["legacy_label"] = legacy_label
+    modern_label = " ".join(str(value.get("modern_label", "")).split()).strip()[:64]
+    if modern_label:
+        out["modern_label"] = modern_label
+    raw_items = value.get("items")
+    if isinstance(raw_items, list):
+        items = [" ".join(str(x).split()).strip()[:48] for x in raw_items if str(x or "").strip()][:6]
+        if items:
+            out["items"] = items
+    return out
+
+
+def _sanitize_stinger_data(value: Any) -> Optional[dict[str, str]]:
+    if not isinstance(value, dict):
+        return None
+    chapter_title = " ".join(str(value.get("chapter_title", "")).split()).strip()[:90]
+    if not chapter_title:
+        return None
+    out: dict[str, str] = {"chapter_title": chapter_title}
+    chapter_number = " ".join(str(value.get("chapter_number", "")).split()).strip()[:12]
+    if chapter_number:
+        out["chapter_number"] = chapter_number
+    kicker = " ".join(str(value.get("kicker", "")).split()).strip()[:110]
+    if kicker:
+        out["kicker"] = kicker
+    surface = str(value.get("surface", "")).strip().lower()
+    if surface in {"cream", "accent", "dark"}:
+        out["surface"] = surface
+    return out
+
+
 def _sanitize_source_citation(value: Any) -> str:
     if not isinstance(value, str):
         return ""
@@ -5177,6 +5463,11 @@ def _clear_visual_payload(section: dict) -> None:
         "leaderboard_items",
         "metric_cards",
         "editorial_clipping",
+        "stat_contrast",
+        "quote_wall",
+        "scoreboard",
+        "metaphor",
+        "stinger_data",
         "code_callouts",
     ):
         section.pop(key, None)
@@ -5184,7 +5475,17 @@ def _clear_visual_payload(section: dict) -> None:
 
 def _convert_diagram_section(section: dict) -> None:
     """Re-home an over-quota diagram section onto its best non-diagram payload."""
-    if section.get("editorial_clipping"):
+    if section.get("stinger_data"):
+        hint, icon = "stinger", "bookmark"
+    elif section.get("stat_contrast"):
+        hint, icon = "stat_contrast", "trending-up"
+    elif section.get("quote_wall"):
+        hint, icon = "quote_wall", "message-square"
+    elif section.get("scoreboard"):
+        hint, icon = "scoreboard", "award"
+    elif section.get("metaphor"):
+        hint, icon = "metaphor", "layers"
+    elif section.get("editorial_clipping"):
         hint, icon = "editorial", "file-text"
     elif section.get("benchmark_chart"):
         hint, icon = "benchmark", "bar-chart-2"
@@ -5281,6 +5582,16 @@ def _apply_professional_visual_balance(
             section["visual_hint"] = "concept"
         if hint == "editorial" and not section.get("editorial_clipping"):
             section["visual_hint"] = "benchmark" if section.get("benchmark_chart") else "concept"
+        if hint == "stat_contrast" and not section.get("stat_contrast"):
+            section["visual_hint"] = "concept"
+        if hint == "quote_wall" and not section.get("quote_wall"):
+            section["visual_hint"] = "concept"
+        if hint == "scoreboard" and not section.get("scoreboard"):
+            section["visual_hint"] = "concept"
+        if hint == "metaphor" and not section.get("metaphor"):
+            section["visual_hint"] = "concept"
+        if hint == "stinger" and not section.get("stinger_data"):
+            section["visual_hint"] = "concept"
 
     preserve_motion = motion_enabled is not False and (
         normalize_visual_focus(visual_focus) == "motion"
@@ -5295,7 +5606,10 @@ def _apply_professional_visual_balance(
             used_replacements.add(index)
     preserve_editorial = normalize_visual_focus(visual_focus) == "editorial"
     preserve_tables = normalize_visual_focus(visual_focus) in {"tables", "comparison"}
-    concrete_hints = {"terminal", "config", "code", "benchmark", "leaderboard", "scorecard", "editorial"}
+    concrete_hints = {
+        "terminal", "config", "code", "benchmark", "leaderboard", "scorecard", "editorial",
+        "stat_contrast", "quote_wall", "scoreboard", "metaphor", "stinger",
+    }
     existing_concrete = [s for s in sections if s.get("visual_hint") in concrete_hints]
     allow_technical_injection = technical and _audience_profile(audience) == "technical"
     if allow_technical_injection and not preserve_motion and not preserve_editorial and not preserve_tables and len(existing_concrete) < 2:
@@ -5531,6 +5845,21 @@ def normalize_sections(
         editorial_clipping = _sanitize_editorial_clipping(section.get("editorial_clipping"))
         if editorial_clipping:
             sec_data["editorial_clipping"] = editorial_clipping
+        stat_contrast = _sanitize_stat_contrast(section.get("stat_contrast"))
+        if stat_contrast:
+            sec_data["stat_contrast"] = stat_contrast
+        quote_wall = _sanitize_quote_wall(section.get("quote_wall"))
+        if quote_wall:
+            sec_data["quote_wall"] = quote_wall
+        scoreboard = _sanitize_scoreboard(section.get("scoreboard"))
+        if scoreboard:
+            sec_data["scoreboard"] = scoreboard
+        metaphor = _sanitize_metaphor(section.get("metaphor"))
+        if metaphor:
+            sec_data["metaphor"] = metaphor
+        stinger_data = _sanitize_stinger_data(section.get("stinger_data"))
+        if stinger_data:
+            sec_data["stinger_data"] = stinger_data
         snippet_text = sec_data.get("config_snippet") or sec_data.get("code") or ""
         if snippet_text and "code_callouts" in section:
             code_callouts = _sanitize_code_callouts(section.get("code_callouts"), len(snippet_text.splitlines()))
@@ -5566,6 +5895,11 @@ def normalize_sections(
             and not sec_data.get("leaderboard_items")
             and not sec_data.get("metric_cards")
             and not sec_data.get("editorial_clipping")
+            and not sec_data.get("stat_contrast")
+            and not sec_data.get("quote_wall")
+            and not sec_data.get("scoreboard")
+            and not sec_data.get("metaphor")
+            and not sec_data.get("stinger_data")
         ):
             sec_data["visual_hint"] = "concept"
 
@@ -5781,6 +6115,11 @@ def _build_composition_section_payload(
         "leaderboard_items",
         "metric_cards",
         "editorial_clipping",
+        "stat_contrast",
+        "quote_wall",
+        "scoreboard",
+        "metaphor",
+        "stinger_data",
         "code_callouts",
         "source_citation",
         "content_kind",
@@ -6308,7 +6647,12 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
     )
 
     try:
-        requested_seconds = normalize_target_seconds(request_meta.get("target_duration_seconds"))
+        requested_aspect_ratio = normalize_aspect_ratio(request_meta.get("aspect_ratio"))
+        requested_source_job_id = normalize_source_job_id(request_meta.get("source_job_id"))
+        shorts_mode = requested_aspect_ratio == "9:16"
+        requested_seconds = normalize_target_seconds(request_meta.get("target_duration_seconds"), aspect_ratio=requested_aspect_ratio)
+        if shorts_mode and not requested_seconds and not duration_minutes:
+            requested_seconds = 60
         if requested_seconds:
             duration_minutes = _minutes_from_seconds(requested_seconds)
         requested_presenter = normalize_presenter(request_meta.get("presenter"))
@@ -6359,8 +6703,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             effective_motion_enabled: Optional[bool] = (
                 False if requested_motion_mode == "off" else (True if (requested_motion_mode == "on" or explicit_three_true or requested_three_d_mode == "on") else None)
             )
-            effective_three_pilot_enabled = bool(explicit_three_true or requested_three_d_mode == "on")
-            effective_diagram_engine = requested_diagram_engine or ("drawio" if explicit_drawio_true else "auto")
+            effective_three_pilot_enabled = False if shorts_mode and not explicit_three_true else bool(explicit_three_true or requested_three_d_mode == "on")
+            effective_diagram_engine = ("off" if (shorts_mode and not explicit_drawio_true and requested_diagram_engine != "drawio") else requested_diagram_engine) or ("drawio" if explicit_drawio_true else "auto")
             if not fixed_showcase:
                 stage = _enter_stage("decision")
                 update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
@@ -6557,6 +6901,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     blueprint_kwargs["reasoning_effort"] = effective_reasoning_effort
                 if active_lessons:
                     blueprint_kwargs["learned_lessons"] = active_lessons
+                if shorts_mode:
+                    blueprint_kwargs["aspect_ratio"] = "9:16"
                 blueprint = generate_video_blueprint(
                     job_dir,
                     topic,
@@ -6600,6 +6946,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     prompt_kwargs["diagram_engine"] = effective_diagram_engine
                 if script_lessons:
                     prompt_kwargs["learned_lessons"] = script_lessons
+                if shorts_mode:
+                    prompt_kwargs["aspect_ratio"] = "9:16"
                 prompt = build_prompt(
                     topic,
                     duration_minutes,
@@ -6844,6 +7192,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 composition_data["theme_palette"] = effective_theme_palette
             if requested_frame_color:
                 composition_data["frame_color"] = requested_frame_color
+            if shorts_mode:
+                composition_data["aspect_ratio"] = "9:16"
             if claim_linkage == "tracked":
                 composition_data["claim_schema_version"] = CLAIM_SCHEMA_VERSION
 
@@ -7429,7 +7779,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     composition_data["diagram_warnings"] = diagram_warnings
 
             caption_output = None
-            if bool(request_meta.get("captions_enabled")):
+            if bool(request_meta.get("captions_enabled")) or (shorts_mode and request_meta.get("captions_enabled") is not False):
                 caption_output = timeline_subtitles(
                     timeline,
                     max_chars_per_second=SUBTITLE_MAX_CHARS_PER_SECOND,
@@ -7488,6 +7838,18 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 seo_metadata["youtube_description"] = _append_footer_to_description(
                     str(seo_metadata.get("youtube_description", "")), requested_description_footer
                 )
+            if shorts_mode:
+                tags_list = list(seo_metadata.get("youtube_tags") or [])
+                if not any(str(t).strip().lower() == "shorts" for t in tags_list):
+                    tags_list = ["Shorts", *tags_list][:15]
+                seo_metadata["youtube_tags"] = tags_list
+                hashtags_list = list(seo_metadata.get("hashtags") or [])
+                if not any(str(h).strip().lower() == "#shorts" for h in hashtags_list):
+                    hashtags_list = ["#Shorts", *hashtags_list]
+                seo_metadata["hashtags"] = hashtags_list
+                desc_str = str(seo_metadata.get("youtube_description", "")).strip()
+                if "#shorts" not in desc_str.lower():
+                    seo_metadata["youtube_description"] = (desc_str + "\n\n#Shorts").strip()
             _atomic_write_json(job_dir / "seo.json", seo_metadata)
 
             stage = _enter_stage("text_checks")
@@ -7511,7 +7873,21 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 and beat.get("focal_target", {}).get("three_pilot_enabled") is True
                 for sec in composition_data["sections"] for beat in sec["beats"]
             )
-            if uses_three_pilot and RENDER_GL_MODE == "swiftshader":
+            if shorts_mode:
+                run_command(
+                    build_render_command(
+                        output_mp4,
+                        props_file,
+                        frame_range,
+                        draft=draft,
+                        composition_id="ShortsVideo",
+                        entry_point="src/shorts-index.tsx",
+                        scale_override="1.0",
+                    ),
+                    stage=stage,
+                    cwd=REMOTION_DIR,
+                )
+            elif uses_three_pilot and RENDER_GL_MODE == "swiftshader":
                 if not render_pilot_ranges(output_mp4, props_file, timeline, composition_data,
                         enabled=True, gl_mode=RENDER_GL_MODE, build_render_command=build_render_command,
                         run_command=run_command, remotion_dir=REMOTION_DIR, ffprobe_timeout=FFPROBE_TIMEOUT_SECONDS,
@@ -7606,13 +7982,18 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     yt_copy_audio = bool(program_audio_normalized and not music_applied and yt_audio_filter is None)
                     yt_inline_metadata = True
                     yt_meta = (yt_title, yt_desc, topic, requested_presenter) if requested_presenter else (yt_title, yt_desc, topic)
+                    yt_export_kwargs: dict[str, Any] = {
+                        "audio_filter": yt_audio_filter,
+                        "metadata": yt_meta,
+                        "copy_audio": yt_copy_audio,
+                    }
+                    if shorts_mode:
+                        yt_export_kwargs["aspect_ratio"] = "9:16"
                     youtube_exported = export_youtube_deliverable(
                         youtube_export_source,
                         youtube_output,
                         youtube_premix,
-                        audio_filter=yt_audio_filter,
-                        metadata=yt_meta,
-                        copy_audio=yt_copy_audio,
+                        **yt_export_kwargs,
                     )
 
                 # Embed MP4 metadata
@@ -7653,8 +8034,12 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 scale_float = float(active_render_scale)
             except Exception:
                 scale_float = 1.0
-            expected_width = int(round(1920 * scale_float))
-            expected_height = int(round(1080 * scale_float))
+            if shorts_mode:
+                expected_width = 1080
+                expected_height = 1920
+            else:
+                expected_width = int(round(1920 * scale_float))
+                expected_height = int(round(1080 * scale_float))
             media_verification = verify_rendered_media(
                 output_mp4,
                 run_subprocess_fn=run_subprocess,
@@ -7730,6 +8115,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "thumbnail_props_path": "thumbnail_props.json" if (job_dir / "thumbnail_props.json").exists() else None,
                     "youtube_exported": youtube_exported,
                     "youtube_source": youtube_source_label,
+                    "aspect_ratio": requested_aspect_ratio,
+                    **({"source_job_id": requested_source_job_id} if requested_source_job_id else {}),
                     "draft": draft,
                     "tts_provider": speech_provenance["provider"],
                     "tts_model": speech_provenance["model"],
@@ -7833,6 +8220,8 @@ def _submit_video(req: VideoRequest):
                     "n8n_execution_id": execution_id,
                     "target_duration_seconds": brief["target_duration_seconds"],
                     "spine_template": brief["spine_template"],
+                    "aspect_ratio": brief.get("aspect_ratio", "16:9"),
+                    **({"source_job_id": brief["source_job_id"]} if brief.get("source_job_id") else {}),
                 })
                 complete_submission(DATA_DIR, record)
                 result = {"job_id": record["job_id"], "status": "queued", "reused": False,

@@ -26,14 +26,14 @@ Any new agent session picking up this plan after a context/turn limit MUST follo
 
 | Sub-Wave | Scope | Status | Commit / Release |
 |---|---|---|---|
-| **Wave 1.1** | High-CTR thumbnail archetypes (`bold_banner`, `split_vs`), generic-hook ban, clean subtitle fitting, concrete visual prompts | `[x]` Done (uncommitted) | Pending local commit |
-| **Wave 1.2** | Anti-whitepaper story hooks, everyday metric translation, faster editorial pacing, Gate 1 verifier guardrails (`thin_comparison_panel`, `ungrounded_comparison_entity`) | `[x]` Done (uncommitted) | Pending local commit |
-| **Wave 1.3** | Topic Scout dual-angle framing (Public vs Technical) stored in `_memory/topics.sqlite` and wired to Studio Audience picker buttons | `[x]` Done (uncommitted) | Pending local commit |
-| **Wave 2.1** | Local vendored editorial serif font (`Instrument Serif` / `Playfair Display` italic) + font manifest + mixed sans/italic-serif headline helper | `[ ]` Pending | — |
-| **Wave 2.2** | High-contrast & light-card Remotion palettes (`editorial-contrast`, `studio-cobalt`) + borderless/white-card styling + warm-cream beat resets | `[ ]` Pending | — |
-| **Wave 2.3** | 5 editorial Remotion scene primitives (`KineticStatContrast`, `QuoteReactionWall`, `ScoreboardTracker`, `VisualMetaphorCard`, `ChapterStinger`) + beat/verifier wiring | `[ ]` Pending | — |
-| **Wave 3.1** | Native 9:16 vertical `ShortsVideo.tsx` Remotion composition (`1080x1920`), word-highlighted bottom captions, `aspect_ratio` end-to-end transport | `[ ]` Pending | — |
-| **Wave 3.2** | Studio one-click **"Generate 60s Short"** from Trending Topics & completed jobs + companion Short metadata/linking | `[ ]` Pending | — |
+| **Wave 1.1** | High-CTR thumbnail archetypes (`bold_banner`, `split_vs`), generic-hook ban, clean subtitle fitting, concrete visual prompts | `[x]` Done (committed) | `f8f360a` |
+| **Wave 1.2** | Anti-whitepaper story hooks, everyday metric translation, faster editorial pacing, Gate 1 verifier guardrails (`thin_comparison_panel`, `ungrounded_comparison_entity`) | `[x]` Done (committed) | `f8f360a` |
+| **Wave 1.3** | Topic Scout dual-angle framing (Public vs Technical) stored in `_memory/topics.sqlite` and wired to Studio Audience picker buttons | `[x]` Done (committed) | `f8f360a` |
+| **Wave 2.1** | Local vendored editorial serif font (`Instrument Serif` / `Playfair Display` italic) + font manifest + mixed sans/italic-serif headline helper | `[x]` Done (verified locally, uncommitted) | Pending local commit |
+| **Wave 2.2** | High-contrast & light-card Remotion palettes (`editorial-contrast`, `studio-cobalt`) + borderless/white-card styling + warm-cream beat resets | `[x]` Done (verified locally, uncommitted) | Pending local commit |
+| **Wave 2.3** | 5 editorial Remotion scene primitives (`KineticStatContrast`, `QuoteReactionWall`, `ScoreboardTracker`, `VisualMetaphorCard`, `ChapterStinger`) + beat/verifier wiring | `[x]` Done (verified locally, uncommitted) | Pending local commit |
+| **Wave 3.1** | Native 9:16 vertical `ShortsVideo.tsx` Remotion composition (`1080x1920`), word-highlighted bottom captions, `aspect_ratio` end-to-end transport | `[x]` Done (verified locally, uncommitted) | Pending local commit |
+| **Wave 3.2** | Studio one-click **"Generate 60s Short"** from Trending Topics & completed jobs + companion Short metadata/linking | `[x]` Done (verified locally, uncommitted) | Pending local commit |
 
 ---
 
@@ -167,7 +167,7 @@ Any new agent session picking up this plan after a context/turn limit MUST follo
 ### Wave 3.1 — `aspect_ratio` End-to-End Transport & `ShortsVideo.tsx` Vertical Composition
 - **Files:**
   - `video-factory/remotion/src/compositions/ShortsVideo.tsx` (1080×1920 vertical layout: top-third mixed-serif hook/title, middle visual stage supporting `KineticStatContrast`, `VisualMetaphorCard`, `BeforeAfter` comparison, `ScoreboardTracker`, `QuoteReactionWall`, and `ChapterStinger` numbered `01..05` cards; bottom safe zone with word-highlighted karaoke captions + progress dots; respects YouTube Shorts UI safe margins: bottom 340px / right 140px clear of interactive cards).
-  - `video-factory/remotion/src/Root.tsx` (register additive `<Composition id="ShortsVideo" width={1080} height={1920} ... />` without mutating `AgentSkillsVideo` or `ThumbnailStill` defaults).
+  - `video-factory/remotion/src/shorts-index.tsx` (dedicated entry point registering `<Composition id="ShortsVideo" width={1080} height={1920} ... />` without mutating `Root.tsx` so legacy Node loader tests keep `AgentSkillsVideo` & `ThumbnailStill` isolated).
   - `video-factory/app/video_factory/server.py`, `scripts/n8n_bridge.py`, `scripts/videojob.py`, `scripts/build_production_workflow.py`, `workflows/video-factory-production.json`:
     - Add optional `aspect_ratio: "16:9" | "9:16"` (default `"16:9"`, omitted from `request_hash` when `"16:9"` to preserve legacy hash parity).
     - When `aspect_ratio == "9:16"`: cap default duration to `60s` (`45–85s`), enable crisp word-highlighted captions by default (`captions_enabled=True`), select `ShortsVideo` composition at `1080x1920` (scale `1.0`), fast 4–6 beat pacing, and vertical-safe FFmpeg YouTube delivery profile (`1080x1920` H.264 High + 128k AAC `-14 LUFS`).
@@ -182,3 +182,13 @@ Any new agent session picking up this plan after a context/turn limit MUST follo
   - Add a compact **"Generate Short (9:16)"** button alongside **Generate Video** on each Trending AI Topics card (respecting the card's selected Audience button and using public framing by default for Shorts!) AND a **"Create 60s Short from Job"** button on completed 16:9 jobs in Studio preview.
   - Display a `9:16 Short` badge on vertical jobs in Studio Recent Jobs + vertical phone-frame preview player styling (`max-width: 360px` centered).
 - **Exit Criteria:** Full Studio HTTP + JS `node --check` tests, release verification (`test_video_factory_release.py`), and end-to-end offline dry-run verification.
+
+---
+
+## Session Resume Log
+
+- **2026-12-13 — Wave 1 (`1.1`–`1.3`):** Committed locally at `f8f360a` on `professional-youtube-video-pipeline`.
+- **2026-12-13 — Waves 2 & 3 (`2.1`–`2.3`, `3.1`–`3.2`):** Implemented and verified locally across all production modules, Remotion compositions/scenes, n8n workflow export, Topic Scout SQLite migration, and Studio Shorts endpoints/UI (uncommitted; NOT yet deployed).
+  - Registered `ShortsVideo` (`1080x1920`) via dedicated `video-factory/remotion/src/shorts-index.tsx` instead of `Root.tsx`.
+  - Verification passed locally: `py_compile` across 13 modified/new Python files, `npx tsc --noEmit` (`0` errors), `node ../../tests/remotion_thumbnail_contract.cjs` (`12/12` checks pass), and `248/248` unit/integration tests across 17 suites (`test_wave2_editorial_system.py`, `test_wave3_shorts_pipeline.py`, `test_editorial_visuals.py`, `test_final_text_checks.py`, `test_verifier_and_lesson_memory.py`, `test_decision_engine.py`, `test_structured_brief_targets.py`, `test_creative_brief_forwarding.py`, `test_production_workflow.py`, `test_video_factory_release.py`, `test_video_factory_offline_media.py`, `test_claim_references.py`, `test_remotion_visual_contract.py`, `test_topic_thumbnail_and_operator_upload.py`, `test_topic_scout.py`, `test_video_factory_studio.py`, `test_video_factory_quality.py`).
+  - Remaining approval gates: (1) local git commit checkpoint(s) for Waves 2 & 3, and (2) live deployment/rollout of the video-factory release (`00748fdfcee477e08e7fded8` remains live).

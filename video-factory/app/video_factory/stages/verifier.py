@@ -118,6 +118,18 @@ def _comparison_entity_labels(section: dict[str, Any]) -> list[str]:
                 lbl = str(item.get("label") or "").strip()
                 if lbl:
                     labels.append(lbl)
+    board = section.get("scoreboard")
+    if isinstance(board, dict):
+        for k in ("left_name", "right_name"):
+            lbl = str(board.get(k) or "").strip()
+            if lbl:
+                labels.append(lbl)
+    sc = section.get("stat_contrast")
+    if isinstance(sc, dict):
+        for k in ("before_label", "after_label"):
+            lbl = str(sc.get(k) or "").strip()
+            if lbl:
+                labels.append(lbl)
     return labels
 
 
@@ -132,6 +144,26 @@ def _estimate_wrapped_lines(text: str, width_px: float, font_size: float) -> int
 
 def _item_labels_for_section(section: dict[str, Any]) -> tuple[str, list[str]]:
     """Return (panel_kind, primary_labels) for visible structured panels."""
+    sc = section.get("stat_contrast")
+    if isinstance(sc, dict) and str(sc.get("before_value") or "").strip() and str(sc.get("after_value") or "").strip():
+        return "stat_contrast", [
+            str(sc.get("before_label") or "").strip(),
+            str(sc.get("after_label") or "").strip(),
+        ]
+    qw = section.get("quote_wall")
+    if isinstance(qw, list) and qw:
+        return "quote_wall", [
+            str(q.get("author") or q.get("source") or "").strip()
+            for q in qw[:3]
+            if isinstance(q, dict)
+        ]
+    board = section.get("scoreboard")
+    if isinstance(board, dict) and isinstance(board.get("rounds"), list) and board["rounds"]:
+        return "scoreboard", [
+            str(r.get("category") or "").strip()
+            for r in board["rounds"][:5]
+            if isinstance(r, dict)
+        ]
     comparisons = section.get("comparison_items")
     if isinstance(comparisons, list) and len(comparisons) >= 2:
         return "comparison", [str(it.get("label") or it.get("value") or "").strip() for it in comparisons if isinstance(it, dict)]

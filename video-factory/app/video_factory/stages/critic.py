@@ -20,7 +20,9 @@ SCHEMA_VERSION = 1
 CHECKER_VERSION = "final-text-v3"
 VISIBLE_FIELDS = ("section_title", "key_points", "code", "config_snippet", "command_list",
                   "table_headers", "table_rows", "comparison_items", "diagram_nodes", "diagram_edges", "beats", "logo_row",
-                  "benchmark_chart", "leaderboard_items", "metric_cards", "editorial_clipping", "code_callouts", "source_citation")
+                  "benchmark_chart", "leaderboard_items", "metric_cards", "editorial_clipping",
+                  "stat_contrast", "quote_wall", "scoreboard", "metaphor", "stinger_data",
+                  "code_callouts", "source_citation")
 GLOBAL_FIELDS = ("title", "subtitle", "presenter", "callToAction", "visual_evidence", "evidence_shots")
 SEO_FIELDS = ("youtube_title", "youtube_description", "youtube_tags", "hashtags", "chapters",
               "pinned_comment", "thumbnail_text", "search_keywords")
@@ -102,7 +104,11 @@ def _strings(value, path):
         for key in ("label", "value", "detail", "focal_target", "quote_text", "stat_value", "headline",
                     "excerpt", "source_title", "stat_values", "name", "trademark_notice", "attribution",
                     "title", "subtitle", "display_value", "tag", "delta", "score", "sublabel", "badge",
-                    "source_label", "published_label", "highlight_phrase", "items"):
+                    "source_label", "published_label", "highlight_phrase", "items",
+                    "before_label", "before_value", "after_label", "after_value", "delta_badge", "kicker",
+                    "quote", "author", "role", "source", "left_name", "right_name", "rounds", "category",
+                    "note", "verdict", "timer_value", "timer_unit", "legacy_label", "modern_label",
+                    "chapter_number", "chapter_title"):
             if key in value:
                 yield from _strings(value[key], f"{path}.{key}")
 

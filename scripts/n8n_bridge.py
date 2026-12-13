@@ -444,6 +444,7 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
         "reasoning_effort", "frame_color",
         "research_enabled", "research_recency_days", "visual_focus",
         "motion_mode", "three_d_mode", "diagram_engine", "thumbnail_mode",
+        "aspect_ratio", "source_job_id",
     )
     brief = {name: body[name] for name in fields if name in body}
     for name in ("captions_enabled", "three_pilot_enabled"):
@@ -456,6 +457,7 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
         "description_footer", "theme_palette", "script_model",
         "reasoning_effort", "frame_color", "visual_focus",
         "motion_mode", "three_d_mode", "diagram_engine", "thumbnail_mode",
+        "aspect_ratio", "source_job_id",
     ):
         if name in brief and brief[name] is not None and not isinstance(brief[name], str):
             raise ValueError(f"invalid creative brief type for {name}")
@@ -480,6 +482,7 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
         if brief["theme_palette"].strip().lower() not in {
             "auto", "midnight-cyan", "teal-frost", "indigo-violet", "emerald-ops",
             "purple-neon", "amber-incident", "rose-pulse", "editorial-obsidian",
+            "editorial-contrast", "studio-cobalt",
         }:
             raise ValueError("invalid creative brief value for theme_palette")
     if "script_model" in brief and brief["script_model"]:
@@ -523,6 +526,12 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
     if "thumbnail_mode" in brief and brief["thumbnail_mode"]:
         if brief["thumbnail_mode"].strip().lower() not in {"auto", "default", "ai_hybrid", "bold_banner", "split_vs", "remotion_template"}:
             raise ValueError("invalid creative brief value for thumbnail_mode")
+    if "aspect_ratio" in brief and brief["aspect_ratio"]:
+        if brief["aspect_ratio"].strip().lower() not in {"auto", "default", "16:9", "9:16"}:
+            raise ValueError("invalid creative brief value for aspect_ratio")
+    if "source_job_id" in brief and brief["source_job_id"]:
+        if not re.fullmatch(r"job_[0-9a-f]{8}", brief["source_job_id"].strip()):
+            raise ValueError("invalid creative brief value for source_job_id")
     if "tts_speed" in brief and brief["tts_speed"] is not None:
         spd = brief["tts_speed"]
         if isinstance(spd, bool) or not isinstance(spd, (int, float)) or not math.isfinite(spd):

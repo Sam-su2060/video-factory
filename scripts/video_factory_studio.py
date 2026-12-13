@@ -35,6 +35,7 @@ from video_factory.stages.topic_scout import (
     get_topic,
     list_topics,
     mark_topic_queued,
+    mark_topic_short_queued,
     record_manual_job_topic,
 )
 
@@ -81,6 +82,8 @@ ALLOWED_THEME_PALETTES = (
     "amber-incident",
     "rose-pulse",
     "editorial-obsidian",
+    "editorial-contrast",
+    "studio-cobalt",
 )
 OPENROUTER_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,40}/[a-z0-9][a-z0-9._:-]{0,80}")
 ALLOWED_SCRIPT_MODELS = (
@@ -105,6 +108,7 @@ ALLOWED_MOTION_MODES = ("auto", "on", "off")
 ALLOWED_THREE_D_MODES = ("auto", "on", "off")
 ALLOWED_DIAGRAM_ENGINES = ("auto", "remotion_elk", "drawio", "off")
 ALLOWED_THUMBNAIL_MODES = ("ai_hybrid", "bold_banner", "split_vs", "remotion_template", "auto")
+ALLOWED_ASPECT_RATIOS = ("16:9", "9:16")
 AUDIENCE_PRESETS: tuple[dict[str, str], ...] = (
     {
         "id": "default",
@@ -173,6 +177,7 @@ FACTORY_DEFAULTS: dict[str, Any] = {
     "three_d_mode": "auto",
     "diagram_engine": "auto",
     "thumbnail_mode": "ai_hybrid",
+    "aspect_ratio": "16:9",
     "audience": "",
     "tone": "",
     "presenter": "",
@@ -247,7 +252,7 @@ def _clean_multiline(value: str, max_len: int, field: str) -> str:
     return cleaned
 
 
-def validate_default_value(key: str, value: Any) -> Any:
+def validate_default_value(key: str, value: Any, *, aspect_ratio: str = "16:9") -> Any:
     """Validate and normalize one persistent defaults field."""
     if key in FORBIDDEN_DEFAULT_KEYS:
         raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"forbidden_default_key:{key}")
@@ -255,7 +260,9 @@ def validate_default_value(key: str, value: Any) -> Any:
         raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"unknown_default_key:{key}")
 
     if key == "target_duration_seconds":
-        if type(value) is not int or (value != 0 and not 60 <= value <= 600):
+        is_short = str(aspect_ratio or "").strip().lower() == "9:16"
+        min_sec, max_sec = (45, 90) if is_short else (60, 600)
+        if type(value) is not int or (value != 0 and not min_sec <= value <= max_sec):
             raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
         return value
 
@@ -317,10 +324,13 @@ def validate_default_value(key: str, value: Any) -> Any:
         "three_d_mode": ALLOWED_THREE_D_MODES,
         "diagram_engine": ALLOWED_DIAGRAM_ENGINES,
         "thumbnail_mode": ALLOWED_THUMBNAIL_MODES,
+        "aspect_ratio": ALLOWED_ASPECT_RATIOS,
     }
     if key in enum_map:
         normalized = raw.lower()
-        if key not in {"research_mode", "motion_mode", "three_d_mode", "diagram_engine", "thumbnail_mode"} and normalized in {"auto", "default"}:
+        if key == "aspect_ratio" and normalized in {"", "auto", "default"}:
+            normalized = "16:9"
+        elif key not in {"aspect_ratio", "research_mode", "motion_mode", "three_d_mode", "diagram_engine", "thumbnail_mode"} and normalized in {"auto", "default"}:
             normalized = ""
         elif key in {"motion_mode", "three_d_mode", "diagram_engine"} and normalized in {"", "default"}:
             normalized = "auto"
@@ -363,7 +373,13 @@ def validate_defaults_patch(patch: Any) -> dict[str, Any]:
     """Validate a partial or full defaults dictionary."""
     if not isinstance(patch, dict):
         raise RequestValidationError(HTTPStatus.BAD_REQUEST, "defaults_must_be_object")
-    return {key: validate_default_value(key, val) for key, val in patch.items()}
+    patch_ar = "16:9"
+    if "aspect_ratio" in patch and patch["aspect_ratio"] is not None:
+        if not isinstance(patch["aspect_ratio"], str):
+            raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_default_value:aspect_ratio")
+        raw_ar = patch["aspect_ratio"].strip().lower()
+        patch_ar = "16:9" if raw_ar in {"", "auto", "default", "16:9"} else raw_ar
+    return {key: validate_default_value(key, val, aspect_ratio=patch_ar) for key, val in patch.items()}
 
 
 class DefaultsStore:
@@ -526,6 +542,7 @@ def build_start_payload(
     defaults: dict[str, Any],
     overrides: Any = None,
     key_points: Any = None,
+    source_job_id: str = "",
 ) -> dict[str, Any]:
     """Build a sanitized n8n creation webhook payload from saved defaults + per-run overrides."""
     if not isinstance(topic, str):
@@ -536,8 +553,15 @@ def build_start_payload(
     if len(cleaned_topic) > 2000:
         raise RequestValidationError(HTTPStatus.BAD_REQUEST, "topic_too_long")
 
+    clean_source_job = str(source_job_id or "").strip()
+    if clean_source_job and JOB_ID_RE.fullmatch(clean_source_job) is None:
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_source_job_id")
+
     validated_overrides = validate_defaults_patch(overrides) if overrides is not None else {}
     effective = {**defaults, **validated_overrides}
+    effective_aspect_ratio = str(effective.get("aspect_ratio", "16:9")).strip().lower() or "16:9"
+    if effective_aspect_ratio not in ALLOWED_ASPECT_RATIOS:
+        effective_aspect_ratio = "16:9"
     points = _normalize_key_points(key_points)
     research_fields = _research_fields_from_mode(str(effective.get("research_mode", "auto")))
     motion_mode = str(effective.get("motion_mode", "auto")).strip().lower() or "auto"
@@ -589,6 +613,8 @@ def build_start_payload(
         "three_d_mode": three_d_mode,
         "diagram_engine": diagram_engine,
         "thumbnail_mode": str(effective.get("thumbnail_mode", "ai_hybrid")).strip().lower() or "ai_hybrid",
+        "aspect_ratio": effective_aspect_ratio,
+        **({"source_job_id": clean_source_job} if clean_source_job else {}),
         "audience": effective["audience"],
         "tone": effective["tone"],
         "key_points": points,
@@ -830,10 +856,17 @@ class JobReader:
             }
 
         topic = str(request_data.get("topic") or status_data.get("topic") or "").strip()
+        raw_ar = str(request_data.get("aspect_ratio") or status_data.get("aspect_ratio") or "").strip().lower()
+        aspect_ratio = "9:16" if raw_ar == "9:16" else "16:9"
+        source_job_id = str(request_data.get("source_job_id") or status_data.get("source_job_id") or "").strip()
+        if source_job_id and JOB_ID_RE.fullmatch(source_job_id) is None:
+            source_job_id = ""
         updated_at = status_data.get("updated_at") or request_data.get("created_at")
         summary: dict[str, Any] = {
             "job_id": job_id,
             "topic": topic[:300],
+            "aspect_ratio": aspect_ratio,
+            "source_job_id": source_job_id or None,
             "status": status_val,
             "stage": stage_val,
             "outcome": outcome,
@@ -939,6 +972,33 @@ class JobReader:
                     "code_defects": len(verification_data.get("code_defects") or []),
                     "lessons_applied_count": int(verification_data.get("lessons_applied_count") or 0),
                 }
+            companions: list[dict[str, Any]] = []
+            resolved_root = self.data_root.resolve()
+            if resolved_root.exists() and resolved_root.is_dir():
+                for child in sorted(resolved_root.iterdir(), key=lambda p: p.name):
+                    if child.is_symlink() or not child.is_dir() or JOB_ID_RE.fullmatch(child.name) is None or child.name == job_id:
+                        continue
+                    c_req = self._read_optional_json(child / "request.json")
+                    c_stat = self._read_optional_json(child / "status.json")
+                    if not c_stat:
+                        continue
+                    c_src = str(c_req.get("source_job_id") or c_stat.get("source_job_id") or "").strip()
+                    is_child_short = c_src == job_id
+                    is_parent_source = bool(source_job_id and child.name == source_job_id)
+                    if not (is_child_short or is_parent_source):
+                        continue
+                    c_ar = "9:16" if str(c_req.get("aspect_ratio") or c_stat.get("aspect_ratio") or "").strip().lower() == "9:16" else "16:9"
+                    c_status = str(c_stat.get("status") or "unknown").strip()
+                    if c_status not in PREVIEW_STATUSES:
+                        c_status = "unknown"
+                    companions.append({
+                        "job_id": child.name,
+                        "aspect_ratio": c_ar,
+                        "status": c_status,
+                        "relation": "parent" if is_parent_source else "short",
+                        "preview_url": f"{self.public_url}/jobs/{child.name}",
+                    })
+            summary["companion_jobs"] = companions
         return summary
 
     def list_jobs(self, *, limit: int = DEFAULT_JOB_LIST_LIMIT) -> list[dict[str, Any]]:
@@ -1338,6 +1398,7 @@ STUDIO_HTML = """<!doctype html>
   .badge.ok { background: rgba(52, 211, 153, 0.16); border-color: rgba(52, 211, 153, 0.45); color: #6ee7b7; }
   .badge.warn { background: rgba(245, 158, 11, 0.16); border-color: rgba(245, 158, 11, 0.45); color: #fcd34d; }
   .badge.err { background: rgba(251, 113, 133, 0.16); border-color: rgba(251, 113, 133, 0.45); color: #fda4af; }
+  .badge.short { background: rgba(168, 85, 247, 0.20); border-color: rgba(192, 132, 252, 0.55); color: #e9d5ff; }
   .layout { display: grid; grid-template-columns: 1.05fr 1.25fr; gap: 18px; align-items: start; }
   @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
   .section-title { margin: 0 0 12px; font-size: 17px; font-weight: 700; }
@@ -1402,7 +1463,10 @@ STUDIO_HTML = """<!doctype html>
   .aud-btn:hover { border-color: rgba(56, 189, 248, 0.55); color: #f8fafc; }
   .aud-btn.active { background: rgba(56, 189, 248, 0.22); border-color: var(--cyan); color: #e0f2fe; }
   .btn.sm { padding: 6px 10px; font-size: 12px; }
+  .btn.short { background: rgba(139, 92, 246, 0.22); border-color: rgba(167, 139, 250, 0.58); color: #ede9fe; }
+  .btn.short:hover { background: rgba(139, 92, 246, 0.36); }
   video { width: 100%; border-radius: 12px; background: #000; max-height: 460px; }
+  video.shorts-player { max-width: 360px; margin: 0 auto; aspect-ratio: 9 / 16; display: block; max-height: 640px; }
   .thumb { width: 100%; max-width: 340px; border-radius: 12px; border: 1px solid rgba(148, 163, 184, 0.25); }
   .seo-box { background: #060d1f; border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 10px; padding: 10px 12px; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
 </style>
@@ -1502,7 +1566,10 @@ STUDIO_HTML = """<!doctype html>
           <a class="btn secondary" id="link-dl-mp4" href="#" download>Download MP4</a>
           <a class="btn secondary" id="link-dl-thumb" href="#" download>Thumbnail PNG</a>
           <a class="btn secondary" id="link-dl-srt" href="#" download>Subtitles SRT</a>
+          <button type="button" class="btn short hidden" id="btn-create-short">Create 60s Short from Job</button>
         </div>
+        <div class="row hidden" id="companion-jobs-row"></div>
+        <div class="status-msg hidden" id="short-create-status"></div>
         <video id="video-player" controls playsinline preload="metadata"></video>
         <div class="pills" id="qc-pills"></div>
 
@@ -1807,8 +1874,11 @@ function fieldSpecs() {
   const frameColors = optionsData.frame_colors || ["purple", "cyan", "emerald", "blue", "amber", "rose", "theme", "none"];
   const efforts = optionsData.reasoning_efforts || ["", "minimal", "low", "medium", "high", "none", "xhigh"];
   return [
+    { key: "aspect_ratio", label: "Aspect Ratio", type: "select", options: [
+      { value: "16:9", label: "16:9 (Landscape YouTube)" }, { value: "9:16", label: "9:16 (Vertical YouTube Short)" }
+    ]},
     { key: "target_duration_seconds", label: "Target Duration", type: "select", num: true, options: [
-      { value: 0, label: "0 (Auto)" }, { value: 60, label: "60s (1 min)" }, { value: 90, label: "90s (1.5 min)" },
+      { value: 0, label: "0 (Auto)" }, { value: 45, label: "45s (Short)" }, { value: 60, label: "60s (1 min / Short)" }, { value: 90, label: "90s (1.5 min)" },
       { value: 120, label: "120s (2 min)" }, { value: 180, label: "180s (3 min)" }, { value: 240, label: "240s (4 min)" },
       { value: 300, label: "300s (5 min)" }, { value: 420, label: "420s (7 min)" }, { value: 600, label: "600s (10 min)" }
     ]},
@@ -1900,6 +1970,7 @@ function renderDefaults() {
   const pills = document.getElementById("defaults-summary");
   pills.replaceChildren();
   const items = [
+    `Format: ${defaultsData.aspect_ratio || "16:9"}`,
     `Duration: ${defaultsData.target_duration_seconds || "auto"}s`,
     `Voice: ${defaultsData.tts_voice || "default"} (${defaultsData.tts_speed || "default"}x)`,
     `Model: ${defaultsData.script_model || "gemini-3.8-flash"} (${defaultsData.reasoning_effort || "low"})`,
@@ -1958,8 +2029,13 @@ function renderJobList(jobs) {
       el("div", { style: "font-weight:600;font-size:14px;" }, job.topic || "(Untitled)"),
       el("div", { className: "job-id" }, `${job.job_id} · stage=${job.stage}`)
     );
+    const rightBadges = el("div", { className: "row", style: "gap:6px;" });
+    if (job.aspect_ratio === "9:16") {
+      rightBadges.appendChild(el("span", { className: "badge short" }, "9:16 Short"));
+    }
     const pillClass = job.status === "completed" ? "badge ok" : (job.status === "failed" ? "badge err" : "badge warn");
-    row.append(left, el("span", { className: pillClass }, job.status));
+    rightBadges.appendChild(el("span", { className: pillClass }, job.status));
+    row.append(left, rightBadges);
     row.onclick = () => selectJob(job.job_id);
     host.appendChild(row);
   }
@@ -2003,6 +2079,9 @@ async function selectJob(jobId, updateUrl = true) {
   badges.replaceChildren(el("span", {
     className: "badge " + (job.status === "completed" ? "ok" : (job.status === "failed" ? "err" : "warn"))
   }, job.status));
+  if (job.aspect_ratio === "9:16") {
+    badges.appendChild(el("span", { className: "badge short" }, "9:16 Short"));
+  }
   if (job.delivery && job.delivery.youtube && job.delivery.youtube.video_id) {
     badges.appendChild(el("a", {
       className: "badge ok",
@@ -2108,6 +2187,32 @@ async function selectJob(jobId, updateUrl = true) {
   }
 
   const player = document.getElementById("video-player");
+  player.classList.toggle("shorts-player", job.aspect_ratio === "9:16");
+  const createShortBtn = document.getElementById("btn-create-short");
+  const shortStatusEl = document.getElementById("short-create-status");
+  const companionRow = document.getElementById("companion-jobs-row");
+  if (prevJobId !== jobId) {
+    shortStatusEl.textContent = "";
+    shortStatusEl.classList.add("hidden");
+  }
+  const canCreateShort = job.status === "completed" && job.aspect_ratio !== "9:16";
+  createShortBtn.classList.toggle("hidden", !canCreateShort);
+  createShortBtn.disabled = !canCreateShort;
+  companionRow.replaceChildren();
+  if (Array.isArray(job.companion_jobs) && job.companion_jobs.length) {
+    companionRow.appendChild(el("span", { className: "aud-label" }, "Companion:"));
+    for (const comp of job.companion_jobs) {
+      const label = comp.relation === "parent"
+        ? `Open Parent 16:9 (${comp.job_id})`
+        : `Open Short ${comp.job_id} (${comp.status})`;
+      const btn = el("button", { type: "button", className: "btn secondary sm" }, label);
+      btn.onclick = () => selectJob(comp.job_id);
+      companionRow.appendChild(btn);
+    }
+    companionRow.classList.remove("hidden");
+  } else {
+    companionRow.classList.add("hidden");
+  }
   const thumb = document.getElementById("thumb-img");
   const dlMp4 = document.getElementById("link-dl-mp4");
   const dlThumb = document.getElementById("link-dl-thumb");
@@ -2387,6 +2492,33 @@ document.getElementById("btn-tg-test").onclick = async () => {
 document.getElementById("btn-variant-std").onclick = () => { activeVariant = "std"; if (selectedJobId) selectJob(selectedJobId, false); };
 document.getElementById("btn-variant-yt").onclick = () => { activeVariant = "yt"; if (selectedJobId) selectJob(selectedJobId, false); };
 document.getElementById("btn-refresh-jobs").onclick = () => refreshJobs().catch(() => {});
+document.getElementById("btn-create-short").onclick = async () => {
+  if (!selectedJobId) return;
+  const btn = document.getElementById("btn-create-short");
+  const statusEl = document.getElementById("short-create-status");
+  btn.disabled = true;
+  statusEl.textContent = `Queuing 60s 9:16 Short from ${selectedJobId}...`;
+  statusEl.classList.remove("hidden");
+  try {
+    const resp = await fetch(`/api/jobs/${encodeURIComponent(selectedJobId)}/short`, {
+      method: "POST",
+      headers: STUDIO_HEADERS,
+      body: JSON.stringify({})
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      statusEl.textContent = "Create Short failed: " + (data.error || data.detail || resp.status);
+      btn.disabled = false;
+      return;
+    }
+    statusEl.textContent = `Queued Short ${data.job_id || "job"} (60s 9:16)!`;
+    await refreshJobs();
+    if (data.job_id) await selectJob(data.job_id);
+  } catch (_err) {
+    statusEl.textContent = "Create Short request failed.";
+    btn.disabled = false;
+  }
+};
 
 function renderTopicList(topics, counts, lastRun) {
   const badge = document.getElementById("topics-count-badge");
@@ -2496,13 +2628,17 @@ function renderTopicList(topics, counts, lastRun) {
 
     const btnRow = el("div", { className: "row" });
     const canGenerate = t.status === "candidate" || t.status === "failed" || t.live_job_status === "failed";
+    const shortFailed = Boolean(t.short_job_id && t.live_short_job_status === "failed");
+    const canGenerateShort = (canGenerate || t.status === "queued" || t.status === "rendered") && (!t.short_job_id || shortFailed);
     if (canGenerate) {
       card.appendChild(buildAudienceBar(initialAud, (preset) => {
         topicAudienceChoices[t.topic_id] = preset.id;
         applyCardFraming(preset.id);
       }));
       const genBtn = el("button", { type: "button", className: "btn primary sm" }, t.status === "failed" ? "Retry Video" : "Generate Video");
-      genBtn.onclick = () => generateFromTopic(t.topic_id, genBtn, topicAudienceChoices[t.topic_id] || "default");
+      genBtn.onclick = () => generateFromTopic(t.topic_id, genBtn, topicAudienceChoices[t.topic_id] || "default", "16:9");
+      const shortBtn = el("button", { type: "button", className: "btn short sm" }, "Generate Short (9:16)");
+      shortBtn.onclick = () => generateFromTopic(t.topic_id, shortBtn, topicAudienceChoices[t.topic_id] || "default", "9:16");
       const loadBtn = el("button", { type: "button", className: "btn secondary sm" }, "Load in Form");
       loadBtn.onclick = () => {
         const chosenId = topicAudienceChoices[t.topic_id] || "default";
@@ -2524,16 +2660,27 @@ function renderTopicList(topics, counts, lastRun) {
       snoozeBtn.onclick = () => topicAction(t.topic_id, "snooze", 14);
       const dismissBtn = el("button", { type: "button", className: "btn secondary sm" }, "Dismiss");
       dismissBtn.onclick = () => topicAction(t.topic_id, "dismiss");
-      btnRow.append(genBtn, loadBtn, snoozeBtn, dismissBtn);
+      btnRow.append(genBtn);
+      if (canGenerateShort) btnRow.appendChild(shortBtn);
+      btnRow.append(loadBtn, snoozeBtn, dismissBtn);
     } else if (t.status === "dismissed" || t.status === "snoozed") {
       const restoreBtn = el("button", { type: "button", className: "btn secondary sm" }, "Restore to Queue");
       restoreBtn.onclick = () => topicAction(t.topic_id, "restore");
       btnRow.appendChild(restoreBtn);
+    } else if (canGenerateShort) {
+      const shortBtn = el("button", { type: "button", className: "btn short sm" }, shortFailed ? "Retry Short (9:16)" : "Generate Short (9:16)");
+      shortBtn.onclick = () => generateFromTopic(t.topic_id, shortBtn, topicAudienceChoices[t.topic_id] || "default", "9:16");
+      btnRow.appendChild(shortBtn);
     }
     if (t.job_id) {
       const openJobBtn = el("button", { type: "button", className: "btn secondary sm" }, `Open ${t.job_id}`);
       openJobBtn.onclick = () => selectJob(t.job_id);
       btnRow.appendChild(openJobBtn);
+    }
+    if (t.short_job_id) {
+      const openShortBtn = el("button", { type: "button", className: "btn short sm" }, `Open Short ${t.short_job_id}`);
+      openShortBtn.onclick = () => selectJob(t.short_job_id);
+      btnRow.appendChild(openShortBtn);
     }
     if (btnRow.childNodes.length) card.appendChild(btnRow);
     host.appendChild(card);
@@ -2582,15 +2729,21 @@ async function runTopicScout() {
   }
 }
 
-async function generateFromTopic(topicId, btnEl, audiencePresetId = "default") {
+async function generateFromTopic(topicId, btnEl, audiencePresetId = "default", aspectRatio = "16:9") {
   const statusEl = document.getElementById("topics-status");
   if (btnEl) btnEl.disabled = true;
   const preset = getAudiencePresetById(audiencePresetId || "default");
   const audSuffix = (preset && preset.id !== "default") ? ` (${preset.label})` : "";
-  statusEl.textContent = `Starting video generation for ${topicId}${audSuffix}...`;
+  const isShort = aspectRatio === "9:16";
+  statusEl.textContent = `Starting ${isShort ? "60s Short (9:16)" : "video"} generation for ${topicId}${audSuffix}...`;
   try {
     const overrides = { ...collectChangedOverrides() };
-    const reqBody = { overrides };
+    const reqBody = { overrides, aspect_ratio: aspectRatio };
+    if (isShort) {
+      reqBody.overrides.aspect_ratio = "9:16";
+      reqBody.overrides.target_duration_seconds = 60;
+      reqBody.overrides.captions_enabled = true;
+    }
     if (preset && preset.id !== "default" && preset.audience) {
       overrides.audience = preset.audience;
       reqBody.audience_preset = preset.id;
@@ -2606,7 +2759,7 @@ async function generateFromTopic(topicId, btnEl, audiencePresetId = "default") {
       if (btnEl) btnEl.disabled = false;
       return;
     }
-    statusEl.textContent = `Queued ${data.job_id || "job"} from topic ${topicId}${audSuffix}!`;
+    statusEl.textContent = `Queued ${isShort ? "Short " : ""}${data.job_id || "job"} from topic ${topicId}${audSuffix}!`;
     await Promise.all([refreshTopics(), refreshJobs()]);
     if (data.job_id) await selectJob(data.job_id);
   } catch (_err) {
@@ -2930,6 +3083,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                         "three_d_modes": list(ALLOWED_THREE_D_MODES),
                         "diagram_engines": list(ALLOWED_DIAGRAM_ENGINES),
                         "thumbnail_modes": list(ALLOWED_THUMBNAIL_MODES),
+                        "aspect_ratios": list(ALLOWED_ASPECT_RATIOS),
                         "audience_presets": [dict(item) for item in AUDIENCE_PRESETS],
                     },
                 },
@@ -2984,6 +3138,14 @@ class StudioHandler(BaseHTTPRequestHandler):
                             item["status"] = "rendered"
                         elif job_detail["status"] == "failed":
                             item["status"] = "failed"
+                sjid = str(item.get("short_job_id") or "").strip()
+                if sjid and JOB_ID_RE.fullmatch(sjid):
+                    try:
+                        short_detail = srv.job_reader.get_job(sjid)
+                    except RequestValidationError:
+                        continue
+                    item["live_short_job_status"] = short_detail["status"]
+                    item["live_short_job_stage"] = short_detail["stage"]
             self._send_json(HTTPStatus.OK, {"ok": True, **result})
             return
 
@@ -3253,6 +3415,106 @@ class StudioHandler(BaseHTTPRequestHandler):
         )
         self._send_json(status_code, resp_payload)
 
+    def _handle_job_create_short(self, job_id: str, body: dict[str, Any]) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        try:
+            detail = srv.job_reader.get_job(job_id)
+        except RequestValidationError as exc:
+            self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+        if detail["status"] != "completed":
+            self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "source_job_not_completed"})
+            return
+        if detail.get("aspect_ratio") == "9:16":
+            self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "source_job_already_short"})
+            return
+
+        source_req: dict[str, Any] = {}
+        source_script: dict[str, Any] = {}
+        try:
+            job_dir = srv.job_reader.safe_job_dir(job_id)
+            req_file = srv.job_reader.safe_job_file(job_dir, "request.json")
+            if req_file:
+                source_req = srv.job_reader._read_optional_json(req_file)
+            script_file = srv.job_reader.safe_job_file(job_dir, "script.json")
+            if script_file:
+                source_script = srv.job_reader._read_optional_json(script_file)
+        except RequestValidationError:
+            pass
+
+        seo_info = detail.get("seo") if isinstance(detail.get("seo"), dict) else {}
+        short_topic = str(
+            body.get("topic")
+            or detail.get("topic")
+            or seo_info.get("youtube_title")
+            or source_script.get("title")
+            or ""
+        ).strip()
+        if not short_topic:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "topic_required"})
+            return
+
+        source_kps = body.get("key_points")
+        if source_kps is None:
+            raw_req_kps = source_req.get("key_points")
+            if isinstance(raw_req_kps, list) and raw_req_kps:
+                source_kps = [str(k).strip() for k in raw_req_kps if str(k).strip()][:5]
+            elif isinstance(source_script.get("sections"), list):
+                source_kps = [
+                    str(sec.get("section_title") or "").replace("==", "").strip()
+                    for sec in source_script["sections"]
+                    if isinstance(sec, dict) and str(sec.get("section_title") or "").strip()
+                ][:5]
+
+        try:
+            effective_overrides = dict(_resolve_audience_overrides(body.get("overrides"), body.get("audience_preset")) or {})
+            current_defaults = srv.defaults_store.load()["defaults"]
+            effective_overrides["aspect_ratio"] = "9:16"
+            effective_overrides.setdefault("captions_enabled", True)
+            raw_dur = effective_overrides.get("target_duration_seconds")
+            if type(raw_dur) is not int or not 45 <= raw_dur <= 90:
+                effective_overrides["target_duration_seconds"] = 60
+            if "audience" not in effective_overrides:
+                effective_overrides["audience"] = (
+                    str(detail.get("audience") or "").strip()
+                    or AUDIENCE_PRESET_MAP["general_public"]["audience"]
+                )
+            payload = build_start_payload(
+                topic=short_topic,
+                defaults=current_defaults,
+                overrides=effective_overrides,
+                key_points=source_kps,
+                source_job_id=job_id,
+            )
+        except RequestValidationError as exc:
+            self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+
+        status_code, resp_payload = _post_loopback_webhook(
+            srv.create_webhook_url,
+            payload,
+            timeout=30.0,
+            webhook_token=srv.webhook_token,
+        )
+        if status_code < 200 or status_code >= 300:
+            err = str(resp_payload.get("error") or resp_payload.get("message") or "n8n_create_failed")
+            self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": err[:200]})
+            return
+        short_job_id = str(resp_payload.get("job_id") or "").strip()
+        if short_job_id and JOB_ID_RE.fullmatch(short_job_id) is None:
+            short_job_id = ""
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "source_job_id": job_id,
+                "job_id": short_job_id,
+                "aspect_ratio": "9:16",
+                "status": str(resp_payload.get("status") or "queued"),
+                "preview_url": f"{srv.public_url}/jobs/{short_job_id}" if short_job_id else srv.public_url,
+            },
+        )
+
     def _handle_internal_notify_telegram(self, body: dict[str, Any]) -> None:
         srv: StudioHTTPServer = self.server  # type: ignore[assignment]
         try:
@@ -3310,6 +3572,15 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def _handle_topic_generate(self, topic_id: str, body: dict[str, Any]) -> None:
         srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        raw_aspect = body.get("aspect_ratio")
+        if raw_aspect is None or raw_aspect == "":
+            requested_aspect_ratio = "16:9"
+        elif isinstance(raw_aspect, str) and raw_aspect.strip().lower() in {"16:9", "9:16"}:
+            requested_aspect_ratio = raw_aspect.strip().lower()
+        else:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_aspect_ratio"})
+            return
+
         db_path = _topic_db_path(srv)
         try:
             topic = get_topic(db_path, topic_id)
@@ -3322,7 +3593,19 @@ class StudioHandler(BaseHTTPRequestHandler):
         if topic is None:
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "topic_not_found"})
             return
-        if topic["status"] in {"queued", "rendered"}:
+
+        if requested_aspect_ratio == "9:16":
+            if topic.get("short_job_id"):
+                short_failed = False
+                try:
+                    short_detail = srv.job_reader.get_job(topic["short_job_id"])
+                    short_failed = short_detail["status"] == "failed"
+                except RequestValidationError:
+                    short_failed = False
+                if not short_failed:
+                    self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "topic_short_already_covered"})
+                    return
+        elif topic["status"] in {"queued", "rendered"}:
             live_failed = False
             if topic.get("job_id"):
                 try:
@@ -3334,14 +3617,25 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "topic_already_covered"})
                 return
         try:
-            effective_overrides = _resolve_audience_overrides(body.get("overrides"), body.get("audience_preset"))
+            effective_overrides = dict(_resolve_audience_overrides(body.get("overrides"), body.get("audience_preset")) or {})
             current_defaults = srv.defaults_store.load()["defaults"]
+            if requested_aspect_ratio == "9:16":
+                preset_key = str(body.get("audience_preset") or "").strip().lower()
+                if "audience" not in effective_overrides and preset_key not in {"builders", "deep_tech"}:
+                    effective_overrides["audience"] = AUDIENCE_PRESET_MAP["general_public"]["audience"]
+                effective_overrides["aspect_ratio"] = "9:16"
+                effective_overrides.setdefault("captions_enabled", True)
+                raw_dur = effective_overrides.get("target_duration_seconds")
+                if type(raw_dur) is not int or not 45 <= raw_dur <= 90:
+                    effective_overrides["target_duration_seconds"] = 60
             resolved_audience = str(
                 effective_overrides.get("audience")
-                if isinstance(effective_overrides, dict) and "audience" in effective_overrides
+                if "audience" in effective_overrides
                 else current_defaults.get("audience", "") or ""
             )
             use_public_angle = _is_public_audience_selection(body.get("audience_preset"), resolved_audience)
+            if requested_aspect_ratio == "9:16" and str(body.get("audience_preset") or "").strip().lower() not in {"builders", "deep_tech"}:
+                use_public_angle = True
             chosen_topic = (
                 (topic.get("public_suggested_topic") or topic["suggested_topic"])
                 if use_public_angle
@@ -3376,7 +3670,10 @@ class StudioHandler(BaseHTTPRequestHandler):
         if job_id and JOB_ID_RE.fullmatch(job_id) is None:
             job_id = ""
         try:
-            mark_topic_queued(db_path, topic_id, job_id=job_id)
+            if requested_aspect_ratio == "9:16":
+                mark_topic_short_queued(db_path, topic_id, short_job_id=job_id)
+            else:
+                mark_topic_queued(db_path, topic_id, job_id=job_id)
         except (TopicScoutError, OSError, sqlite3.Error):
             pass
         self._send_json(
@@ -3385,6 +3682,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "topic_id": topic_id,
                 "job_id": job_id,
+                "aspect_ratio": requested_aspect_ratio,
                 "angle_mode": "public" if use_public_angle else "technical",
                 "status": str(resp_payload.get("status") or "queued"),
                 "preview_url": f"{srv.public_url}/jobs/{job_id}" if job_id else srv.public_url,
@@ -3465,6 +3763,7 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         allow_empty = path in {"/api/defaults/reset", "/api/telegram/test", "/api/topics/scout"} or bool(
             re.fullmatch(r"/api/topics/topic_[0-9a-f]{12}/generate", path)
+            or re.fullmatch(r"/api/jobs/job_[0-9a-f]{8}/short", path)
         )
         try:
             body = self._read_json_body(allow_empty=allow_empty)
@@ -3535,6 +3834,14 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._handle_job_thumbnail_regenerate(thumb_regen_match.group(1), body)
             return
         if path.startswith("/api/jobs/") and path.endswith("/thumbnail/regenerate"):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_job_id"})
+            return
+
+        short_match = re.fullmatch(r"/api/jobs/(job_[0-9a-f]{8})/short", path)
+        if short_match:
+            self._handle_job_create_short(short_match.group(1), body)
+            return
+        if path.startswith("/api/jobs/") and path.endswith("/short"):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_job_id"})
             return
 
