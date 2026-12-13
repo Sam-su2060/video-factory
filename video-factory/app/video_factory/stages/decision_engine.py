@@ -220,11 +220,25 @@ def analyze_topic_signals(
     code_cli_score = min(1.0, round(0.28 * code_hits, 3))
 
     # Visual focus recommendation
+    general_public_audience = bool(
+        re.search(
+            r"\b(?:general public|everyday users?|normal users?|public users?|non[- ]?technical|beginners?|laypeople|layperson|mainstream|broad audience|everyone|regular users?|consumers?|plain english|no jargon|avoid code)\b",
+            str(audience or ""),
+            re.IGNORECASE,
+        )
+        and not re.search(
+            r"\b(?:senior engineers?|technical specialists?|deep architecture|system internals|platform engineers?|devops|sre|developers?)\b",
+            str(audience or ""),
+            re.IGNORECASE,
+        )
+    )
     rec_focus = str(intake.get("recommended_visual_focus") or "")
+    if general_public_audience and rec_focus == "code":
+        rec_focus = "editorial"
     if not rec_focus:
-        if code_cli_score >= 0.5 and spatial_arch_score < 0.6:
+        if code_cli_score >= 0.5 and spatial_arch_score < 0.6 and not general_public_audience:
             rec_focus = "code"
-        elif spatial_arch_score >= 0.65:
+        elif spatial_arch_score >= 0.65 and not general_public_audience:
             rec_focus = "diagrams"
 
     # Motion recommendation: enabled when dynamic flow is relevant and not a pure comparison/table/editorial brief.
@@ -235,10 +249,11 @@ def analyze_topic_signals(
     else:
         rec_motion = dynamic_flow_score >= AUTO_MOTION_SCORE_THRESHOLD or rec_focus == "motion"
 
-    # 3D recommendation: only warranted for strong spatial architecture (never pure comparisons or non-system topics).
+    # 3D recommendation: only warranted for strong spatial architecture (never pure comparisons, general-public briefs, or non-system topics).
     rec_three_d = bool(
         rec_motion
         and not non_system
+        and not general_public_audience
         and category not in {"head_to_head_comparison", "model_release"}
         and spatial_arch_score >= AUTO_THREE_D_SCORE_THRESHOLD
     )
@@ -338,8 +353,9 @@ def build_decision_triage_prompt(
         "1. Enable needs_web_research=true whenever named tools/products/models/releases/incidents/comparisons appear so facts are grounded (false ONLY for timeless abstract concepts or explicitly hypothetical prompts).\n"
         "2. For multi-way comparisons (e.g. 'herdr vs orca vs rex'), emit 3-4 clean queries covering the comparison AND each individual tool, choose spine='comparison' and visual_focus='tables' (or 'editorial'), and keep recommended_three_d_enabled=false.\n"
         "3. Set recommended_motion_enabled=true ONLY when animated system flows/queues/pipelines truly teach the mechanism; never force motion onto pure feature matrices or news recaps.\n"
-        "4. Set recommended_three_d_enabled=true (with spatial_architecture_score >= 0.75) ONLY when the topic genuinely centers on spatial multi-node distributed/network architecture; keep false for comparisons, tables, code walkthroughs, or abstract topics.\n"
-        "5. Provide 2-4 concise, typo-free research_queries and choose recommended_duration_seconds in 60..480."
+        "4. Set recommended_three_d_enabled=true (with spatial_architecture_score >= 0.75) ONLY when the topic genuinely centers on spatial multi-node distributed/network architecture; keep false for comparisons, tables, code walkthroughs, general-public briefs, or abstract topics.\n"
+        "5. Provide 2-4 concise, typo-free research_queries and choose recommended_duration_seconds in 60..480.\n"
+        "6. If audience targets general public, everyday users, beginners, or non-technical viewers, avoid visual_focus='code' and frame editorial_angle around clear, plain-English real-world impact rather than niche engineering internals."
     )
 
 

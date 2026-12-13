@@ -1533,7 +1533,14 @@ def _build_seo_metadata(script_data: dict[str, Any], topic: str, duration_minute
     }
 
 
-def _llm_seo_overrides(script_data: dict[str, Any], topic: str, duration_minutes: int, api_key: str) -> dict[str, Any]:
+def _llm_seo_overrides(
+    script_data: dict[str, Any],
+    topic: str,
+    duration_minutes: int,
+    api_key: str,
+    *,
+    audience: str = "",
+) -> dict[str, Any]:
     """Ask the editorial model for CTR-optimized title/description/tags/thumbnail.
 
     Returns {} on any failure so callers fall back to the deterministic template.
@@ -1545,21 +1552,43 @@ def _llm_seo_overrides(script_data: dict[str, Any], topic: str, duration_minutes
     sections = script_data.get("sections") if isinstance(script_data.get("sections"), list) else []
     section_titles = [str(s.get("section_title", "")).strip() for s in sections if isinstance(s, dict)]
     outline = "; ".join(t for t in section_titles if t)[:600]
+    aud_clean = str(audience or "").strip()
+    aud_profile = _audience_profile(aud_clean)
+    if aud_profile == "general_public":
+        seo_role = (
+            "You are a YouTube growth strategist optimizing metadata for an accessible, broad-appeal "
+            "explainer video aimed at everyday, non-technical viewers.\n"
+            f"Target audience: {aud_clean}\n"
+            "Use plain, relatable English focused on real-world impact; avoid niche engineering jargon "
+            "(e.g. 'systems deep dive', 'unit economics', 'deployment framework') in the title, description, and thumbnail_text.\n"
+        )
+    elif aud_profile == "tech_curious":
+        seo_role = (
+            "You are a YouTube growth strategist optimizing metadata for an engaging, accessible "
+            "tech explainer video aimed at tech-curious general viewers.\n"
+            f"Target audience: {aud_clean}\n"
+            "Lead with clear big-picture value and practical impact rather than dense engineering jargon.\n"
+        )
+    else:
+        seo_role = (
+            "You are a YouTube growth strategist optimizing metadata for a professional "
+            "technical explainer video.\n"
+            + (f"Target audience: {aud_clean}\n" if aud_clean else "")
+        )
     prompt = (
-        "You are a YouTube growth strategist optimizing metadata for a professional "
-        "technical explainer video.\n"
-        f"Working title: {title}\n"
-        f"Subtitle: {subtitle}\n"
-        f"Topic: {topic}\n"
-        f"Section outline: {outline}\n\n"
-        "Produce click-optimized, accurate, non-clickbait metadata. Return ONLY valid JSON:\n"
-        "Do not add factual claims, statistics, observed results or runtime promises from the brief. "
-        "Requested duration is not measured runtime; preserve hypothetical/example qualifications.\n"
-        '{"youtube_title": "compelling, keyword-front-loaded, max 70 chars", '
-        '"youtube_description": "2-3 sentence value hook, no chapter list", '
-        '"youtube_tags": ["8-15 lowercase search tags"], '
-        '"thumbnail_text": "2-4 punchy uppercase-friendly ASCII words, max 36 chars, high CTR", '
-        '"thumbnail_visual_prompt": "1-2 concise sentences describing a dramatic, text-free 16:9 tech 3D/editorial visual metaphor for the right side of the thumbnail, NO words, letters, numbers, or logos"}'
+        seo_role
+        + f"Working title: {title}\n"
+        + f"Subtitle: {subtitle}\n"
+        + f"Topic: {topic}\n"
+        + f"Section outline: {outline}\n\n"
+        + "Produce click-optimized, accurate, non-clickbait metadata. Return ONLY valid JSON:\n"
+        + "Do not add factual claims, statistics, observed results or runtime promises from the brief. "
+        + "Requested duration is not measured runtime; preserve hypothetical/example qualifications.\n"
+        + '{"youtube_title": "compelling, keyword-front-loaded, max 70 chars", '
+        + '"youtube_description": "2-3 sentence value hook, no chapter list", '
+        + '"youtube_tags": ["8-15 lowercase search tags"], '
+        + '"thumbnail_text": "2-4 punchy uppercase-friendly ASCII words, max 36 chars, high CTR", '
+        + '"thumbnail_visual_prompt": "1-2 concise sentences describing a dramatic, text-free 16:9 tech 3D/editorial visual metaphor for the right side of the thumbnail, NO words, letters, numbers, or logos"}'
     )
     try:
         client = make_openrouter_client(api_key)
@@ -1626,14 +1655,25 @@ def _merge_seo_metadata(baseline: dict[str, Any], llm: dict[str, Any]) -> dict[s
 
 
 def build_seo_metadata(
-    script_data: dict[str, Any], topic: str, duration_minutes: int, api_key: str = "", use_llm: bool = True
+    script_data: dict[str, Any],
+    topic: str,
+    duration_minutes: int,
+    api_key: str = "",
+    use_llm: bool = True,
+    *,
+    audience: str = "",
 ) -> dict[str, Any]:
     """Deterministic SEO baseline, optionally enriched by an LLM pass (CTR-optimized)."""
     baseline = _build_seo_metadata(script_data, topic, duration_minutes)
     baseline.setdefault("seo_source", "template")
     if not use_llm:
         return baseline
-    return _merge_seo_metadata(baseline, _llm_seo_overrides(script_data, topic, duration_minutes, api_key))
+    llm_overrides = (
+        _llm_seo_overrides(script_data, topic, duration_minutes, api_key, audience=audience)
+        if audience
+        else _llm_seo_overrides(script_data, topic, duration_minutes, api_key)
+    )
+    return _merge_seo_metadata(baseline, llm_overrides)
 
 
 def _format_srt_time(seconds: float) -> str:
@@ -3319,6 +3359,32 @@ def normalize_key_points(value: Any) -> list[str]:
     return _unique_preserve_order([s for s in cleaned if s])[:8]
 
 
+_GENERAL_PUBLIC_AUDIENCE_RE = re.compile(
+    r"\b(?:general public|everyday users?|normal users?|public users?|non[- ]?technical|beginners?|laypeople|layperson|mainstream|broad audience|everyone|regular users?|consumers?|plain english|no jargon|avoid code)\b",
+    re.IGNORECASE,
+)
+_TECH_CURIOUS_AUDIENCE_RE = re.compile(
+    r"\b(?:tech[- ]?curious|curious|enthusiasts?|creators?|founders?|executives?|business|managers?|product managers?|non[- ]?engineers?|accessible)\b",
+    re.IGNORECASE,
+)
+_DEEP_TECH_AUDIENCE_RE = re.compile(
+    r"\b(?:senior engineers?|technical specialists?|deep architecture|system internals|platform engineers?|devops|sre|kernel|ml researchers?|practitioners?|developers?)\b",
+    re.IGNORECASE,
+)
+
+
+def _audience_profile(audience: str = "") -> str:
+    """Classify an optional free-text audience string into general_public, tech_curious, or technical."""
+    aud = str(audience or "").strip()
+    if not aud:
+        return "technical"
+    if _GENERAL_PUBLIC_AUDIENCE_RE.search(aud) and not _DEEP_TECH_AUDIENCE_RE.search(aud):
+        return "general_public"
+    if _TECH_CURIOUS_AUDIENCE_RE.search(aud) and not _DEEP_TECH_AUDIENCE_RE.search(aud):
+        return "tech_curious"
+    return "technical"
+
+
 def _format_brief(audience: str = "", key_points: Any = None, tone: str = "") -> str:
     """Render the optional creative brief into a prompt fragment (empty if none).
 
@@ -3328,7 +3394,23 @@ def _format_brief(audience: str = "", key_points: Any = None, tone: str = "") ->
     parts: list[str] = []
     aud = str(audience or "").strip()
     if aud:
-        parts.append(f"TARGET AUDIENCE: {aud}. Pitch depth, vocabulary, and examples for this audience.")
+        profile = _audience_profile(aud)
+        if profile == "general_public":
+            parts.append(
+                f"TARGET AUDIENCE: {aud}. "
+                "AUDIENCE ADAPTATION (MANDATORY): Write for everyday, non-technical viewers in plain, engaging English. "
+                "Translate any technical terminology in the topic or must-cover points into relatable real-world impact and everyday analogies. "
+                "Do NOT assume coding, math, or engineering background; avoid raw code blocks, CLI commands, config files, and unexplained acronyms "
+                "(if a technical term must appear, explain it simply in one sentence first)."
+            )
+        elif profile == "tech_curious":
+            parts.append(
+                f"TARGET AUDIENCE: {aud}. "
+                "AUDIENCE ADAPTATION: Write for curious general tech viewers. Emphasize big-picture ideas, practical takeaways, "
+                "and clear comparisons; explain technical terms simply when introduced and avoid dense code or CLI boilerplate."
+            )
+        else:
+            parts.append(f"TARGET AUDIENCE: {aud}. Pitch depth, vocabulary, and examples for this audience.")
     kp = normalize_key_points(key_points)
     if kp:
         parts.append(
@@ -3815,40 +3897,57 @@ def build_architect_prompt(
             "and its material genuinely deserve — enough to teach it properly, never padded — and return it as "
             "a top-level integer field \"target_duration_minutes\". "
         )
+    aud_profile = _audience_profile(audience)
+    if aud_profile == "general_public":
+        director_role = f"You are a senior video director and information designer {duration_clause}accessible, mainstream YouTube explainer about '{topic}'. "
+        visual_pref = (
+            "Because this video is for a general public audience, NEVER choose 'terminal', 'config', or 'code' visuals; "
+            "prefer clear 'comparison', 'scorecard', 'table', 'benchmark', 'editorial', 'motion', 'concept', and simple high-level 'diagram' visuals "
+            "that explain real-world impact without jargon; "
+        )
+    elif aud_profile == "tech_curious":
+        director_role = f"You are a senior video director and information designer {duration_clause}engaging, accessible tech YouTube explainer about '{topic}'. "
+        visual_pref = (
+            "For tech-curious general viewers, prefer clear 'comparison', 'scorecard', 'benchmark', 'editorial', 'table', 'concept', and clean 'diagram' visuals "
+            "over dense 'terminal'/'config'/'code' panels unless strictly essential; "
+        )
+    else:
+        director_role = f"You are a senior video director and information designer {duration_clause}technical YouTube explainer about '{topic}'. "
+        visual_pref = "For technical software/AI topics prefer concrete visuals ('benchmark', 'editorial', 'scorecard', 'terminal', 'config', 'code') when supported; "
     return (
-        f"You are a senior video director and information designer {duration_clause}"
-        f"technical YouTube explainer about '{topic}'. Design the storyboard ONLY — no narration text. "
-        f"{brief}"
-        f"{duration_field}"
-        "Think like a professional editorial studio: every section needs a deliberate visual treatment that best teaches "
-        "that section's idea, and the video as a whole must feel visually varied, crisp, and stitched around one continuous thesis. "
-        "EVIDENCE FIRST: This storyboard is a plan, not factual evidence. Do not invent incidents, measurements "
-        "or observed command output. Plan one concrete problem, implementation, failure mode and remedy; "
-        "use an explicitly hypothetical scenario when no documented incident is supplied. "
-        "COLD OPEN (FIRST 15 SECONDS): Start with a counter-intuitive contrast, surprising finding, or concrete decision stake, not broad adoption claims. "
-        "VISUAL-NARRATION SYNC (MANDATORY): For each section, design objective and visual_hint so the spoken narration walks through "
-        "the exact on-screen entities/rows/points in the exact same order. Never leave comparison entities or table rows unspoken. "
-        "Plan tool-specific examples only where supported; otherwise use disclosed non-executable pseudocode "
-        "or a conceptual visual, never invented monitoring-tool/dashboard commands. "
-        f"Return ONLY valid JSON: {{\"title\":\"...\",\"subtitle\":\"...\",\"narrative_arc\":\"one-sentence story spine\","
-        "\"sections\":[{\"section_title\":\"2-5 words\",\"objective\":\"one sentence: what the viewer learns\","
-        "\"visual_hint\":\"diagram|architecture|workflow|terminal|config|code|table|comparison|benchmark|leaderboard|scorecard|editorial|motion|concept\","
-        "\"visual_reason\":\"why this visual teaches this section best\","
-        "\"diagram_archetype\":\"layered-architecture|request-flow|pipeline|feedback-loop|hub-and-spoke\"}]}. "
-        f"Plan exactly {max(4, section_count - 1)}-{section_count} sections. "
-        "VISUAL SELECTION RULES (MANDATORY): "
-        "'diagram', 'architecture', and 'workflow' all render as a diagram on screen — treat them as ONE visual family. "
-        f"At most {max_diagrams} sections may be diagram-family, and no two consecutive sections may both be diagram-family. "
-        "Use a diagram ONLY where spatial structure (components, data flow, feedback) is the lesson itself. "
-        "Use 'benchmark' for quantitative model/tool score comparisons, 'leaderboard' for ranked evaluations, "
-        "'scorecard' for pricing/latency/safety metrics, 'editorial' for official doc/model-card excerpts paired with data, "
-        "'table' for criteria/feature/option matrices, 'comparison' for before/after or trade-off contrasts, "
-        "'terminal' for hands-on command walkthroughs, 'config' or 'code' for files a practitioner would write, "
-        "'concept' for big-idea framing with key bullets. "
-        "For technical software/AI topics prefer concrete visuals ('benchmark', 'editorial', 'scorecard', 'terminal', 'config', 'code') when supported; "
-        "evidence and disclosure take priority over visual quotas. "
-        "Include 'diagram_archetype' only for diagram-family sections, and vary archetypes across the video. "
-        "Order sections as a coherent investigative narrative: tension/hook first, then verified numbers/mechanics, then caveats/trade-offs, then forward-looking takeaway."
+        director_role
+        + "Design the storyboard ONLY — no narration text. "
+        + f"{brief}"
+        + f"{duration_field}"
+        + "Think like a professional editorial studio: every section needs a deliberate visual treatment that best teaches "
+        + "that section's idea, and the video as a whole must feel visually varied, crisp, and stitched around one continuous thesis. "
+        + "EVIDENCE FIRST: This storyboard is a plan, not factual evidence. Do not invent incidents, measurements "
+        + "or observed command output. Plan one concrete problem, implementation, failure mode and remedy; "
+        + "use an explicitly hypothetical scenario when no documented incident is supplied. "
+        + "COLD OPEN (FIRST 15 SECONDS): Start with a counter-intuitive contrast, surprising finding, or concrete decision stake, not broad adoption claims. "
+        + "VISUAL-NARRATION SYNC (MANDATORY): For each section, design objective and visual_hint so the spoken narration walks through "
+        + "the exact on-screen entities/rows/points in the exact same order. Never leave comparison entities or table rows unspoken. "
+        + "Plan tool-specific examples only where supported; otherwise use disclosed non-executable pseudocode "
+        + "or a conceptual visual, never invented monitoring-tool/dashboard commands. "
+        + f"Return ONLY valid JSON: {{\"title\":\"...\",\"subtitle\":\"...\",\"narrative_arc\":\"one-sentence story spine\","
+        + "\"sections\":[{\"section_title\":\"2-5 words\",\"objective\":\"one sentence: what the viewer learns\","
+        + "\"visual_hint\":\"diagram|architecture|workflow|terminal|config|code|table|comparison|benchmark|leaderboard|scorecard|editorial|motion|concept\","
+        + "\"visual_reason\":\"why this visual teaches this section best\","
+        + "\"diagram_archetype\":\"layered-architecture|request-flow|pipeline|feedback-loop|hub-and-spoke\"}]}. "
+        + f"Plan exactly {max(4, section_count - 1)}-{section_count} sections. "
+        + "VISUAL SELECTION RULES (MANDATORY): "
+        + "'diagram', 'architecture', and 'workflow' all render as a diagram on screen — treat them as ONE visual family. "
+        + f"At most {max_diagrams} sections may be diagram-family, and no two consecutive sections may both be diagram-family. "
+        + "Use a diagram ONLY where spatial structure (components, data flow, feedback) is the lesson itself. "
+        + "Use 'benchmark' for quantitative model/tool score comparisons, 'leaderboard' for ranked evaluations, "
+        + "'scorecard' for pricing/latency/safety metrics, 'editorial' for official doc/model-card excerpts paired with data, "
+        + "'table' for criteria/feature/option matrices, 'comparison' for before/after or trade-off contrasts, "
+        + "'terminal' for hands-on command walkthroughs, 'config' or 'code' for files a practitioner would write, "
+        + "'concept' for big-idea framing with key bullets. "
+        + visual_pref
+        + "evidence and disclosure take priority over visual quotas. "
+        + "Include 'diagram_archetype' only for diagram-family sections, and vary archetypes across the video. "
+        + "Order sections as a coherent investigative narrative: tension/hook first, then verified numbers/mechanics, then caveats/trade-offs, then forward-looking takeaway."
     )
 
 
@@ -4081,83 +4180,117 @@ def build_prompt(
         "An empty catalog does not authorize invented facts, sources, commands or benchmarks. "
         "Grounding and honest disclosure take priority over storyboard, word-count and visual-density demands. "
     )
+    aud_profile = _audience_profile(audience)
+    if aud_profile == "general_public":
+        script_opener = (
+            f"Write a polished, clear, engaging mainstream YouTube script for a {_duration_label(duration_minutes)} video about '{topic}'. "
+            "Write like a sharp, relatable science-and-tech storyteller explaining an important development to everyday viewers: clear, plain-English, and grounded. "
+        )
+        visual_depth_rule = (
+            "For this general public audience, omit 'code', 'config_snippet', and 'command_list' and avoid 'terminal', 'config', and 'code' visual_hint values; "
+            "use clear comparisons, scorecards, tables, simple conceptual visuals, and everyday real-world examples instead. "
+        )
+        concrete_example_rule = (
+            "Include concrete, relatable everyday examples and clear 'what this means for normal users' takeaways rather than developer commands, configs, or deep implementation jargon. "
+        )
+    elif aud_profile == "tech_curious":
+        script_opener = (
+            f"Write a polished, accessible tech YouTube script for a {_duration_label(duration_minutes)} video about '{topic}'. "
+            "Write like an insightful tech explainer speaking to curious general viewers: crisp, accessible, and practical, explaining any technical terms in plain English. "
+        )
+        visual_depth_rule = (
+            "Keep visuals approachable: prefer comparisons, scorecards, tables, benchmarks, and clear conceptual explanations over dense 'terminal', 'config', or 'code' panels. "
+        )
+        concrete_example_rule = (
+            "Include concrete practical examples and clear real-world implications that any tech-curious viewer can immediately follow. "
+        )
+    else:
+        script_opener = (
+            f"Write a polished, authoritative technical YouTube script for a {_duration_label(duration_minutes)} video about '{topic}'. "
+            "Write like a senior engineer briefing an informed audience: confident, precise, and high-signal. "
+        )
+        visual_depth_rule = (
+            "For technical topics, prefer at least 2 'terminal', 'config', or 'code' sections when supported; otherwise disclose pseudocode or use conceptual visuals. "
+        )
+        concrete_example_rule = (
+            "For technical topics, include at least one genuinely concrete section using real examples: commands, config, code, or architecture details that practitioners would recognize. "
+        )
     return (
-        f"Write a polished, authoritative technical YouTube script for a {_duration_label(duration_minutes)} video about '{topic}'. "
-        "Write like a senior engineer briefing an informed audience: confident, precise, and high-signal. "
-        "Sound natural and engaging, but never hyped, salesy, or theatrical. Avoid rhetorical padding, exaggerated reactions, and empty enthusiasm. "
-        "Do NOT sound academic, robotic, or dry. Keep the narration smooth, grounded, and professional so the 'onyx' TTS voice sounds clear and credible. "
-        "TONE (ZERO TOLERANCE): NEVER start any section with conversational filler or affirmation words. "
-        "Banned openers include: 'Exactly', 'Absolutely', 'Sure', 'Alright', 'Well', 'Great', 'Right', 'So', 'Now', 'Next', 'Then', 'Finally', 'Furthermore', 'Moreover', 'Ultimately', 'OK', 'Okay', 'Indeed', 'Certainly', 'Of course', 'Definitely'. "
-        "Every section MUST begin with a direct, declarative statement about the topic. Imagine you are a narrator describing what is happening on screen — go straight into the substance. "
-        "SECTION OPENER VARIETY (MANDATORY): No two sections may start with the same word or phrase. Vary your openers across the entire script. Do NOT start multiple sections with the topic keyword (e.g. if the topic is 'AI', do NOT start sections with 'AI' repeatedly). Use diverse entry points: action, observation, contrast, question, statistic, scenario, mechanism, consequence. "
-        "TRANSITIONS: Each section should flow naturally into the next. Use subtle connective tissue (adversatives like 'but', 'however', 'yet'; additions like 'beyond that', 'additionally'; progressions like 'once X is in place', 'with that handled') — but NEVER start with banned filler words. "
-        "WHOLE-SCRIPT COHERENCE: Follow one concrete thesis or problem through verified evidence, trade-offs, failure modes, and remedy — never a shallow list of hype benefits. Explain 'number + so what?' whenever citing metrics or pricing, and steelman both strengths and caveats. "
-        "COLD OPEN: Begin with a specific counter-intuitive finding, failure, or decision stake in the first 15 seconds and the concrete lesson the viewer will learn. "
-        "Use a documented incident only with applicable evidence; otherwise explicitly disclose a hypothetical scenario. "
-        "TEXT FIELD RULES: The 'text' field is narration read aloud by TTS. Write it in natural, readable English prose. "
-        "Do NOT phoneticize or space-separate acronyms. Write 'HTTP', 'HTTPS', 'IP', 'TCP', 'UDP', 'DNS', 'TLS', 'SSL', 'SSH', 'API', 'CPU', 'GPU', 'SQL', 'CLI', 'VPN', 'URL', 'VIP' as normal uppercase acronyms — the TTS engine handles them correctly. "
-        "Do NOT write 'soo doo' for sudo, 'w get' for wget, 'ch mod' for chmod, or 'slash etsy' for /etc. Write command names normally (sudo, wget, chmod, /etc) — the TTS voice pronounces them fine. "
-        "Do NOT use raw code symbols (!, -, --, /, :, =) in the text field. Instead, describe them in words if needed: 'the dash r f flag', 'the /etc directory'. "
-        "FIELD SEPARATION: Keep code, config_snippet and command_list literal, never phoneticized. These are displayed, not spoken. "
-        "Use identified real tools and supported syntax, not generic monitoring-tool or dashboard commands. "
-        "Never claim generated commands were executed or outputs observed. If executable syntax is unsupported, "
-        "omit command_list and use clearly labeled non-executable pseudocode in code or a conceptual visual. "
-        "Disclose illustrative payloads in spoken text and visible section_title/key_points; explain placeholder "
-        "identifiers, example domains, versions and numeric values rather than presenting them as deployable defaults. "
-        "Deepen supported mechanisms and trade-offs, not invented facts or unsupported advanced tips. "
-        f"{brief}"
-        f"Return ONLY valid JSON with schema: "
-        "{\"title\":\"...\",\"subtitle\":\"...\",\"sections\":[{\"id\":\"s1\",\"text\":\"...\",\"content_kind\":\"unknown\",\"claim_ids\":[],\"code\":\"...\",\"config_snippet\":\"...\",\"command_list\":[\"...\"],\"key_points\":[\"...\"],\"table_headers\":[\"Area\",\"Before\",\"After\"],\"table_rows\":[[\"Triage\",\"Manual\",\"AI-assisted\"]],\"comparison_items\":[{\"label\":\"Before\",\"value\":\"Manual\",\"detail\":\"Raw alert review\"}],\"benchmark_chart\":{\"title\":\"...\",\"orientation\":\"horizontal\",\"items\":[{\"label\":\"Model A\",\"value\":61,\"display_value\":\"61\",\"tag\":\"thinking: xhigh\",\"highlight\":true}]},\"leaderboard_items\":[{\"rank\":1,\"name\":\"Model A\",\"score\":\"1,453\",\"highlight\":true}],\"metric_cards\":[{\"label\":\"Input Price\",\"value\":\"$3\",\"sublabel\":\"per 1M tokens\",\"badge\":\"Launch\",\"tone\":\"hero\"}],\"editorial_clipping\":{\"headline\":\"...\",\"excerpt\":\"...\",\"highlight_phrase\":\"...\",\"highlight_tone\":\"blue\",\"source_label\":\"Official Blog\"},\"code_callouts\":[{\"line\":3,\"label\":\"Key check\",\"tone\":\"risk\"}],\"source_citation\":\"Official Docs · Nov 2026\",\"diagram_nodes\":[{\"id\":\"n1\",\"label\":\"...\",\"kind\":\"service\",\"tone\":\"control\"}],\"diagram_edges\":[{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"...\"}],\"visual_hint\":\"code\",\"visual_icon\":\"terminal\",\"section_title\":\"Short Title\",\"duration_seconds\":15}]}. "
-        f"Use {section_range}. Hard duration budget: total narration must fit within {target_seconds} seconds, leaving room for transitions and outro. "
-        f"Target narration words: about {target_words} words total. "
-        f"NARRATION LENGTH (MANDATORY): each section's 'text' must contain {min_section_words}-{max_section_words} words of narration. "
-        f"Set each section's 'duration_seconds' to approximately {section_seconds} seconds — the narration words above genuinely fill that time; do NOT lowball it. "
-        f"Too-short narration leaves silent dead air on screen, which is unacceptable; fill each section's duration with substantive spoken content. "
-        f"The 'code' field is optional. If the topic involves programming, scripts, or technical tutorials, include a 'code' field with the relevant code snippet to display alongside the narration text. "
-        f"If the topic is non-technical, omit the 'code' field. Do not force code snippets if they aren't relevant. "
-        f"VISUAL FIELDS (REQUIRED for every section): "
-        f"- 'section_title': A short 2-5 word title for this section (displayed on screen while narrator speaks). "
-        f"- 'visual_hint': One of: 'code', 'diagram', 'architecture', 'terminal', 'concept', 'motion', 'comparison', 'benchmark', 'leaderboard', 'scorecard', 'editorial', 'list', 'demo', 'workflow', 'config', 'timeline', 'table'. "
-        f"  Choose the most fitting hint for each section and vary hints across sections instead of repeating one style. "
-        f"  Use 'benchmark' for quantitative score bars, 'leaderboard' for ranked results, 'scorecard' for metric/pricing cards, 'editorial' for official clipping + data split-screen, 'architecture' or 'diagram' when explaining systems/components, 'workflow' for step-by-step flows, 'terminal' for commands, 'config' for YAML/JSON/TOML snippets. "
-        f"PROFESSIONAL VISUAL MIX (MANDATORY): Use at least 3 different visual_hint values across the video. "
-        f"'diagram', 'architecture', and 'workflow' ALL render as a diagram on screen — they count as ONE visual family. "
-        f"No more than 40% of sections may be diagram-family in total, and no two consecutive sections may both be diagram-family. "
-        f"Reserve diagrams for sections where spatial structure (components, data flow, feedback) is itself the lesson; "
-        f"elsewhere prefer benchmarks, editorial split-screens, scorecards, leaderboards, tables, comparisons, terminal walkthroughs, config/code files, or concept bullets. "
-        f"For technical topics, prefer at least 2 'terminal', 'config', or 'code' sections when supported; otherwise disclose pseudocode or use conceptual visuals. "
-        f"Never make every section a diagram. "
-        f"If visual_hint is 'table', provide table_headers with 2-4 headers and table_rows with 2-5 rows. "
-        f"If visual_hint is 'comparison', provide comparison_items with 2-4 objects containing label, value, and detail. "
-        f"If visual_hint is 'benchmark', provide benchmark_chart (ONLY with numeric values supported by catalog claims or explicitly disclosed illustrative numbers). "
-        f"If visual_hint is 'leaderboard', provide leaderboard_items (2-6 ranked rows). If visual_hint is 'scorecard', provide metric_cards (2-4 cards). If visual_hint is 'editorial', provide editorial_clipping with an exact/faithful short excerpt and highlight_phrase, optionally paired with benchmark_chart/metric_cards/leaderboard_items. "
-        f"DIAGRAM QUALITY: Never use only 2 nodes. Diagram, architecture, and workflow sections should have 4-5 concrete nodes (minimum 3). "
-        f"- 'visual_icon': A single keyword for the section's icon (e.g. 'server', 'database', 'lock', 'code', 'terminal', 'cloud', 'cpu', 'network', 'file', 'shield', 'rocket', 'settings', 'layers', 'zap', 'globe', 'git-branch'). Must be a valid lucide icon name. "
-        f"- 'key_points': 2-4 short on-screen bullets (2-6 words each) that make the scene clearer and more concrete. "
-        f"TOPIC ALIGNMENT (MANDATORY): every section's visuals must match that exact section's topic and narrative. "
-        f"VISUAL-NARRATION SYNC (MANDATORY): for EVERY section, walk through key_points, comparison_items, table_rows, "
-        f"benchmark_chart.items, leaderboard_items, metric_cards, and command_list in the exact same order as they are "
-        f"spoken in 'text'. Never display items not explained in narration, never mismatch item counts, and keep "
-        f"comparison/table sections in 'comparison'/'table' (never silently replacing them with generic motion bars). "
-        f"Do NOT use Kubernetes, Docker, SQL, or any other domain defaults unless the section explicitly discusses them. "
-        f"If visual_hint is 'terminal', provide 'command_list' with supported tool-specific commands and explain their prerequisites; do not pad to a command count or promise copy-paste safety. "
-        f"If visual_hint is 'config' or 'code', provide 'config_snippet' (or 'code') tailored to the section topic. "
-        f"SNIPPET DEPTH: Prefer 6-14 meaningful lines when supported, using real JSON newline escapes (never a literal backslash-n sequence). "
-        f"Never invent keys, versions, AMIs or numeric defaults to fill a panel; illustrative literals remain subject to numeric/evidence checks. "
-        f"If visual_hint is 'diagram'/'architecture'/'workflow', provide 'diagram_nodes' (4-5 items preferred, minimum 3) and 'diagram_edges' (2-8 items). Keep diagrams readable and concrete. "
-        f"DIAGRAM TOPOLOGY: vary diagram shapes across the video — include at least one branching, fan-in, or feedback edge where the system allows. Do NOT default every diagram to a linear three-box chain. "
-        f"Each diagram node must include id, label, a 'kind', and optional tone ('control'|'infra'|'workload'). "
-        f"NODE KINDS (MANDATORY for diagram nodes): set 'kind' to the real component type so the renderer draws true "
-        f"infrastructure shapes: 'service'|'api'|'app'|'model' (services), 'database'|'storage'|'cache' (data stores), "
-        f"'queue'|'broker'|'stream'|'scheduler' (async/messaging), 'gateway'|'decision' (routing), 'cloud'|'external'|'saas' "
-        f"(third-party/cloud), 'user'|'client'|'team' (actors), 'monitor'|'security'|'control' (cross-cutting). "
-        f"A realistic infra diagram mixes kinds — e.g. client -> gateway -> service -> database with a queue branch — "
-        f"never five identical generic boxes. "
-        f"Each diagram edge must include from, to, and optional label. Node ids in edges must exist in diagram_nodes. "
-        f"DIAGRAM LABELS: Write diagram node labels and edge labels using normal acronyms (HTTP, API, DNS, etc.), not spaced-out letters. Node labels max 2-3 words (<= 22 chars); edge labels max 1-2 short words (<= 18 chars). "
-        f"SHOT STRUCTURE: Vary visual treatments across consecutive sections so no three repeat the same card layout; prefer a concrete cold open, code-to-result comparison, failure/recovery sequence, and focused conclusion. "
-        f"For technical topics, include at least one genuinely concrete section using real examples: commands, config, code, or architecture details that practitioners would recognize. "
-        f"Sections should be 10-45 seconds, and shorter videos must prefer fewer, denser sections over long lists."
+        script_opener
+        + "Sound natural and engaging, but never hyped, salesy, or theatrical. Avoid rhetorical padding, exaggerated reactions, and empty enthusiasm. "
+        + "Do NOT sound academic, robotic, or dry. Keep the narration smooth, grounded, and professional so the 'onyx' TTS voice sounds clear and credible. "
+        + "TONE (ZERO TOLERANCE): NEVER start any section with conversational filler or affirmation words. "
+        + "Banned openers include: 'Exactly', 'Absolutely', 'Sure', 'Alright', 'Well', 'Great', 'Right', 'So', 'Now', 'Next', 'Then', 'Finally', 'Furthermore', 'Moreover', 'Ultimately', 'OK', 'Okay', 'Indeed', 'Certainly', 'Of course', 'Definitely'. "
+        + "Every section MUST begin with a direct, declarative statement about the topic. Imagine you are a narrator describing what is happening on screen — go straight into the substance. "
+        + "SECTION OPENER VARIETY (MANDATORY): No two sections may start with the same word or phrase. Vary your openers across the entire script. Do NOT start multiple sections with the topic keyword (e.g. if the topic is 'AI', do NOT start sections with 'AI' repeatedly). Use diverse entry points: action, observation, contrast, question, statistic, scenario, mechanism, consequence. "
+        + "TRANSITIONS: Each section should flow naturally into the next. Use subtle connective tissue (adversatives like 'but', 'however', 'yet'; additions like 'beyond that', 'additionally'; progressions like 'once X is in place', 'with that handled') — but NEVER start with banned filler words. "
+        + "WHOLE-SCRIPT COHERENCE: Follow one concrete thesis or problem through verified evidence, trade-offs, failure modes, and remedy — never a shallow list of hype benefits. Explain 'number + so what?' whenever citing metrics or pricing, and steelman both strengths and caveats. "
+        + "COLD OPEN: Begin with a specific counter-intuitive finding, failure, or decision stake in the first 15 seconds and the concrete lesson the viewer will learn. "
+        + "Use a documented incident only with applicable evidence; otherwise explicitly disclose a hypothetical scenario. "
+        + "TEXT FIELD RULES: The 'text' field is narration read aloud by TTS. Write it in natural, readable English prose. "
+        + "Do NOT phoneticize or space-separate acronyms. Write 'HTTP', 'HTTPS', 'IP', 'TCP', 'UDP', 'DNS', 'TLS', 'SSL', 'SSH', 'API', 'CPU', 'GPU', 'SQL', 'CLI', 'VPN', 'URL', 'VIP' as normal uppercase acronyms — the TTS engine handles them correctly. "
+        + "Do NOT write 'soo doo' for sudo, 'w get' for wget, 'ch mod' for chmod, or 'slash etsy' for /etc. Write command names normally (sudo, wget, chmod, /etc) — the TTS voice pronounces them fine. "
+        + "Do NOT use raw code symbols (!, -, --, /, :, =) in the text field. Instead, describe them in words if needed: 'the dash r f flag', 'the /etc directory'. "
+        + "FIELD SEPARATION: Keep code, config_snippet and command_list literal, never phoneticized. These are displayed, not spoken. "
+        + "Use identified real tools and supported syntax, not generic monitoring-tool or dashboard commands. "
+        + "Never claim generated commands were executed or outputs observed. If executable syntax is unsupported, "
+        + "omit command_list and use clearly labeled non-executable pseudocode in code or a conceptual visual. "
+        + "Disclose illustrative payloads in spoken text and visible section_title/key_points; explain placeholder "
+        + "identifiers, example domains, versions and numeric values rather than presenting them as deployable defaults. "
+        + "Deepen supported mechanisms and trade-offs, not invented facts or unsupported advanced tips. "
+        + f"{brief}"
+        + "Return ONLY valid JSON with schema: "
+        + "{\"title\":\"...\",\"subtitle\":\"...\",\"sections\":[{\"id\":\"s1\",\"text\":\"...\",\"content_kind\":\"unknown\",\"claim_ids\":[],\"code\":\"...\",\"config_snippet\":\"...\",\"command_list\":[\"...\"],\"key_points\":[\"...\"],\"table_headers\":[\"Area\",\"Before\",\"After\"],\"table_rows\":[[\"Triage\",\"Manual\",\"AI-assisted\"]],\"comparison_items\":[{\"label\":\"Before\",\"value\":\"Manual\",\"detail\":\"Raw alert review\"}],\"benchmark_chart\":{\"title\":\"...\",\"orientation\":\"horizontal\",\"items\":[{\"label\":\"Model A\",\"value\":61,\"display_value\":\"61\",\"tag\":\"thinking: xhigh\",\"highlight\":true}]},\"leaderboard_items\":[{\"rank\":1,\"name\":\"Model A\",\"score\":\"1,453\",\"highlight\":true}],\"metric_cards\":[{\"label\":\"Input Price\",\"value\":\"$3\",\"sublabel\":\"per 1M tokens\",\"badge\":\"Launch\",\"tone\":\"hero\"}],\"editorial_clipping\":{\"headline\":\"...\",\"excerpt\":\"...\",\"highlight_phrase\":\"...\",\"highlight_tone\":\"blue\",\"source_label\":\"Official Blog\"},\"code_callouts\":[{\"line\":3,\"label\":\"Key check\",\"tone\":\"risk\"}],\"source_citation\":\"Official Docs · Nov 2026\",\"diagram_nodes\":[{\"id\":\"n1\",\"label\":\"...\",\"kind\":\"service\",\"tone\":\"control\"}],\"diagram_edges\":[{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"...\"}],\"visual_hint\":\"code\",\"visual_icon\":\"terminal\",\"section_title\":\"Short Title\",\"duration_seconds\":15}]}. "
+        + f"Use {section_range}. Hard duration budget: total narration must fit within {target_seconds} seconds, leaving room for transitions and outro. "
+        + f"Target narration words: about {target_words} words total. "
+        + f"NARRATION LENGTH (MANDATORY): each section's 'text' must contain {min_section_words}-{max_section_words} words of narration. "
+        + f"Set each section's 'duration_seconds' to approximately {section_seconds} seconds — the narration words above genuinely fill that time; do NOT lowball it. "
+        + "Too-short narration leaves silent dead air on screen, which is unacceptable; fill each section's duration with substantive spoken content. "
+        + "The 'code' field is optional. If the topic involves programming, scripts, or technical tutorials, include a 'code' field with the relevant code snippet to display alongside the narration text. "
+        + "If the topic is non-technical, omit the 'code' field. Do not force code snippets if they aren't relevant. "
+        + "VISUAL FIELDS (REQUIRED for every section): "
+        + "- 'section_title': A short 2-5 word title for this section (displayed on screen while narrator speaks). "
+        + "- 'visual_hint': One of: 'code', 'diagram', 'architecture', 'terminal', 'concept', 'motion', 'comparison', 'benchmark', 'leaderboard', 'scorecard', 'editorial', 'list', 'demo', 'workflow', 'config', 'timeline', 'table'. "
+        + "  Choose the most fitting hint for each section and vary hints across sections instead of repeating one style. "
+        + "  Use 'benchmark' for quantitative score bars, 'leaderboard' for ranked results, 'scorecard' for metric/pricing cards, 'editorial' for official clipping + data split-screen, 'architecture' or 'diagram' when explaining systems/components, 'workflow' for step-by-step flows, 'terminal' for commands, 'config' for YAML/JSON/TOML snippets. "
+        + "PROFESSIONAL VISUAL MIX (MANDATORY): Use at least 3 different visual_hint values across the video. "
+        + "'diagram', 'architecture', and 'workflow' ALL render as a diagram on screen — they count as ONE visual family. "
+        + "No more than 40% of sections may be diagram-family in total, and no two consecutive sections may both be diagram-family. "
+        + "Reserve diagrams for sections where spatial structure (components, data flow, feedback) is itself the lesson; "
+        + "elsewhere prefer benchmarks, editorial split-screens, scorecards, leaderboards, tables, comparisons, terminal walkthroughs, config/code files, or concept bullets. "
+        + visual_depth_rule
+        + "Never make every section a diagram. "
+        + "If visual_hint is 'table', provide table_headers with 2-4 headers and table_rows with 2-5 rows. "
+        + "If visual_hint is 'comparison', provide comparison_items with 2-4 objects containing label, value, and detail. "
+        + "If visual_hint is 'benchmark', provide benchmark_chart (ONLY with numeric values supported by catalog claims or explicitly disclosed illustrative numbers). "
+        + "If visual_hint is 'leaderboard', provide leaderboard_items (2-6 ranked rows). If visual_hint is 'scorecard', provide metric_cards (2-4 cards). If visual_hint is 'editorial', provide editorial_clipping with an exact/faithful short excerpt and highlight_phrase, optionally paired with benchmark_chart/metric_cards/leaderboard_items. "
+        + "DIAGRAM QUALITY: Never use only 2 nodes. Diagram, architecture, and workflow sections should have 4-5 concrete nodes (minimum 3). "
+        + "- 'visual_icon': A single keyword for the section's icon (e.g. 'server', 'database', 'lock', 'code', 'terminal', 'cloud', 'cpu', 'network', 'file', 'shield', 'rocket', 'settings', 'layers', 'zap', 'globe', 'git-branch'). Must be a valid lucide icon name. "
+        + "- 'key_points': 2-4 short on-screen bullets (2-6 words each) that make the scene clearer and more concrete. "
+        + "TOPIC ALIGNMENT (MANDATORY): every section's visuals must match that exact section's topic and narrative. "
+        + "VISUAL-NARRATION SYNC (MANDATORY): for EVERY section, walk through key_points, comparison_items, table_rows, "
+        + "benchmark_chart.items, leaderboard_items, metric_cards, and command_list in the exact same order as they are "
+        + "spoken in 'text'. Never display items not explained in narration, never mismatch item counts, and keep "
+        + "comparison/table sections in 'comparison'/'table' (never silently replacing them with generic motion bars). "
+        + "Do NOT use Kubernetes, Docker, SQL, or any other domain defaults unless the section explicitly discusses them. "
+        + "If visual_hint is 'terminal', provide 'command_list' with supported tool-specific commands and explain their prerequisites; do not pad to a command count or promise copy-paste safety. "
+        + "If visual_hint is 'config' or 'code', provide 'config_snippet' (or 'code') tailored to the section topic. "
+        + "SNIPPET DEPTH: Prefer 6-14 meaningful lines when supported, using real JSON newline escapes (never a literal backslash-n sequence). "
+        + "Never invent keys, versions, AMIs or numeric defaults to fill a panel; illustrative literals remain subject to numeric/evidence checks. "
+        + "If visual_hint is 'diagram'/'architecture'/'workflow', provide 'diagram_nodes' (4-5 items preferred, minimum 3) and 'diagram_edges' (2-8 items). Keep diagrams readable and concrete. "
+        + "DIAGRAM TOPOLOGY: vary diagram shapes across the video — include at least one branching, fan-in, or feedback edge where the system allows. Do NOT default every diagram to a linear three-box chain. "
+        + "Each diagram node must include id, label, a 'kind', and optional tone ('control'|'infra'|'workload'). "
+        + "NODE KINDS (MANDATORY for diagram nodes): set 'kind' to the real component type so the renderer draws true "
+        + "infrastructure shapes: 'service'|'api'|'app'|'model' (services), 'database'|'storage'|'cache' (data stores), "
+        + "'queue'|'broker'|'stream'|'scheduler' (async/messaging), 'gateway'|'decision' (routing), 'cloud'|'external'|'saas' "
+        + "(third-party/cloud), 'user'|'client'|'team' (actors), 'monitor'|'security'|'control' (cross-cutting). "
+        + "A realistic infra diagram mixes kinds — e.g. client -> gateway -> service -> database with a queue branch — "
+        + "never five identical generic boxes. "
+        + "Each diagram edge must include from, to, and optional label. Node ids in edges must exist in diagram_nodes. "
+        + "DIAGRAM LABELS: Write diagram node labels and edge labels using normal acronyms (HTTP, API, DNS, etc.), not spaced-out letters. Node labels max 2-3 words (<= 22 chars); edge labels max 1-2 short words (<= 18 chars). "
+        + "SHOT STRUCTURE: Vary visual treatments across consecutive sections so no three repeat the same card layout; prefer a concrete cold open, code-to-result comparison, failure/recovery sequence, and focused conclusion. "
+        + concrete_example_rule
+        + "Sections should be 10-45 seconds, and shorter videos must prefer fewer, denser sections over long lists."
     )
 
 
@@ -5007,6 +5140,7 @@ def _apply_professional_visual_balance(
     three_pilot_enabled: bool = False,
     motion_enabled: Optional[bool] = None,
     diagram_engine: str = "",
+    audience: str = "",
 ) -> list[dict]:
     if len(sections) < 3:
         return sections
@@ -5064,7 +5198,8 @@ def _apply_professional_visual_balance(
     preserve_tables = normalize_visual_focus(visual_focus) in {"tables", "comparison"}
     concrete_hints = {"terminal", "config", "code", "benchmark", "leaderboard", "scorecard", "editorial"}
     existing_concrete = [s for s in sections if s.get("visual_hint") in concrete_hints]
-    if technical and not preserve_motion and not preserve_editorial and not preserve_tables and len(existing_concrete) < 2:
+    allow_technical_injection = technical and _audience_profile(audience) == "technical"
+    if allow_technical_injection and not preserve_motion and not preserve_editorial and not preserve_tables and len(existing_concrete) < 2:
         replacements = [s for index, s in enumerate(sections) if index not in used_replacements and s.get("visual_hint") == "concept"]
         if replacements:
             used_replacements.add(sections.index(replacements[0]))
@@ -5111,7 +5246,8 @@ def _apply_professional_visual_balance(
                 {"from": "ai", "to": "action", "label": "guided"},
             ]
 
-    if REQUESTS_CONFIG_RE.search(topic or "") and not any(s.get("visual_hint") in {"config", "code"} for s in sections):
+    aud_profile = _audience_profile(audience)
+    if aud_profile == "technical" and REQUESTS_CONFIG_RE.search(topic or "") and not any(s.get("visual_hint") in {"config", "code"} for s in sections):
         _, target = _next_visual_replacement(sections, used_replacements, {"motion", "diagram", "architecture", "workflow", "comparison", "table", "benchmark", "leaderboard", "scorecard", "editorial"})
         if target:
             _clear_visual_payload(target)
@@ -5134,7 +5270,11 @@ def _apply_professional_visual_balance(
 
     target_unique_count = min(3, len(sections))
     if len({str(s.get("visual_hint", "concept")) for s in sections}) < target_unique_count:
-        fallback_cycle = ["concept", "comparison", "terminal", "config"]
+        fallback_cycle = (
+            ["concept", "comparison", "terminal", "config"]
+            if aud_profile == "technical"
+            else ["concept", "comparison", "table", "concept"]
+        )
         for index, section in enumerate(sections):
             if str(section.get("visual_hint", "")).strip().lower() == "motion":
                 continue
@@ -5144,6 +5284,12 @@ def _apply_professional_visual_balance(
                     section["comparison_items"] = [
                         {"label": "Before", "value": "Manual", "detail": "Humans inspect raw signals"},
                         {"label": "After", "value": "Assisted", "detail": "AI ranks likely causes"},
+                    ]
+                elif section["visual_hint"] == "table" and not (section.get("table_headers") and section.get("table_rows")):
+                    section["table_headers"] = ["Area", "Before", "After"]
+                    section["table_rows"] = [
+                        ["Speed", "Slow", "Fast"],
+                        ["Effort", "Manual", "Guided"],
                     ]
 
     return sections
@@ -5208,6 +5354,7 @@ def normalize_sections(
     three_pilot_enabled: bool = False,
     motion_enabled: Optional[bool] = None,
     diagram_engine: str = "",
+    audience: str = "",
 ) -> list[dict]:
     catalog = compact_claim_catalog(claim_catalog) if claim_catalog is not None else None
     sections = []
@@ -5337,6 +5484,7 @@ def normalize_sections(
         three_pilot_enabled=three_pilot_enabled,
         motion_enabled=motion_enabled,
         diagram_engine=diagram_engine,
+        audience=audience,
     )
     validate_sections(sections, catalog, require_fields=catalog is not None)
     return sections
@@ -5393,7 +5541,15 @@ def _apply_bounded_prose_cleanup(sections: list[dict], claim_catalog=None) -> li
     return cleaned
 
 
-def _polish_narration(sections: list[dict], topic: str, api_key: str, *, claim_catalog=None, rewrite_budget=None) -> list[dict]:
+def _polish_narration(
+    sections: list[dict],
+    topic: str,
+    api_key: str,
+    *,
+    claim_catalog=None,
+    rewrite_budget=None,
+    audience: str = "",
+) -> list[dict]:
     if not sections:
         return sections
     validate_sections(sections, claim_catalog, require_fields=claim_catalog is not None)
@@ -5410,16 +5566,31 @@ def _polish_narration(sections: list[dict], topic: str, api_key: str, *, claim_c
         })
     script_json = json.dumps({"sections": script_payload}, indent=2)
     count = len(sections)
+    aud_clean = str(audience or "").strip()
+    aud_profile = _audience_profile(aud_clean)
+    if aud_profile == "general_public":
+        editor_role = "You are a senior script editor polishing a mainstream, general-public explainer video narration."
+        tone_rule = f"3. TONE: Keep it clear, engaging, and accessible in plain English for everyday viewers ({aud_clean}). Simplify jargon rather than making it more technical."
+    elif aud_profile == "tech_curious":
+        editor_role = "You are a senior script editor polishing an accessible tech explainer video narration."
+        tone_rule = f"3. TONE: Keep it crisp, clear, and approachable for tech-curious general viewers ({aud_clean})."
+    else:
+        editor_role = "You are a senior script editor polishing a technical explainer video narration."
+        tone_rule = (
+            f"3. TONE: Keep it confident, precise, and professional for {aud_clean}."
+            if aud_clean
+            else "3. TONE: Keep it confident, precise, and professional. Sound like a senior engineer briefing an informed audience."
+        )
 
     polish_prompt = (
-        f"You are a senior script editor polishing a technical explainer video narration.\n"
+        f"{editor_role}\n"
         f"The topic is: {topic}\n\n"
         f"Below is the full script with {count} sections. Each section has an id, text (narration), and other metadata.\n\n"
         f'YOUR TASK: Polish ONLY the "text" fields for flow, variety, and professional delivery. Do NOT change any other fields.\n\n'
         f"RULES:\n"
         f'1. VARIETY: No two sections may start with the same word or phrase. If multiple sections start with the topic keyword "{topic}", rewrite their openers to use different entry points (action, observation, contrast, mechanism, scenario, consequence).\n'
         f'2. TRANSITIONS: Add subtle connective tissue between sections so the script reads as one continuous narrative. Use adversatives, progressions, or additions inside sentences — but NEVER start a section with stage-direction openers like "Next", "Then", "Finally", "Furthermore", "Moreover", "Ultimately", "So", "Now", "Well", "Right", "OK".\n'
-        f"3. TONE: Keep it confident, precise, and professional. Sound like a senior engineer briefing an informed audience.\n"
+        f"{tone_rule}\n"
         f"4. PRESERVE: Keep all technical content, examples, and facts accurate. Do NOT add or remove sections. Do NOT change section IDs.\n"
         f"5. LENGTH: Keep each section's text approximately the same length (within 20%) so TTS timing stays valid.\n\n"
         f"6. REFERENCES: claim_ids are immutable server-owned metadata. Do not add/remove/reassign them or narrate IDs. "
@@ -5546,7 +5717,7 @@ def _expand_underfilled_narration(
     topic: str,
     duration_minutes: float,
     openai_api_key: str,
-    *, claim_catalog=None, rewrite_budget=None, model_override: str = "",
+    *, claim_catalog=None, rewrite_budget=None, model_override: str = "", audience: str = "",
 ) -> tuple[list[dict], bool]:
     """One corrective pass when the script model underfills the word budget.
 
@@ -5571,12 +5742,28 @@ def _expand_underfilled_narration(
          "claim_ids": s.get("claim_ids", []), "content_kind": content_kind(s)}
         for s in sections
     ]
+    aud_clean = str(audience or "").strip()
+    aud_profile = _audience_profile(aud_clean)
+    if aud_profile == "general_public":
+        expand_detail_clause = (
+            f"Expand EVERY section's 'text' to {min_words}-{max_words} words by deepening clarity for everyday viewers ({aud_clean}): "
+            "add relatable real-world examples, plain-English analogies, and practical 'why this matters' takeaways without jargon or code. "
+        )
+    elif aud_profile == "tech_curious":
+        expand_detail_clause = (
+            f"Expand EVERY section's 'text' to {min_words}-{max_words} words for tech-curious viewers ({aud_clean}): "
+            "add clear big-picture explanations, practical implications, and plain-English trade-offs. "
+        )
+    else:
+        expand_detail_clause = (
+            f"Expand EVERY section's 'text' to {min_words}-{max_words} words by deepening the substance: add "
+            "concrete mechanisms, examples, trade-offs, or practitioner detail that fits that section's title. "
+        )
     prompt = (
         f"You are a senior script editor. The narration below for a {_duration_label(duration_minutes)} video about "
         f"'{topic}' is too short: {total_words} words total, but the video needs about {target_words} words "
         f"to fill its runtime without dead air.\n\n"
-        f"Expand EVERY section's 'text' to {min_words}-{max_words} words by deepening the substance: add "
-        f"concrete mechanisms, examples, trade-offs, or practitioner detail that fits that section's title. "
+        f"{expand_detail_clause}"
         f"Keep the existing voice, claims, and order. Do not add filler, hype, or restatements. "
         f"Do not change ids or titles. Keep the narration TTS-friendly prose (no code symbols).\n\n"
         f"claim_ids are immutable server-owned metadata: never add/remove/reassign them or narrate IDs. "
@@ -6375,6 +6562,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 fit_history = []
                 rewrite_budget = RewriteBudget(job_dir, os.environ.get("VIDEO_FACTORY_REWRITE_BUDGET_USD", "0"),
                                                 os.environ.get("VIDEO_FACTORY_REWRITE_MODEL_PRICES", "{}"))
+                requested_audience = str(request_meta.get("audience", "")).strip()
                 script_sections = normalize_sections(
                     script_data.get("sections", []),
                     duration_minutes,
@@ -6385,11 +6573,14 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     three_pilot_enabled=effective_three_pilot_enabled,
                     motion_enabled=effective_motion_enabled,
                     diagram_engine=effective_diagram_engine,
+                    audience=requested_audience,
                 )
                 expand_kwargs: dict[str, Any] = {
                     "claim_catalog": claim_catalog,
                     "rewrite_budget": rewrite_budget,
                 }
+                if requested_audience:
+                    expand_kwargs["audience"] = requested_audience
                 if requested_script_model:
                     expand_kwargs["model_override"] = requested_script_model
                 script_sections, narration_expanded = _expand_underfilled_narration(
@@ -6457,7 +6648,10 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     stage=stage,
                     extra={"section_total": len(script_sections), "narration_expanded": narration_expanded},
                 )
-                script_sections = _polish_narration(script_sections, topic, openai_api_key, claim_catalog=claim_catalog, rewrite_budget=rewrite_budget)
+                polish_kwargs: dict[str, Any] = {"claim_catalog": claim_catalog, "rewrite_budget": rewrite_budget}
+                if requested_audience:
+                    polish_kwargs["audience"] = requested_audience
+                script_sections = _polish_narration(script_sections, topic, openai_api_key, **polish_kwargs)
                 script_sections = _apply_bounded_prose_cleanup(script_sections, claim_catalog)
                 script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes, fit_history=fit_history, phase="polish")
                 script_data["sections"] = script_sections
@@ -7159,8 +7353,15 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             props_file = job_dir / "props.json"
             _atomic_write_json(props_file, composition_data)
 
+            seo_audience = str(request_meta.get("audience", "")).strip()
+            seo_kwargs: dict[str, Any] = {
+                "api_key": openai_api_key,
+                "use_llm": not draft and not fixed_showcase,
+            }
+            if seo_audience:
+                seo_kwargs["audience"] = seo_audience
             seo_metadata = build_seo_metadata(
-                composition_data, topic, duration_minutes, api_key=openai_api_key, use_llm=not draft and not fixed_showcase
+                composition_data, topic, duration_minutes, **seo_kwargs,
             )
             # Attribute the grounding sources in the description (credibility + reach).
             research_data = _read_json(job_dir / "research.json", default={})

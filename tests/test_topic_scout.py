@@ -644,9 +644,28 @@ class TopicScoutRoutesAndWorkflowTest(unittest.TestCase):
         self.assertEqual("candidate", json.loads(raw_restore)["topic"]["status"])
 
         # Generate Video from t1 -> forwards topic + key_points (and NO seed_sources) to Studio Webhook.
+        # Also verifies audience_preset resolution and invalid preset rejection.
+        code_def, _, raw_def = _http_request(f"{base_url}/api/defaults")
+        self.assertEqual(200, code_def)
+        presets = json.loads(raw_def)["options"]["audience_presets"]
+        preset_ids = [p["id"] for p in presets]
+        self.assertEqual(["default", "general_public", "tech_curious", "builders", "deep_tech"], preset_ids)
+
+        code_bad_aud, _, raw_bad_aud = _http_request(
+            f"{base_url}/api/topics/{t1}/generate",
+            method="POST",
+            headers=csrf,
+            body=json.dumps({"audience_preset": "unknown_preset"}).encode("utf-8"),
+        )
+        self.assertEqual(400, code_bad_aud)
+        self.assertEqual("invalid_audience_preset", json.loads(raw_bad_aud)["error"])
+
         with patch.object(studio, "_post_loopback_webhook", return_value=(200, {"ok": True, "job_id": "job_face1234", "status": "queued"})) as m_wh:
             code_gen, _, raw_gen = _http_request(
-                f"{base_url}/api/topics/{t1}/generate", method="POST", headers=csrf, body=b"{}",
+                f"{base_url}/api/topics/{t1}/generate",
+                method="POST",
+                headers=csrf,
+                body=json.dumps({"audience_preset": "general_public"}).encode("utf-8"),
             )
         self.assertEqual(200, code_gen)
         gen_payload = json.loads(raw_gen)
@@ -655,6 +674,9 @@ class TopicScoutRoutesAndWorkflowTest(unittest.TestCase):
         self.assertNotIn("seed_sources", sent_webhook_payload)
         self.assertTrue(sent_webhook_payload["topic"])
         self.assertIsInstance(sent_webhook_payload["key_points"], list)
+        self.assertIn("General public", sent_webhook_payload["audience"])
+        self.assertIn("topicAudienceChoices", studio.STUDIO_HTML)
+        self.assertIn("buildAudienceBar", studio.STUDIO_HTML)
 
         # Duplicate generate on already queued topic fails 409.
         code_dup, _, raw_dup = _http_request(
@@ -783,3 +805,90 @@ class TopicScoutRoutesAndWorkflowTest(unittest.TestCase):
         rendered_text = rendered_out.read_text(encoding="utf-8")
         self.assertIn("test-render-token-123", rendered_text)
         self.assertNotIn("__N8N_BRIDGE_TOKEN__", rendered_text)
+
+    def test_audience_adaptation_for_general_public_vs_technical_pipeline(self) -> None:
+        from video_factory.stages import decision_engine
+
+        server = load_server_module()
+        pub_aud = "General public and everyday users — plain English, relatable real-world impact, avoid code and unexplained jargon"
+        curious_aud = "Tech-curious general viewers and creators — clear big-picture concepts"
+        eng_aud = "Senior engineers and technical specialists — deep architecture"
+
+        self.assertEqual("general_public", server._audience_profile(pub_aud))
+        self.assertEqual("tech_curious", server._audience_profile(curious_aud))
+        self.assertEqual("technical", server._audience_profile(eng_aud))
+        self.assertEqual("technical", server._audience_profile(""))
+
+        # Architect and Script prompts shift away from senior-engineer / code/CLI mandates for general public.
+        arch_pub = server.build_architect_prompt("Evolution Strategies vs RLHF", 3, audience=pub_aud)
+        self.assertIn("accessible, mainstream YouTube explainer", arch_pub)
+        self.assertIn("NEVER choose 'terminal', 'config', or 'code'", arch_pub)
+        arch_def = server.build_architect_prompt("Evolution Strategies vs RLHF", 3, audience="")
+        self.assertIn("technical YouTube explainer", arch_def)
+
+        script_pub = server.build_prompt("Evolution Strategies vs RLHF", 3, audience=pub_aud)
+        self.assertIn("science-and-tech storyteller", script_pub)
+        self.assertIn("omit 'code', 'config_snippet', and 'command_list'", script_pub)
+        self.assertNotIn("Write like a senior engineer", script_pub)
+        script_def = server.build_prompt("Evolution Strategies vs RLHF", 3, audience="")
+        self.assertIn("Write like a senior engineer", script_def)
+
+        # Visual balance must NOT auto-inject synthetic terminal/config panels for general public or tech-curious audiences.
+        def _sample_concept_sections():
+            return [
+                {"id": "s1", "text": "Intro text.", "duration_seconds": 15.0, "section_title": "Hook", "visual_hint": "concept", "visual_icon": "zap", "key_points": ["A", "B"]},
+                {"id": "s2", "text": "Middle text.", "duration_seconds": 15.0, "section_title": "Impact", "visual_hint": "concept", "visual_icon": "globe", "key_points": ["C", "D"]},
+                {"id": "s3", "text": "Takeaway text.", "duration_seconds": 15.0, "section_title": "Takeaway", "visual_hint": "concept", "visual_icon": "rocket", "key_points": ["E", "F"]},
+            ]
+
+        pub_balanced = server._apply_professional_visual_balance(
+            _sample_concept_sections(),
+            "Kubernetes API architecture",
+            audience=pub_aud,
+        )
+        self.assertFalse(any(s["visual_hint"] in {"terminal", "config", "code"} for s in pub_balanced))
+        tech_balanced = server._apply_professional_visual_balance(
+            _sample_concept_sections(),
+            "Kubernetes API architecture",
+            audience="",
+        )
+        self.assertTrue(any(s["visual_hint"] == "terminal" for s in tech_balanced))
+
+        # Decision engine avoids code focus and 3D architecture for general public audience.
+        pub_signals = decision_engine.analyze_topic_signals(
+            "Kubernetes CLI kubectl cluster mesh architecture pipeline",
+            audience=pub_aud,
+        )
+        self.assertNotEqual("code", pub_signals["recommended_visual_focus"])
+        self.assertFalse(pub_signals["recommended_three_d_enabled"])
+        triage_prompt = decision_engine.build_decision_triage_prompt(
+            "GPT-6.3 Astra",
+            pub_signals,
+            audience=pub_aud,
+        )
+        self.assertIn("general public", triage_prompt.lower())
+
+        # LLM SEO prompt adapts to general public audience.
+        captured_prompts: list[str] = []
+
+        def fake_completion(_client, **kwargs):
+            captured_prompts.append(kwargs["messages"][0]["content"])
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"youtube_title": "What New AI Means For You"})))],
+                usage=None,
+            )
+
+        with (
+            patch.object(server, "make_openrouter_client", return_value=object()),
+            patch.object(server, "_create_openrouter_completion", side_effect=fake_completion),
+        ):
+            seo_res = server.build_seo_metadata(
+                {"title": "GPT-6.3 Astra", "subtitle": "Overview", "sections": [{"section_title": "Why It Matters"}]},
+                "GPT-6.3 Astra Deep Dive",
+                3,
+                api_key="sk-or-test",
+                use_llm=True,
+                audience=pub_aud,
+            )
+        self.assertEqual("What New AI Means For You", seo_res["youtube_title"])
+        self.assertIn("everyday, non-technical viewers", captured_prompts[0])

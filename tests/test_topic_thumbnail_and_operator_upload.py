@@ -803,6 +803,59 @@ process.stdout.write(JSON.stringify({ edited, minimal }));
         self.assertNotIn("description", mn)
         self.assertNotIn("tags", mn)
 
+    @unittest.skipUnless(shutil.which("node"), "Node required to evaluate n8n upload workflow expressions")
+    def test_upload_workflow_classifies_oauth_refresh_and_node_errors_without_leaking_secrets(self) -> None:
+        wf = json.loads((ROOT / "workflows/video-factory-upload-approved.json").read_text(encoding="utf-8"))
+        nodes = {n["name"]: n for n in wf["nodes"]}
+        respond_params = nodes["Respond Upload Result"]["parameters"]
+        body_expr = respond_params["responseBody"]
+        code_expr = respond_params["options"]["responseCode"]
+        js = """
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+function evalExpr(val, json) {
+  return Function('$json', 'return (' + val.slice(3, -2) + ')')(json);
+}
+function run(json) {
+  return {
+    code: evalExpr(input.codeExpr, json),
+    body: JSON.parse(evalExpr(input.bodyExpr, json)),
+  };
+}
+const oauthErr = run({
+  error: {
+    name: 'NodeApiError',
+    message: 'The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, secret=Bearer_LEAK_123',
+  }
+});
+const timeoutErr = run({
+  error: { name: 'NodeOperationError', message: 'ETIMEDOUT waiting on socket' }
+});
+const bridge403 = run({
+  statusCode: 403,
+  body: { ok: false, video_id: 'yt-1', error: 'Thumbnail upload failed' }
+});
+process.stdout.write(JSON.stringify({ oauthErr, timeoutErr, bridge403 }));
+"""
+        res = subprocess.run(
+            ["node", "-e", js],
+            input=json.dumps({"bodyExpr": body_expr, "codeExpr": code_expr}),
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=15,
+        )
+        out = json.loads(res.stdout)
+        self.assertEqual(401, out["oauthErr"]["code"])
+        self.assertEqual("youtube_oauth_expired", out["oauthErr"]["body"]["error_code"])
+        self.assertIn("Reconnect", out["oauthErr"]["body"]["error"])
+        self.assertNotIn("Bearer_LEAK_123", json.dumps(out["oauthErr"]))
+
+        self.assertEqual(504, out["timeoutErr"]["code"])
+        self.assertEqual("upload_timeout", out["timeoutErr"]["body"]["error_code"])
+
+        self.assertEqual(403, out["bridge403"]["code"])
+        self.assertEqual("yt-1", out["bridge403"]["body"]["video_id"])
+
 
 if __name__ == "__main__":
     unittest.main()

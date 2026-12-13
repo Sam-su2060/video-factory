@@ -105,6 +105,39 @@ ALLOWED_MOTION_MODES = ("auto", "on", "off")
 ALLOWED_THREE_D_MODES = ("auto", "on", "off")
 ALLOWED_DIAGRAM_ENGINES = ("auto", "remotion_elk", "drawio", "off")
 ALLOWED_THUMBNAIL_MODES = ("ai_hybrid", "remotion_template", "auto")
+AUDIENCE_PRESETS: tuple[dict[str, str], ...] = (
+    {
+        "id": "default",
+        "label": "Default",
+        "description": "Use your saved Studio default audience",
+        "audience": "",
+    },
+    {
+        "id": "general_public",
+        "label": "General Public",
+        "description": "Everyday users — plain English, relatable real-world impact, no code or unexplained jargon",
+        "audience": "General public and everyday users — plain English, relatable real-world impact, everyday analogies, avoid code and unexplained jargon",
+    },
+    {
+        "id": "tech_curious",
+        "label": "Tech Curious",
+        "description": "Curious general viewers — clear big-picture concepts and practical takeaways",
+        "audience": "Tech-curious general viewers and creators — clear big-picture concepts, practical takeaways, explain technical terms simply",
+    },
+    {
+        "id": "builders",
+        "label": "Builders",
+        "description": "Developers and AI builders — practical workflows, real trade-offs, and concrete examples",
+        "audience": "Software developers and AI builders — practical workflows, real-world trade-offs, and concrete examples",
+    },
+    {
+        "id": "deep_tech",
+        "label": "Deep Tech",
+        "description": "Senior engineers — deep architecture, benchmarks, and production trade-offs",
+        "audience": "Senior engineers and technical specialists — deep architecture, benchmarks, system internals, and production trade-offs",
+    },
+)
+AUDIENCE_PRESET_MAP: dict[str, dict[str, str]] = {item["id"]: item for item in AUDIENCE_PRESETS}
 FORBIDDEN_DEFAULT_KEYS = frozenset({"upload_to_youtube", "youtube_privacy_status"})
 
 FALLBACK_KOKORO_VOICES = [
@@ -439,6 +472,24 @@ def _research_fields_from_mode(mode: str) -> dict[str, Any]:
     if match:
         return {"research_enabled": True, "research_recency_days": int(match.group(1))}
     return {"research_enabled": "", "research_recency_days": 0}
+
+
+def _resolve_audience_overrides(overrides: Any, audience_preset: Any) -> Any:
+    """Apply an optional validated audience_preset when overrides does not set audience."""
+    if audience_preset is None or audience_preset == "":
+        return overrides
+    if not isinstance(audience_preset, str):
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_audience_preset")
+    preset_key = audience_preset.strip().lower()
+    preset = AUDIENCE_PRESET_MAP.get(preset_key)
+    if preset is None:
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_audience_preset")
+    if overrides is not None and not isinstance(overrides, dict):
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, "defaults_must_be_object")
+    merged = dict(overrides or {})
+    if preset["audience"] and "audience" not in merged:
+        merged["audience"] = preset["audience"]
+    return merged
 
 
 def build_start_payload(
@@ -816,6 +867,7 @@ class JobReader:
             summary["frame_color"] = str(request_data.get("frame_color") or "purple").strip()
             summary["captions_enabled"] = bool(request_data.get("captions_enabled", False))
             summary["visual_focus"] = str(request_data.get("visual_focus") or "").strip()
+            summary["audience"] = str(request_data.get("audience") or "").strip()[:240]
             summary["three_pilot_enabled"] = bool(request_data.get("three_pilot_enabled", False))
             props_data = self._read_optional_json(job_dir / "props.json")
             summary["three_scene_rendered"] = any(
@@ -1306,6 +1358,15 @@ STUDIO_HTML = """<!doctype html>
     background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.3);
   }
   .topic-kps { margin: 0; padding-left: 18px; color: #cbd5e1; font-size: 12px; display: grid; gap: 2px; }
+  .aud-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  .aud-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-right: 2px; }
+  .aud-btn {
+    cursor: pointer; border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 999px;
+    background: rgba(15, 23, 42, 0.85); color: #cbd5e1; font-size: 11px; font-weight: 600;
+    padding: 4px 9px; line-height: 1.2;
+  }
+  .aud-btn:hover { border-color: rgba(56, 189, 248, 0.55); color: #f8fafc; }
+  .aud-btn.active { background: rgba(56, 189, 248, 0.22); border-color: var(--cyan); color: #e0f2fe; }
   .btn.sm { padding: 6px 10px; font-size: 12px; }
   video { width: 100%; border-radius: 12px; background: #000; max-height: 460px; }
   .thumb { width: 100%; max-width: 340px; border-radius: 12px; border: 1px solid rgba(148, 163, 184, 0.25); }
@@ -1340,6 +1401,7 @@ STUDIO_HTML = """<!doctype html>
             <label for="keypoints-input">Key Points (optional, one per line)</label>
             <textarea id="keypoints-input" style="min-height:54px;" placeholder="Optional points to cover..."></textarea>
           </div>
+          <div class="aud-bar" id="create-audience-bar"></div>
         </div>
         <div class="pills" id="defaults-summary"></div>
         <div class="row">
@@ -1547,6 +1609,68 @@ let activeVariant = "std";
 let pollTimer = null;
 let defaultsFormTouched = false;
 let activeTopicFilter = "candidate";
+let createAudiencePreset = "default";
+const topicAudienceChoices = {};
+const FALLBACK_AUDIENCE_PRESETS = [
+  { id: "default", label: "Default", description: "Use your saved Studio default audience", audience: "" },
+  { id: "general_public", label: "General Public", description: "Everyday users — plain English, relatable real-world impact, no code or unexplained jargon", audience: "General public and everyday users — plain English, relatable real-world impact, everyday analogies, avoid code and unexplained jargon" },
+  { id: "tech_curious", label: "Tech Curious", description: "Curious general viewers — clear big-picture concepts and practical takeaways", audience: "Tech-curious general viewers and creators — clear big-picture concepts, practical takeaways, explain technical terms simply" },
+  { id: "builders", label: "Builders", description: "Developers and AI builders — practical workflows, real trade-offs, and concrete examples", audience: "Software developers and AI builders — practical workflows, real-world trade-offs, and concrete examples" },
+  { id: "deep_tech", label: "Deep Tech", description: "Senior engineers — deep architecture, benchmarks, and production trade-offs", audience: "Senior engineers and technical specialists — deep architecture, benchmarks, system internals, and production trade-offs" }
+];
+
+function getAudiencePresets() {
+  const list = optionsData.audience_presets;
+  return (Array.isArray(list) && list.length) ? list : FALLBACK_AUDIENCE_PRESETS;
+}
+
+function getAudiencePresetById(id) {
+  const presets = getAudiencePresets();
+  return presets.find(p => p.id === id) || presets[0];
+}
+
+function audienceLabelForValue(raw) {
+  const txt = String(raw || "").trim();
+  if (!txt) return "";
+  const match = getAudiencePresets().find(p => p.audience && p.audience === txt);
+  return match ? match.label : (txt.length > 36 ? txt.slice(0, 35) + "…" : txt);
+}
+
+function buildAudienceBar(selectedId, onSelect) {
+  const bar = el("div", { className: "aud-bar" });
+  bar.appendChild(el("span", { className: "aud-label" }, "Audience:"));
+  for (const preset of getAudiencePresets()) {
+    const btn = el("button", {
+      type: "button",
+      className: "aud-btn" + (preset.id === selectedId ? " active" : ""),
+      title: preset.description || preset.label
+    }, preset.label);
+    btn.dataset.audiencePreset = preset.id;
+    btn.onclick = () => {
+      for (const sibling of bar.querySelectorAll(".aud-btn")) {
+        sibling.classList.toggle("active", sibling.dataset.audiencePreset === preset.id);
+      }
+      onSelect(preset);
+    };
+    bar.appendChild(btn);
+  }
+  return bar;
+}
+
+function renderCreateAudienceBar() {
+  const host = document.getElementById("create-audience-bar");
+  if (!host) return;
+  host.replaceChildren();
+  const bar = buildAudienceBar(createAudiencePreset, (preset) => {
+    createAudiencePreset = preset.id;
+    const defInput = document.getElementById("def_audience");
+    if (defInput) {
+      defInput.value = preset.id === "default" ? String(defaultsData.audience || "") : preset.audience;
+      defaultsFormTouched = true;
+    }
+  });
+  host.append(...bar.childNodes);
+}
 
 function safeHttpUrl(raw) {
   try {
@@ -1728,12 +1852,16 @@ function renderDefaults() {
     `Theme: ${defaultsData.theme_palette || "auto"}`,
     `Burned-in CC: ${defaultsData.captions_enabled ? "on" : "off (YouTube CC only)"}`
   ];
+  const audLbl = audienceLabelForValue(defaultsData.audience);
+  if (audLbl) items.push(`Audience: ${audLbl}`);
   for (const txt of items) pills.appendChild(el("span", { className: "pill" }, txt));
 
   const host = document.getElementById("defaults-fields");
   host.replaceChildren();
   for (const spec of fieldSpecs()) host.appendChild(buildFieldControl(spec, defaultsData[spec.key]));
   defaultsFormTouched = false;
+  createAudiencePreset = "default";
+  renderCreateAudienceBar();
   if (!host.dataset.dirtyBound) {
     host.dataset.dirtyBound = "1";
     host.addEventListener("input", () => { defaultsFormTouched = true; });
@@ -1837,6 +1965,9 @@ async function selectJob(jobId, updateUrl = true) {
   );
   if (job.visual_focus) {
     qcPills.appendChild(el("span", { className: "pill" }, "focus: " + job.visual_focus));
+  }
+  if (job.audience) {
+    qcPills.appendChild(el("span", { className: "pill" }, "audience: " + audienceLabelForValue(job.audience)));
   }
   if (job.decision_plan && job.decision_plan.request_category) {
     const dp = job.decision_plan;
@@ -2008,6 +2139,9 @@ document.getElementById("btn-generate").onclick = async () => {
     overrides: collectChangedOverrides(),
     save_as_defaults: document.getElementById("chk-save-on-run").checked
   };
+  if (createAudiencePreset && createAudiencePreset !== "default") {
+    payload.audience_preset = createAudiencePreset;
+  }
   const resp = await fetch("/api/jobs/start", { method: "POST", headers: STUDIO_HEADERS, body: JSON.stringify(payload) });
   const data = await resp.json();
   if (!resp.ok) { statusEl.textContent = "Start failed: " + (data.error || resp.status); return; }
@@ -2246,12 +2380,25 @@ function renderTopicList(topics, counts, lastRun) {
     const btnRow = el("div", { className: "row" });
     const canGenerate = t.status === "candidate" || t.status === "failed" || t.live_job_status === "failed";
     if (canGenerate) {
+      const selectedAud = topicAudienceChoices[t.topic_id] || "default";
+      card.appendChild(buildAudienceBar(selectedAud, (preset) => {
+        topicAudienceChoices[t.topic_id] = preset.id;
+      }));
       const genBtn = el("button", { type: "button", className: "btn primary sm" }, t.status === "failed" ? "Retry Video" : "Generate Video");
-      genBtn.onclick = () => generateFromTopic(t.topic_id, genBtn);
+      genBtn.onclick = () => generateFromTopic(t.topic_id, genBtn, topicAudienceChoices[t.topic_id] || "default");
       const loadBtn = el("button", { type: "button", className: "btn secondary sm" }, "Load in Form");
       loadBtn.onclick = () => {
         document.getElementById("topic-input").value = t.suggested_topic || t.title || "";
         document.getElementById("keypoints-input").value = Array.isArray(t.key_points) ? t.key_points.join("\\n") : "";
+        const chosenId = topicAudienceChoices[t.topic_id] || "default";
+        const preset = getAudiencePresetById(chosenId);
+        createAudiencePreset = preset.id;
+        const defInput = document.getElementById("def_audience");
+        if (defInput) {
+          defInput.value = preset.id === "default" ? String(defaultsData.audience || "") : preset.audience;
+          if (preset.id !== "default") defaultsFormTouched = true;
+        }
+        renderCreateAudienceBar();
         document.getElementById("topic-input").focus();
         window.scrollTo({ top: 0, behavior: "smooth" });
       };
@@ -2317,15 +2464,23 @@ async function runTopicScout() {
   }
 }
 
-async function generateFromTopic(topicId, btnEl) {
+async function generateFromTopic(topicId, btnEl, audiencePresetId = "default") {
   const statusEl = document.getElementById("topics-status");
   if (btnEl) btnEl.disabled = true;
-  statusEl.textContent = `Starting video generation for ${topicId}...`;
+  const preset = getAudiencePresetById(audiencePresetId || "default");
+  const audSuffix = (preset && preset.id !== "default") ? ` (${preset.label})` : "";
+  statusEl.textContent = `Starting video generation for ${topicId}${audSuffix}...`;
   try {
+    const overrides = { ...collectChangedOverrides() };
+    const reqBody = { overrides };
+    if (preset && preset.id !== "default" && preset.audience) {
+      overrides.audience = preset.audience;
+      reqBody.audience_preset = preset.id;
+    }
     const resp = await fetch(`/api/topics/${encodeURIComponent(topicId)}/generate`, {
       method: "POST",
       headers: STUDIO_HEADERS,
-      body: JSON.stringify({ overrides: collectChangedOverrides() })
+      body: JSON.stringify(reqBody)
     });
     const data = await resp.json();
     if (!resp.ok) {
@@ -2333,7 +2488,7 @@ async function generateFromTopic(topicId, btnEl) {
       if (btnEl) btnEl.disabled = false;
       return;
     }
-    statusEl.textContent = `Queued ${data.job_id || "job"} from topic ${topicId}!`;
+    statusEl.textContent = `Queued ${data.job_id || "job"} from topic ${topicId}${audSuffix}!`;
     await Promise.all([refreshTopics(), refreshJobs()]);
     if (data.job_id) await selectJob(data.job_id);
   } catch (_err) {
@@ -2657,6 +2812,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                         "three_d_modes": list(ALLOWED_THREE_D_MODES),
                         "diagram_engines": list(ALLOWED_DIAGRAM_ENGINES),
                         "thumbnail_modes": list(ALLOWED_THUMBNAIL_MODES),
+                        "audience_presets": [dict(item) for item in AUDIENCE_PRESETS],
                     },
                 },
             )
@@ -2757,16 +2913,17 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
         overrides = body.get("overrides")
         try:
+            effective_overrides = _resolve_audience_overrides(overrides, body.get("audience_preset"))
             current_defaults = srv.defaults_store.load()["defaults"]
             payload = build_start_payload(
                 topic=body.get("topic"),
                 defaults=current_defaults,
-                overrides=overrides,
+                overrides=effective_overrides,
                 key_points=body.get("key_points"),
             )
             saved_defaults = False
-            if save_flag and isinstance(overrides, dict) and overrides:
-                srv.defaults_store.update(overrides)
+            if save_flag and isinstance(effective_overrides, dict) and effective_overrides:
+                srv.defaults_store.update(effective_overrides)
                 saved_defaults = True
         except RequestValidationError as exc:
             self._send_json(exc.status, {"ok": False, "error": exc.reason})
@@ -3049,11 +3206,12 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "topic_already_covered"})
                 return
         try:
+            effective_overrides = _resolve_audience_overrides(body.get("overrides"), body.get("audience_preset"))
             current_defaults = srv.defaults_store.load()["defaults"]
             payload = build_start_payload(
                 topic=topic["suggested_topic"],
                 defaults=current_defaults,
-                overrides=body.get("overrides"),
+                overrides=effective_overrides,
                 key_points=topic.get("key_points"),
             )
         except RequestValidationError as exc:

@@ -148,8 +148,7 @@ def build_workflow() -> dict:
     timeout: 600
   }) }}"""
 
-    respond_upload_body = """={{ JSON.stringify((() => {
-    const code = typeof $json.statusCode === 'number' ? $json.statusCode : 502;
+    respond_upload_body = r"""={{ JSON.stringify((() => {
     const raw = $json.body;
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
     if (typeof raw === 'string') {
@@ -158,8 +157,52 @@ def build_workflow() -> dict:
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
       } catch {}
     }
+    if ($json.error) {
+      const msg = String(typeof $json.error === 'string' ? $json.error : ($json.error.message || '')).toLowerCase();
+      if (/invalid_grant|authorization grant|refresh token|oauth|access token|unauthorized|\b401\b/.test(msg)) {
+        return {
+          ok: false,
+          statusCode: 401,
+          error_code: 'youtube_oauth_expired',
+          error: 'YouTube OAuth token expired or revoked. Reconnect "YouTube account" in n8n Credentials and retry.'
+        };
+      }
+      if (/timed out|timeout|etimedout/.test(msg)) {
+        return {
+          ok: false,
+          statusCode: 504,
+          error_code: 'upload_timeout',
+          error: 'Upload request timed out before completion; inspect the n8n execution before retrying.'
+        };
+      }
+      if (/econnrefused|enotfound|econnreset|socket hang up|network/.test(msg)) {
+        return {
+          ok: false,
+          statusCode: 502,
+          error_code: 'upload_bridge_unreachable',
+          error: 'Upload bridge was unreachable from n8n; check n8n-bridge service status.'
+        };
+      }
+      return {
+        ok: false,
+        statusCode: 502,
+        error_code: 'upload_node_error',
+        error: 'n8n upload node failed before receiving a bridge response; check the latest Upload Approved execution in n8n.'
+      };
+    }
+    const code = typeof $json.statusCode === 'number' ? $json.statusCode : 502;
     return { ok: code >= 200 && code < 300, statusCode: code };
   })()) }}"""
+
+    respond_upload_code = r"""={{ (() => {
+    if (typeof $json.statusCode === 'number' && $json.statusCode >= 200 && $json.statusCode < 600) return $json.statusCode;
+    if ($json.error) {
+      const msg = String(typeof $json.error === 'string' ? $json.error : ($json.error.message || '')).toLowerCase();
+      if (/invalid_grant|authorization grant|refresh token|oauth|access token|unauthorized|\b401\b/.test(msg)) return 401;
+      if (/timed out|timeout|etimedout/.test(msg)) return 504;
+    }
+    return 502;
+  })() }}"""
 
     nodes = [
         {
@@ -253,7 +296,7 @@ def build_workflow() -> dict:
                 "respondWith": "json",
                 "responseBody": respond_upload_body,
                 "options": {
-                    "responseCode": "={{ typeof $json.statusCode === 'number' && $json.statusCode >= 200 && $json.statusCode < 600 ? $json.statusCode : 502 }}",
+                    "responseCode": respond_upload_code,
                 },
             },
             "id": _uid("Respond Upload Result"),
