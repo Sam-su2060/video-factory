@@ -396,6 +396,149 @@ process.stdout.write('OK\n');
         self.assertNotIn("==", seo["pinned_comment"])
         self.assertTrue(all("==" not in ch and "*" not in ch for ch in seo["chapters"]))
 
+    def test_max_length_sanitized_wave2_and_editorial_payloads_never_overflow_16x9_or_9x16_ssr(self) -> None:
+        server = load_server_module()
+        long_str = "word " * 120
+
+        # Scoreboard with raw benchmark scores >20 must fall back to round wins (1-0), not bogus 20-20.
+        sb_scores = server._sanitize_scoreboard({
+            "left_name": "Claude Fable 5.2 Enterprise Edition Long Name",
+            "right_name": "GPT-6.3 Astra Architecture Edition Long Name",
+            "left_score": 64.8,
+            "right_score": 64.0,
+            "rounds": [{"category": "AA Intelligence Index v5.0.2 " + long_str, "winner": "left", "note": "Claude edges out Astra by 0.8 points overall " + long_str}],
+            "verdict": long_str,
+        })
+        self.assertIsNotNone(sb_scores)
+        self.assertEqual((1, 0), (sb_scores["left_score"], sb_scores["right_score"]))
+
+        # Build worst-case max-length sanitized payloads across every Wave 2 & editorial scene.
+        sections = [
+            {
+                "id": "s1", "section_title": "Stat ==Contrast==", "visual_hint": "stat_contrast", "visual_icon": "zap",
+                "text": "Contrast.", "duration_seconds": 6.0, "audio_path": "",
+                "stat_contrast": server._sanitize_stat_contrast({
+                    "before_label": "Legacy " + long_str, "before_value": "$999,999,999/mo " + long_str,
+                    "after_label": "Modern " + long_str, "after_value": "$123,456/mo " + long_str,
+                    "delta_badge": "-99.9% " + long_str, "kicker": "Impact " + long_str, "tone": "positive",
+                }),
+            },
+            {
+                "id": "s2", "section_title": "Quote ==Wall==", "visual_hint": "quote_wall", "visual_icon": "message-square",
+                "text": "Quotes.", "duration_seconds": 6.0, "audio_path": "",
+                "quote_wall": server._sanitize_quote_wall([
+                    {"quote": f"Quote {i} " + long_str, "author": f"Author {i} " + long_str, "role": long_str, "source": long_str}
+                    for i in range(3)
+                ]),
+            },
+            {
+                "id": "s3", "section_title": "Head to ==Head==", "visual_hint": "scoreboard", "visual_icon": "award",
+                "text": "Scoreboard.", "duration_seconds": 6.0, "audio_path": "",
+                "scoreboard": sb_scores,
+            },
+            {
+                "id": "s4", "section_title": "Visual ==Metaphor==", "visual_hint": "metaphor", "visual_icon": "layers",
+                "text": "Metaphor.", "duration_seconds": 6.0, "audio_path": "",
+                "metaphor": server._sanitize_metaphor({
+                    "kind": "ratio_strip", "headline": "Headline " + long_str, "sublabel": "Sublabel " + long_str,
+                    "ratio_filled": 4, "ratio_total": 5, "items": [f"Step {i} " + long_str for i in range(5)],
+                }),
+            },
+            {
+                "id": "s5", "section_title": "Next ==Chapter==", "visual_hint": "stinger", "visual_icon": "bookmark",
+                "text": "Stinger.", "duration_seconds": 6.0, "audio_path": "",
+                "stinger_data": server._sanitize_stinger_data({
+                    "chapter_number": "05", "chapter_title": "Chapter " + long_str, "kicker": "Kicker " + long_str, "surface": "cream",
+                }),
+            },
+            {
+                "id": "s6", "section_title": "Editorial ==Split==", "visual_hint": "editorial", "visual_icon": "file",
+                "text": "Editorial.", "duration_seconds": 6.0, "audio_path": "",
+                "editorial_clipping": server._sanitize_editorial_clipping({
+                    "headline": long_str, "excerpt": "Excerpt " + long_str, "source_label": "Source " + long_str,
+                }),
+            },
+            {
+                "id": "s7", "section_title": "Bench ==Chart==", "visual_hint": "benchmark", "visual_icon": "bar-chart",
+                "text": "Benchmark.", "duration_seconds": 6.0, "audio_path": "",
+                "benchmark_chart": server._sanitize_benchmark_chart({
+                    "title": "Chart " + long_str,
+                    "items": [{"label": f"Model {i} " + long_str, "value": 80 - i} for i in range(4)],
+                }),
+            },
+            {
+                "id": "s8", "section_title": "Leader ==Board==", "visual_hint": "leaderboard", "visual_icon": "trophy",
+                "text": "Leaderboard.", "duration_seconds": 6.0, "audio_path": "",
+                "leaderboard_items": server._sanitize_leaderboard_items([
+                    {"rank": i + 1, "name": f"Model {i} " + long_str, "score": f"145{i} pts " + long_str}
+                    for i in range(4)
+                ]),
+            },
+            {
+                "id": "s9", "section_title": "Metric ==Cards==", "visual_hint": "scorecard", "visual_icon": "gauge",
+                "text": "Scorecard.", "duration_seconds": 6.0, "audio_path": "",
+                "metric_cards": server._sanitize_metric_cards([
+                    {"label": f"Metric {i} " + long_str, "value": f"$4.{i}0/task " + long_str, "sublabel": long_str}
+                    for i in range(4)
+                ]),
+            },
+        ]
+
+        node = shutil.which("node") or "/home/user3/.local/bin/node"
+        if not Path(node).exists() and not shutil.which("node"):
+            self.skipTest("Node binary unavailable")
+
+        node_script = r"""
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+const localRequire = Module.createRequire(path.resolve('package.json'));
+const ts = localRequire('typescript');
+const React = localRequire('react');
+const { renderToStaticMarkup } = localRequire('react-dom/server');
+const realRemotion = localRequire('remotion');
+const Div = ({ children, ...props }) => React.createElement('div', props, children);
+const remotion = {
+  ...realRemotion,
+  useCurrentFrame: () => 24,
+  useVideoConfig: () => ({ fps: 30, width: 1920, height: 1080, durationInFrames: 1800 }),
+  AbsoluteFill: Div,
+  Sequence: Div,
+  Audio: () => null,
+  Img: (props) => React.createElement('img', props),
+  staticFile: (value) => value,
+};
+const origLoad = Module._load;
+Module._load = function (id, parent, main) {
+  return id === 'remotion' ? remotion : origLoad.call(this, id, parent, main);
+};
+for (const ext of ['.ts', '.tsx']) {
+  Module._extensions[ext] = (m, filename) => {
+    const out = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true },
+    }).outputText;
+    m._compile(out, filename);
+  };
+}
+Module._extensions['.woff2'] = (m, filename) => { m.exports = filename; };
+const sections = JSON.parse(fs.readFileSync(0, 'utf8'));
+const { AgentSkillsVideo } = localRequire(path.resolve('src', 'compositions/AgentSkillsVideo.tsx'));
+const { ShortsVideo } = localRequire(path.resolve('src', 'compositions/ShortsVideo.tsx'));
+renderToStaticMarkup(React.createElement(AgentSkillsVideo, { title: 'Max *Length* 16:9', theme_palette: 'studio-cobalt', sections }));
+renderToStaticMarkup(React.createElement(ShortsVideo, { title: 'Max ==Length== 9:16', theme_palette: 'studio-cobalt', sections }));
+process.stdout.write('MAX_DENSITY_OK\n');
+"""
+        res = subprocess.run(
+            [str(node), "-e", node_script],
+            input=json.dumps(sections),
+            cwd=REMOTION,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(0, res.returncode, res.stderr or res.stdout)
+        self.assertIn("MAX_DENSITY_OK", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

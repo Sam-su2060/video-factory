@@ -26,7 +26,16 @@ for _app in (_source_root / "video-factory/app", _source_root / "app"):
     if _app.is_dir():
         sys.path.insert(0, str(_app))
         break
-from video_factory.state import StateError, atomic_write_json, file_lock, read_json, utc_now
+from video_factory.state import (
+    StateError,
+    atomic_write_json,
+    file_lock,
+    log_job_event,
+    read_job_events,
+    read_json,
+    redact_log_text,
+    utc_now,
+)
 from video_factory.stages.lesson_memory import LessonMemoryError, list_lessons, record_operator_lesson
 from video_factory.stages.topic_scout import (
     TOPIC_ID_RE,
@@ -999,7 +1008,31 @@ class JobReader:
                         "preview_url": f"{self.public_url}/jobs/{child.name}",
                     })
             summary["companion_jobs"] = companions
+            raw_err = str(status_data.get("error") or "").strip()
+            summary["error"] = redact_log_text(raw_err, max_chars=500) if (status_val == "failed" and raw_err) else None
+            summary["events"] = read_job_events(job_dir, limit=60)
         return summary
+
+    def get_job_logs(self, job_id: str, *, limit: int = 200) -> dict[str, Any]:
+        job_dir = self.safe_job_dir(job_id)
+        status_data = self._read_optional_json(job_dir / "status.json")
+        if not status_data:
+            raise RequestValidationError(HTTPStatus.NOT_FOUND, "job_not_found")
+        status_val = str(status_data.get("status") or "unknown").strip()
+        if status_val not in PREVIEW_STATUSES:
+            status_val = "unknown"
+        stage_val = str(status_data.get("stage") or "unknown").strip()
+        if stage_val not in PREVIEW_STAGES:
+            stage_val = "unknown"
+        raw_err = str(status_data.get("error") or "").strip()
+        return {
+            "job_id": job_id,
+            "status": status_val,
+            "stage": stage_val,
+            "error": redact_log_text(raw_err, max_chars=800) if (status_val == "failed" and raw_err) else None,
+            "events": read_job_events(job_dir, limit=max(1, min(500, int(limit)))),
+            "journalctl_hint": f"journalctl -u video-factory -u n8n-bridge -u video-factory-studio | grep {job_id}",
+        }
 
     def list_jobs(self, *, limit: int = DEFAULT_JOB_LIST_LIMIT) -> list[dict[str, Any]]:
         root = self.data_root
@@ -1351,12 +1384,26 @@ def _post_factory_json(
         return HTTPStatus.BAD_GATEWAY, {"ok": False, "error": "video_factory_unavailable"}
 
 
+STUDIO_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+    '<defs><linearGradient id="vf-g" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0%" stop-color="#38bdf8"/><stop offset="55%" stop-color="#6366f1"/>'
+    '<stop offset="100%" stop-color="#8b5cf6"/></linearGradient></defs>'
+    '<rect width="64" height="64" rx="16" fill="#070d1f"/>'
+    '<rect x="3" y="3" width="58" height="58" rx="14" fill="none" stroke="url(#vf-g)" stroke-width="3.5"/>'
+    '<path d="M24 19l22 13-22 13V19z" fill="url(#vf-g)"/>'
+    '</svg>'
+)
+
 STUDIO_HTML = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Video Factory Studio</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/favicon.svg">
+<meta name="theme-color" content="#050a18">
 <style>
   :root {
     --bg: #050a18;
@@ -1463,8 +1510,25 @@ STUDIO_HTML = """<!doctype html>
   .aud-btn:hover { border-color: rgba(56, 189, 248, 0.55); color: #f8fafc; }
   .aud-btn.active { background: rgba(56, 189, 248, 0.22); border-color: var(--cyan); color: #e0f2fe; }
   .btn.sm { padding: 6px 10px; font-size: 12px; }
+  .btn.warn { background: rgba(245, 158, 11, 0.2); border-color: rgba(251, 191, 36, 0.6); color: #fef3c7; }
+  .btn.warn:hover { background: rgba(245, 158, 11, 0.34); }
   .btn.short { background: rgba(139, 92, 246, 0.22); border-color: rgba(167, 139, 250, 0.58); color: #ede9fe; }
   .btn.short:hover { background: rgba(139, 92, 246, 0.36); }
+  .app-brand { display: flex; align-items: center; gap: 12px; }
+  .app-icon { width: 40px; height: 40px; border-radius: 11px; flex-shrink: 0; box-shadow: 0 8px 24px rgba(56, 189, 248, 0.22); }
+  .error-banner {
+    background: rgba(251, 113, 133, 0.12); border: 1px solid rgba(251, 113, 133, 0.45);
+    border-radius: 12px; padding: 12px 14px; display: grid; gap: 10px;
+  }
+  .error-banner-title { font-size: 13px; font-weight: 800; color: #fda4af; }
+  .error-banner-msg { font-family: ui-monospace, monospace; font-size: 12px; color: #ffe4e6; white-space: pre-wrap; word-break: break-word; }
+  .log-details { background: #060d1f; border: 1px solid rgba(148, 163, 184, 0.22); border-radius: 12px; padding: 10px 12px; }
+  .log-details summary { cursor: pointer; font-size: 13px; font-weight: 700; color: #cbd5e1; list-style: none; display: flex; justify-content: space-between; align-items: center; }
+  .log-lines { margin-top: 10px; display: grid; gap: 5px; max-height: 260px; overflow-y: auto; font-family: ui-monospace, monospace; font-size: 11.5px; }
+  .log-line { padding: 4px 7px; border-radius: 6px; background: rgba(15, 23, 42, 0.72); color: #cbd5e1; word-break: break-word; }
+  .log-line.ERROR { background: rgba(251, 113, 133, 0.16); color: #fecdd3; border-left: 3px solid #fb7185; }
+  .log-line.WARNING { background: rgba(245, 158, 11, 0.14); color: #fde68a; border-left: 3px solid #f59e0b; }
+  .btn-ico { width: 15px; height: 15px; flex-shrink: 0; }
   video { width: 100%; border-radius: 12px; background: #000; max-height: 460px; }
   video.shorts-player { max-width: 360px; margin: 0 auto; aspect-ratio: 9 / 16; display: block; max-height: 640px; }
   .thumb { width: 100%; max-width: 340px; border-radius: 12px; border: 1px solid rgba(148, 163, 184, 0.25); }
@@ -1474,9 +1538,12 @@ STUDIO_HTML = """<!doctype html>
 <body>
 <div class="wrap">
   <div class="header">
-    <div>
-      <h1 class="title">Video Factory Studio</h1>
-      <div class="subtitle" id="studio-meta">Tailnet control plane · Topic-first creation, persistent defaults, full-res preview & private YouTube upload</div>
+    <div class="app-brand">
+      <img class="app-icon" src="/favicon.svg" alt="Video Factory Studio icon">
+      <div>
+        <h1 class="title">Video Factory Studio</h1>
+        <div class="subtitle" id="studio-meta">Tailnet control plane · Topic-first creation, persistent defaults, full-res preview &amp; private YouTube upload</div>
+      </div>
     </div>
     <div class="badges">
       <span class="badge" id="defaults-badge">Defaults: loading</span>
@@ -1561,6 +1628,8 @@ STUDIO_HTML = """<!doctype html>
 
       <div id="preview-body" class="hidden" style="display:grid;gap:14px;">
         <div class="row" id="media-controls">
+          <button type="button" class="btn warn hidden" id="btn-retry-job" title="Resume failed job from its last saved stage"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>Retry Failed Job</button>
+          <button type="button" class="btn secondary hidden" id="btn-regenerate-job" title="Start a brand-new job with the same brief and settings"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>Regenerate Fresh</button>
           <button type="button" class="btn secondary" id="btn-variant-std">Standard MP4</button>
           <button type="button" class="btn secondary" id="btn-variant-yt">YouTube Export MP4</button>
           <a class="btn secondary" id="link-dl-mp4" href="#" download>Download MP4</a>
@@ -1568,10 +1637,29 @@ STUDIO_HTML = """<!doctype html>
           <a class="btn secondary" id="link-dl-srt" href="#" download>Subtitles SRT</a>
           <button type="button" class="btn short hidden" id="btn-create-short">Create 60s Short from Job</button>
         </div>
+        <div class="error-banner hidden" id="job-error-banner">
+          <div class="row" style="justify-content:space-between;">
+            <span class="error-banner-title" id="job-error-title">Job Failed</span>
+            <div class="row">
+              <button type="button" class="btn warn sm" id="btn-banner-retry"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>Retry (Resume)</button>
+              <button type="button" class="btn secondary sm" id="btn-banner-regenerate"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>Regenerate Fresh</button>
+            </div>
+          </div>
+          <div class="error-banner-msg" id="job-error-msg"></div>
+        </div>
+        <div class="status-msg hidden" id="retry-job-status"></div>
         <div class="row hidden" id="companion-jobs-row"></div>
         <div class="status-msg hidden" id="short-create-status"></div>
         <video id="video-player" controls playsinline preload="metadata"></video>
         <div class="pills" id="qc-pills"></div>
+        <details class="log-details" id="job-log-details">
+          <summary>
+            <span id="job-log-summary">Execution Log (0 events)</span>
+            <button type="button" class="btn secondary sm" id="btn-refresh-log">Refresh Log</button>
+          </summary>
+          <div class="subtitle" id="job-log-hint" style="margin-top:6px;font-family:ui-monospace,monospace;font-size:11px;"></div>
+          <div class="log-lines" id="job-log-lines"></div>
+        </details>
 
         <div class="drawer" style="margin-top:0;">
           <div class="row" style="justify-content:space-between;">
@@ -2035,6 +2123,18 @@ function renderJobList(jobs) {
     }
     const pillClass = job.status === "completed" ? "badge ok" : (job.status === "failed" ? "badge err" : "badge warn");
     rightBadges.appendChild(el("span", { className: pillClass }, job.status));
+    if (job.status === "failed") {
+      const quickRetry = el("button", {
+        type: "button",
+        className: "btn warn sm",
+        title: "Retry failed job (resume)"
+      }, "↻ Retry");
+      quickRetry.onclick = (ev) => {
+        ev.stopPropagation();
+        retryJob(job.job_id, "resume");
+      };
+      rightBadges.appendChild(quickRetry);
+    }
     row.append(left, rightBadges);
     row.onclick = () => selectJob(job.job_id);
     host.appendChild(row);
@@ -2185,6 +2285,32 @@ async function selectJob(jobId, updateUrl = true) {
     frameSel.value = [...frameSel.options].some(o => o.value === fc) ? fc : "purple";
     document.getElementById("chk-thumb-reuse-bg").checked = false;
   }
+
+  const retryBtn = document.getElementById("btn-retry-job");
+  const regenBtn = document.getElementById("btn-regenerate-job");
+  const errBanner = document.getElementById("job-error-banner");
+  const errTitle = document.getElementById("job-error-title");
+  const errMsg = document.getElementById("job-error-msg");
+  const retryStatusEl = document.getElementById("retry-job-status");
+  if (prevJobId !== jobId) {
+    retryStatusEl.textContent = "";
+    retryStatusEl.classList.add("hidden");
+  }
+  const isFailed = job.status === "failed";
+  retryBtn.classList.toggle("hidden", !isFailed);
+  regenBtn.classList.toggle("hidden", !isFailed);
+  retryBtn.disabled = !isFailed;
+  regenBtn.disabled = !isFailed;
+  document.getElementById("btn-banner-retry").disabled = !isFailed;
+  document.getElementById("btn-banner-regenerate").disabled = !isFailed;
+  if (isFailed) {
+    errTitle.textContent = `Job Failed at stage=${job.stage || "unknown"} (${job.job_id})`;
+    errMsg.textContent = job.error || "Pipeline failed without a recorded error string; check the execution log below.";
+    errBanner.classList.remove("hidden");
+  } else {
+    errBanner.classList.add("hidden");
+  }
+  renderJobEvents(job.job_id, job.events || [], isFailed && prevJobId !== jobId);
 
   const player = document.getElementById("video-player");
   player.classList.toggle("shorts-player", job.aspect_ratio === "9:16");
@@ -2492,6 +2618,81 @@ document.getElementById("btn-tg-test").onclick = async () => {
 document.getElementById("btn-variant-std").onclick = () => { activeVariant = "std"; if (selectedJobId) selectJob(selectedJobId, false); };
 document.getElementById("btn-variant-yt").onclick = () => { activeVariant = "yt"; if (selectedJobId) selectJob(selectedJobId, false); };
 document.getElementById("btn-refresh-jobs").onclick = () => refreshJobs().catch(() => {});
+
+function renderJobEvents(jobId, events, autoOpen = false) {
+  const detailsEl = document.getElementById("job-log-details");
+  const summaryEl = document.getElementById("job-log-summary");
+  const hintEl = document.getElementById("job-log-hint");
+  const linesEl = document.getElementById("job-log-lines");
+  const list = Array.isArray(events) ? events : [];
+  summaryEl.textContent = `Execution Log [${jobId}] (${list.length} events)`;
+  hintEl.textContent = `journalctl -u video-factory -u n8n-bridge -u video-factory-studio | grep ${jobId}`;
+  linesEl.replaceChildren();
+  if (!list.length) {
+    linesEl.appendChild(el("div", { className: "log-line" }, "No structured events recorded yet for this job."));
+  } else {
+    for (const ev of list) {
+      const ts = String(ev.ts || "").replace("T", " ").slice(0, 19);
+      const lvl = String(ev.level || "INFO").toUpperCase();
+      const stg = ev.stage ? ` stage=${ev.stage}` : "";
+      const txt = `[${ts}] [${lvl}]${stg} ${ev.event || ""}${ev.message ? " — " + ev.message : ""}`;
+      linesEl.appendChild(el("div", { className: "log-line " + lvl }, txt));
+    }
+  }
+  if (autoOpen) detailsEl.open = true;
+}
+
+async function retryJob(jobId, mode = "resume") {
+  if (!jobId) return;
+  const statusEl = document.getElementById("retry-job-status");
+  const btns = [
+    document.getElementById("btn-retry-job"),
+    document.getElementById("btn-regenerate-job"),
+    document.getElementById("btn-banner-retry"),
+    document.getElementById("btn-banner-regenerate")
+  ];
+  btns.forEach((b) => { if (b) b.disabled = true; });
+  statusEl.textContent = mode === "regenerate"
+    ? `Starting fresh regeneration from ${jobId}...`
+    : `Retrying failed job ${jobId} (resuming from saved stages)...`;
+  statusEl.classList.remove("hidden");
+  try {
+    const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/retry`, {
+      method: "POST",
+      headers: STUDIO_HEADERS,
+      body: JSON.stringify({ mode })
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      statusEl.textContent = `Retry failed: ${data.error || data.detail || resp.status}`;
+      btns.forEach((b) => { if (b) b.disabled = false; });
+      return;
+    }
+    const targetId = data.job_id || jobId;
+    statusEl.textContent = mode === "regenerate"
+      ? `Queued fresh job ${targetId}!`
+      : `Requeued ${targetId} — worker resumed.`;
+    await refreshJobs();
+    await selectJob(targetId);
+  } catch (_err) {
+    statusEl.textContent = "Retry request failed (network error).";
+    btns.forEach((b) => { if (b) b.disabled = false; });
+  }
+}
+
+document.getElementById("btn-retry-job").onclick = () => retryJob(selectedJobId, "resume");
+document.getElementById("btn-regenerate-job").onclick = () => retryJob(selectedJobId, "regenerate");
+document.getElementById("btn-banner-retry").onclick = () => retryJob(selectedJobId, "resume");
+document.getElementById("btn-banner-regenerate").onclick = () => retryJob(selectedJobId, "regenerate");
+document.getElementById("btn-refresh-log").onclick = async (ev) => {
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (!selectedJobId) return;
+  const resp = await fetch(`/api/jobs/${encodeURIComponent(selectedJobId)}/logs`);
+  if (!resp.ok) return;
+  const data = await resp.json();
+  renderJobEvents(selectedJobId, data.events || [], true);
+};
 document.getElementById("btn-create-short").onclick = async () => {
   if (!selectedJobId) return;
   const btn = document.getElementById("btn-create-short");
@@ -3043,6 +3244,17 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, payload)
             return
 
+        if path in {"/favicon.svg", "/favicon.ico"}:
+            body = STUDIO_ICON_SVG.encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            if not head_only:
+                self.wfile.write(body)
+            return
+
         if path == "/" or re.fullmatch(r"/jobs/job_[0-9a-f]{8}/?", path):
             if not srv.ui_enabled:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "studio_ui_disabled"})
@@ -3147,6 +3359,24 @@ class StudioHandler(BaseHTTPRequestHandler):
                     item["live_short_job_status"] = short_detail["status"]
                     item["live_short_job_stage"] = short_detail["stage"]
             self._send_json(HTTPStatus.OK, {"ok": True, **result})
+            return
+
+        logs_match = re.fullmatch(r"/api/jobs/(job_[0-9a-f]{8})/logs", path)
+        if logs_match:
+            q = parse_qs(parsed.query)
+            try:
+                raw_lim = int((q.get("limit") or ["200"])[0])
+            except ValueError:
+                raw_lim = 200
+            try:
+                logs_payload = srv.job_reader.get_job_logs(logs_match.group(1), limit=raw_lim)
+            except RequestValidationError as exc:
+                self._send_json(exc.status, {"ok": False, "error": exc.reason})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, **logs_payload})
+            return
+        if path.startswith("/api/jobs/") and path.endswith("/logs"):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_job_id"})
             return
 
         if path.startswith("/api/jobs/"):
@@ -3515,6 +3745,191 @@ class StudioHandler(BaseHTTPRequestHandler):
             },
         )
 
+    def _handle_job_retry(self, job_id: str, body: dict[str, Any]) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        mode = str(body.get("mode") or "resume").strip().lower()
+        if mode not in {"resume", "regenerate"}:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_retry_mode"})
+            return
+        try:
+            detail = srv.job_reader.get_job(job_id)
+        except RequestValidationError as exc:
+            self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+
+        if mode == "resume":
+            if detail.get("status") != "failed":
+                self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "only_failed_jobs_can_be_retried"})
+                return
+            status_code, resp_payload = _post_factory_json(
+                f"{srv.video_factory_url}/jobs/{job_id}/requeue",
+                {},
+                bridge_token=srv.bridge_token,
+                timeout=30.0,
+            )
+            if status_code < 200 or status_code >= 300:
+                err = str(resp_payload.get("detail") or resp_payload.get("error") or "requeue_failed")
+                log_job_event(
+                    None,
+                    job_id,
+                    "studio_retry_failed",
+                    level="ERROR",
+                    stage="studio",
+                    message=f"mode=resume http={status_code} {err}",
+                    service="video-factory-studio",
+                )
+                http_err = HTTPStatus(status_code) if 400 <= status_code < 500 else HTTPStatus.BAD_GATEWAY
+                self._send_json(http_err, {"ok": False, "error": redact_log_text(err, max_chars=240)})
+                return
+            log_job_event(
+                None,
+                job_id,
+                "studio_retry_queued",
+                level="INFO",
+                stage="studio",
+                message="Requeued failed job from Studio UI (mode=resume)",
+                service="video-factory-studio",
+            )
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "mode": "resume",
+                    "job_id": job_id,
+                    "status": str(resp_payload.get("status") or "queued"),
+                    "requeued_at": resp_payload.get("requeued_at"),
+                    "preview_url": f"{srv.public_url}/jobs/{job_id}",
+                },
+            )
+            return
+
+        # mode == "regenerate": start a brand-new job with the same original brief/settings via n8n webhook.
+        source_req: dict[str, Any] = {}
+        try:
+            job_dir = srv.job_reader.safe_job_dir(job_id)
+            req_file = srv.job_reader.safe_job_file(job_dir, "request.json")
+            if req_file:
+                source_req = srv.job_reader._read_optional_json(req_file)
+        except RequestValidationError:
+            pass
+
+        regen_topic = str(source_req.get("topic") or detail.get("topic") or "").strip()
+        if not regen_topic:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "topic_required"})
+            return
+
+        source_kps = source_req.get("key_points") if isinstance(source_req.get("key_points"), list) else None
+        regen_ar = "9:16" if str(source_req.get("aspect_ratio") or detail.get("aspect_ratio") or "").strip().lower() == "9:16" else "16:9"
+        raw_overrides: dict[str, Any] = {"aspect_ratio": regen_ar}
+        for key in (
+            "audience",
+            "tone",
+            "presenter",
+            "tts_provider",
+            "tts_voice",
+            "tts_speed",
+            "spine_template",
+            "visual_focus",
+            "theme_palette",
+            "frame_color",
+            "thumbnail_mode",
+            "motion_mode",
+            "three_d_mode",
+            "diagram_engine",
+            "script_model",
+            "reasoning_effort",
+            "captions_enabled",
+            "background_music",
+            "draft",
+            "call_to_action",
+            "description_footer",
+        ):
+            val = source_req.get(key)
+            if val is None or val == "":
+                continue
+            try:
+                raw_overrides[key] = validate_default_value(key, val, aspect_ratio=regen_ar)
+            except RequestValidationError:
+                continue
+        raw_dur_sec = source_req.get("target_duration_seconds")
+        if not (isinstance(raw_dur_sec, int) and raw_dur_sec > 0):
+            raw_dur_min = source_req.get("duration_minutes")
+            if isinstance(raw_dur_min, int) and raw_dur_min > 0:
+                raw_dur_sec = raw_dur_min * 60
+        if isinstance(raw_dur_sec, int) and raw_dur_sec > 0:
+            try:
+                raw_overrides["target_duration_seconds"] = validate_default_value(
+                    "target_duration_seconds", raw_dur_sec, aspect_ratio=regen_ar
+                )
+            except RequestValidationError:
+                pass
+        if isinstance(source_req.get("research_enabled"), bool):
+            if not source_req["research_enabled"]:
+                raw_overrides["research_mode"] = "off"
+            else:
+                rec = source_req.get("research_recency_days")
+                raw_overrides["research_mode"] = f"on_{rec}d" if rec in {7, 30, 90} else "on_all"
+
+        src_parent = str(source_req.get("source_job_id") or detail.get("source_job_id") or "").strip()
+        if src_parent and JOB_ID_RE.fullmatch(src_parent) is None:
+            src_parent = ""
+
+        try:
+            current_defaults = srv.defaults_store.load()["defaults"]
+            payload = build_start_payload(
+                topic=regen_topic,
+                defaults=current_defaults,
+                overrides=raw_overrides,
+                key_points=source_kps,
+                source_job_id=src_parent,
+            )
+        except RequestValidationError as exc:
+            self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+
+        status_code, resp_payload = _post_loopback_webhook(
+            srv.create_webhook_url,
+            payload,
+            timeout=30.0,
+            webhook_token=srv.webhook_token,
+        )
+        if status_code < 200 or status_code >= 300:
+            err = str(resp_payload.get("error") or resp_payload.get("message") or "n8n_create_failed")
+            log_job_event(
+                None,
+                job_id,
+                "studio_regenerate_failed",
+                level="ERROR",
+                stage="studio",
+                message=f"mode=regenerate http={status_code} {err}",
+                service="video-factory-studio",
+            )
+            self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": redact_log_text(err, max_chars=200)})
+            return
+        new_job_id = str(resp_payload.get("job_id") or "").strip()
+        if new_job_id and JOB_ID_RE.fullmatch(new_job_id) is None:
+            new_job_id = ""
+        log_job_event(
+            None,
+            new_job_id or job_id,
+            "studio_regenerate_queued",
+            level="INFO",
+            stage="studio",
+            message=f"Queued fresh regeneration from {job_id} -> {new_job_id or 'pending'}",
+            service="video-factory-studio",
+        )
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "mode": "regenerate",
+                "previous_job_id": job_id,
+                "job_id": new_job_id,
+                "status": str(resp_payload.get("status") or "queued"),
+                "preview_url": f"{srv.public_url}/jobs/{new_job_id}" if new_job_id else srv.public_url,
+            },
+        )
+
     def _handle_internal_notify_telegram(self, body: dict[str, Any]) -> None:
         srv: StudioHTTPServer = self.server  # type: ignore[assignment]
         try:
@@ -3763,7 +4178,7 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         allow_empty = path in {"/api/defaults/reset", "/api/telegram/test", "/api/topics/scout"} or bool(
             re.fullmatch(r"/api/topics/topic_[0-9a-f]{12}/generate", path)
-            or re.fullmatch(r"/api/jobs/job_[0-9a-f]{8}/short", path)
+            or re.fullmatch(r"/api/jobs/job_[0-9a-f]{8}/(short|retry)", path)
         )
         try:
             body = self._read_json_body(allow_empty=allow_empty)
@@ -3842,6 +4257,14 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._handle_job_create_short(short_match.group(1), body)
             return
         if path.startswith("/api/jobs/") and path.endswith("/short"):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_job_id"})
+            return
+
+        retry_match = re.fullmatch(r"/api/jobs/(job_[0-9a-f]{8})/retry", path)
+        if retry_match:
+            self._handle_job_retry(retry_match.group(1), body)
+            return
+        if path.startswith("/api/jobs/") and path.endswith("/retry"):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_job_id"})
             return
 

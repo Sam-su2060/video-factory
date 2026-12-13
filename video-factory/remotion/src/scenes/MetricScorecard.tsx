@@ -45,7 +45,7 @@ export const MetricScorecard: React.FC<{
   const cols = Math.max(1, Math.min(4, visible.length));
   visible.forEach((item) => {
     requireTextDensity(item.label, layout === "stacked" ? 560 : 1480 / cols, FONT_SIZE_SECONDARY, 2);
-    requireTextDensity(item.value, layout === "stacked" ? 320 : 1480 / cols, FONT_SIZE_BODY, 2);
+    requireTextDensity(item.value, layout === "stacked" ? 380 : 1480 / cols, FONT_SIZE_BODY, 2);
   });
   const tonePalette = lightCard ? LIGHT_TONE_MAP : TONE_MAP;
 

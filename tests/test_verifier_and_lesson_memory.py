@@ -1172,6 +1172,79 @@ class VerifierAndLessonMemoryTests(unittest.TestCase):
         if run_ssr:
             self.assertEqual("pass", after_report["ssr_status"], after_report)
 
+    def test_gate1_detects_and_repairs_wave2_scoreboard_and_quote_wall_density(self):
+        script = {
+            "title": "Scoreboard Density Repair",
+            "sections": [
+                {
+                    "id": "s4",
+                    "section_title": "Head to ==Head==",
+                    "visual_hint": "scoreboard",
+                    "visual_icon": "award",
+                    "content_kind": "illustrative",
+                    "duration_seconds": 12.0,
+                    "text": "In an illustrative benchmark round, Claude Fable 5.2 edges out GPT-6.3 Astra on the Intelligence Index.",
+                    "key_points": ["Claude leads slightly", "Close margin"],
+                    "claim_ids": [],
+                    "scoreboard": {
+                        "left_name": "Claude Fable 5.2",
+                        "right_name": "GPT-6.3 Astra",
+                        "left_score": 1,
+                        "right_score": 0,
+                        "rounds": [
+                            {
+                                "category": "Intelligence Index",
+                                "winner": "left",
+                                "note": "This note is deliberately way too long to fit inside two lines of a phone-readable scoreboard row card even on desktop widescreen " * 2,
+                            }
+                        ],
+                    },
+                }
+            ],
+        }
+        prep = build_prepared_tts(script["sections"])
+        sheet = plan_beat_sheet(script, prep, motion_enabled=False)
+        report = verify_pre_tts_plan(script, prep, sheet, run_ssr=False)
+        density_anoms = [a for a in report["anomalies"] if a["code"] == "text_density_overflow"]
+        self.assertTrue(density_anoms, report["anomalies"])
+        self.assertIn("scoreboard.rounds[0].note", density_anoms[0]["message"])
+
+        prompt, allowed = build_section_repair_prompt("Scoreboard", script["sections"], report["anomalies"])
+        self.assertEqual(["s4"], allowed)
+        self.assertIn("scoreboard", prompt)
+        self.assertIn("Intelligence Index", prompt)
+
+        updated, repaired_ids, rejected = apply_targeted_section_repairs(
+            script["sections"],
+            {
+                "sections": [
+                    {
+                        "id": "s4",
+                        "text": script["sections"][0]["text"],
+                        "scoreboard": {
+                            "left_name": "Claude Fable 5.2",
+                            "right_name": "GPT-6.3 Astra",
+                            "left_score": 1,
+                            "right_score": 0,
+                            "rounds": [
+                                {
+                                    "category": "Intelligence Index",
+                                    "winner": "left",
+                                    "note": "Claude edges out Astra by 0.8 points",
+                                }
+                            ],
+                        },
+                    }
+                ]
+            },
+            allowed,
+        )
+        self.assertEqual(["s4"], repaired_ids)
+        self.assertEqual([], rejected)
+        self.assertEqual("Claude edges out Astra by 0.8 points", updated[0]["scoreboard"]["rounds"][0]["note"])
+        after = verify_pre_tts_plan({"title": "Scoreboard Density Repair", "sections": updated}, prep, sheet, run_ssr=False)
+        self.assertEqual(0, after["error_count"], after["anomalies"])
+
 
 if __name__ == "__main__":
     unittest.main()

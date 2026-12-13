@@ -695,6 +695,124 @@ def verify_pre_tts_plan(
                     section_id=sid,
                     scene_type=panel_kind or hint,
                 )
+        sb = section.get("scoreboard")
+        if isinstance(sb, dict):
+            for name_k in ("left_name", "right_name"):
+                if _estimate_wrapped_lines(str(sb.get(name_k) or ""), 560.0, 28.0) > 2:
+                    add_anomaly(
+                        "text_density_overflow",
+                        "content_fixable",
+                        "error",
+                        f"Section {sid} scoreboard.{name_k} exceeds 2-line phone density budget",
+                        section_index=idx,
+                        section_id=sid,
+                        scene_type="scoreboard",
+                    )
+            for ri, rnd in enumerate((sb.get("rounds") or [])[:5]):
+                if not isinstance(rnd, dict):
+                    continue
+                if _estimate_wrapped_lines(str(rnd.get("category") or ""), 960.0, 28.0) > 2:
+                    add_anomaly(
+                        "text_density_overflow",
+                        "content_fixable",
+                        "error",
+                        f"Section {sid} scoreboard.rounds[{ri}].category exceeds 2-line phone density budget",
+                        section_index=idx,
+                        section_id=sid,
+                        scene_type="scoreboard",
+                    )
+                if rnd.get("note") and _estimate_wrapped_lines(str(rnd["note"]), 960.0, 28.0) > 2:
+                    add_anomaly(
+                        "text_density_overflow",
+                        "content_fixable",
+                        "error",
+                        f"Section {sid} scoreboard.rounds[{ri}].note exceeds 2-line phone density budget",
+                        section_index=idx,
+                        section_id=sid,
+                        scene_type="scoreboard",
+                    )
+        sc = section.get("stat_contrast")
+        if isinstance(sc, dict):
+            for lbl_k in ("before_label", "after_label"):
+                if sc.get(lbl_k) and _estimate_wrapped_lines(str(sc[lbl_k]), 560.0, 28.0) > 2:
+                    add_anomaly(
+                        "text_density_overflow",
+                        "content_fixable",
+                        "error",
+                        f"Section {sid} stat_contrast.{lbl_k} exceeds 2-line phone density budget",
+                        section_index=idx,
+                        section_id=sid,
+                        scene_type="stat_contrast",
+                    )
+            for val_k in ("before_value", "after_value"):
+                if sc.get(val_k) and _estimate_wrapped_lines(str(sc[val_k]), 540.0, 48.0) > 2:
+                    add_anomaly(
+                        "text_density_overflow",
+                        "content_fixable",
+                        "error",
+                        f"Section {sid} stat_contrast.{val_k} exceeds 2-line phone density budget",
+                        section_index=idx,
+                        section_id=sid,
+                        scene_type="stat_contrast",
+                    )
+            if sc.get("kicker") and _estimate_wrapped_lines(str(sc["kicker"]), 1360.0, 36.0) > 2:
+                add_anomaly(
+                    "text_density_overflow",
+                    "content_fixable",
+                    "error",
+                    f"Section {sid} stat_contrast.kicker exceeds 2-line phone density budget",
+                    section_index=idx,
+                    section_id=sid,
+                    scene_type="stat_contrast",
+                )
+        qw = section.get("quote_wall")
+        if isinstance(qw, list) and qw:
+            vis_q = [q for q in qw[:3] if isinstance(q, dict)]
+            q_width = float(int(1440 / max(1, len(vis_q))))
+            q_lines = 7 if len(vis_q) >= 3 else 6
+            for qi, qitem in enumerate(vis_q):
+                if qitem.get("quote") and _estimate_wrapped_lines(str(qitem["quote"]), q_width, 28.0) > q_lines:
+                    add_anomaly(
+                        "text_density_overflow",
+                        "content_fixable",
+                        "error",
+                        f"Section {sid} quote_wall[{qi}].quote exceeds {q_lines}-line phone density budget",
+                        section_index=idx,
+                        section_id=sid,
+                        scene_type="quote_wall",
+                    )
+                if qitem.get("author") and _estimate_wrapped_lines(str(qitem["author"]), 520.0, 28.0) > 2:
+                    add_anomaly(
+                        "text_density_overflow",
+                        "content_fixable",
+                        "error",
+                        f"Section {sid} quote_wall[{qi}].author exceeds 2-line phone density budget",
+                        section_index=idx,
+                        section_id=sid,
+                        scene_type="quote_wall",
+                    )
+        ec = section.get("editorial_clipping")
+        if isinstance(ec, dict):
+            if ec.get("excerpt") and _estimate_wrapped_lines(str(ec["excerpt"]), 700.0, 28.0) > 8:
+                add_anomaly(
+                    "text_density_overflow",
+                    "content_fixable",
+                    "error",
+                    f"Section {sid} editorial_clipping.excerpt exceeds 8-line phone density budget",
+                    section_index=idx,
+                    section_id=sid,
+                    scene_type="editorial",
+                )
+            if ec.get("source_label") and _estimate_wrapped_lines(str(ec["source_label"]), 700.0, 28.0) > 2:
+                add_anomaly(
+                    "text_density_overflow",
+                    "content_fixable",
+                    "error",
+                    f"Section {sid} editorial_clipping.source_label exceeds 2-line phone density budget",
+                    section_index=idx,
+                    section_id=sid,
+                    scene_type="editorial",
+                )
 
         # 7. Placeholder / banned prose / diagram honesty
         prose = lint_banned_prose(text, section=section, verified_claims=claims)
@@ -1082,7 +1200,11 @@ def build_section_repair_prompt(
                 for a in failing_by_idx[idx]
             ],
         }
-        for opt_key in ("comparison_items", "table_headers", "table_rows", "diagram_nodes", "diagram_edges", "benchmark_chart", "leaderboard_items", "metric_cards", "command_list"):
+        for opt_key in (
+            "comparison_items", "table_headers", "table_rows", "diagram_nodes", "diagram_edges",
+            "benchmark_chart", "leaderboard_items", "metric_cards", "editorial_clipping",
+            "stat_contrast", "quote_wall", "scoreboard", "metaphor", "stinger_data", "command_list",
+        ):
             if sec.get(opt_key):
                 sec_packet[opt_key] = sec[opt_key]
         packets.append(sec_packet)
@@ -1097,7 +1219,7 @@ def build_section_repair_prompt(
         "1. Preserve each section's 'id', 'visual_hint', 'content_kind', and 'claim_ids' unchanged.\n"
         "2. Do NOT invent new facts, benchmarks, versions, or sources. Keep illustrative examples explicitly disclosed.\n"
         "3. For visual_narration_parity_gap / visual_item_unvisited: explicitly narrate every visible comparison card label, table row, chart bar, or metric card in 'text' in the same order shown.\n"
-        "4. For text_density_overflow: shorten comparison 'value' (<=4 words), 'detail' (<=12 words), table cells (<=6 words), and key_points (<=7 words).\n"
+        "4. For text_density_overflow: shorten comparison 'value' (<=4 words), 'detail' (<=12 words), table cells (<=6 words), key_points (<=7 words), scoreboard names (<=36 chars) / round notes (<=70 chars), quote_wall quotes (<=170 chars), editorial excerpts (<=290 chars), and kickers (<=105 chars).\n"
         "5. For placeholder_or_banned_prose: remove banned marketing buzzwords and replace placeholder diagram labels ('Node A', 'Service 1') or generic commands ('monitoring-tool').\n"
         "6. For duration_budget_drift: expand or trim narration word counts cleanly to match the target duration.\n"
         f"CLAIM CATALOG: {json.dumps(catalog, ensure_ascii=True)}\n"
@@ -1196,6 +1318,210 @@ def apply_targeted_section_repairs(
             ]
             if len(valid_nodes) >= 2:
                 merged["diagram_nodes"] = valid_nodes
+        if isinstance(cand.get("scoreboard"), dict):
+            raw_sb = cand["scoreboard"]
+            l_name = " ".join(str(raw_sb.get("left_name") or "").split()).strip()[:38]
+            r_name = " ".join(str(raw_sb.get("right_name") or "").split()).strip()[:38]
+            raw_rounds = raw_sb.get("rounds")
+            if l_name and r_name and isinstance(raw_rounds, list):
+                valid_rounds = []
+                comp_l, comp_r = 0, 0
+                for rnd in raw_rounds[:5]:
+                    if not isinstance(rnd, dict):
+                        continue
+                    cat = " ".join(str(rnd.get("category") or "").split()).strip()[:58]
+                    win = str(rnd.get("winner") or "").strip().lower()
+                    if not cat or win not in {"left", "right", "tie"}:
+                        continue
+                    if win == "left":
+                        comp_l += 1
+                    elif win == "right":
+                        comp_r += 1
+                    entry_r: dict[str, str] = {"category": cat, "winner": win}
+                    note_r = " ".join(str(rnd.get("note") or "").split()).strip()[:72]
+                    if note_r:
+                        entry_r["note"] = note_r
+                    valid_rounds.append(entry_r)
+                if valid_rounds:
+                    try:
+                        ls = int(raw_sb.get("left_score")) if raw_sb.get("left_score") is not None else comp_l
+                        rs = int(raw_sb.get("right_score")) if raw_sb.get("right_score") is not None else comp_r
+                    except (TypeError, ValueError):
+                        ls, rs = comp_l, comp_r
+                    if not (0 <= ls <= 20 and 0 <= rs <= 20):
+                        ls, rs = comp_l, comp_r
+                    sb_out: dict[str, Any] = {
+                        "left_name": l_name,
+                        "right_name": r_name,
+                        "left_score": ls,
+                        "right_score": rs,
+                        "rounds": valid_rounds,
+                    }
+                    verdict_r = " ".join(str(raw_sb.get("verdict") or "").split()).strip()[:120]
+                    if verdict_r:
+                        sb_out["verdict"] = verdict_r
+                    merged["scoreboard"] = sb_out
+        if isinstance(cand.get("stat_contrast"), dict):
+            raw_sc = cand["stat_contrast"]
+            bl = " ".join(str(raw_sc.get("before_label") or "").split()).strip()[:58]
+            bv = " ".join(str(raw_sc.get("before_value") or "").split()).strip()[:32]
+            al = " ".join(str(raw_sc.get("after_label") or "").split()).strip()[:58]
+            av = " ".join(str(raw_sc.get("after_value") or "").split()).strip()[:32]
+            kk = " ".join(str(raw_sc.get("kicker") or "").split()).strip()[:110]
+            if bl and bv and al and av and kk:
+                sc_out: dict[str, str] = {"before_label": bl, "before_value": bv, "after_label": al, "after_value": av, "kicker": kk}
+                db = " ".join(str(raw_sc.get("delta_badge") or "").split()).strip()[:32]
+                if db:
+                    sc_out["delta_badge"] = db
+                tone = str(raw_sc.get("tone") or "").strip().lower()
+                if tone in {"positive", "warning", "neutral"}:
+                    sc_out["tone"] = tone
+                merged["stat_contrast"] = sc_out
+        if isinstance(cand.get("quote_wall"), list) and cand["quote_wall"]:
+            valid_qw = []
+            for rq in cand["quote_wall"][:3]:
+                if not isinstance(rq, dict):
+                    continue
+                qt = " ".join(str(rq.get("quote") or "").split()).strip()[:175]
+                au = " ".join(str(rq.get("author") or "").split()).strip()[:54]
+                if not qt or not au:
+                    continue
+                qe: dict[str, str] = {"quote": qt, "author": au}
+                for opt_q, lim_q in (("role", 60), ("source", 60), ("highlight_phrase", 80)):
+                    qv = " ".join(str(rq.get(opt_q) or "").split()).strip()[:lim_q]
+                    if qv:
+                        qe[opt_q] = qv
+                valid_qw.append(qe)
+            if valid_qw:
+                merged["quote_wall"] = valid_qw
+        if isinstance(cand.get("editorial_clipping"), dict):
+            raw_ec = cand["editorial_clipping"]
+            ex = " ".join(str(raw_ec.get("excerpt") or "").split()).strip()[:300]
+            sl = " ".join(str(raw_ec.get("source_label") or "").split()).strip()[:74]
+            if ex and sl:
+                ec_out: dict[str, str] = {"excerpt": ex, "source_label": sl}
+                for opt_e, lim_e in (("headline", 96), ("highlight_phrase", 140), ("published_label", 36)):
+                    ev = " ".join(str(raw_ec.get(opt_e) or "").split()).strip()[:lim_e]
+                    if ev:
+                        ec_out[opt_e] = ev
+                ht = str(raw_ec.get("highlight_tone") or "").strip().lower()
+                if ht in {"blue", "crimson", "amber"}:
+                    ec_out["highlight_tone"] = ht
+                merged["editorial_clipping"] = ec_out
+        if isinstance(cand.get("metaphor"), dict):
+            raw_m = cand["metaphor"]
+            mk = str(raw_m.get("kind") or "").strip().lower()
+            mh = " ".join(str(raw_m.get("headline") or "").split()).strip()[:96]
+            if mk in {"ratio_strip", "radial_timer", "replaces_crossing"} and mh:
+                m_out: dict[str, Any] = {"kind": mk, "headline": mh}
+                for opt_m, lim_m in (("sublabel", 110), ("timer_value", 24), ("timer_unit", 36), ("legacy_label", 64), ("modern_label", 64)):
+                    mv = " ".join(str(raw_m.get(opt_m) or "").split()).strip()[:lim_m]
+                    if mv:
+                        m_out[opt_m] = mv
+                if raw_m.get("ratio_total") is not None:
+                    try:
+                        m_out["ratio_total"] = max(2, min(8, int(raw_m["ratio_total"])))
+                    except (TypeError, ValueError):
+                        pass
+                if raw_m.get("ratio_filled") is not None:
+                    try:
+                        m_out["ratio_filled"] = max(1, min(int(m_out.get("ratio_total", 8)), int(raw_m["ratio_filled"])))
+                    except (TypeError, ValueError):
+                        pass
+                if isinstance(raw_m.get("items"), list):
+                    m_items = [" ".join(str(x).split()).strip()[:48] for x in raw_m["items"] if str(x or "").strip()][:6]
+                    if m_items:
+                        m_out["items"] = m_items
+                merged["metaphor"] = m_out
+        if isinstance(cand.get("stinger_data"), dict):
+            raw_st = cand["stinger_data"]
+            ct = " ".join(str(raw_st.get("chapter_title") or "").split()).strip()[:60]
+            if ct:
+                st_out: dict[str, str] = {"chapter_title": ct}
+                cn = " ".join(str(raw_st.get("chapter_number") or "").split()).strip()[:12]
+                if cn:
+                    st_out["chapter_number"] = cn
+                sk = " ".join(str(raw_st.get("kicker") or "").split()).strip()[:110]
+                if sk:
+                    st_out["kicker"] = sk
+                sf = str(raw_st.get("surface") or "").strip().lower()
+                if sf in {"cream", "accent", "dark"}:
+                    st_out["surface"] = sf
+                merged["stinger_data"] = st_out
+        if isinstance(cand.get("metric_cards"), list) and len(cand["metric_cards"]) >= 2:
+            valid_mc = []
+            for mc in cand["metric_cards"][:4]:
+                if not isinstance(mc, dict):
+                    continue
+                ml = " ".join(str(mc.get("label") or "").split()).strip()[:36]
+                mv = " ".join(str(mc.get("value") or "").split()).strip()[:28]
+                if not ml or not mv:
+                    continue
+                mce: dict[str, str] = {"label": ml, "value": mv}
+                for opt_mc, lim_mc in (("sublabel", 64), ("badge", 28)):
+                    v_mc = " ".join(str(mc.get(opt_mc) or "").split()).strip()[:lim_mc]
+                    if v_mc:
+                        mce[opt_mc] = v_mc
+                mt = str(mc.get("tone") or "").strip().lower()
+                if mt in {"hero", "risk", "accent", "neutral"}:
+                    mce["tone"] = mt
+                valid_mc.append(mce)
+            if len(valid_mc) >= 2:
+                merged["metric_cards"] = valid_mc
+        if isinstance(cand.get("leaderboard_items"), list) and len(cand["leaderboard_items"]) >= 2:
+            valid_lb = []
+            for lb_idx, lb in enumerate(cand["leaderboard_items"][:6], start=1):
+                if not isinstance(lb, dict):
+                    continue
+                ln = " ".join(str(lb.get("name") or "").split()).strip()[:40]
+                ls_val = " ".join(str(lb.get("score") or "").split()).strip()[:24]
+                if not ln or not ls_val:
+                    continue
+                try:
+                    rk = max(1, min(99, int(lb.get("rank", lb_idx))))
+                except (TypeError, ValueError):
+                    rk = lb_idx
+                lbe: dict[str, Any] = {"rank": rk, "name": ln, "score": ls_val}
+                lt = " ".join(str(lb.get("tag") or "").split()).strip()[:32]
+                if lt:
+                    lbe["tag"] = lt
+                if lb.get("highlight") is True:
+                    lbe["highlight"] = True
+                valid_lb.append(lbe)
+            if len(valid_lb) >= 2:
+                merged["leaderboard_items"] = valid_lb
+        if isinstance(cand.get("benchmark_chart"), dict) and isinstance(cand["benchmark_chart"].get("items"), list):
+            raw_bc = cand["benchmark_chart"]
+            valid_bc_items = []
+            for bi in raw_bc["items"][:6]:
+                if not isinstance(bi, dict):
+                    continue
+                bl = " ".join(str(bi.get("label") or "").split()).strip()[:40]
+                try:
+                    bv = float(bi.get("value"))
+                except (TypeError, ValueError):
+                    continue
+                if not bl or not math.isfinite(bv) or bv < 0:
+                    continue
+                be: dict[str, Any] = {"label": bl, "value": bv}
+                for opt_b, lim_b in (("display_value", 24), ("tag", 36), ("delta", 18)):
+                    v_b = " ".join(str(bi.get(opt_b) or "").split()).strip()[:lim_b]
+                    if v_b:
+                        be[opt_b] = v_b
+                if bi.get("highlight") is True:
+                    be["highlight"] = True
+                valid_bc_items.append(be)
+            if len(valid_bc_items) >= 2:
+                bc_out: dict[str, Any] = {
+                    "title": " ".join(str(raw_bc.get("title") or "").split()).strip()[:80] or "Benchmark Comparison",
+                    "orientation": "vertical" if str(raw_bc.get("orientation") or "").strip().lower() == "vertical" else "horizontal",
+                    "items": valid_bc_items,
+                }
+                for opt_bc, lim_bc in (("subtitle", 90), ("unit", 24)):
+                    v_bc = " ".join(str(raw_bc.get(opt_bc) or "").split()).strip()[:lim_bc]
+                    if v_bc:
+                        bc_out[opt_bc] = v_bc
+                merged["benchmark_chart"] = bc_out
 
         # Re-verify claim linkage if tracked
         if claim_catalog is not None:

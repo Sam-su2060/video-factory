@@ -40,9 +40,9 @@ export const VisualMetaphorCard: React.FC<{
   lightCard = false,
 }) => {
   const frame = useCurrentFrame();
-  requireTextDensity(metaphor.headline, compact ? 720 : 1240, FONT_SIZE_BODY, 2);
+  requireTextDensity(metaphor.headline, compact ? 760 : 1240, compact ? 32 : FONT_SIZE_BODY, compact ? 3 : 2);
   if (metaphor.sublabel) {
-    requireTextDensity(metaphor.sublabel, compact ? 720 : 1240, FONT_SIZE_SECONDARY, 2);
+    requireTextDensity(metaphor.sublabel, compact ? 760 : 1240, FONT_SIZE_SECONDARY, compact ? 3 : 2);
   }
 
   const cardBg = lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(10, 14, 24, 0.96), rgba(6, 9, 16, 0.98))";

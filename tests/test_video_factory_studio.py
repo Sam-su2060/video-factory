@@ -648,6 +648,206 @@ class VideoFactoryStudioTest(unittest.TestCase):
         self.assertTrue(json.loads(traw)["sent"])
         self.assertNotIn("TEST_BOT_TOKEN_SECRET", traw.decode())
 
+    def test_job_id_logging_redaction_and_studio_logs_endpoint(self):
+        from video_factory.state import log_job_event, read_job_events, redact_log_text
+
+        job_dir = self._create_sample_job("job_deadbeef")
+        # Mark job failed with a secret-bearing error to verify redaction everywhere.
+        status_file = job_dir / "status.json"
+        st = json.loads(status_file.read_text(encoding="utf-8"))
+        st["status"] = "failed"
+        st["stage"] = "render"
+        st["error"] = "render failed with Authorization: Bearer secretToken12345 and sk-or-v1-secretkey999999"
+        status_file.write_text(json.dumps(st), encoding="utf-8")
+
+        stderr_buf = io.StringIO()
+        with patch.object(sys, "stderr", stderr_buf):
+            log_job_event(
+                job_dir,
+                "job_deadbeef",
+                "job_failed",
+                level="ERROR",
+                stage="render",
+                message="Failed using token=mysecret123456 and bot1234567:ABCDEFGHIJKLMNOPQRST",
+                detail={"key": "sk-proj-supersecret987654", "url": "https://user:pass@example.com/a"},
+            )
+        stderr_out = stderr_buf.getvalue()
+        self.assertIn("[job_deadbeef]", stderr_out)
+        self.assertIn("[ERROR]", stderr_out)
+        self.assertIn("stage=render", stderr_out)
+        self.assertNotIn("mysecret123456", stderr_out)
+        self.assertNotIn("ABCDEFGHIJKLMNOPQRST", stderr_out)
+
+        events = read_job_events(job_dir)
+        self.assertEqual(1, len(events))
+        self.assertEqual("job_deadbeef", events[0]["job_id"])
+        self.assertNotIn("supersecret987654", json.dumps(events))
+        self.assertNotIn("user:pass", json.dumps(events))
+        self.assertIn("[redacted]", redact_log_text("Bearer abcdefgh12345678"))
+
+        # GET /api/jobs/job_deadbeef includes redacted error + events
+        jcode, _, jraw = _http_request(f"{self.base_url}/api/jobs/job_deadbeef")
+        self.assertEqual(200, jcode)
+        jbody = json.loads(jraw)["job"]
+        self.assertIn("[redacted]", jbody["error"])
+        self.assertNotIn("secretToken123456", jbody["error"])
+        self.assertNotIn("secretkey999999", jbody["error"])
+        self.assertEqual(1, len(jbody["events"]))
+
+        # GET /api/jobs/job_deadbeef/logs returns structured log payload + journalctl grep hint
+        lcode, _, lraw = _http_request(f"{self.base_url}/api/jobs/job_deadbeef/logs")
+        self.assertEqual(200, lcode)
+        lbody = json.loads(lraw)
+        self.assertEqual("job_deadbeef", lbody["job_id"])
+        self.assertEqual("failed", lbody["status"])
+        self.assertIn("grep job_deadbeef", lbody["journalctl_hint"])
+        self.assertEqual(1, len(lbody["events"]))
+
+        # Invalid job id returns 400
+        self.assertEqual(400, _http_request(f"{self.base_url}/api/jobs/not-a-job/logs")[0])
+
+    def test_studio_app_icon_and_failed_job_retry_and_regenerate_endpoints(self):
+        # App icon served cleanly at /favicon.svg and /favicon.ico, and referenced in HTML.
+        for icon_path in ("/favicon.svg", "/favicon.ico"):
+            icode, ihdrs, iraw = _http_request(f"{self.base_url}{icon_path}")
+            self.assertEqual(200, icode)
+            self.assertIn("image/svg+xml", ihdrs.get("Content-Type", ""))
+            self.assertIn(b"<svg", iraw)
+
+        hcode, _, hraw = _http_request(f"{self.base_url}/")
+        self.assertEqual(200, hcode)
+        html_text = hraw.decode("utf-8")
+        self.assertIn('rel="icon" type="image/svg+xml" href="/favicon.svg"', html_text)
+        self.assertIn('id="btn-retry-job"', html_text)
+        self.assertIn('id="btn-regenerate-job"', html_text)
+        self.assertIn('id="job-log-details"', html_text)
+
+        # Verify inline JS in STUDIO_HTML parses cleanly under Node.
+        import re
+        import shutil
+        import subprocess
+        node = shutil.which("node") or "/home/user3/.local/bin/node"
+        if Path(node).exists() or shutil.which("node"):
+            m = re.search(r"<script>(.*)</script>", html_text, re.DOTALL)
+            self.assertIsNotNone(m)
+            js_file = self.root / "studio_inline.js"
+            js_file.write_text(m.group(1), encoding="utf-8")
+            chk = subprocess.run([str(node), "--check", str(js_file)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(0, chk.returncode, chk.stderr)
+
+        # Completed job cannot be retried via mode=resume (409), failed job can.
+        self._create_sample_job("job_1122aabb")
+        # Missing CSRF header rejected
+        self.assertEqual(
+            403,
+            _http_request(
+                f"{self.base_url}/api/jobs/job_1122aabb/retry",
+                method="POST",
+                headers={"Content-Type": "application/json"},
+                body=b"{}",
+            )[0],
+        )
+        # Invalid mode rejected
+        self.assertEqual(
+            400,
+            _http_request(
+                f"{self.base_url}/api/jobs/job_1122aabb/retry",
+                method="POST",
+                headers=self.csrf_headers,
+                body=json.dumps({"mode": "bogus"}).encode("utf-8"),
+            )[0],
+        )
+        # Completed job resume rejected with 409
+        self.assertEqual(
+            409,
+            _http_request(
+                f"{self.base_url}/api/jobs/job_1122aabb/retry",
+                method="POST",
+                headers=self.csrf_headers,
+                body=json.dumps({"mode": "resume"}).encode("utf-8"),
+            )[0],
+        )
+
+        # Create a failed job with original request.json
+        failed_dir = self._create_sample_job("job_3344ccdd")
+        st = json.loads((failed_dir / "status.json").read_text(encoding="utf-8"))
+        st["status"] = "failed"
+        st["stage"] = "render"
+        st["error"] = "render command failed (rc=1)"
+        (failed_dir / "status.json").write_text(json.dumps(st), encoding="utf-8")
+        (failed_dir / "request.json").write_text(
+            json.dumps({
+                "job_id": "job_3344ccdd",
+                "topic": "GPT-6.3 Astra Real Impact",
+                "duration_minutes": 4,
+                "aspect_ratio": "16:9",
+                "audience": studio.AUDIENCE_PRESET_MAP["general_public"]["audience"],
+                "visual_focus": "motion",
+                "research_enabled": True,
+                "tts_voice": "am_liam",
+                "key_points": ["Real costs", "Where it stumbles"],
+            }),
+            encoding="utf-8",
+        )
+
+        # 1. mode=resume proxies to factory /jobs/job_3344ccdd/requeue with X-N8N-Bridge-Token
+        seen_urls: list[str] = []
+
+        def fake_requeue(req, timeout=30):
+            seen_urls.append(req.full_url)
+            self.assertEqual(self.token, dict(req.header_items()).get("X-n8n-bridge-token"))
+            body = json.dumps({"job_id": "job_3344ccdd", "status": "queued", "requeued_at": "2026-12-13T22:30:00+00:00"}).encode("utf-8")
+            return type("Resp", (), {
+                "status": 200,
+                "read": lambda self: body,
+                "__enter__": lambda self: self,
+                "__exit__": lambda self, *a: False,
+            })()
+
+        with patch.object(studio.urllib.request, "urlopen", side_effect=fake_requeue):
+            rcode, _, rraw = _http_request(
+                f"{self.base_url}/api/jobs/job_3344ccdd/retry",
+                method="POST",
+                headers=self.csrf_headers,
+                body=b"",
+            )
+        self.assertEqual(200, rcode)
+        rbody = json.loads(rraw)
+        self.assertEqual("resume", rbody["mode"])
+        self.assertEqual("job_3344ccdd", rbody["job_id"])
+        self.assertEqual("queued", rbody["status"])
+        self.assertTrue(seen_urls[0].endswith("/jobs/job_3344ccdd/requeue"))
+
+        # 2. mode=regenerate submits a fresh payload to n8n Studio Webhook preserving topic & brief
+        captured_payloads: list[dict] = []
+
+        def fake_regen(req, timeout=30):
+            captured_payloads.append(json.loads(req.data.decode("utf-8")))
+            body = json.dumps({"ok": True, "job_id": "job_99887766", "status": "queued"}).encode("utf-8")
+            return type("Resp", (), {
+                "status": 200,
+                "read": lambda self: body,
+                "__enter__": lambda self: self,
+                "__exit__": lambda self, *a: False,
+            })()
+
+        with patch.object(studio.urllib.request, "urlopen", side_effect=fake_regen):
+            gcode, _, graw = _http_request(
+                f"{self.base_url}/api/jobs/job_3344ccdd/retry",
+                method="POST",
+                headers=self.csrf_headers,
+                body=json.dumps({"mode": "regenerate"}).encode("utf-8"),
+            )
+        self.assertEqual(200, gcode)
+        gbody = json.loads(graw)
+        self.assertEqual("regenerate", gbody["mode"])
+        self.assertEqual("job_3344ccdd", gbody["previous_job_id"])
+        self.assertEqual("job_99887766", gbody["job_id"])
+        self.assertEqual("GPT-6.3 Astra Real Impact", captured_payloads[0]["topic"])
+        self.assertEqual(240, captured_payloads[0]["target_duration_seconds"])
+        self.assertEqual("on_all", captured_payloads[0]["research_mode"])
+        self.assertEqual(["Real costs", "Where it stumbles"], captured_payloads[0]["key_points"])
+
 
 if __name__ == "__main__":
     unittest.main()

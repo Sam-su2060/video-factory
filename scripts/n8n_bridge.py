@@ -26,7 +26,7 @@ for _app in (_source_root / "video-factory/app", _source_root / "app"):
     if _app.is_dir():
         sys.path.insert(0, str(_app))
         break
-from video_factory.state import read_json as read_state_json
+from video_factory.state import log_job_event, read_json as read_state_json
 from video_factory.upload_qc import UploadQCError, require_upload_qc
 
 
@@ -389,12 +389,15 @@ def _requeue_video_job(handler: BaseHTTPRequestHandler, body: dict[str, Any]) ->
             payload = json.loads(raw) if raw.strip() else {}
             if not isinstance(payload, dict):
                 raise ValueError("invalid requeue response")
+            log_job_event(None, job_id, "bridge_requeue_ok", level="INFO", stage="bridge", message="Requeued job via factory API", service="n8n-bridge")
             _json_response(handler, HTTPStatus.OK, payload)
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
         http_status = HTTPStatus(exc.code) if 400 <= exc.code < 500 else HTTPStatus.BAD_GATEWAY
+        log_job_event(None, job_id, "bridge_requeue_error", level="ERROR", stage="bridge", message=f"requeue http {exc.code}: {detail[:300]}", service="n8n-bridge")
         _json_response(handler, http_status, {"ok": False, "error": f"requeue http {exc.code}", "detail": detail[:500]})
     except (urllib.error.URLError, ValueError, json.JSONDecodeError) as exc:
+        log_job_event(None, job_id, "bridge_requeue_error", level="ERROR", stage="bridge", message=str(exc), service="n8n-bridge")
         _json_response(handler, HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
 
 
@@ -998,6 +1001,28 @@ class Handler(BaseHTTPRequestHandler):
 
         exit_code, payload = _run_json_command(cmd, extra_env=extra_env or None)
         http_status = _command_http_status(parsed.path, exit_code, payload)
+        log_jid = str((payload.get("job_id") if isinstance(payload, dict) else "") or body.get("job_id") or "").strip()
+        if int(http_status) >= 400 or exit_code != 0:
+            err_msg = str((payload.get("error") or payload.get("detail") or payload.get("stderr") or "") if isinstance(payload, dict) else "")
+            log_job_event(
+                None,
+                log_jid or "bridge",
+                "bridge_command_failed",
+                level="ERROR",
+                stage=parsed.path.lstrip("/"),
+                message=f"http={int(http_status)} rc={exit_code} {err_msg}",
+                service="n8n-bridge",
+            )
+        elif log_jid and parsed.path in {"/videojob/start", "/youtube/upload"}:
+            log_job_event(
+                None,
+                log_jid,
+                "bridge_command_ok",
+                level="INFO",
+                stage=parsed.path.lstrip("/"),
+                message=f"http={int(http_status)}",
+                service="n8n-bridge",
+            )
         _json_response(self, http_status, payload)
 
 

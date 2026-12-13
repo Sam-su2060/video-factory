@@ -26,6 +26,7 @@ from .state import (
     StateError, StateConflict, admission_lock, job_lock, status_lock,
     atomic_write_json, read_json as read_state_json, digest,
     lookup_submission, reserve_submission, complete_submission,
+    log_job_event, redact_log_text,
 )
 from .timing import (
     FPS, INTRO_SECONDS, OUTRO_SECONDS, SECTION_AUDIO_LEAD_IN_FRAMES,
@@ -2671,12 +2672,21 @@ def _requeue_job_locked(job_id: str) -> dict[str, Any]:
         current = str(status.get("status", "")).strip().lower()
         if current not in {"failed"}:
             raise HTTPException(status_code=409, detail=f"Cannot requeue job with status '{current}'; only 'failed' jobs can be requeued")
-        return _update_status_unlocked(
+        result = _update_status_unlocked(
             job_dir,
             status="queued",
             stage="queue",
             extra={"requeued_at": _utc_now(), "requeued_from_status": current},
         )
+        log_job_event(
+            job_dir,
+            job_id,
+            "job_requeued",
+            level="INFO",
+            stage="queue",
+            message=f"Requeued from status={current}",
+        )
+        return result
 
 
 def requeue_job(job_id: str) -> dict[str, Any]:
@@ -5136,7 +5146,7 @@ def _sanitize_leaderboard_items(value: Any) -> list[dict[str, Any]]:
     for idx, raw in enumerate(value, start=1):
         if not isinstance(raw, dict):
             continue
-        name = str(raw.get("name", "")).strip()[:42]
+        name = str(raw.get("name", "")).strip()[:40]
         score = str(raw.get("score", "")).strip()[:24]
         if not name or not score:
             continue
@@ -5185,8 +5195,8 @@ def _sanitize_metric_cards(value: Any) -> list[dict[str, str]]:
 def _sanitize_editorial_clipping(value: Any) -> Optional[dict[str, str]]:
     if not isinstance(value, dict):
         return None
-    excerpt = str(value.get("excerpt", "")).strip()[:420]
-    source_label = str(value.get("source_label", "")).strip()[:90]
+    excerpt = " ".join(str(value.get("excerpt", "")).split()).strip()[:300]
+    source_label = " ".join(str(value.get("source_label", "")).split()).strip()[:74]
     if not excerpt or not source_label:
         return None
     clipping: dict[str, str] = {"excerpt": excerpt, "source_label": source_label}
@@ -5229,11 +5239,11 @@ def _sanitize_code_callouts(value: Any, max_lines: int) -> list[dict[str, Any]]:
 def _sanitize_stat_contrast(value: Any) -> Optional[dict[str, str]]:
     if not isinstance(value, dict):
         return None
-    before_label = " ".join(str(value.get("before_label", "")).split()).strip()[:60]
+    before_label = " ".join(str(value.get("before_label", "")).split()).strip()[:58]
     before_value = " ".join(str(value.get("before_value", "")).split()).strip()[:32]
-    after_label = " ".join(str(value.get("after_label", "")).split()).strip()[:60]
+    after_label = " ".join(str(value.get("after_label", "")).split()).strip()[:58]
     after_value = " ".join(str(value.get("after_value", "")).split()).strip()[:32]
-    kicker = " ".join(str(value.get("kicker", "")).split()).strip()[:120]
+    kicker = " ".join(str(value.get("kicker", "")).split()).strip()[:110]
     if not (before_label and before_value and after_label and after_value and kicker):
         return None
     out: dict[str, str] = {
@@ -5259,8 +5269,8 @@ def _sanitize_quote_wall(value: Any) -> list[dict[str, str]]:
     for raw in value:
         if not isinstance(raw, dict):
             continue
-        quote = " ".join(str(raw.get("quote", "")).split()).strip()[:220]
-        author = " ".join(str(raw.get("author", "")).split()).strip()[:60]
+        quote = " ".join(str(raw.get("quote", "")).split()).strip()[:175]
+        author = " ".join(str(raw.get("author", "")).split()).strip()[:54]
         if not quote or not author:
             continue
         entry: dict[str, str] = {"quote": quote, "author": author}
@@ -5282,8 +5292,8 @@ def _sanitize_quote_wall(value: Any) -> list[dict[str, str]]:
 def _sanitize_scoreboard(value: Any) -> Optional[dict[str, Any]]:
     if not isinstance(value, dict):
         return None
-    left_name = " ".join(str(value.get("left_name", "")).split()).strip()[:48]
-    right_name = " ".join(str(value.get("right_name", "")).split()).strip()[:48]
+    left_name = " ".join(str(value.get("left_name", "")).split()).strip()[:38]
+    right_name = " ".join(str(value.get("right_name", "")).split()).strip()[:38]
     raw_rounds = value.get("rounds")
     if not left_name or not right_name or not isinstance(raw_rounds, list):
         return None
@@ -5293,7 +5303,7 @@ def _sanitize_scoreboard(value: Any) -> Optional[dict[str, Any]]:
     for raw in raw_rounds:
         if not isinstance(raw, dict):
             continue
-        category = " ".join(str(raw.get("category", "")).split()).strip()[:64]
+        category = " ".join(str(raw.get("category", "")).split()).strip()[:58]
         winner = str(raw.get("winner", "")).strip().lower()
         if not category or winner not in {"left", "right", "tie"}:
             continue
@@ -5318,8 +5328,9 @@ def _sanitize_scoreboard(value: Any) -> Optional[dict[str, Any]]:
         right_score = int(value.get("right_score")) if value.get("right_score") is not None else computed_right
     except (TypeError, ValueError):
         right_score = computed_right
-    left_score = max(0, min(20, left_score))
-    right_score = max(0, min(20, right_score))
+    if not (0 <= left_score <= 20 and 0 <= right_score <= 20):
+        left_score = computed_left
+        right_score = computed_right
     out: dict[str, Any] = {
         "left_name": left_name,
         "right_name": right_name,
@@ -5380,7 +5391,7 @@ def _sanitize_metaphor(value: Any) -> Optional[dict[str, Any]]:
 def _sanitize_stinger_data(value: Any) -> Optional[dict[str, str]]:
     if not isinstance(value, dict):
         return None
-    chapter_title = " ".join(str(value.get("chapter_title", "")).split()).strip()[:90]
+    chapter_title = " ".join(str(value.get("chapter_title", "")).split()).strip()[:60]
     if not chapter_title:
         return None
     out: dict[str, str] = {"chapter_title": chapter_title}
@@ -6634,6 +6645,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
         _ACTIVE_SUBPROCESS_CONTEXT.stage = new_stage
         telemetry.start_stage(new_stage)
         telemetry.save()
+        log_job_event(job_dir, job_id, "stage_start", level="INFO", stage=new_stage, message=f"Entering stage {new_stage}")
         return new_stage
 
     _ACTIVE_SUBPROCESS_CONTEXT.telemetry = telemetry
@@ -7082,6 +7094,29 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                             "verification_anomalies_remaining": verification_artifact["remaining_errors"],
                             "verification_code_defects": len(verification_artifact["code_defects"]),
                             "lessons_applied_count": len(script_lessons),
+                        },
+                    )
+                    ver_status = str(verification_artifact.get("status") or "unknown")
+                    ver_anoms = [
+                        f"{a.get('section_id') or '*'}:{a.get('code')}"
+                        for a in (verification_artifact.get("final_report", {}).get("anomalies") or [])
+                        if isinstance(a, dict) and a.get("severity") == "error"
+                    ]
+                    log_job_event(
+                        job_dir,
+                        job_id,
+                        "verify_complete",
+                        level="WARNING" if ver_status in {"fail", "code_defect"} else "INFO",
+                        stage="verify",
+                        message=(
+                            f"Gate 1 status={ver_status} attempts={verification_artifact.get('attempts', 0)} "
+                            f"errors={verification_artifact.get('remaining_errors', 0)} "
+                            f"code_defects={len(verification_artifact.get('code_defects') or [])}"
+                        ),
+                        detail={
+                            "status": ver_status,
+                            "remaining_anomalies": ver_anoms[:10],
+                            "repaired_actions": list(verification_artifact.get("repaired_actions") or [])[:10],
                         },
                     )
                     if LESSON_MEMORY_ENABLED:
@@ -8147,9 +8182,33 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 },
             )
 
+            log_job_event(
+                job_dir,
+                job_id,
+                "job_completed",
+                level="INFO",
+                stage=stage,
+                message=f"Completed {requested_aspect_ratio} video ({round(total_duration, 1)}s, {selected_size} B)",
+                detail={
+                    "aspect_ratio": requested_aspect_ratio,
+                    "measured_duration_seconds": round(total_duration, 2),
+                    "output_size_bytes": selected_size,
+                },
+            )
+
     except Exception as e:
         telemetry.finish_current_stage()
         telemetry.save()
+        err_text = redact_log_text(str(e), max_chars=800)
+        log_job_event(
+            job_dir,
+            job_id,
+            "job_failed",
+            level="ERROR",
+            stage=stage,
+            message=f"{type(e).__name__}: {err_text}",
+            detail={"exception_type": type(e).__name__},
+        )
         update_status(job_dir, status="failed", stage=stage, error=str(e), extra=telemetry.status_summary())
     finally:
         _ACTIVE_SUBPROCESS_CONTEXT.telemetry = None
@@ -8224,6 +8283,19 @@ def _submit_video(req: VideoRequest):
                     **({"source_job_id": brief["source_job_id"]} if brief.get("source_job_id") else {}),
                 })
                 complete_submission(DATA_DIR, record)
+                log_job_event(
+                    job_dir,
+                    record["job_id"],
+                    "job_queued",
+                    level="INFO",
+                    stage="queue",
+                    message=f"Queued {brief.get('aspect_ratio', '16:9')} job: {topic[:160]}",
+                    detail={
+                        "aspect_ratio": brief.get("aspect_ratio", "16:9"),
+                        "target_duration_seconds": brief["target_duration_seconds"],
+                        "n8n_execution_id": execution_id,
+                    },
+                )
                 result = {"job_id": record["job_id"], "status": "queued", "reused": False,
                           "n8n_execution_id": execution_id, "status_endpoint": f"/status/{record['job_id']}"}
         if result["status"] == "queued":

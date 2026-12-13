@@ -46,12 +46,12 @@ export const ScoreboardTracker: React.FC<{
     throw new Error("Invalid scoreboard focus");
   }
 
-  requireTextDensity(board.left_name, 420, FONT_SIZE_BODY, 1);
-  requireTextDensity(board.right_name, 420, FONT_SIZE_BODY, 1);
+  requireTextDensity(board.left_name, compact ? 360 : 560, FONT_SIZE_SECONDARY, 2);
+  requireTextDensity(board.right_name, compact ? 360 : 560, FONT_SIZE_SECONDARY, 2);
   rounds.forEach((r) => {
-    requireTextDensity(r.category, compact ? 420 : 620, FONT_SIZE_SECONDARY, 1);
+    requireTextDensity(r.category, compact ? 580 : 960, FONT_SIZE_SECONDARY, 2);
     if (r.note) {
-      requireTextDensity(r.note, compact ? 420 : 620, FONT_SIZE_SECONDARY, 1);
+      requireTextDensity(r.note, compact ? 660 : 960, FONT_SIZE_SECONDARY, 2);
     }
   });
 

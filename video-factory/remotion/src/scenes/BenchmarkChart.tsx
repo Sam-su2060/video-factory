@@ -35,9 +35,9 @@ export const BenchmarkChart: React.FC<{
   const items = chart.items.slice(0, compact ? 4 : 6);
   const orientation = chart.orientation === "vertical" ? "vertical" : "horizontal";
   const maxWidth = compact ? 760 : 1540;
-  requireTextDensity(chart.title, maxWidth - 48, FONT_SIZE_BODY, 2);
+  requireTextDensity(chart.title, maxWidth - 48, FONT_SIZE_BODY, compact ? 3 : 2);
   items.forEach((item) => {
-    requireTextDensity(item.label, compact ? 280 : 420, FONT_SIZE_SECONDARY, 2);
+    requireTextDensity(item.label, compact ? 380 : 420, FONT_SIZE_SECONDARY, 2);
   });
 
   const maxValue = Math.max(

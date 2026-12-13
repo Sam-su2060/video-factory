@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
 import uuid
 
@@ -214,6 +215,148 @@ def set_draining(root, enabled, owner):
             if read_json(path).get("owner") != owner:
                 raise StateConflict("Drain belongs to another operator")
             path.unlink()
+
+
+_LOG_SECRET_PATTERNS = (
+    (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}"), r"\1[redacted]"),
+    (re.compile(r"\bsk-[A-Za-z0-9._-]{10,}"), "sk-[redacted]"),
+    (re.compile(r"\bya29\.[A-Za-z0-9._-]{12,}"), "ya29.[redacted]"),
+    (re.compile(r"\bbot\d{6,}:[A-Za-z0-9_-]{16,}"), "bot[redacted]"),
+    (re.compile(r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|bridge[_-]?token|token|password|secret|authorization|cookie)\s*([:=])\s*([^\s,;\"'&]+)"), r"\1\2[redacted]"),
+    (re.compile(r"(https?://)[^/\s:@]+:[^/\s@]+@"), r"\1[redacted]@"),
+)
+_LOG_TAG_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_VALID_LOG_LEVELS = {"INFO", "WARNING", "ERROR"}
+JOB_EVENTS_FILENAME = "events.jsonl"
+MAX_JOB_EVENTS_READ_BYTES = 256 * 1024
+
+
+def redact_log_text(text, *, max_chars=800):
+    raw = str(text or "")
+    cleaned = " ".join(raw.replace("\r", " ").replace("\n", " ").split())
+    for pattern, repl in _LOG_SECRET_PATTERNS:
+        cleaned = pattern.sub(repl, cleaned)
+    if max_chars > 0 and len(cleaned) > max_chars:
+        cleaned = cleaned[: max(1, max_chars - 3)].rstrip() + "..."
+    return cleaned
+
+
+def _sanitize_log_detail(detail):
+    if not isinstance(detail, dict):
+        return None
+    out = {}
+    for key, val in list(detail.items())[:12]:
+        k = str(key or "").strip()[:48]
+        if not k:
+            continue
+        if isinstance(val, (bool, int)):
+            out[k] = val
+        elif isinstance(val, float):
+            out[k] = round(val, 4)
+        elif isinstance(val, list):
+            out[k] = [redact_log_text(item, max_chars=120) for item in val[:10]]
+        elif val is not None:
+            out[k] = redact_log_text(val, max_chars=240)
+    return out or None
+
+
+def log_job_event(
+    job_dir,
+    job_id,
+    event,
+    *,
+    level="INFO",
+    stage="",
+    message="",
+    detail=None,
+    service="video-factory",
+    emit_stderr=True,
+):
+    """Emit a secret-redacted, job_id-tagged log line to stderr (journald) and job_dir/events.jsonl."""
+    tag = str(job_id or "").strip()
+    if not _LOG_TAG_RE.fullmatch(tag):
+        tag = "system"
+    lvl = str(level or "INFO").strip().upper()
+    if lvl not in _VALID_LOG_LEVELS:
+        lvl = "INFO"
+    svc = str(service or "video-factory").strip()[:32] or "video-factory"
+    stg = str(stage or "").strip()[:48]
+    evt = str(event or "event").strip()[:64] or "event"
+    msg = redact_log_text(message, max_chars=800)
+    clean_detail = _sanitize_log_detail(detail)
+
+    record = {
+        "ts": utc_now(),
+        "job_id": tag,
+        "service": svc,
+        "level": lvl,
+        "stage": stg,
+        "event": evt,
+        "message": msg,
+    }
+    if clean_detail:
+        record["detail"] = clean_detail
+
+    if emit_stderr:
+        parts = [f"[{tag}]", f"[{svc}]", f"[{lvl}]"]
+        if stg:
+            parts.append(f"stage={stg}")
+        parts.append(f"event={evt}")
+        if msg:
+            parts.append(msg)
+        elif clean_detail:
+            parts.append(json.dumps(clean_detail, sort_keys=True, ensure_ascii=True))
+        try:
+            sys.stderr.write(" ".join(parts) + "\n")
+            sys.stderr.flush()
+        except OSError:
+            pass
+
+    if job_dir is not None:
+        try:
+            base = Path(job_dir)
+            if base.exists() and base.is_dir() and not base.is_symlink():
+                events_path = base / JOB_EVENTS_FILENAME
+                if not events_path.is_symlink():
+                    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+                    fd = os.open(events_path, flags, 0o600)
+                    try:
+                        os.write(fd, (json.dumps(record, sort_keys=True, ensure_ascii=True) + "\n").encode("utf-8"))
+                    finally:
+                        os.close(fd)
+        except OSError:
+            pass
+
+    return record
+
+
+def read_job_events(job_dir, *, limit=80, max_bytes=MAX_JOB_EVENTS_READ_BYTES):
+    """Read the last `limit` structured events from job_dir/events.jsonl safely (read-only)."""
+    try:
+        base = Path(job_dir)
+        events_path = base / JOB_EVENTS_FILENAME
+        if base.is_symlink() or events_path.is_symlink() or not events_path.is_file():
+            return []
+        size = events_path.stat().st_size
+        with events_path.open("rb") as fh:
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
+                fh.readline()
+            raw = fh.read(max_bytes).decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    events = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            parsed = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict) and parsed.get("event"):
+            events.append(parsed)
+    return events[-max(1, int(limit)) :]
 
 
 if __name__ == "__main__":

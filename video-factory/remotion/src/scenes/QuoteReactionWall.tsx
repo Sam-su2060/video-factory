@@ -38,8 +38,13 @@ export const QuoteReactionWall: React.FC<{
   }
 
   visible.forEach((item) => {
-    requireTextDensity(item.quote, compact ? 760 : 1280 / Math.max(1, visible.length), FONT_SIZE_SECONDARY, 5);
-    requireTextDensity(item.author, 520, FONT_SIZE_SECONDARY, 1);
+    requireTextDensity(
+      item.quote,
+      compact ? 760 : Math.floor(1440 / Math.max(1, visible.length)),
+      FONT_SIZE_SECONDARY,
+      !compact && visible.length >= 3 ? 7 : 6,
+    );
+    requireTextDensity(item.author, 520, FONT_SIZE_SECONDARY, 2);
   });
 
   const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", visible.length);

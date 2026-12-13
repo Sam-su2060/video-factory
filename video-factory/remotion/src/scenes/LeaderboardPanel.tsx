@@ -31,7 +31,7 @@ export const LeaderboardPanel: React.FC<{
   const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", visible.length);
   const maxWidth = compact ? 760 : 1480;
   visible.forEach((item) => {
-    requireTextDensity(item.name, compact ? 420 : 860, FONT_SIZE_BODY, 1);
+    requireTextDensity(item.name, compact ? 480 : 860, FONT_SIZE_BODY, 2);
   });
 
   const surfaceBg = lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(10, 14, 24, 0.96), rgba(6, 9, 16, 0.98))";

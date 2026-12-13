@@ -37,9 +37,9 @@ export const ChapterStinger: React.FC<{
   const frame = useCurrentFrame();
   const enter = interpolate(frame, [0, 12], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
 
-  requireTextDensity(stripEditorialMarkup(stinger.chapter_title), compact ? 760 : 1280, compact ? 54 : 68, 2);
+  requireTextDensity(stripEditorialMarkup(stinger.chapter_title), compact ? 800 : 1380, compact ? 52 : 68, compact ? 3 : 2);
   if (stinger.kicker) {
-    requireTextDensity(stinger.kicker, compact ? 760 : 1080, FONT_SIZE_BODY, 2);
+    requireTextDensity(stinger.kicker, compact ? 780 : 1320, compact ? FONT_SIZE_SECONDARY : 30, compact ? 3 : 2);
   }
 
   const surface = stinger.surface || "cream";

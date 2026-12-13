@@ -39,11 +39,11 @@ export const KineticStatContrast: React.FC<{
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
-  requireTextDensity(data.before_label, compact ? 320 : 520, FONT_SIZE_SECONDARY, 2);
-  requireTextDensity(data.before_value, compact ? 320 : 520, 48, 2);
-  requireTextDensity(data.after_label, compact ? 320 : 520, FONT_SIZE_SECONDARY, 2);
-  requireTextDensity(data.after_value, compact ? 320 : 520, 48, 2);
-  requireTextDensity(data.kicker, compact ? 640 : 1280, FONT_SIZE_BODY, 2);
+  requireTextDensity(data.before_label, compact ? 660 : 560, FONT_SIZE_SECONDARY, 2);
+  requireTextDensity(data.before_value, compact ? 660 : 540, 48, 2);
+  requireTextDensity(data.after_label, compact ? 660 : 560, FONT_SIZE_SECONDARY, 2);
+  requireTextDensity(data.after_value, compact ? 660 : 540, 48, 2);
+  requireTextDensity(data.kicker, compact ? 740 : 1360, compact ? FONT_SIZE_SECONDARY : FONT_SIZE_BODY, compact ? 3 : 2);
 
   const focusedIdx = beat?.focal_target?.focus_index;
   if (focusedIdx !== undefined && focusedIdx >= 2) {
