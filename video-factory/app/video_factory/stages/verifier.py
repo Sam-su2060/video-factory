@@ -41,6 +41,85 @@ _FPS = 30
 _INTRO_OUTRO_OVERHEAD_SECONDS = 5.5
 _PER_SECTION_PADDING_SECONDS = 17.0 / _FPS
 
+_PLACEHOLDER_ENTITY_EXACT_RE = re.compile(
+    r"^(?:model|competitor|rival|vendor|provider|system|option|baseline|candidate|contender)\s+[a-z0-9]$",
+    re.IGNORECASE,
+)
+_PLACEHOLDER_ENTITY_INNER_RE = re.compile(
+    r"\b(?:competitor\s+[a-z0-9]|model\s+[a-z]\b|sovereign[- ]?\d+b|open[- ]weights?\s+sovereign|"
+    r"baseline\s+model|generic\s+(?:model|llm|competitor|rival|ai)|placeholder\s+(?:model|entity|competitor))\b",
+    re.IGNORECASE,
+)
+_NAMED_AI_MODEL_RE = re.compile(
+    r"\b(?:gpt[- ]?\d+(?:\.\d+)*|claude[- ]?\d+(?:\.\d+)*|gemini[- ]?\d+(?:\.\d+)*|"
+    r"llama[- ]?\d+(?:\.\d+)*|deepseek[- ]?[vr]?\d+(?:\.\d+)*|qwen[- ]?\d+(?:\.\d+)*|"
+    r"mistral[- ]?\d+(?:\.\d+)*|grok[- ]?\d+(?:\.\d+)*|[A-Za-z][A-Za-z0-9_-]{2,}-\d+(?:\.\d+)?[bB])\b",
+    re.IGNORECASE,
+)
+
+
+def _norm_entity_text(value: str) -> str:
+    return re.sub(r"[-_/\s]+", " ", str(value or "").strip().lower()).strip()
+
+
+def _is_placeholder_comparison_label(label: str) -> bool:
+    cleaned = " ".join(str(label or "").split()).strip()
+    if not cleaned:
+        return False
+    return bool(
+        _PLACEHOLDER_ENTITY_EXACT_RE.fullmatch(cleaned)
+        or _PLACEHOLDER_ENTITY_INNER_RE.search(cleaned)
+    )
+
+
+def _build_grounded_entity_corpus(
+    topic: str,
+    script_title: str,
+    claims: list[dict[str, Any]],
+) -> str:
+    parts = [topic, script_title]
+    for claim in claims:
+        if not isinstance(claim, dict):
+            continue
+        for key in ("text", "subject", "quote", "source", "title", "claim", "summary"):
+            val = claim.get(key)
+            if isinstance(val, str) and val.strip():
+                parts.append(val)
+    return _norm_entity_text(" ".join(parts))
+
+
+def _comparison_entity_labels(section: dict[str, Any]) -> list[str]:
+    labels: list[str] = []
+    bench = section.get("benchmark_chart")
+    if isinstance(bench, dict) and isinstance(bench.get("items"), list):
+        for item in bench["items"]:
+            if isinstance(item, dict):
+                lbl = str(item.get("label") or item.get("name") or "").strip()
+                if lbl:
+                    labels.append(lbl)
+    lb = section.get("leaderboard_items")
+    if isinstance(lb, list):
+        for item in lb:
+            if isinstance(item, dict):
+                lbl = str(item.get("name") or item.get("label") or "").strip()
+                if lbl:
+                    labels.append(lbl)
+    rows = section.get("table_rows")
+    if isinstance(rows, list):
+        for row in rows:
+            if isinstance(row, list) and row:
+                lbl = str(row[0] or "").strip()
+                if lbl:
+                    labels.append(lbl)
+    comp = section.get("comparison_items")
+    if isinstance(comp, list):
+        for item in comp:
+            if isinstance(item, dict):
+                lbl = str(item.get("label") or "").strip()
+                if lbl:
+                    labels.append(lbl)
+    return labels
+
 
 def _estimate_wrapped_lines(text: str, width_px: float, font_size: float) -> int:
     cols = max(1, int(math.floor(width_px / (font_size * 0.64))))
@@ -285,6 +364,12 @@ def verify_pre_tts_plan(
         if details:
             entry["details"] = details
         anomalies.append(entry)
+
+    grounded_corpus = _build_grounded_entity_corpus(
+        topic or "",
+        str(script.get("title") or "") if isinstance(script, dict) else "",
+        claims,
+    )
 
     total_words = 0
     for idx, section in enumerate(sections):
@@ -545,6 +630,80 @@ def verify_pre_tts_plan(
                 section_id=sid,
                 scene_type="terminal",
             )
+
+        # 7b. Thin comparison / benchmark / leaderboard panel check (must compare >= 2 items)
+        bench = section.get("benchmark_chart")
+        bench_items = bench.get("items") if isinstance(bench, dict) and isinstance(bench.get("items"), list) else None
+        if (bench_items is not None and len(bench_items) < 2) or (
+            hint == "benchmark" and (bench_items is None or len(bench_items) < 2)
+        ):
+            add_anomaly(
+                "thin_comparison_panel",
+                "content_fixable",
+                "error",
+                f"Section {sid} benchmark_chart has fewer than 2 items ({len(bench_items) if bench_items is not None else 0}); compare >=2 grounded items or use scorecard/concept",
+                section_index=idx,
+                section_id=sid,
+                scene_type="benchmark",
+                details={"item_count": len(bench_items) if bench_items is not None else 0},
+            )
+        lb_items = section.get("leaderboard_items")
+        if (isinstance(lb_items, list) and len(lb_items) == 1) or (
+            hint == "leaderboard" and (not isinstance(lb_items, list) or len(lb_items) < 2)
+        ):
+            add_anomaly(
+                "thin_comparison_panel",
+                "content_fixable",
+                "error",
+                f"Section {sid} leaderboard has fewer than 2 entries ({len(lb_items) if isinstance(lb_items, list) else 0})",
+                section_index=idx,
+                section_id=sid,
+                scene_type="leaderboard",
+                details={"item_count": len(lb_items) if isinstance(lb_items, list) else 0},
+            )
+        comp_items = section.get("comparison_items")
+        if (isinstance(comp_items, list) and len(comp_items) == 1) or (
+            hint == "comparison" and (not isinstance(comp_items, list) or len(comp_items) < 2)
+        ):
+            add_anomaly(
+                "thin_comparison_panel",
+                "content_fixable",
+                "error",
+                f"Section {sid} comparison has fewer than 2 items ({len(comp_items) if isinstance(comp_items, list) else 0})",
+                section_index=idx,
+                section_id=sid,
+                scene_type="comparison",
+                details={"item_count": len(comp_items) if isinstance(comp_items, list) else 0},
+            )
+
+        # 7c. Fabricated placeholder or ungrounded AI model entities in factual comparison panels
+        sec_kind = content_kind(section)
+        if sec_kind != "illustrative":
+            entity_labels = _comparison_entity_labels(section)
+            bad_entities: list[str] = []
+            for lbl in entity_labels:
+                if (sec_kind == "factual" or bool(claims)) and _is_placeholder_comparison_label(lbl):
+                    if lbl not in bad_entities:
+                        bad_entities.append(lbl)
+                    continue
+                if claims:
+                    for model_tok in _NAMED_AI_MODEL_RE.findall(lbl):
+                        norm_tok = _norm_entity_text(model_tok)
+                        if norm_tok and norm_tok not in grounded_corpus:
+                            if lbl not in bad_entities:
+                                bad_entities.append(lbl)
+                            break
+            if bad_entities:
+                add_anomaly(
+                    "ungrounded_comparison_entity",
+                    "content_fixable",
+                    "error",
+                    f"Section {sid} includes placeholder or ungrounded comparison entities: {bad_entities[:4]}",
+                    section_index=idx,
+                    section_id=sid,
+                    scene_type=panel_kind or hint,
+                    details={"ungrounded_entities": bad_entities[:4]},
+                )
 
     # 8. Total narration duration budget drift
     if (

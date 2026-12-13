@@ -252,6 +252,36 @@ assert(topicStill && topicStill.type === remotion.Still);
 assert.equal(topicStill.props.id, 'TopicThumbnailStill');
 assert.equal(topicStill.props.width, 1280);
 assert.equal(topicStill.props.height, 720);
+
+const boldBannerHtml = renderToStaticMarkup(React.createElement(TopicThumbnailStill, {
+  title: 'GPT-6.3 ASTRA',
+  subtitle: 'Everyday Impact & Pricing',
+  layout: 'bold_banner',
+  banner_text: '10X CHEAPER!',
+  badge_callout: 'NEW 2026',
+  frame_color: 'none',
+  eyebrow: 'TechHub',
+}));
+assert(boldBannerHtml.includes('data-topic-thumbnail="hybrid-v1"'));
+assert(boldBannerHtml.includes('data-thumbnail-layout="bold_banner"'));
+assert(boldBannerHtml.includes('data-thumbnail-banner="10X CHEAPER!"'));
+assert(boldBannerHtml.includes('NEW 2026'));
+assert(!boldBannerHtml.includes('data-thumbnail-frame'));
+
+const splitVsHtml = renderToStaticMarkup(React.createElement(TopicThumbnailStill, {
+  title: 'WHO ACTUALLY WINS?',
+  subtitle: '',
+  layout: 'split_vs',
+  left_label: 'GPT-6.3',
+  right_label: 'CLAUDE 4',
+  banner_text: 'SURPRISE UPSET',
+}));
+assert(splitVsHtml.includes('data-topic-thumbnail="hybrid-v1"'));
+assert(splitVsHtml.includes('data-thumbnail-layout="split_vs"'));
+assert(splitVsHtml.includes('data-vs-left="GPT-6.3"'));
+assert(splitVsHtml.includes('data-vs-right="CLAUDE 4"'));
+assert(splitVsHtml.includes('>VS<'));
+assert(splitVsHtml.includes('SURPRISE UPSET'));
 process.stdout.write(JSON.stringify({ok: true}));
 """
         res = subprocess.run(
@@ -397,6 +427,143 @@ class ServerHybridThumbnailTest(unittest.TestCase):
                 )
         self.assertEqual(404, err404.exception.status_code)
         self.assertFalse((self.root / "job_99999999").exists())
+
+    def test_wave1_thumbnail_archetypes_copy_hygiene_and_programmatic_fallback(self) -> None:
+        from video_factory.stages import thumbnail as thumb_stage
+
+        # Generic filler hooks are rejected and replaced with a subject-anchored hook.
+        self.assertTrue(thumb_stage.is_generic_thumbnail_hook("SYSTEMS BREAKDOWN"))
+        self.assertTrue(thumb_stage.is_generic_thumbnail_hook("Deep Dive"))
+        self.assertFalse(thumb_stage.is_generic_thumbnail_hook("GPT-6.3 ASTRA"))
+
+        hook, sub = self.server.select_thumbnail_copy(
+            {"thumbnail_text": "SYSTEMS BREAKDOWN", "youtube_title": "GPT-6.3 Astra: Why Costs Just Dropped 10x"},
+            {"title": "GPT-6.3 Astra: Architecture, Benchmarks, and Pricing Tradeoffs", "subtitle": "Overview"},
+            "GPT-6.3 Astra release",
+        )
+        self.assertFalse(thumb_stage.is_generic_thumbnail_hook(hook))
+        self.assertIn("GPT-6.3", hook)
+
+        # Clipped subtitle trims trailing connector ("and", ",", ":").
+        coerced = self.server.coerce_thumbnail_props(
+            "GPT-6.3 ASTRA",
+            "GPT-6.3 Astra: Architecture, Benchmarks, and Real-World Economics for Teams",
+        )
+        self.assertFalse(coerced["subtitle"].lower().endswith((" and", " or", " of", " for", ",", ":")))
+
+        # Auto layout routing chooses split_vs for head-to-head and bold_banner for general public.
+        self.assertEqual(
+            "split_vs",
+            thumb_stage.resolve_thumbnail_layout(
+                "ai_hybrid",
+                requested_mode="auto",
+                request_category="head_to_head_comparison",
+                entities=["GPT-6.3", "Claude 4"],
+            ),
+        )
+        self.assertEqual(
+            "bold_banner",
+            thumb_stage.resolve_thumbnail_layout(
+                "ai_hybrid",
+                requested_mode="auto",
+                audience_profile="general_public",
+            ),
+        )
+        self.assertEqual(
+            "ai_hybrid",
+            thumb_stage.resolve_thumbnail_layout(
+                "ai_hybrid",
+                requested_mode="ai_hybrid",
+                audience_profile="general_public",
+            ),
+        )
+
+        # split_vs works cleanly without API key or AI art call; bold_banner degrades gracefully on art error.
+        job_dir = self.root / "job_cc33dd44"
+        job_dir.mkdir()
+        mp4 = job_dir / "output.mp4"
+        mp4.write_bytes(b"fake-mp4")
+        remotion_dir = self.root / "remotion"
+        remotion_dir.mkdir()
+        seen_renders = []
+
+        def fake_sub(cmd, timeout_secs, **kwargs):
+            out = Path(cmd[-1])
+            out.write_bytes(FAKE_PNG + b"N" * 256)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        def fake_still(comp_id: str, out_path: Path, props_path: Path) -> bool:
+            seen_renders.append((comp_id, json.loads(props_path.read_text(encoding="utf-8"))))
+            out_path.write_bytes(FAKE_PNG + b"R" * 512)
+            return True
+
+        meta_vs: dict = {}
+        with (
+            patch.object(self.server, "REMOTION_DIR", remotion_dir),
+            patch.object(self.server, "run_subprocess", side_effect=fake_sub),
+            patch.object(self.server, "OPENROUTER_API_KEY", ""),
+        ):
+            out_vs = self.server.generate_thumbnail(
+                job_dir,
+                mp4,
+                "WHO WINS?",
+                "",
+                topic="GPT-6.3 vs Claude 4",
+                thumbnail_mode="split_vs",
+                entities=["GPT-6.3", "Claude 4"],
+                banner_text="big upset!",
+                meta_out=meta_vs,
+                remotion_still_fn=fake_still,
+            )
+        self.assertEqual(job_dir / "thumbnail.png", out_vs)
+        self.assertEqual("TopicThumbnailStill", seen_renders[-1][0])
+        self.assertEqual("split_vs", seen_renders[-1][1]["layout"])
+        self.assertEqual("GPT-6.3", seen_renders[-1][1]["left_label"])
+        self.assertEqual("CLAUDE 4", seen_renders[-1][1]["right_label"])
+        self.assertEqual("BIG UPSET!", seen_renders[-1][1]["banner_text"])
+        self.assertEqual("", seen_renders[-1][1]["background_image"])
+        self.assertFalse(meta_vs["fallback_used"])
+
+        meta_bb: dict = {}
+        with (
+            patch.object(self.server, "REMOTION_DIR", remotion_dir),
+            patch.object(self.server, "run_subprocess", side_effect=fake_sub),
+            patch.object(self.server, "OPENROUTER_API_KEY", "sk-or-fixture"),
+        ):
+            out_bb = self.server.generate_thumbnail(
+                job_dir,
+                mp4,
+                "GPT-6.3 ASTRA",
+                "Real-World Limits",
+                topic="GPT-6.3 Astra",
+                thumbnail_mode="bold_banner",
+                banner_text="10x cheaper!",
+                badge_callout="new 2026",
+                meta_out=meta_bb,
+                remotion_still_fn=fake_still,
+                art_fn=Mock(side_effect=RuntimeError("provider_timeout")),
+            )
+        self.assertEqual(job_dir / "thumbnail.png", out_bb)
+        self.assertEqual("TopicThumbnailStill", seen_renders[-1][0])
+        self.assertEqual("bold_banner", seen_renders[-1][1]["layout"])
+        self.assertEqual("10X CHEAPER!", seen_renders[-1][1]["banner_text"])
+        self.assertEqual("NEW 2026", seen_renders[-1][1]["badge_callout"])
+        self.assertEqual("", seen_renders[-1][1]["background_image"])
+        self.assertFalse(meta_bb["fallback_used"])
+        self.assertIn("RuntimeError", meta_bb.get("art_fallback", ""))
+
+        # Bridge and videojob accept bold_banner and split_vs without dropping hash parity for defaults.
+        vj_spec = importlib.util.spec_from_file_location("videojob_wave1_test", ROOT / "scripts/videojob.py")
+        assert vj_spec is not None and vj_spec.loader is not None
+        videojob = importlib.util.module_from_spec(vj_spec)
+        vj_spec.loader.exec_module(videojob)
+        n8n_bridge = load_bridge_module("n8n_bridge_wave1_test")
+        self.assertEqual("bold_banner", videojob._validated_brief({"thumbnail_mode": "bold_banner"})["thumbnail_mode"])
+        self.assertEqual("split_vs", videojob._validated_brief({"thumbnail_mode": "split_vs"})["thumbnail_mode"])
+        self.assertEqual("", videojob._canonical_reuse_brief({"thumbnail_mode": "auto"})["thumbnail_mode"])
+        cmd = n8n_bridge._build_videojob_start({"topic": "GPT-6.3 vs Claude 4", "thumbnail_mode": "split_vs"})
+        self.assertIn("--brief-json", cmd)
+        self.assertEqual("split_vs", json.loads(cmd[cmd.index("--brief-json") + 1])["thumbnail_mode"])
 
 
 class OperatorApprovedPrivateUploadTest(unittest.TestCase):

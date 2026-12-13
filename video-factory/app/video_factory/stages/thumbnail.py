@@ -21,10 +21,66 @@ import urllib.error
 import urllib.request
 
 
-THUMBNAIL_MODES = ("auto", "ai_hybrid", "remotion_template")
+THUMBNAIL_MODES = ("auto", "ai_hybrid", "bold_banner", "split_vs", "remotion_template")
+THUMBNAIL_LAYOUTS = ("ai_hybrid", "bold_banner", "split_vs")
 DEFAULT_THUMBNAIL_MODE = "ai_hybrid"
 DEFAULT_THUMBNAIL_IMAGE_MODEL = "google/gemini-3.1-flash-image"
 OPENROUTER_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}/[a-z0-9][a-z0-9._:-]{0,80}$")
+
+GENERIC_THUMBNAIL_HOOKS = frozenset({
+    "SYSTEMS BREAKDOWN",
+    "SYSTEM BREAKDOWN",
+    "DEEP DIVE",
+    "SYSTEMS DEEP DIVE",
+    "TECH OVERVIEW",
+    "TECHNICAL GUIDE",
+    "TECHNICAL OVERVIEW",
+    "ENGINEERING REVIEW",
+    "ENGINEERING BREAKDOWN",
+    "FULL ANALYSIS",
+    "FULL BREAKDOWN",
+    "COMPLETE GUIDE",
+    "SYSTEM OVERVIEW",
+    "ARCHITECTURE GUIDE",
+    "ARCHITECTURE BREAKDOWN",
+    "OVERVIEW",
+    "EXPLAINED",
+    "VIDEO SUMMARY",
+})
+
+TRAILING_CONNECTOR_WORDS = frozenset({
+    "and",
+    "or",
+    "of",
+    "the",
+    "for",
+    "to",
+    "with",
+    "in",
+    "on",
+    "at",
+    "by",
+    "vs",
+    "from",
+    "a",
+    "an",
+    "&",
+    "as",
+    "into",
+    "about",
+    "via",
+})
+
+_LEADIN_TOPIC_RE = re.compile(
+    r"^(?:deep\s+dive\s+(?:into|on)|complete\s+guide\s+to|guide\s+to|overview\s+of|"
+    r"explaining|understanding|how\s+does|how\s+do|how\s+to|what\s+is|what\s+are|"
+    r"why\s+is|why\s+are|comparing|compare|inside)\s+",
+    re.IGNORECASE,
+)
+_VS_PAIR_RE = re.compile(
+    r"([A-Za-z0-9][A-Za-z0-9.+/_ -]{1,36}?)\s+(?:vs\.?|versus)\s+([A-Za-z0-9][A-Za-z0-9.+/_ -]{1,36})",
+    re.IGNORECASE,
+)
 
 THUMBNAIL_WIDTH = 1280
 THUMBNAIL_HEIGHT = 720
@@ -85,15 +141,153 @@ def normalize_thumbnail_model(value: Any, *, default: str = DEFAULT_THUMBNAIL_IM
 
 
 def resolve_effective_thumbnail_mode(requested_mode: str, *, env_default: str, has_api_key: bool) -> str:
-    """Resolve ``auto``/empty mode into concrete ``ai_hybrid`` or ``remotion_template``."""
+    """Resolve ``auto``/empty mode into a concrete thumbnail pipeline mode."""
     mode = normalize_thumbnail_mode(requested_mode, default="") or normalize_thumbnail_mode(
         env_default, default=DEFAULT_THUMBNAIL_MODE
     )
     if mode == "remotion_template":
         return "remotion_template"
+    if mode in {"bold_banner", "split_vs"}:
+        return mode
     if not has_api_key:
         return "remotion_template"
     return "ai_hybrid"
+
+
+def resolve_thumbnail_layout(
+    effective_mode: str,
+    *,
+    requested_mode: str = "",
+    request_category: str = "",
+    entities: list[str] | None = None,
+    banner_text: str = "",
+    audience_profile: str = "",
+) -> str:
+    """Resolve which TopicThumbnailStill layout archetype to render."""
+    eff = (effective_mode or "").strip().lower()
+    if eff in {"bold_banner", "split_vs"}:
+        return eff
+    req = (requested_mode or "").strip().lower()
+    if req == "ai_hybrid":
+        return "ai_hybrid"
+    cat = (request_category or "").strip().lower()
+    clean_entities = [str(e).strip() for e in (entities or []) if str(e).strip()]
+    if req in {"", "auto", "default"}:
+        if cat == "head_to_head_comparison" and len(clean_entities) >= 2:
+            return "split_vs"
+        if (banner_text or "").strip() or (audience_profile or "").strip().lower() in {
+            "general_public",
+            "tech_curious",
+        }:
+            return "bold_banner"
+    return "ai_hybrid"
+
+
+def is_generic_thumbnail_hook(text: str) -> bool:
+    """Return True if thumbnail copy is a banned generic filler label."""
+    raw = str(text or "").encode("ascii", errors="ignore").decode("ascii").upper()
+    cleaned = re.sub(r"[^A-Z0-9\s]", " ", raw)
+    cleaned = " ".join(cleaned.split()).strip()
+    return bool(cleaned) and cleaned in GENERIC_THUMBNAIL_HOOKS
+
+
+def clean_trailing_connectors(text: str) -> str:
+    """Remove dangling trailing connectors or half-clause punctuation after truncation."""
+    raw = " ".join(str(text or "").split()).strip()
+    if not raw:
+        return ""
+    raw = raw.rstrip(" ,;:-/|(").strip()
+    words = raw.split()
+    while len(words) > 1:
+        tail_norm = words[-1].strip(".,:;!?-/()").lower()
+        if not tail_norm or tail_norm in TRAILING_CONNECTOR_WORDS:
+            words.pop()
+            if words:
+                words[-1] = words[-1].rstrip(" ,;:-/|(")
+                if not words[-1]:
+                    words.pop()
+        else:
+            break
+    return " ".join(words).rstrip(" ,;:-/|(").strip()
+
+
+def sanitize_thumbnail_banner(value: Any, *, max_chars: int = 24) -> str:
+    """Sanitize a short uppercase impact banner or VS pill label."""
+    if not isinstance(value, str):
+        return ""
+    ascii_text = value.encode("ascii", errors="ignore").decode("ascii")
+    cleaned = " ".join(ascii_text.split()).strip().rstrip(".,;:-/|")
+    if not cleaned:
+        return ""
+    if len(cleaned) > max_chars:
+        words = cleaned.split()
+        kept: list[str] = []
+        for word in words:
+            candidate = " ".join([*kept, word])
+            if len(candidate) <= max_chars:
+                kept.append(word)
+            else:
+                break
+        cleaned = " ".join(kept) if kept else cleaned[:max_chars]
+        cleaned = clean_trailing_connectors(cleaned) or cleaned
+    return cleaned.upper()[:max_chars].strip()
+
+
+def derive_subject_thumbnail_hook(topic: str, youtube_title: str = "") -> str:
+    """Synthesize a crisp subject-anchored 2-4 word ASCII hook when LLM emits generic filler."""
+    candidates: list[str] = []
+    for raw_src in (youtube_title, topic):
+        src = str(raw_src or "").encode("ascii", errors="ignore").decode("ascii")
+        src = " ".join(src.split()).strip()
+        if not src:
+            continue
+        head = re.split(r"[:|]|(?:\s+[-—]\s+)", src, maxsplit=1)[0].strip()
+        head = _LEADIN_TOPIC_RE.sub("", head).strip()
+        head = head.split(",", 1)[0].strip()
+        if head:
+            candidates.append(head)
+        candidates.append(src)
+
+    for cand in candidates:
+        words = [w.strip(".,;:\"'()[]{}") for w in cand.split() if w.strip(".,;:\"'()[]{}")]
+        if not words:
+            continue
+        picked: list[str] = []
+        for word in words[:4]:
+            proposal = " ".join([*picked, word])
+            if len(proposal) <= 32:
+                picked.append(word)
+            else:
+                break
+        hook = clean_trailing_connectors(" ".join(picked)).upper()
+        if hook and not is_generic_thumbnail_hook(hook):
+            return hook
+    return "INSIDE THE TECH"
+
+
+def derive_vs_labels(topic: str, entities: list[str] | None = None) -> tuple[str, str]:
+    """Derive short uppercase LEFT vs RIGHT labels for ``split_vs`` thumbnails."""
+    clean_entities: list[str] = []
+    for item in entities or []:
+        lbl = sanitize_thumbnail_banner(str(item or ""), max_chars=18)
+        if lbl and lbl not in clean_entities:
+            clean_entities.append(lbl)
+        if len(clean_entities) >= 2:
+            return clean_entities[0], clean_entities[1]
+
+    raw_topic = str(topic or "").encode("ascii", errors="ignore").decode("ascii")
+    match = _VS_PAIR_RE.search(raw_topic)
+    if match:
+        left_raw = _LEADIN_TOPIC_RE.sub("", match.group(1).strip()).strip()
+        right_raw = re.split(r"[:|,;]|(?:\s+[-—]\s+)", match.group(2).strip(), maxsplit=1)[0].strip()
+        left_words = left_raw.split()[-3:]
+        right_words = right_raw.split()[:3]
+        left_lbl = sanitize_thumbnail_banner(" ".join(left_words), max_chars=18)
+        right_lbl = sanitize_thumbnail_banner(" ".join(right_words), max_chars=18)
+        if left_lbl and right_lbl:
+            return left_lbl, right_lbl
+
+    return "CONTENDER A", "CONTENDER B"
 
 
 def sanitize_visual_prompt(value: Any, *, max_chars: int = MAX_CUSTOM_PROMPT_CHARS) -> str:
@@ -113,11 +307,13 @@ def build_thumbnail_visual_prompt(
     sections: list[dict[str, Any]] | None = None,
     llm_visual_prompt: str = "",
     custom_prompt: str = "",
+    layout: str = "ai_hybrid",
 ) -> str:
     """Compose a text-free 16:9 YouTube thumbnail artwork prompt tailored to the topic."""
     subject_override = sanitize_visual_prompt(custom_prompt) or sanitize_visual_prompt(llm_visual_prompt)
     clean_topic = sanitize_visual_prompt(topic or title, max_chars=240) or "modern software architecture"
     clean_sub = sanitize_visual_prompt(subtitle, max_chars=160)
+    clean_layout = (layout or "ai_hybrid").strip().lower()
 
     section_cues: list[str] = []
     if isinstance(sections, list):
@@ -136,21 +332,37 @@ def build_thumbnail_visual_prompt(
     if subject_override:
         scene_core = subject_override
     else:
-        cue_str = f" incorporating subtle visual motifs inspired by {', '.join(section_cues)}" if section_cues else ""
+        cue_str = f" incorporating recognizable visual motifs inspired by {', '.join(section_cues)}" if section_cues else ""
         sub_str = f" ({clean_sub})" if clean_sub and clean_sub.lower() != clean_topic.lower() else ""
         scene_core = (
-            f"A dramatic, sleek 3D isometric editorial tech illustration visualizing the core concept of "
-            f"'{clean_topic}'{sub_str}{cue_str}, rendered with glossy glass-and-metal architectural forms, "
-            f"volumetric light beams, and crisp depth of field"
+            f"A dramatic, tactile editorial tech photograph or photoreal 3D hero visual depicting concrete, "
+            f"recognizable real-world objects and metaphors for '{clean_topic}'{sub_str}{cue_str}, "
+            f"with dramatic studio key lighting, crisp depth of field, and zero generic glowing crystal cubes or cliché floating neon brains"
+        )
+
+    if clean_layout == "bold_banner":
+        composition_rules = (
+            "Composition rules: Place the dramatic, unmistakable hero subject in the UPPER-RIGHT and center-back depth, "
+            "keeping the LOWER-LEFT and LOWER-CENTER darker and uncluttered so massive bold headline typography and a vivid impact banner pop cleanly."
+        )
+    elif clean_layout == "split_vs":
+        composition_rules = (
+            "Composition rules: Symmetrical dual-side showdown backdrop — crisp cool cobalt-and-emerald rim lighting on the LEFT half "
+            "facing bold warm crimson-and-amber studio lighting on the RIGHT half, separated by a dark vertical center channel."
+        )
+    else:
+        composition_rules = (
+            "Composition rules: Place the main focal subject clearly on the RIGHT 55% of the frame, "
+            "and keep the LEFT 45% dark, clean, uncluttered negative space suitable for large headline text overlay."
         )
 
     return (
         f"Create a high-impact 16:9 widescreen YouTube thumbnail background illustration. "
         f"Visual scene: {scene_core}. "
         f"Lighting and palette: {mood}. "
-        f"Composition rules: Place the main glowing focal subject clearly on the RIGHT 55% of the frame, "
-        f"and keep the LEFT 45% dark, clean, uncluttered negative space suitable for large headline text overlay. "
-        f"Ultra-clean modern technical aesthetic, high contrast, sharp studio rendering. "
+        f"{composition_rules} "
+        f"Ultra-clean modern editorial tech aesthetic, high contrast, sharp studio rendering. "
+        f"Avoid cliché glowing crystal cubes, generic floating wireframes, or cluttered sci-fi grids. "
         f"STRICT REQUIREMENT: Absolutely NO text, NO letters, NO numbers, NO words, NO typography, "
         f"NO watermarks, NO UI screenshots with readable labels, and NO borders or frames."
     )

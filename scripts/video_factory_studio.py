@@ -104,7 +104,7 @@ ALLOWED_RESEARCH_MODES = ("auto", "on_all", "on_7d", "on_30d", "on_90d", "off")
 ALLOWED_MOTION_MODES = ("auto", "on", "off")
 ALLOWED_THREE_D_MODES = ("auto", "on", "off")
 ALLOWED_DIAGRAM_ENGINES = ("auto", "remotion_elk", "drawio", "off")
-ALLOWED_THUMBNAIL_MODES = ("ai_hybrid", "remotion_template", "auto")
+ALLOWED_THUMBNAIL_MODES = ("ai_hybrid", "bold_banner", "split_vs", "remotion_template", "auto")
 AUDIENCE_PRESETS: tuple[dict[str, str], ...] = (
     {
         "id": "default",
@@ -492,6 +492,34 @@ def _resolve_audience_overrides(overrides: Any, audience_preset: Any) -> Any:
     return merged
 
 
+def _is_public_audience_selection(audience_preset: Any, effective_audience: str) -> bool:
+    """Return True when the chosen audience favors broad public framing over developer framing."""
+    preset_key = str(audience_preset or "").strip().lower()
+    if preset_key in {"general_public", "tech_curious"}:
+        return True
+    if preset_key in {"builders", "deep_tech"}:
+        return False
+    low = str(effective_audience or "").strip().lower()
+    if not low:
+        return False
+    if any(tok in low for tok in ("deep-tech", "staff engineer", "senior developer", "builders and engineers")):
+        return False
+    return any(
+        tok in low
+        for tok in (
+            "general public",
+            "everyday user",
+            "everyday viewer",
+            "non-technical",
+            "mainstream",
+            "tech-curious",
+            "curious general",
+            "beginners",
+            "normal user",
+        )
+    )
+
+
 def build_start_payload(
     *,
     topic: Any,
@@ -842,6 +870,7 @@ class JobReader:
                 "youtube_description": str(seo_data.get("youtube_description") or "").strip(),
                 "youtube_tags": tags,
                 "thumbnail_text": str(seo_data.get("thumbnail_text") or "").strip(),
+                "thumbnail_banner": str(seo_data.get("thumbnail_banner") or "").strip()[:32],
                 "thumbnail_visual_prompt": str(seo_data.get("thumbnail_visual_prompt") or "").strip()[:500],
                 "pinned_comment": str(seo_data.get("pinned_comment") or "").strip(),
             }
@@ -849,11 +878,16 @@ class JobReader:
             if isinstance(thumb_meta, dict) and thumb_meta.get("mode"):
                 summary["thumbnail_meta"] = {
                     "mode": str(thumb_meta.get("mode") or ""),
+                    "layout": str(thumb_meta.get("layout") or thumb_meta.get("mode") or ""),
                     "model": str(thumb_meta.get("model") or "").strip() or None,
                     "prompt": str(thumb_meta.get("prompt") or "").strip()[:600],
                     "frame_color": str(thumb_meta.get("frame_color") or "").strip() or None,
                     "title": str(thumb_meta.get("title") or "").strip(),
                     "subtitle": str(thumb_meta.get("subtitle") or "").strip(),
+                    "banner_text": str(thumb_meta.get("banner_text") or "").strip()[:32],
+                    "badge_callout": str(thumb_meta.get("badge_callout") or "").strip()[:24],
+                    "left_label": str(thumb_meta.get("left_label") or "").strip()[:24],
+                    "right_label": str(thumb_meta.get("right_label") or "").strip()[:24],
                     "fallback_used": bool(thumb_meta.get("fallback_used", False)),
                     "fallback_reason": str(thumb_meta.get("fallback_reason") or "").strip()[:160] or None,
                     "size_bytes": _bounded_nonneg_number(thumb_meta.get("size_bytes"), max_val=20 * 1024 * 1024),
@@ -1501,7 +1535,10 @@ STUDIO_HTML = """<!doctype html>
                     <label for="thumb-edit-mode">Thumbnail Style</label>
                     <select id="thumb-edit-mode">
                       <option value="ai_hybrid">ai_hybrid (AI topic art + crisp text)</option>
+                      <option value="bold_banner">bold_banner (Giant headline + vivid impact ribbon)</option>
+                      <option value="split_vs">split_vs (50/50 head-to-head VS showdown)</option>
                       <option value="remotion_template">remotion_template (Studio vector card)</option>
+                      <option value="auto">auto (Pick archetype by topic)</option>
                     </select>
                   </div>
                   <div>
@@ -1515,6 +1552,22 @@ STUDIO_HTML = """<!doctype html>
                       <option value="rose">rose</option>
                       <option value="none">none</option>
                     </select>
+                  </div>
+                  <div>
+                    <label for="thumb-edit-banner">Impact Banner / Punch Strip (optional)</label>
+                    <input type="text" id="thumb-edit-banner" maxlength="24" placeholder="10X CHEAPER! / BEATS RIVALS?">
+                  </div>
+                  <div>
+                    <label for="thumb-edit-callout">Corner Badge (optional, bold_banner)</label>
+                    <input type="text" id="thumb-edit-callout" maxlength="20" placeholder="NEW 2026 / TESTED">
+                  </div>
+                  <div>
+                    <label for="thumb-edit-left">VS Left Contender (optional, split_vs)</label>
+                    <input type="text" id="thumb-edit-left" maxlength="18" placeholder="GPT-6.3">
+                  </div>
+                  <div>
+                    <label for="thumb-edit-right">VS Right Contender (optional, split_vs)</label>
+                    <input type="text" id="thumb-edit-right" maxlength="18" placeholder="CLAUDE 4">
                   </div>
                 </div>
                 <div>
@@ -1779,9 +1832,17 @@ function fieldSpecs() {
     { key: "motion_mode", label: "Motion Graphics", type: "select", options: (optionsData.motion_modes || ["auto", "on", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (Decision Engine)" : v })) },
     { key: "three_d_mode", label: "3D Architecture Scenes", type: "select", options: (optionsData.three_d_modes || ["auto", "on", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (bounded by Decision Engine)" : v })) },
     { key: "diagram_engine", label: "Diagram Engine", type: "select", options: (optionsData.diagram_engines || ["auto", "remotion_elk", "drawio", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (Decision Engine)" : v })) },
-    { key: "thumbnail_mode", label: "Thumbnail Style", type: "select", options: (optionsData.thumbnail_modes || ["ai_hybrid", "remotion_template", "auto"]).map(v => ({
+    { key: "thumbnail_mode", label: "Thumbnail Style", type: "select", options: (optionsData.thumbnail_modes || ["ai_hybrid", "bold_banner", "split_vs", "remotion_template", "auto"]).map(v => ({
       value: v,
-      label: v === "ai_hybrid" ? "ai_hybrid (AI topic art + crisp text)" : (v === "remotion_template" ? "remotion_template (Studio vector card)" : "auto")
+      label: v === "ai_hybrid"
+        ? "ai_hybrid (AI topic art + crisp text)"
+        : v === "bold_banner"
+          ? "bold_banner (Giant headline + impact ribbon)"
+          : v === "split_vs"
+            ? "split_vs (50/50 head-to-head VS showdown)"
+            : v === "remotion_template"
+              ? "remotion_template (Studio vector card)"
+              : "auto (Pick archetype by topic)"
     })) },
     { key: "captions_enabled", label: "Burned-in Captions (video pixels)", type: "bool" },
     { key: "background_music", label: "Background Music", type: "bool" },
@@ -2019,7 +2080,7 @@ async function selectJob(jobId, updateUrl = true) {
   const thumbMetaEl = document.getElementById("thumb-meta-text");
   if (tm.mode) {
     const kb = tm.size_bytes ? `${Math.round(tm.size_bytes / 1024)} KB` : "";
-    const parts = [tm.mode];
+    const parts = [tm.layout && tm.layout !== tm.mode ? `${tm.mode} (${tm.layout})` : tm.mode];
     if (tm.model) parts.push(tm.model);
     if (kb) parts.push(kb);
     if (tm.fallback_used) parts.push("fallback");
@@ -2031,7 +2092,15 @@ async function selectJob(jobId, updateUrl = true) {
     document.getElementById("thumb-edit-title").value = tm.title || seo.thumbnail_text || "";
     document.getElementById("thumb-edit-subtitle").value = tm.subtitle || "";
     document.getElementById("thumb-edit-prompt").value = seo.thumbnail_visual_prompt || "";
-    document.getElementById("thumb-edit-mode").value = (tm.mode === "remotion_template") ? "remotion_template" : "ai_hybrid";
+    document.getElementById("thumb-edit-banner").value = tm.banner_text || seo.thumbnail_banner || "";
+    document.getElementById("thumb-edit-callout").value = tm.badge_callout || "";
+    document.getElementById("thumb-edit-left").value = tm.left_label || "";
+    document.getElementById("thumb-edit-right").value = tm.right_label || "";
+    const modeSel = document.getElementById("thumb-edit-mode");
+    const desiredMode = tm.layout && [...modeSel.options].some(o => o.value === tm.layout)
+      ? tm.layout
+      : (tm.mode && [...modeSel.options].some(o => o.value === tm.mode) ? tm.mode : "ai_hybrid");
+    modeSel.value = desiredMode;
     const fc = tm.frame_color || job.frame_color || defaultsData.frame_color || "purple";
     const frameSel = document.getElementById("thumb-edit-frame");
     frameSel.value = [...frameSel.options].some(o => o.value === fc) ? fc : "purple";
@@ -2221,8 +2290,16 @@ document.getElementById("btn-regen-thumb-custom").onclick = () => {
   const titleVal = document.getElementById("thumb-edit-title").value.trim();
   const subVal = document.getElementById("thumb-edit-subtitle").value.trim();
   const promptVal = document.getElementById("thumb-edit-prompt").value.trim();
+  const bannerVal = document.getElementById("thumb-edit-banner").value.trim();
+  const calloutVal = document.getElementById("thumb-edit-callout").value.trim();
+  const leftVal = document.getElementById("thumb-edit-left").value.trim();
+  const rightVal = document.getElementById("thumb-edit-right").value.trim();
   if (titleVal) payload.title = titleVal;
   payload.subtitle = subVal;
+  payload.banner_text = bannerVal;
+  payload.badge_callout = calloutVal;
+  payload.left_label = leftVal;
+  payload.right_label = rightVal;
   if (promptVal) payload.custom_prompt = promptVal;
   runThumbnailRegenerate(payload);
 };
@@ -2331,17 +2408,47 @@ function renderTopicList(topics, counts, lastRun) {
     return;
   }
 
+  const topicFramingForPreset = (topicObj, presetId) => {
+    const pid = String(presetId || "default").trim().toLowerCase();
+    const wantsPublic = pid === "general_public" || pid === "tech_curious";
+    const hasPublic = Boolean(
+      (topicObj.public_title && String(topicObj.public_title).trim())
+      || (topicObj.public_suggested_topic && String(topicObj.public_suggested_topic).trim())
+      || (Array.isArray(topicObj.public_key_points) && topicObj.public_key_points.length)
+    );
+    if (wantsPublic && hasPublic) {
+      return {
+        isPublic: true,
+        title: topicObj.public_title || topicObj.title || topicObj.suggested_topic || "(Untitled)",
+        suggestedTopic: topicObj.public_suggested_topic || topicObj.suggested_topic || topicObj.title || "",
+        keyPoints: (Array.isArray(topicObj.public_key_points) && topicObj.public_key_points.length)
+          ? topicObj.public_key_points
+          : (Array.isArray(topicObj.key_points) ? topicObj.key_points : []),
+      };
+    }
+    return {
+      isPublic: false,
+      title: topicObj.title || topicObj.suggested_topic || "(Untitled)",
+      suggestedTopic: topicObj.suggested_topic || topicObj.title || "",
+      keyPoints: Array.isArray(topicObj.key_points) ? topicObj.key_points : [],
+    };
+  };
+
   for (const t of topics) {
     const card = el("div", {
       className: "topic-item" + (t.status === "rendered" || t.status === "queued" ? " covered" : ""),
     });
+    const initialAud = topicAudienceChoices[t.topic_id] || "default";
     const topRow = el("div", { className: "row", style: "justify-content:space-between;align-items:flex-start;" });
     const titleWrap = el("div", { style: "flex:1;min-width:200px;" });
+    const titleEl = el("div", { style: "font-weight:700;font-size:14px;" }, "");
     titleWrap.append(
-      el("div", { style: "font-weight:700;font-size:14px;" }, t.title || t.suggested_topic || "(Untitled)"),
+      titleEl,
       el("div", { className: "job-id" }, `${t.canonical_entity || ""} · ${t.angle || ""} · ${t.request_category || ""} · status=${t.status}`)
     );
     const pillRow = el("div", { className: "row" });
+    const publicPill = el("span", { className: "pill hidden", style: "background:rgba(16,185,129,0.18);border-color:rgba(16,185,129,0.45);color:#6ee7b7;" }, "Public angle");
+    pillRow.appendChild(publicPill);
     if (typeof t.video_fit_score === "number" && t.video_fit_score > 0) {
       pillRow.appendChild(el("span", { className: "pill" }, `${t.video_fit_score}/100`));
     }
@@ -2354,13 +2461,23 @@ function renderTopicList(topics, counts, lastRun) {
     if (t.why_trending) {
       card.appendChild(el("div", { className: "subtitle", style: "margin-top:0;" }, t.why_trending));
     }
-    if (Array.isArray(t.key_points) && t.key_points.length) {
-      const ul = el("ul", { className: "topic-kps" });
-      for (const kp of t.key_points.slice(0, 4)) {
-        ul.appendChild(el("li", null, kp));
+    const kpListEl = el("ul", { className: "topic-kps" });
+    card.appendChild(kpListEl);
+    const applyCardFraming = (presetId) => {
+      const framing = topicFramingForPreset(t, presetId);
+      titleEl.textContent = framing.title;
+      publicPill.classList.toggle("hidden", !framing.isPublic);
+      kpListEl.replaceChildren();
+      if (framing.keyPoints.length) {
+        for (const kp of framing.keyPoints.slice(0, 4)) {
+          kpListEl.appendChild(el("li", null, kp));
+        }
+        kpListEl.classList.remove("hidden");
+      } else {
+        kpListEl.classList.add("hidden");
       }
-      card.appendChild(ul);
-    }
+    };
+    applyCardFraming(initialAud);
     if (Array.isArray(t.source_urls) && t.source_urls.length) {
       const linksRow = el("div", { className: "topic-sources" });
       for (const src of t.source_urls.slice(0, 4)) {
@@ -2380,17 +2497,18 @@ function renderTopicList(topics, counts, lastRun) {
     const btnRow = el("div", { className: "row" });
     const canGenerate = t.status === "candidate" || t.status === "failed" || t.live_job_status === "failed";
     if (canGenerate) {
-      const selectedAud = topicAudienceChoices[t.topic_id] || "default";
-      card.appendChild(buildAudienceBar(selectedAud, (preset) => {
+      card.appendChild(buildAudienceBar(initialAud, (preset) => {
         topicAudienceChoices[t.topic_id] = preset.id;
+        applyCardFraming(preset.id);
       }));
       const genBtn = el("button", { type: "button", className: "btn primary sm" }, t.status === "failed" ? "Retry Video" : "Generate Video");
       genBtn.onclick = () => generateFromTopic(t.topic_id, genBtn, topicAudienceChoices[t.topic_id] || "default");
       const loadBtn = el("button", { type: "button", className: "btn secondary sm" }, "Load in Form");
       loadBtn.onclick = () => {
-        document.getElementById("topic-input").value = t.suggested_topic || t.title || "";
-        document.getElementById("keypoints-input").value = Array.isArray(t.key_points) ? t.key_points.join("\\n") : "";
         const chosenId = topicAudienceChoices[t.topic_id] || "default";
+        const framing = topicFramingForPreset(t, chosenId);
+        document.getElementById("topic-input").value = framing.suggestedTopic;
+        document.getElementById("keypoints-input").value = framing.keyPoints.join("\\n");
         const preset = getAudiencePresetById(chosenId);
         createAudiencePreset = preset.id;
         const defInput = document.getElementById("def_audience");
@@ -3109,6 +3227,16 @@ class StudioHandler(BaseHTTPRequestHandler):
                     regen_payload["model"] = cleaned_model
             if "frame_color" in body and body["frame_color"] is not None:
                 regen_payload["frame_color"] = validate_default_value("frame_color", body["frame_color"])
+            for field_name, max_len in (
+                ("banner_text", 32),
+                ("badge_callout", 24),
+                ("left_label", 24),
+                ("right_label", 24),
+            ):
+                if field_name in body and body[field_name] is not None:
+                    if not isinstance(body[field_name], str):
+                        raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_{field_name}")
+                    regen_payload[field_name] = _clean_single_line(body[field_name], max_len, field_name)
             if "reuse_background" in body and body["reuse_background"] is not None:
                 if type(body["reuse_background"]) is not bool:
                     raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_reuse_background")
@@ -3208,11 +3336,27 @@ class StudioHandler(BaseHTTPRequestHandler):
         try:
             effective_overrides = _resolve_audience_overrides(body.get("overrides"), body.get("audience_preset"))
             current_defaults = srv.defaults_store.load()["defaults"]
+            resolved_audience = str(
+                effective_overrides.get("audience")
+                if isinstance(effective_overrides, dict) and "audience" in effective_overrides
+                else current_defaults.get("audience", "") or ""
+            )
+            use_public_angle = _is_public_audience_selection(body.get("audience_preset"), resolved_audience)
+            chosen_topic = (
+                (topic.get("public_suggested_topic") or topic["suggested_topic"])
+                if use_public_angle
+                else topic["suggested_topic"]
+            )
+            chosen_key_points = (
+                (topic.get("public_key_points") or topic.get("key_points"))
+                if use_public_angle
+                else topic.get("key_points")
+            )
             payload = build_start_payload(
-                topic=topic["suggested_topic"],
+                topic=chosen_topic,
                 defaults=current_defaults,
                 overrides=effective_overrides,
-                key_points=topic.get("key_points"),
+                key_points=chosen_key_points,
             )
         except RequestValidationError as exc:
             self._send_json(exc.status, {"ok": False, "error": exc.reason})
@@ -3241,6 +3385,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "topic_id": topic_id,
                 "job_id": job_id,
+                "angle_mode": "public" if use_public_angle else "technical",
                 "status": str(resp_payload.get("status") or "queued"),
                 "preview_url": f"{srv.public_url}/jobs/{job_id}" if job_id else srv.public_url,
             },

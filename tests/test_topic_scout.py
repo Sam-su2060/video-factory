@@ -892,3 +892,208 @@ class TopicScoutRoutesAndWorkflowTest(unittest.TestCase):
             )
         self.assertEqual("What New AI Means For You", seo_res["youtube_title"])
         self.assertIn("everyday, non-technical viewers", captured_prompts[0])
+
+    def test_dual_angle_sqlite_migration_scout_persistence_and_studio_public_selection(self) -> None:
+        import sqlite3
+        import urllib.request
+
+        # 1. Create a pre-Wave-1.3 legacy topics.sqlite lacking public_* columns.
+        data_root = self.root / "dual_angle_data"
+        (data_root / "_memory").mkdir(parents=True, exist_ok=True)
+        db_path = data_root / "_memory" / "topics.sqlite"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute(
+            """
+            CREATE TABLE topics (
+                topic_id TEXT PRIMARY KEY,
+                canonical_entity TEXT NOT NULL,
+                angle TEXT NOT NULL,
+                request_category TEXT NOT NULL,
+                title TEXT NOT NULL,
+                suggested_topic TEXT NOT NULL,
+                why_trending TEXT NOT NULL,
+                key_points_json TEXT NOT NULL,
+                source_urls_json TEXT NOT NULL,
+                source_count INTEGER NOT NULL,
+                video_fit_score INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                origin TEXT NOT NULL,
+                job_id TEXT NOT NULL DEFAULT '',
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                covered_at TEXT NOT NULL DEFAULT '',
+                cooldown_until TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE scout_runs (
+                run_id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                fetched_count INTEGER NOT NULL,
+                deduped_count INTEGER NOT NULL,
+                saved_count INTEGER NOT NULL,
+                used_llm INTEGER NOT NULL,
+                source_stats_json TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO topics VALUES (
+                'topic_aabbccddeeff', 'legacy-ai', 'release', 'model_release',
+                'Legacy AI Technical Release', 'Legacy AI: architecture and kernel details',
+                'Trending on HN', '["Tech point 1"]', '[]', 1, 80, 'candidate', 'scout', '',
+                '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z', '', '', '2026-12-10T00:00:00Z'
+            )
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        # Read-only list_topics works safely on legacy DB before migration.
+        pre_list = topic_scout.list_topics(db_path, status_filter="candidate")
+        self.assertEqual(1, len(pre_list["topics"]))
+        self.assertEqual("", pre_list["topics"][0]["public_title"])
+        self.assertEqual([], pre_list["topics"][0]["public_key_points"])
+
+        # init_topic_store safely migrates schema in place.
+        topic_scout.init_topic_store(db_path)
+        conn = sqlite3.connect(str(db_path))
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(topics)").fetchall()}
+        conn.close()
+        self.assertTrue({"public_title", "public_suggested_topic", "public_key_points_json"}.issubset(cols))
+
+        # 2. Dual-angle scout persistence (LLM + deterministic fallback).
+        now = datetime(2026, 12, 13, 18, 0, tzinfo=timezone.utc)
+
+        def fetcher_dual(_now):
+            return [
+                {
+                    "title": "Astra 6.3 Model Release With 10x Lower Inference Cost",
+                    "url": "https://example.com/astra-6-3-release",
+                    "source": "hn_ai",
+                    "engagement": 220,
+                    "published_at": "2026-12-13T16:00:00Z",
+                    "summary": "New reasoning model cuts inference cost while keeping top accuracy.",
+                },
+                {
+                    "title": "OpenVox Local Voice Engine Launches",
+                    "url": "https://example.com/openvox-launch",
+                    "source": "hf_papers",
+                    "engagement": 140,
+                    "published_at": "2026-12-13T15:00:00Z",
+                    "summary": "Real-time voice synthesis runs on consumer laptops.",
+                },
+            ]
+
+        def fake_llm(_sys, _usr):
+            return json.dumps({
+                "selected": [
+                    {
+                        "cluster_index": 0,
+                        "duplicate_of_id": None,
+                        "canonical_entity": "astra-6-3",
+                        "angle": "release",
+                        "request_category": "model_release",
+                        "title": "Astra 6.3: Sparse MoE Architecture & API Benchmarks",
+                        "suggested_topic": "Astra 6.3 sparse MoE routing, KV-cache quantization, and API pricing",
+                        "key_points": ["Sparse MoE routing", "API token pricing", "Latency benchmarks"],
+                        "public_title": "Astra 6.3 Just Made AI 10x Cheaper — What Changes For You?",
+                        "public_suggested_topic": "How Astra 6.3 changes everyday AI apps, monthly costs, and where it still messes up",
+                        "public_key_points": ["Everyday speed and cost drop", "What normal users can build", "Real mistakes it still makes"],
+                        "why_trending": "Major cost breakthrough across Hacker News.",
+                        "video_fit_score": 92,
+                    }
+                ]
+            })
+
+        res_llm = topic_scout.run_topic_scout(
+            db_path=db_path,
+            data_root=data_root,
+            max_candidates=2,
+            now_utc=now,
+            fetchers=[fetcher_dual],
+            llm_fn=fake_llm,
+        )
+        self.assertEqual(1, res_llm["saved_count"])
+        llm_cand = res_llm["candidates"][0]
+        self.assertIn("10x Cheaper", llm_cand["public_title"])
+        self.assertIn("everyday AI apps", llm_cand["public_suggested_topic"])
+        self.assertEqual(3, len(llm_cand["public_key_points"]))
+
+        # Deterministic fallback also generates non-empty public framing for the second story.
+        res_det = topic_scout.run_topic_scout(
+            db_path=db_path,
+            data_root=data_root,
+            max_candidates=2,
+            now_utc=now,
+            fetchers=[fetcher_dual],
+            llm_fn=None,
+        )
+        self.assertEqual(1, res_det["saved_count"])
+        det_cand = res_det["candidates"][0]
+        self.assertTrue(det_cand["public_title"])
+        self.assertTrue(det_cand["public_suggested_topic"])
+        self.assertTrue(det_cand["public_key_points"])
+
+        # 3. Studio /api/topics/{id}/generate switches framing between General Public vs Deep Tech.
+        studio_mod = _load_studio()
+        defaults_store = studio_mod.DefaultsStore(self.root / "dual_defaults.json")
+        job_reader = studio_mod.JobReader(data_root, public_url="http://127.0.0.1:50094")
+        captured_payloads: list[dict] = []
+
+        def fake_post_webhook(url, payload, **kwargs):
+            captured_payloads.append(payload)
+            return 200, {"ok": True, "job_id": f"job_0000000{len(captured_payloads)}", "status": "queued"}
+
+        server = studio_mod.create_server(
+            "127.0.0.1",
+            0,
+            defaults_store=defaults_store,
+            job_reader=job_reader,
+            bridge_token="bridge-tok",
+            ui_enabled=True,
+            public_url="http://127.0.0.1:50094",
+            kokoro_url="http://127.0.0.1:1",
+            video_factory_url="http://127.0.0.1:50090",
+            create_webhook_url="http://127.0.0.1:5678/webhook/test-create",
+            upload_webhook_url="http://127.0.0.1:5678/webhook/test-upload",
+            telegram_bot_token="",
+            telegram_chat_id="",
+        )
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.object(studio_mod, "_post_loopback_webhook", side_effect=fake_post_webhook):
+                # General Public picks public_suggested_topic + public_key_points.
+                req_pub = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/topics/{llm_cand['topic_id']}/generate",
+                    data=json.dumps({"audience_preset": "general_public", "overrides": {}}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Video-Factory-Studio": "1"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_pub, timeout=10) as resp:
+                    pub_out = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual("public", pub_out["angle_mode"])
+                self.assertEqual(llm_cand["public_suggested_topic"], captured_payloads[0]["topic"])
+                self.assertEqual(llm_cand["public_key_points"], captured_payloads[0]["key_points"])
+
+                # Deep Tech picks technical suggested_topic + key_points.
+                req_tech = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/topics/{det_cand['topic_id']}/generate",
+                    data=json.dumps({"audience_preset": "deep_tech", "overrides": {}}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Video-Factory-Studio": "1"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_tech, timeout=10) as resp:
+                    tech_out = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual("technical", tech_out["angle_mode"])
+                self.assertEqual(det_cand["suggested_topic"], captured_payloads[1]["topic"])
+                self.assertEqual(det_cand["key_points"], captured_payloads[1]["key_points"])
+        finally:
+            server.shutdown()
+            server.server_close()

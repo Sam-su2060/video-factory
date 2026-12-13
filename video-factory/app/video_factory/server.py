@@ -102,12 +102,18 @@ from .stages.thumbnail import (
     DEFAULT_THUMBNAIL_MODE,
     THUMBNAIL_MODES,
     build_thumbnail_visual_prompt,
+    clean_trailing_connectors,
+    derive_subject_thumbnail_hook,
+    derive_vs_labels,
     ensure_youtube_png_size_limit,
+    is_generic_thumbnail_hook,
     normalize_background_to_png,
     normalize_thumbnail_mode,
     normalize_thumbnail_model,
     request_openrouter_thumbnail_art,
     resolve_effective_thumbnail_mode,
+    resolve_thumbnail_layout,
+    sanitize_thumbnail_banner,
     sanitize_visual_prompt,
     stage_background_for_remotion,
 )
@@ -712,6 +718,10 @@ class ThumbnailRegenerateRequest(BaseModel):
     mode: Optional[str] = None
     model: Optional[str] = None
     frame_color: Optional[str] = None
+    banner_text: Optional[str] = None
+    badge_callout: Optional[str] = None
+    left_label: Optional[str] = None
+    right_label: Optional[str] = None
     reuse_background: StrictBool = False
 
 
@@ -1584,11 +1594,12 @@ def _llm_seo_overrides(
         + "Produce click-optimized, accurate, non-clickbait metadata. Return ONLY valid JSON:\n"
         + "Do not add factual claims, statistics, observed results or runtime promises from the brief. "
         + "Requested duration is not measured runtime; preserve hypothetical/example qualifications.\n"
-        + '{"youtube_title": "compelling, keyword-front-loaded, max 70 chars", '
+        + '{"youtube_title": "compelling, curiosity- or contrast-driven, keyword-front-loaded, max 70 chars (avoid dry templates like \'Architecture: Benchmarks & Systems Deep Dive\' unless explicitly requested for deep-tech engineers)", '
         + '"youtube_description": "2-3 sentence value hook, no chapter list", '
         + '"youtube_tags": ["8-15 lowercase search tags"], '
-        + '"thumbnail_text": "2-4 punchy uppercase-friendly ASCII words, max 36 chars, high CTR", '
-        + '"thumbnail_visual_prompt": "1-2 concise sentences describing a dramatic, text-free 16:9 tech 3D/editorial visual metaphor for the right side of the thumbnail, NO words, letters, numbers, or logos"}'
+        + '"thumbnail_text": "2-4 punchy uppercase-friendly ASCII words naming the specific subject or core contrast, max 36 chars, high CTR — NEVER emit generic filler like \'SYSTEMS BREAKDOWN\', \'DEEP DIVE\', \'TECH OVERVIEW\', or \'TECHNICAL GUIDE\'", '
+        + '"thumbnail_banner": "optional 2-3 word uppercase impact ribbon, max 22 ASCII chars (e.g. \'10X CHEAPER!\', \'BEATS RIVALS?\', \'3 BIG LIMITS\'), or empty string", '
+        + '"thumbnail_visual_prompt": "1-2 concise sentences describing a dramatic, text-free 16:9 photoreal or tactile editorial visual metaphor with concrete recognizable domain objects — NO generic glowing crystal cubes, NO floating neon brains, NO words, letters, numbers, or logos"}'
     )
     try:
         client = make_openrouter_client(api_key)
@@ -1630,8 +1641,11 @@ def _merge_seo_metadata(baseline: dict[str, Any], llm: dict[str, Any]) -> dict[s
     if llm_title:
         merged["youtube_title"] = llm_title[:95]
     llm_thumb = str(llm.get("thumbnail_text") or "").strip()
-    if llm_thumb:
+    if llm_thumb and not is_generic_thumbnail_hook(llm_thumb):
         merged["thumbnail_text"] = llm_thumb[:48]
+    llm_banner = sanitize_thumbnail_banner(llm.get("thumbnail_banner"), max_chars=24)
+    if llm_banner:
+        merged["thumbnail_banner"] = llm_banner
     llm_visual_prompt = sanitize_visual_prompt(llm.get("thumbnail_visual_prompt"), max_chars=500)
     if llm_visual_prompt:
         merged["thumbnail_visual_prompt"] = llm_visual_prompt
@@ -1724,7 +1738,14 @@ def _write_subtitle_files(job_dir: Path, srt_text: str, payload: dict) -> Path:
     _atomic_write_json(job_dir / "subtitles.json", payload)
     return srt_path
 
-def _fit_ascii_lines(text: str, *, columns: int, rows: int, fallback: str = "") -> str:
+def _fit_ascii_lines(
+    text: str,
+    *,
+    columns: int,
+    rows: int,
+    fallback: str = "",
+    trim_connectors: bool = False,
+) -> str:
     """Fit text into ThumbnailStill's printable-ASCII column/row budget without failing."""
     raw = str(text or "").encode("ascii", errors="ignore").decode("ascii")
     words = [w for w in re.split(r"\s+", raw.strip()) if w]
@@ -1737,21 +1758,31 @@ def _fit_ascii_lines(text: str, *, columns: int, rows: int, fallback: str = "") 
         else:
             fitted_words.append(word[:columns])
     lines: list[str] = []
+    consumed = 0
     for word in fitted_words:
         if lines and len(lines[-1]) + 1 + len(word) <= columns:
             lines[-1] += f" {word}"
+            consumed += 1
         elif len(lines) < rows:
             lines.append(word)
+            consumed += 1
         else:
             break
-    return " ".join(lines).strip()
+    joined = " ".join(lines).strip()
+    if trim_connectors and joined:
+        truncated = consumed < len(fitted_words)
+        if truncated or len(joined.split()) >= 3 or joined[-1] in ",;:-/|(":
+            cleaned = clean_trailing_connectors(joined)
+            if cleaned:
+                return cleaned
+    return joined
 
 
 def coerce_thumbnail_props(title: str, subtitle: str) -> dict[str, str]:
     """Return literal printable-ASCII props compatible with ThumbnailStill.tsx."""
     return {
         "title": _fit_ascii_lines(title, columns=16, rows=3, fallback="Video Summary"),
-        "subtitle": _fit_ascii_lines(subtitle, columns=32, rows=2, fallback=""),
+        "subtitle": _fit_ascii_lines(subtitle, columns=32, rows=2, fallback="", trim_connectors=True),
     }
 
 
@@ -1767,6 +1798,8 @@ def select_thumbnail_copy(
     comp_sub = str(comp.get("subtitle") or "").strip()
     yt_title = str(seo.get("youtube_title") or "").strip()
     raw_hook = str(seo.get("thumbnail_text") or "").strip()
+    if raw_hook and is_generic_thumbnail_hook(raw_hook):
+        raw_hook = derive_subject_thumbnail_hook(topic, yt_title or comp_title)
     fitted_hook = _fit_ascii_lines(raw_hook, columns=16, rows=3, fallback="")
     if fitted_hook:
         sub_candidate = comp_title if comp_title and comp_title.lower() != raw_hook.lower() else (yt_title or comp_sub)
@@ -1816,6 +1849,13 @@ def generate_thumbnail(
     thumbnail_model: str = "",
     custom_prompt: str = "",
     reuse_background: bool = False,
+    request_category: str = "",
+    entities: Optional[list[str]] = None,
+    banner_text: str = "",
+    badge_callout: str = "",
+    left_label: str = "",
+    right_label: str = "",
+    audience_profile: str = "",
     meta_out: Optional[dict[str, Any]] = None,
     remotion_still_fn: Optional[Callable[[str, Path, Path], bool]] = None,
     art_fn: Optional[Callable[..., tuple[bytes, str, dict[str, Any]]]] = None,
@@ -1833,11 +1873,12 @@ def generate_thumbnail(
         pass
 
     effective_api_key = (api_key or "").strip() or OPENROUTER_API_KEY
+    has_art_provider = bool(effective_api_key or art_fn is not None)
     try:
         effective_mode = resolve_effective_thumbnail_mode(
             thumbnail_mode,
             env_default=THUMBNAIL_MODE,
-            has_api_key=bool(effective_api_key or art_fn is not None),
+            has_api_key=has_art_provider,
         )
     except ValueError:
         effective_mode = "remotion_template"
@@ -1846,14 +1887,40 @@ def generate_thumbnail(
     except ValueError:
         effective_model = DEFAULT_THUMBNAIL_IMAGE_MODEL
 
+    clean_banner = sanitize_thumbnail_banner(banner_text, max_chars=24)
+    clean_callout = sanitize_thumbnail_banner(badge_callout, max_chars=20)
+    effective_layout = (
+        resolve_thumbnail_layout(
+            effective_mode,
+            requested_mode=thumbnail_mode,
+            request_category=request_category,
+            entities=entities,
+            banner_text=clean_banner,
+            audience_profile=audience_profile,
+        )
+        if effective_mode != "remotion_template"
+        else "remotion_template"
+    )
+    final_left = ""
+    final_right = ""
+    if effective_layout == "split_vs":
+        auto_left, auto_right = derive_vs_labels(topic or title, entities)
+        final_left = sanitize_thumbnail_banner(left_label, max_chars=18) or auto_left
+        final_right = sanitize_thumbnail_banner(right_label, max_chars=18) or auto_right
+
     meta: dict[str, Any] = {
         "schema_version": 1,
         "mode": effective_mode,
-        "model": effective_model if effective_mode == "ai_hybrid" else None,
+        "layout": effective_layout,
+        "model": effective_model if (effective_mode in {"ai_hybrid", "bold_banner", "split_vs"} and has_art_provider) else None,
         "prompt": "",
         "frame_color": frame_color or "purple",
         "title": thumb_props["title"],
         "subtitle": thumb_props["subtitle"],
+        "banner_text": clean_banner,
+        "badge_callout": clean_callout,
+        "left_label": final_left,
+        "right_label": final_right,
         "fallback_used": False,
         "fallback_reason": None,
         "generated_at": _utc_now(),
@@ -1888,53 +1955,77 @@ def generate_thumbnail(
     )
     render_still = remotion_still_fn or _run_remotion_still
 
-    # 1. Recommended Option 1: Hybrid AI topic artwork + crisp Remotion typography overlay.
+    # 1. TopicThumbnailStill archetypes: ai_hybrid, bold_banner, split_vs.
     if (
-        effective_mode == "ai_hybrid"
+        effective_mode in {"ai_hybrid", "bold_banner", "split_vs"}
         and can_render_remotion
         and (remotion_still_fn is not None or (REMOTION_DIR / "src" / "compositions" / "TopicThumbnailStill.tsx").exists())
     ):
         stage_dir: Optional[Path] = None
         topic_props_path = job_dir / "topic_thumbnail_props.json"
         bg_path = job_dir / "thumbnail_bg.png"
+        rel_bg = ""
         try:
-            visual_prompt = build_thumbnail_visual_prompt(
-                topic=topic or title,
-                title=title,
-                subtitle=subtitle,
-                theme_palette=theme_palette,
-                frame_color=frame_color,
-                sections=sections,
-                llm_visual_prompt=thumbnail_visual_prompt,
-                custom_prompt=custom_prompt,
+            needs_ai_art = (
+                effective_mode == "ai_hybrid"
+                or (effective_mode == "bold_banner" and has_art_provider)
+                or (effective_mode == "split_vs" and has_art_provider and bool(custom_prompt))
             )
-            meta["prompt"] = visual_prompt
-            if reuse_background and bg_path.is_file() and bg_path.stat().st_size > 0:
-                meta["background_reused"] = True
+            if needs_ai_art:
+                visual_prompt = build_thumbnail_visual_prompt(
+                    topic=topic or title,
+                    title=title,
+                    subtitle=subtitle,
+                    theme_palette=theme_palette,
+                    frame_color=frame_color,
+                    sections=sections,
+                    llm_visual_prompt=thumbnail_visual_prompt,
+                    custom_prompt=custom_prompt,
+                    layout=effective_layout,
+                )
+                meta["prompt"] = visual_prompt
+                try:
+                    if reuse_background and bg_path.is_file() and bg_path.stat().st_size > 0:
+                        meta["background_reused"] = True
+                    else:
+                        meta["background_reused"] = False
+                        fetch_art = art_fn or request_openrouter_thumbnail_art
+                        raw_bytes, raw_ext, _usage = fetch_art(
+                            visual_prompt,
+                            api_key=effective_api_key,
+                            model=effective_model,
+                            base_url=OPENROUTER_BASE_URL,
+                            timeout=THUMBNAIL_IMAGE_TIMEOUT,
+                        )
+                        normalize_background_to_png(
+                            raw_bytes,
+                            raw_ext,
+                            bg_path,
+                            run_subprocess_fn=run_subprocess,
+                            timeout_secs=min(FFMPEG_TIMEOUT_SECONDS, 60),
+                        )
+                    stage_dir, rel_bg = stage_background_for_remotion(bg_path, REMOTION_DIR, job_dir.name)
+                except Exception as art_exc:
+                    if effective_mode == "ai_hybrid":
+                        raise
+                    # bold_banner / split_vs have dedicated high-contrast programmatic backdrops;
+                    # degrade gracefully to programmatic backdrop without abandoning the layout.
+                    meta["model"] = None
+                    meta["art_fallback"] = f"{type(art_exc).__name__}: {str(art_exc)[:120]}"
             else:
-                meta["background_reused"] = False
-                fetch_art = art_fn or request_openrouter_thumbnail_art
-                raw_bytes, raw_ext, _usage = fetch_art(
-                    visual_prompt,
-                    api_key=effective_api_key,
-                    model=effective_model,
-                    base_url=OPENROUTER_BASE_URL,
-                    timeout=THUMBNAIL_IMAGE_TIMEOUT,
-                )
-                normalize_background_to_png(
-                    raw_bytes,
-                    raw_ext,
-                    bg_path,
-                    run_subprocess_fn=run_subprocess,
-                    timeout_secs=min(FFMPEG_TIMEOUT_SECONDS, 60),
-                )
-            stage_dir, rel_bg = stage_background_for_remotion(bg_path, REMOTION_DIR, job_dir.name)
+                meta["model"] = None
+
             topic_props = {
                 "title": thumb_props["title"],
                 "subtitle": thumb_props["subtitle"],
                 "background_image": rel_bg,
                 "frame_color": frame_color or "purple",
                 "eyebrow": (presenter or "").strip()[:32],
+                "layout": effective_layout,
+                "banner_text": clean_banner,
+                "badge_callout": clean_callout,
+                "left_label": final_left,
+                "right_label": final_right,
             }
             _atomic_write_json(topic_props_path, topic_props)
             if render_still("TopicThumbnailStill", thumb_path, topic_props_path):
@@ -3885,8 +3976,8 @@ def build_architect_prompt(
             f"REQUEST CATEGORY: {intake_plan['request_category']}. "
             f"EDITORIAL ANGLE: {intake_plan.get('editorial_angle', '')} "
         )
-    section_count = _target_section_count(duration_minutes or DEFAULT_AUTO_DURATION_MINUTES)
-    max_diagrams = 0 if diagram_engine == "off" else max(1, int(section_count * 0.4 + 0.5))
+    min_sections, max_sections = _editorial_section_range(duration_minutes or DEFAULT_AUTO_DURATION_MINUTES)
+    max_diagrams = 0 if diagram_engine == "off" else max(1, int(max_sections * 0.4 + 0.5))
     if duration_minutes:
         duration_clause = f"planning a {_duration_label(duration_minutes)} "
         duration_field = ""
@@ -3924,7 +4015,11 @@ def build_architect_prompt(
         + "EVIDENCE FIRST: This storyboard is a plan, not factual evidence. Do not invent incidents, measurements "
         + "or observed command output. Plan one concrete problem, implementation, failure mode and remedy; "
         + "use an explicitly hypothetical scenario when no documented incident is supplied. "
-        + "COLD OPEN (FIRST 15 SECONDS): Start with a counter-intuitive contrast, surprising finding, or concrete decision stake, not broad adoption claims. "
+        + "COLD OPEN (FIRST 15 SECONDS): Start with concrete human tension, recent backstory/conflict, or direct viewer stakes — "
+        + "NEVER textbook or whitepaper openers like 'Production engineering teams often assume...' or 'Rigorous evaluation across standardized benchmarks...'. "
+        + "CAVEAT & LIMITS BEAT (MANDATORY for releases, tools, and comparisons): Include one dedicated section explicitly covering "
+        + "'Where it doesn't win / Real limits' (pricing ceilings, weak spots, latency, or gaps vs rivals) so the video feels like balanced journalism rather than a press release. "
+        + "EVERYDAY METRIC TRANSLATION: Whenever planning a pricing, speed, or benchmark section, translate raw API/token numbers into everyday user terms (e.g. cost per real task/video, subscription limits, or time saved). "
         + "VISUAL-NARRATION SYNC (MANDATORY): For each section, design objective and visual_hint so the spoken narration walks through "
         + "the exact on-screen entities/rows/points in the exact same order. Never leave comparison entities or table rows unspoken. "
         + "Plan tool-specific examples only where supported; otherwise use disclosed non-executable pseudocode "
@@ -3934,7 +4029,7 @@ def build_architect_prompt(
         + "\"visual_hint\":\"diagram|architecture|workflow|terminal|config|code|table|comparison|benchmark|leaderboard|scorecard|editorial|motion|concept\","
         + "\"visual_reason\":\"why this visual teaches this section best\","
         + "\"diagram_archetype\":\"layered-architecture|request-flow|pipeline|feedback-loop|hub-and-spoke\"}]}. "
-        + f"Plan exactly {max(4, section_count - 1)}-{section_count} sections. "
+        + f"Plan {min_sections}-{max_sections} crisp sections (target ~20-28 seconds per section so visuals stay brisk and engaging). "
         + "VISUAL SELECTION RULES (MANDATORY): "
         + "'diagram', 'architecture', and 'workflow' all render as a diagram on screen — treat them as ONE visual family. "
         + f"At most {max_diagrams} sections may be diagram-family, and no two consecutive sections may both be diagram-family. "
@@ -3965,7 +4060,7 @@ def _sanitize_blueprint(data: Any, duration_minutes: Optional[float]) -> Optiona
             raw_minutes = 0
         if 1 <= raw_minutes <= 10:
             architect_minutes = raw_minutes
-    max_sections = _target_section_count(duration_minutes or architect_minutes or DEFAULT_AUTO_DURATION_MINUTES)
+    _, max_sections = _editorial_section_range(duration_minutes or architect_minutes or DEFAULT_AUTO_DURATION_MINUTES)
     plan: list[dict[str, str]] = []
     for idx, sec in enumerate(raw_sections[:max_sections]):
         if not isinstance(sec, dict):
@@ -4225,7 +4320,11 @@ def build_prompt(
         + "SECTION OPENER VARIETY (MANDATORY): No two sections may start with the same word or phrase. Vary your openers across the entire script. Do NOT start multiple sections with the topic keyword (e.g. if the topic is 'AI', do NOT start sections with 'AI' repeatedly). Use diverse entry points: action, observation, contrast, question, statistic, scenario, mechanism, consequence. "
         + "TRANSITIONS: Each section should flow naturally into the next. Use subtle connective tissue (adversatives like 'but', 'however', 'yet'; additions like 'beyond that', 'additionally'; progressions like 'once X is in place', 'with that handled') — but NEVER start with banned filler words. "
         + "WHOLE-SCRIPT COHERENCE: Follow one concrete thesis or problem through verified evidence, trade-offs, failure modes, and remedy — never a shallow list of hype benefits. Explain 'number + so what?' whenever citing metrics or pricing, and steelman both strengths and caveats. "
-        + "COLD OPEN: Begin with a specific counter-intuitive finding, failure, or decision stake in the first 15 seconds and the concrete lesson the viewer will learn. "
+        + "ANTI-WHITEPAPER STORYTELLING (MANDATORY): Sound like a crisp, human editorial storyteller — NEVER like a corporate whitepaper or academic abstract. "
+        + "Banned whitepaper openers include: 'Production engineering teams often assume...', 'Rigorous evaluation across...', 'Architectural decisions inevitably involve...', 'Modern software organizations increasingly...', 'In today\\'s rapidly evolving landscape...'. "
+        + "EVERYDAY METRIC TRANSLATION: Whenever you cite raw API rates, token counts, or abstract benchmark scores, immediately translate what they mean in everyday life (e.g. cost per real task or video, subscription tier impact, or minutes saved). "
+        + "GROUNDED COMPARISONS & CAVEATS: Include a clear caveat on where the subject does NOT win or what still breaks. NEVER invent placeholder or unverified rival models (e.g. 'Model A', 'Competitor X', 'Sovereign-70B') in charts or tables — only chart entities grounded in the topic or CLAIM CATALOG, and always include at least 2 real items in any 'benchmark', 'leaderboard', or 'comparison' visual (or use 'scorecard'/'concept' when only one subject has numbers). "
+        + "COLD OPEN: Begin with a specific counter-intuitive finding, recent backstory/tension, failure, or direct viewer stake in the first 15 seconds and the concrete lesson the viewer will learn. "
         + "Use a documented incident only with applicable evidence; otherwise explicitly disclose a hypothetical scenario. "
         + "TEXT FIELD RULES: The 'text' field is narration read aloud by TTS. Write it in natural, readable English prose. "
         + "Do NOT phoneticize or space-separate acronyms. Write 'HTTP', 'HTTPS', 'IP', 'TCP', 'UDP', 'DNS', 'TLS', 'SSL', 'SSH', 'API', 'CPU', 'GPU', 'SQL', 'CLI', 'VPN', 'URL', 'VIP' as normal uppercase acronyms — the TTS engine handles them correctly. "
@@ -5297,6 +5396,15 @@ def _apply_professional_visual_balance(
 
 def _target_section_count(target_minutes: float) -> int:
     return max(4, min(14, int(float(target_minutes) * 2)))
+
+
+def _editorial_section_range(target_minutes: float) -> tuple[int, int]:
+    """Return (min_sections, max_sections) aiming for brisk ~20-28s editorial chapters."""
+    base = _target_section_count(target_minutes)
+    d = float(target_minutes)
+    low = max(4, base - 1) if d < 3.0 else base
+    high = min(16, max(base, int(round(d * 2.5))))
+    return low, high
 
 
 def _target_narration_seconds(target_minutes: float) -> int:
@@ -7462,7 +7570,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     music_applied,
                 )
 
-                # Thumbnail generation (topic-tailored hybrid AI art + crisp Remotion typography)
+                # Thumbnail generation (topic-tailored AI/editorial archetypes + crisp Remotion typography)
                 thumb_title, thumb_subtitle = select_thumbnail_copy(seo_metadata, composition_data, topic)
                 thumb_meta_result: dict[str, Any] = {}
                 effective_thumb_mode_arg = "remotion_template" if fixed_showcase else requested_thumbnail_mode
@@ -7479,6 +7587,10 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     sections=composition_data.get("sections", []),
                     api_key=openai_api_key,
                     thumbnail_mode=effective_thumb_mode_arg,
+                    request_category=str((decision_plan or {}).get("request_category") or ""),
+                    entities=(decision_plan or {}).get("entities") if isinstance(decision_plan, dict) else None,
+                    banner_text=str(seo_metadata.get("thumbnail_banner") or ""),
+                    audience_profile=_audience_profile(str(request_meta.get("audience") or "")),
                     meta_out=thumb_meta_result,
                 )
 
@@ -7846,6 +7958,32 @@ def _regenerate_job_thumbnail_locked(
         selected_output = pick_selected_output(job_dir, status) or (job_dir / "output.mp4")
         theme_palette = str(props_meta.get("theme_palette") or request_meta.get("theme_palette") or "").strip()
         presenter = str(request_meta.get("presenter") or "").strip()
+        decision_plan_meta = _read_json(job_dir / "decision_plan.json", default={})
+        prev_thumb_meta = _read_json(job_dir / "thumbnail_meta.json", default={})
+        req_banner = getattr(req, "banner_text", None)
+        req_callout = getattr(req, "badge_callout", None)
+        req_left = getattr(req, "left_label", None)
+        req_right = getattr(req, "right_label", None)
+        banner_text = (
+            str(req_banner).strip()
+            if req_banner is not None
+            else str(prev_thumb_meta.get("banner_text") or seo_meta.get("thumbnail_banner") or "").strip()
+        )
+        badge_callout = (
+            str(req_callout).strip()
+            if req_callout is not None
+            else str(prev_thumb_meta.get("badge_callout") or "").strip()
+        )
+        left_label = (
+            str(req_left).strip()
+            if req_left is not None
+            else str(prev_thumb_meta.get("left_label") or "").strip()
+        )
+        right_label = (
+            str(req_right).strip()
+            if req_right is not None
+            else str(prev_thumb_meta.get("right_label") or "").strip()
+        )
         meta_result: dict[str, Any] = {}
         thumb_path = generate_thumbnail(
             job_dir,
@@ -7863,6 +8001,13 @@ def _regenerate_job_thumbnail_locked(
             thumbnail_model=model,
             custom_prompt=custom_prompt,
             reuse_background=bool(req.reuse_background),
+            request_category=str(decision_plan_meta.get("request_category") or ""),
+            entities=decision_plan_meta.get("entities") if isinstance(decision_plan_meta, dict) else None,
+            banner_text=banner_text,
+            badge_callout=badge_callout,
+            left_label=left_label,
+            right_label=right_label,
+            audience_profile=_audience_profile(str(request_meta.get("audience") or "")),
             meta_out=meta_result,
             remotion_still_fn=remotion_still_fn,
             art_fn=art_fn,

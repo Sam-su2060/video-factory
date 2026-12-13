@@ -61,6 +61,14 @@ ANOMALY_LESSON_TEMPLATES: dict[str, tuple[str, str]] = {
         "render_fixable",
         "Keep section narration pacing steady and normalize every synthesized section independently before assembly.",
     ),
+    "thin_comparison_panel": (
+        "content_fixable",
+        "Populate every benchmark_chart, leaderboard, or comparison panel with at least 2 real items, or switch to a scorecard or concept visual.",
+    ),
+    "ungrounded_comparison_entity": (
+        "content_fixable",
+        "Never invent placeholder rivals (Model A, Sovereign-70B, Competitor X) or unverified AI models in comparison panels; chart only entities grounded in the topic or claim catalog.",
+    ),
 }
 
 _SAFE_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{2,63}$")

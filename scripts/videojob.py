@@ -170,7 +170,7 @@ def _validated_brief(brief: dict[str, object] | None) -> dict[str, object]:
         elif name == "diagram_engine":
             valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "remotion_elk", "drawio", "off"}
         elif name == "thumbnail_mode":
-            valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "default", "ai_hybrid", "remotion_template"}
+            valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "default", "ai_hybrid", "bold_banner", "split_vs", "remotion_template"}
         elif name == "tts_speed":
             valid = (
                 not isinstance(value, bool)

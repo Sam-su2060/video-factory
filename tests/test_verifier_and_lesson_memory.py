@@ -930,6 +930,126 @@ class VerifierAndLessonMemoryTests(unittest.TestCase):
         updated_receipt = json.loads((audio_dir / "section_1.speech.json").read_text())
         self.assertEqual("applied_unmeasured", updated_receipt["processing"]["normalization_outcome"])
 
+    def test_wave1_verifier_rejects_thin_comparison_and_ungrounded_entities(self):
+        from video_factory.providers.tts import build_prepared_tts
+        from video_factory.stages.beats import plan_beat_sheet
+        from video_factory.stages.lesson_memory import ANOMALY_LESSON_TEMPLATES
+        from video_factory.stages.verifier import verify_pre_tts_plan
+
+        self.assertIn("thin_comparison_panel", ANOMALY_LESSON_TEMPLATES)
+        self.assertIn("ungrounded_comparison_entity", ANOMALY_LESSON_TEMPLATES)
+
+        verified_claims = [
+            {"claim_id": "c1", "text": "GPT-6.3 Astra reaches 82 percent on SWE-bench Verified."},
+            {"claim_id": "c2", "text": "Gemini 3.1 Pro scores 79 percent on the same suite."},
+        ]
+        bad_sections = [
+            {
+                "id": "s1",
+                "section_title": "Single Bar Chart",
+                "visual_hint": "benchmark",
+                "content_kind": "factual",
+                "duration_seconds": 14.0,
+                "text": "GPT-6.3 Astra reaches eighty two percent on the benchmark.",
+                "benchmark_chart": {
+                    "title": "SWE-bench",
+                    "items": [{"label": "GPT-6.3 Astra", "value": 82}],
+                },
+                "key_points": ["Strong score"],
+                "claim_ids": ["c1"],
+            },
+            {
+                "id": "s2",
+                "section_title": "Hallucinated Rivals",
+                "visual_hint": "comparison",
+                "content_kind": "factual",
+                "duration_seconds": 16.0,
+                "text": "GPT-6.3 Astra beats Open-Weights Sovereign-70B and Claude 4.9 in latency.",
+                "comparison_items": [
+                    {"label": "GPT-6.3 Astra", "value": "Fast"},
+                    {"label": "Open-Weights Sovereign-70B", "value": "Slow"},
+                    {"label": "Claude 4.9", "value": "Mid"},
+                ],
+                "key_points": ["Speed gap", "Cost gap"],
+                "claim_ids": ["c1"],
+            },
+        ]
+        tts_bad = build_prepared_tts(bad_sections)
+        sheet_bad = plan_beat_sheet({"title": "GPT-6.3 Astra", "sections": bad_sections}, tts_bad, motion_enabled=False)
+        report_bad = verify_pre_tts_plan(
+            {"title": "GPT-6.3 Astra", "sections": bad_sections},
+            tts_bad,
+            sheet_bad,
+            verified_claims=verified_claims,
+            topic="GPT-6.3 Astra release",
+            run_ssr=False,
+        )
+        codes = {(a["code"], a.get("section_id"), a["owner"], a["severity"]) for a in report_bad["anomalies"]}
+        self.assertIn(("thin_comparison_panel", "s1", "content_fixable", "error"), codes)
+        self.assertIn(("ungrounded_comparison_entity", "s2", "content_fixable", "error"), codes)
+        ungrounded_anom = next(a for a in report_bad["anomalies"] if a["code"] == "ungrounded_comparison_entity")
+        self.assertIn("Open-Weights Sovereign-70B", ungrounded_anom["details"]["ungrounded_entities"])
+        self.assertIn("Claude 4.9", ungrounded_anom["details"]["ungrounded_entities"])
+
+        # Clean grounded 2-item benchmark + illustrative example should NOT trigger either guardrail.
+        good_sections = [
+            {
+                "id": "s1",
+                "section_title": "Grounded Scores",
+                "visual_hint": "benchmark",
+                "content_kind": "factual",
+                "duration_seconds": 16.0,
+                "text": "GPT-6.3 Astra scores eighty two percent while Gemini 3.1 Pro scores seventy nine percent.",
+                "benchmark_chart": {
+                    "title": "SWE-bench",
+                    "items": [
+                        {"label": "GPT-6.3 Astra", "value": 82},
+                        {"label": "Gemini 3.1 Pro", "value": 79},
+                    ],
+                },
+                "key_points": ["Astra leads", "Close margin"],
+                "claim_ids": ["c1", "c2"],
+            },
+            {
+                "id": "s2",
+                "section_title": "Hypothetical Example",
+                "visual_hint": "comparison",
+                "content_kind": "illustrative",
+                "duration_seconds": 16.0,
+                "text": "In a hypothetical scenario, Model A handles bursts while Model B saves cost.",
+                "comparison_items": [
+                    {"label": "Model A", "value": "Burst"},
+                    {"label": "Model B", "value": "Budget"},
+                ],
+                "key_points": ["Illustrative split", "Cost trade-off"],
+                "claim_ids": [],
+            },
+        ]
+        tts_good = build_prepared_tts(good_sections)
+        sheet_good = plan_beat_sheet({"title": "GPT-6.3 Astra", "sections": good_sections}, tts_good, motion_enabled=False)
+        report_good = verify_pre_tts_plan(
+            {"title": "GPT-6.3 Astra", "sections": good_sections},
+            tts_good,
+            sheet_good,
+            verified_claims=verified_claims,
+            topic="GPT-6.3 Astra release",
+            run_ssr=False,
+        )
+        bad_codes = {a["code"] for a in report_good["anomalies"]}
+        self.assertNotIn("thin_comparison_panel", bad_codes)
+        self.assertNotIn("ungrounded_comparison_entity", bad_codes)
+
+        # Pacing helper and storytelling prompts enforce brisk sections and anti-whitepaper rules.
+        server = load_server_module()
+        self.assertEqual(8, server._target_section_count(4))
+        self.assertEqual((8, 10), server._editorial_section_range(4))
+        arch_prompt = server.build_architect_prompt("GPT-6.3 Astra", 4)
+        self.assertIn("8-10 crisp sections", arch_prompt)
+        self.assertIn("Where it doesn't win", arch_prompt)
+        script_prompt = server.build_prompt("GPT-6.3 Astra", 4)
+        self.assertIn("ANTI-WHITEPAPER STORYTELLING", script_prompt)
+        self.assertIn("EVERYDAY METRIC TRANSLATION", script_prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -351,6 +351,9 @@ def init_topic_store(db_path: Path | str) -> Path:
                     request_category TEXT NOT NULL,
                     title TEXT NOT NULL,
                     suggested_topic TEXT NOT NULL,
+                    public_title TEXT NOT NULL DEFAULT '',
+                    public_suggested_topic TEXT NOT NULL DEFAULT '',
+                    public_key_points_json TEXT NOT NULL DEFAULT '[]',
                     why_trending TEXT NOT NULL,
                     key_points_json TEXT NOT NULL,
                     source_urls_json TEXT NOT NULL,
@@ -367,6 +370,16 @@ def init_topic_store(db_path: Path | str) -> Path:
                 )
                 """
             )
+            existing_cols = {
+                str(r["name"]) for r in conn.execute("PRAGMA table_info(topics)").fetchall()
+            }
+            for col_name, col_def in (
+                ("public_title", "TEXT NOT NULL DEFAULT ''"),
+                ("public_suggested_topic", "TEXT NOT NULL DEFAULT ''"),
+                ("public_key_points_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ):
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE topics ADD COLUMN {col_name} {col_def}")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS topic_sources (
@@ -407,12 +420,21 @@ def init_topic_store(db_path: Path | str) -> Path:
 
 
 def _row_to_topic_dict(row: sqlite3.Row) -> dict[str, Any]:
+    row_keys = set(row.keys())
     try:
         key_points = json.loads(row["key_points_json"])
     except (ValueError, TypeError):
         key_points = []
     if not isinstance(key_points, list):
         key_points = []
+    public_key_points: list[Any] = []
+    if "public_key_points_json" in row_keys:
+        try:
+            parsed_pub_kps = json.loads(row["public_key_points_json"])
+        except (ValueError, TypeError):
+            parsed_pub_kps = []
+        if isinstance(parsed_pub_kps, list):
+            public_key_points = parsed_pub_kps
     try:
         source_urls = json.loads(row["source_urls_json"])
     except (ValueError, TypeError):
@@ -426,6 +448,9 @@ def _row_to_topic_dict(row: sqlite3.Row) -> dict[str, Any]:
         "request_category": row["request_category"],
         "title": row["title"],
         "suggested_topic": row["suggested_topic"],
+        "public_title": str(row["public_title"] or "").strip() if "public_title" in row_keys else "",
+        "public_suggested_topic": str(row["public_suggested_topic"] or "").strip() if "public_suggested_topic" in row_keys else "",
+        "public_key_points": [str(x) for x in public_key_points[:5]],
         "why_trending": row["why_trending"],
         "key_points": [str(x) for x in key_points[:5]],
         "source_urls": [s for s in source_urls if isinstance(s, dict)][:6],
@@ -1060,17 +1085,76 @@ def _default_key_points(cluster: dict[str, Any]) -> list[str]:
     return [p for p in points if p][:5]
 
 
+def _default_public_title(cluster: dict[str, Any]) -> str:
+    title = _clean_text(cluster["title"], 100)
+    cat = cluster["request_category"]
+    if cat == "model_release":
+        return _clean_text(f"{title} Explained: Why Everyone Is Talking About It", 160)
+    if cat == "head_to_head_comparison":
+        return _clean_text(f"{title}: Which One Is Actually Better for You?", 160)
+    if cat == "incident_analysis":
+        return _clean_text(f"What Happened With {title} and What It Means", 160)
+    if cat == "tool_or_framework":
+        return _clean_text(f"{title}: What It Actually Does for Everyday Users", 160)
+    return _clean_text(f"Why {title} Matters Right Now (Plain-English Guide)", 160)
+
+
+def _default_public_topic(cluster: dict[str, Any]) -> str:
+    title = _clean_text(cluster["title"], 120)
+    cat = cluster["request_category"]
+    if cat == "model_release":
+        return _clean_text(
+            f"What {title} actually changes for everyday users: real-world capabilities, cost, and honest limits",
+            240,
+        )
+    if cat == "head_to_head_comparison":
+        return _clean_text(
+            f"{title} for everyday users: real-world differences, pricing, and which one is worth using",
+            240,
+        )
+    if cat == "incident_analysis":
+        return _clean_text(
+            f"What happened with {title}, who is affected in real life, and what to do next",
+            240,
+        )
+    if cat == "tool_or_framework":
+        return _clean_text(
+            f"What {title} actually lets you do in plain English: real examples, cost, and limits",
+            240,
+        )
+    return _clean_text(
+        f"Why {title} matters right now in plain English: everyday impact and where it still falls short",
+        240,
+    )
+
+
+def _default_public_key_points(cluster: dict[str, Any]) -> list[str]:
+    points: list[str] = []
+    if cluster["summary"]:
+        points.append(_clean_text(cluster["summary"], 110))
+    points.append("What actually changes for everyday users, creators, and normal workflows")
+    points.append("Real-world cost, availability, and honest limits where it still falls short")
+    return [p for p in points if p][:5]
+
+
 def _build_llm_prompts(clusters: list[dict[str, Any]], history_rows: list[dict[str, Any]], max_candidates: int) -> tuple[str, str]:
     system_prompt = (
-        "You are an editorial producer for a technical AI engineering YouTube channel. "
+        "You are an editorial producer for an AI YouTube channel serving BOTH technical builders AND curious mainstream viewers. "
         "Review candidate trending AI stories against covered/dismissed topic history. "
         "Reject any candidate that duplicates or closely paraphrases a recent topic in history, "
         "unless it represents a genuinely distinct angle. Prefer stories with concrete benchmarks, "
-        "architecture details, open-source code/CLI workflows, or clear head-to-head comparisons. "
+        "real-world impact, open-source workflows, or clear head-to-head comparisons. "
+        "For EACH selected candidate, produce BOTH: "
+        "(1) technical framing ('title', 'suggested_topic', 'key_points') for developers/engineers, AND "
+        "(2) broad public framing ('public_title', 'public_suggested_topic', 'public_key_points') written in plain, curiosity-driven English "
+        "focused on everyday impact, real cost, and honest limits with zero unexplained jargon. "
         "Return strict JSON only: {\"selected\": [{\"cluster_index\": 0, \"duplicate_of_id\": null, "
         "\"canonical_entity\": \"slug\", \"angle\": \"release|benchmark|architecture|comparison|incident|tutorial|explainer\", "
         "\"request_category\": \"model_release|tool_or_framework|head_to_head_comparison|incident_analysis|technical_explainer\", "
-        "\"title\": \"short headline\", \"suggested_topic\": \"clear YouTube video topic prompt\", "
+        "\"title\": \"short technical headline\", \"suggested_topic\": \"clear technical YouTube video topic prompt\", "
+        "\"public_title\": \"plain-English curiosity headline for general viewers\", "
+        "\"public_suggested_topic\": \"plain-English YouTube topic prompt focused on real-world impact\", "
+        "\"public_key_points\": [\"everyday impact 1\", \"real cost/benefit 2\", \"honest limit 3\"], "
         "\"why_trending\": \"concise 1-sentence rationale\", \"key_points\": [\"point 1\", \"point 2\", \"point 3\"], "
         "\"video_fit_score\": 85}]}."
     )
@@ -1122,6 +1206,8 @@ def _candidate_from_cluster(cluster: dict[str, Any], *, llm_item: Optional[dict[
             cat = cluster["request_category"]
         title = _clean_text(llm_item.get("title") or cluster["title"], 160) or cluster["title"][:160]
         suggested_topic = _clean_text(llm_item.get("suggested_topic") or "", 240) or _default_suggested_topic(cluster)
+        public_title = _clean_text(llm_item.get("public_title") or "", 160) or _default_public_title(cluster)
+        public_suggested_topic = _clean_text(llm_item.get("public_suggested_topic") or "", 240) or _default_public_topic(cluster)
         why_trending = _clean_text(llm_item.get("why_trending") or "", 300) or (
             f"Trending across {len(cluster['sources'])} source(s): {', '.join(sorted(cluster['sources']))}"
         )
@@ -1132,6 +1218,13 @@ def _candidate_from_cluster(cluster: dict[str, Any], *, llm_item: Optional[dict[
             key_points = []
         if not key_points:
             key_points = _default_key_points(cluster)
+        raw_pub_kps = llm_item.get("public_key_points")
+        if isinstance(raw_pub_kps, list):
+            public_key_points = [_clean_text(str(k), 120) for k in raw_pub_kps if _clean_text(str(k), 120)][:5]
+        else:
+            public_key_points = []
+        if not public_key_points:
+            public_key_points = _default_public_key_points(cluster)
         raw_score = llm_item.get("video_fit_score")
         try:
             fit_score = max(0, min(100, int(raw_score))) if raw_score is not None else cluster["heuristic_score"]
@@ -1143,11 +1236,14 @@ def _candidate_from_cluster(cluster: dict[str, Any], *, llm_item: Optional[dict[
         cat = cluster["request_category"]
         title = _clean_text(cluster["title"], 160)
         suggested_topic = _default_suggested_topic(cluster)
+        public_title = _default_public_title(cluster)
+        public_suggested_topic = _default_public_topic(cluster)
         why_trending = _clean_text(
             cluster["summary"] or f"Trending across {len(cluster['sources'])} source(s): {', '.join(sorted(cluster['sources']))}",
             300,
         )
         key_points = _default_key_points(cluster)
+        public_key_points = _default_public_key_points(cluster)
         fit_score = cluster["heuristic_score"]
 
     return {
@@ -1156,6 +1252,9 @@ def _candidate_from_cluster(cluster: dict[str, Any], *, llm_item: Optional[dict[
         "request_category": cat,
         "title": title,
         "suggested_topic": suggested_topic,
+        "public_title": public_title,
+        "public_suggested_topic": public_suggested_topic,
+        "public_key_points": public_key_points,
         "why_trending": why_trending,
         "key_points": key_points,
         "source_urls": cluster["source_items"][:6],
@@ -1331,10 +1430,11 @@ def run_topic_scout(
                         """
                         INSERT INTO topics (
                             topic_id, canonical_entity, angle, request_category, title,
-                            suggested_topic, why_trending, key_points_json, source_urls_json,
+                            suggested_topic, public_title, public_suggested_topic, public_key_points_json,
+                            why_trending, key_points_json, source_urls_json,
                             source_count, video_fit_score, status, origin, job_id,
                             first_seen_at, last_seen_at, covered_at, cooldown_until, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             cand["topic_id"],
@@ -1343,6 +1443,9 @@ def run_topic_scout(
                             cand["request_category"],
                             cand["title"],
                             cand["suggested_topic"],
+                            cand.get("public_title", ""),
+                            cand.get("public_suggested_topic", ""),
+                            json.dumps(cand.get("public_key_points", []), ensure_ascii=True),
                             cand["why_trending"],
                             json.dumps(cand["key_points"], ensure_ascii=True),
                             json.dumps(cand["source_urls"], ensure_ascii=True),
