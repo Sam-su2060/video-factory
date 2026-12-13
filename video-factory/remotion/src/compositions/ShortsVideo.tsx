@@ -1,5 +1,5 @@
 import { dmSansFontFamily, jetBrainsFontFamily, editorialSerifFontFamily } from "../fonts";
-import { EditorialHeadline } from "../components/EditorialHeadline";
+import { EditorialHeadline, stripEditorialMarkup } from "../components/EditorialHeadline";
 import { activeCaptionCue, type CaptionCue } from "../components/CaptionBar";
 import { CameraFrame } from "../components/CameraFrame";
 import { BenchmarkChart } from "../scenes/BenchmarkChart";
@@ -237,7 +237,7 @@ export const ShortsSectionVisual: React.FC<{
   const beatStart = beat ? beat.start_frame - sectionStartFrame : 0;
   const beatDuration = beat ? beat.end_frame - beat.start_frame : 1;
 
-  requireTextDensity(section.section_title, 840, 54, 2);
+  requireTextDensity(stripEditorialMarkup(section.section_title), 840, 54, 2);
 
   const enter = interpolate(frame, [0, 10], [0, 1], {
     extrapolateLeft: "clamp",
@@ -426,7 +426,7 @@ export const ShortsSectionVisual: React.FC<{
           ) : leaderboardMode && section.leaderboard_items ? (
             <LeaderboardPanel
               items={section.leaderboard_items}
-              title={section.section_title}
+              title={stripEditorialMarkup(section.section_title)}
               accent={theme.accent}
               beat={beat}
               beats={section.beats}
@@ -527,7 +527,7 @@ export const ShortsSectionVisual: React.FC<{
               data-card-surface={lightCard ? "light" : "dark"}
               style={{ width: "100%", display: "flex", flexDirection: "column", gap: 14 }}
             >
-              {(section.key_points?.length ? section.key_points.slice(0, 3) : [section.section_title]).map((point, idx) => {
+              {(section.key_points?.length ? section.key_points.slice(0, 3) : [stripEditorialMarkup(section.section_title)]).map((point, idx) => {
                 const isFocused = beat?.focal_target?.key_point_index === idx || beat?.focal_target?.focus_index === idx;
                 return (
                   <div

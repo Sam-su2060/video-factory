@@ -27,7 +27,7 @@ from .beats import (
     validate_beat_sheet,
     validate_diagram_topology,
 )
-from .critic import PLACEHOLDER_COMMAND_RE
+from .critic import PLACEHOLDER_COMMAND_RE, numeric_tokens
 
 VERIFIER_SCHEMA_VERSION = 1
 VERIFIER_VERSION = "verifier-v1"
@@ -216,11 +216,54 @@ def _build_ssr_probe_props(
     script: dict[str, Any],
     prepared_tts: dict[str, Any],
     beat_sheet: dict[str, Any],
+    *,
+    verified_claims: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Construct minimal props matching AgentSkillsVideo SectionVisual contract for SSR verification."""
     sections_in = script.get("sections", [])
     plan_sections = beat_sheet.get("sections", [])
     prep_sections = prepared_tts.get("sections", []) if isinstance(prepared_tts, dict) else []
+
+    visual_evidence: list[dict[str, Any]] = []
+    for claim in verified_claims or []:
+        if not isinstance(claim, dict):
+            continue
+        cid = str(claim.get("claim_id") or "").strip()
+        claim_text = str(claim.get("text") or "").strip()
+        if not cid or not claim_text:
+            continue
+        stat_vals = numeric_tokens(claim_text)
+        supports = claim.get("supports") if isinstance(claim.get("supports"), list) else []
+        sources = claim.get("sources") if isinstance(claim.get("sources"), list) else []
+        fallback_url = next((str(u) for u in sources if isinstance(u, str) and u.startswith(("http://", "https://"))), "https://verified.example/source")
+        if supports:
+            for sup in supports:
+                if not isinstance(sup, dict):
+                    continue
+                excerpt = str(sup.get("excerpt") or claim_text).strip()
+                if not excerpt:
+                    continue
+                visual_evidence.append({
+                    "claim_id": cid,
+                    "source_id": str(sup.get("source_id") or "verified_source"),
+                    "source_title": str(sup.get("source_title") or "Verified Source")[:150],
+                    "source_url": fallback_url,
+                    "content_sha256": str(sup.get("content_sha256") or ("0" * 64)),
+                    "excerpt": excerpt,
+                    "stat_values": stat_vals,
+                    "rights_status": "review_required",
+                })
+        else:
+            visual_evidence.append({
+                "claim_id": cid,
+                "source_id": "verified_source",
+                "source_title": "Verified Source",
+                "source_url": fallback_url,
+                "content_sha256": "0" * 64,
+                "excerpt": claim_text,
+                "stat_values": stat_vals,
+                "rights_status": "review_required",
+            })
 
     cursor = 15
     timing_sections: list[dict[str, Any]] = []
@@ -297,7 +340,7 @@ def _build_ssr_probe_props(
             "outro": {"start_frame": cursor, "end_frame": total_frames},
             "sections": timing_sections,
         },
-        "visual_evidence": [],
+        "visual_evidence": visual_evidence[:64],
         "evidence_shots": [],
     }
 
@@ -402,6 +445,11 @@ def verify_pre_tts_plan(
         str(script.get("title") or "") if isinstance(script, dict) else "",
         claims,
     )
+    claims_by_id = {
+        str(c.get("claim_id")): c
+        for c in claims
+        if isinstance(c, dict) and isinstance(c.get("claim_id"), str) and c.get("claim_id")
+    }
 
     total_words = 0
     for idx, section in enumerate(sections):
@@ -543,6 +591,27 @@ def verify_pre_tts_plan(
                     section_id=sid,
                     scene_type="diagram",
                     details={"active_sequence": active_seq, "revisits": diag_revisits},
+                )
+
+        # 4b. Kinetic-stat beat value must be backed by the linked claim's numeric tokens
+        for b in beats:
+            if not isinstance(b, dict) or b.get("beat_type") != "kinetic-stat":
+                continue
+            ft = b.get("focal_target") if isinstance(b.get("focal_target"), dict) else {}
+            cid = str(ft.get("claim_id") or "").strip()
+            sval = str(ft.get("stat_value") or "").strip()
+            claim = claims_by_id.get(cid)
+            allowed_vals = set(numeric_tokens(str(claim.get("text") or ""))) if isinstance(claim, dict) else set()
+            if not cid or not sval or sval not in allowed_vals:
+                add_anomaly(
+                    "unbacked_kinetic_stat_value",
+                    "plan_fixable",
+                    "error",
+                    f"Section {sid} beat {b.get('beat_index')} kinetic-stat value '{sval}' is not present in linked claim '{cid}'",
+                    section_index=idx,
+                    section_id=sid,
+                    scene_type="kinetic-stat",
+                    details={"beat_index": b.get("beat_index"), "claim_id": cid, "stat_value": sval},
                 )
 
         # 5. Mid-sentence beat split check (warning) when sentence ends exist cleanly
@@ -769,7 +838,7 @@ def verify_pre_tts_plan(
 
     ssr_status = "not_run"
     if run_ssr and remotion_dir is not None:
-        probe_props = _build_ssr_probe_props(script, prepared_tts, beat_sheet)
+        probe_props = _build_ssr_probe_props(script, prepared_tts, beat_sheet, verified_claims=claims)
         ssr_res = _run_ssr_contract_check(probe_props, remotion_dir=Path(remotion_dir), timeout=ssr_timeout)
         ssr_status = ssr_res.get("ssr_status", "not_run")
         for item in ssr_res.get("anomalies", []):
@@ -927,6 +996,39 @@ def repair_beat_sheet_deterministically(
                 for b, target in zip(diag_beats, repaired_targets):
                     b["focal_target"] = dict(target)
                 actions.append(f"repaired_diagram_progression:{sec.get('id', idx)}")
+
+        # 5. Demote any unbacked kinetic-stat beats to concept-focus so Remotion never throws
+        claims_map = {
+            str(c.get("claim_id")): c
+            for c in (verified_claims or [])
+            if isinstance(c, dict) and isinstance(c.get("claim_id"), str) and c.get("claim_id")
+        }
+        kp_count = len(key_points)
+        for b_i, b in enumerate(beats):
+            if not isinstance(b, dict) or b.get("beat_type") != "kinetic-stat":
+                continue
+            ft = b.get("focal_target") if isinstance(b.get("focal_target"), dict) else {}
+            cid = str(ft.get("claim_id") or "").strip()
+            sval = str(ft.get("stat_value") or "").strip()
+            claim = claims_map.get(cid)
+            allowed_vals = set(numeric_tokens(str(claim.get("text") or ""))) if isinstance(claim, dict) else set()
+            if not cid or not sval or sval not in allowed_vals:
+                b["beat_type"] = "concept-focus"
+                b["scene"] = "concept-focus"
+                b["visual_intent"] = "concept-focus"
+                new_ft: dict[str, Any] = {"total_key_points": kp_count}
+                if kp_count > 0:
+                    prior_kps = [
+                        (pb.get("focal_target") or {}).get("key_point_index")
+                        for pb in beats[:b_i]
+                        if isinstance(pb, dict)
+                    ]
+                    max_prior = max((x for x in prior_kps if isinstance(x, int)), default=0)
+                    new_ft["key_point_index"] = min(kp_count - 1, max(max_prior, b_i))
+                else:
+                    new_ft["key_point_index"] = 0
+                b["focal_target"] = new_ft
+                actions.append(f"demoted_unbacked_kinetic_stat:{sec.get('id', idx)}:{b_i}")
 
     validated = validate_beat_sheet(repaired, script=script, prepared_tts=prepared_tts)
     return validated, actions

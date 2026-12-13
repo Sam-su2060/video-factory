@@ -214,6 +214,9 @@ function main() {
         } else if (/Invalid .* focus|Source-line focus/i.test(msg)) {
           code = "ssr_invalid_focus_index";
           owner = "plan_fixable";
+        } else if (/Stat value is not present|Quote is not an exact evidence excerpt/i.test(msg)) {
+          code = "ssr_invalid_evidence_target";
+          owner = "plan_fixable";
         }
         anomalies.push({
           code,
@@ -282,9 +285,15 @@ function main() {
       }
     }
 
-    // Progressive reveal monotonicity: revealed count across beats must never decrease.
-    if (renderedByBeat.length >= 2) {
-      const counts = renderedByBeat.map((r) => (r.html.match(/data-revealed="true"/g) || []).length);
+    // Progressive reveal monotonicity: revealed count across beats of the primary panel must never decrease.
+    // Full-screen evidence overlay beats (kinetic-stat, quote-card, evidence-shot) temporarily replace the
+    // panel with a non-progressive evidence card and are excluded from primary-panel reveal counting.
+    const EVIDENCE_OVERLAY_SCENES = new Set(["kinetic-stat", "quote-card", "evidence-shot"]);
+    const progressiveRenders = renderedByBeat.filter(
+      (r) => !EVIDENCE_OVERLAY_SCENES.has(String(r.beat?.scene || r.beat?.beat_type || "")),
+    );
+    if (progressiveRenders.length >= 2) {
+      const counts = progressiveRenders.map((r) => (r.html.match(/data-revealed="true"/g) || []).length);
       if (counts.some((c, i) => i > 0 && c < counts[i - 1])) {
         anomalies.push({
           code: "ui_progressive_reveal_regression",

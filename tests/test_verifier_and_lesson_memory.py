@@ -1050,6 +1050,128 @@ class VerifierAndLessonMemoryTests(unittest.TestCase):
         self.assertIn("ANTI-WHITEPAPER STORYTELLING", script_prompt)
         self.assertIn("EVERYDAY METRIC TRANSLATION", script_prompt)
 
+    def test_kinetic_stat_only_emits_claim_backed_values_and_verifier_repairs_unbacked(self):
+        from copy import deepcopy
+        from video_factory.stages.beats import _fit_quote_excerpt
+        from video_factory.stages.critic import numeric_tokens
+
+        claim = {
+            "claim_id": "claim_92723ce41cda714021fb9c8a",
+            "text": "On the Terminal-Bench 4.1 agentic coding benchmark, GPT-6.3 Astra scored 67.3% at an estimated cost of $4.40 per task.",
+            "supports": [
+                {
+                    "source_id": "src_718e524a0b610084595541fe",
+                    "excerpt": "Terminal-Bench 4.1: GPT-6.3 Astra scored 67.3% at $4.40 per task.",
+                    "content_sha256": "0" * 64,
+                }
+            ],
+            "sources": ["https://openai.com/index/introducing-gpt-6-3-astra"],
+        }
+        allowed_stats = set(numeric_tokens(claim["text"]))
+        self.assertNotIn("2", allowed_stats)
+        self.assertNotIn("3", allowed_stats)
+
+        script = {
+            "title": "GPT-6.3 Astra Test",
+            "sections": [
+                {
+                    "id": "s4",
+                    "section_title": "The $4.40 ==Test== Card",
+                    "visual_hint": "concept",
+                    "visual_icon": "rocket",
+                    "content_kind": "factual",
+                    "duration_seconds": 22.5,
+                    "text": (
+                        "Independent standardized testing cuts right through marketing claims to reveal true utility. "
+                        "On the Terminal-Bench 4.1 agentic coding benchmark, GPT-6.3 Astra scored 67.3% at an estimated cost of $4.40 per task. "
+                        "In everyday terms, that means the system successfully solved roughly two out of every three difficult programming problems it was assigned."
+                    ),
+                    "key_points": [
+                        "Terminal-Bench 4.1 evaluated",
+                        "67.3% task success rate",
+                        "Averages $4.40 per problem",
+                    ],
+                    "claim_ids": [claim["claim_id"]],
+                }
+            ],
+        }
+        prep = build_prepared_tts(script["sections"])
+        sheet = plan_beat_sheet(script, prep, verified_claims=[claim], motion_enabled=False)
+        beats = sheet["sections"][0]["beats"]
+        stat_beats = [b for b in beats if b["beat_type"] == "kinetic-stat"]
+        self.assertTrue(stat_beats, beats)
+        for b in stat_beats:
+            self.assertIn(b["focal_target"]["stat_value"], allowed_stats, b)
+
+        # Multiline quote excerpt fitting always preserves an exact prefix fitting QuoteCard's 6-line budget.
+        multiline = "\n".join(f"Line {i} details" for i in range(1, 10))
+        fitted = _fit_quote_excerpt(multiline)
+        self.assertTrue(multiline.startswith(fitted))
+        self.assertLessEqual(len(fitted.split("\n")), 6)
+
+        node = _find_node()
+        run_ssr = bool(node and (REMOTION / "node_modules").exists())
+        report = verify_pre_tts_plan(
+            script,
+            prep,
+            sheet,
+            verified_claims=[claim],
+            topic="GPT-6.3 Astra",
+            run_ssr=run_ssr,
+            remotion_dir=REMOTION if run_ssr else None,
+        )
+        self.assertEqual([], report["code_defects"], report)
+        if run_ssr:
+            self.assertEqual("pass", report["ssr_status"], report)
+        self.assertEqual(0, report["error_count"], report["anomalies"])
+
+        # Injecting an unbacked stat_value ("2") must be caught by both deterministic verifier and SSR
+        # as plan_fixable (NOT code_defect) and deterministically repaired.
+        broken_sheet = deepcopy(sheet)
+        broken_sheet["sections"][0]["beats"][-1]["beat_type"] = "kinetic-stat"
+        broken_sheet["sections"][0]["beats"][-1]["scene"] = "kinetic-stat"
+        broken_sheet["sections"][0]["beats"][-1]["visual_intent"] = "kinetic-stat"
+        broken_sheet["sections"][0]["beats"][-1]["focal_target"] = {
+            "claim_id": claim["claim_id"],
+            "stat_value": "2",
+        }
+        broken_report = verify_pre_tts_plan(
+            script,
+            prep,
+            broken_sheet,
+            verified_claims=[claim],
+            topic="GPT-6.3 Astra",
+            run_ssr=run_ssr,
+            remotion_dir=REMOTION if run_ssr else None,
+        )
+        self.assertEqual([], broken_report["code_defects"], broken_report)
+        codes = {a["code"] for a in broken_report["anomalies"]}
+        self.assertIn("unbacked_kinetic_stat_value", codes)
+        if run_ssr:
+            self.assertIn("ssr_invalid_evidence_target", codes)
+            self.assertEqual("fail", broken_report["ssr_status"])
+
+        repaired_sheet, actions = repair_beat_sheet_deterministically(
+            script,
+            prep,
+            broken_sheet,
+            broken_report,
+            verified_claims=[claim],
+        )
+        self.assertTrue(any(a.startswith("demoted_unbacked_kinetic_stat:") for a in actions), actions)
+        after_report = verify_pre_tts_plan(
+            script,
+            prep,
+            repaired_sheet,
+            verified_claims=[claim],
+            topic="GPT-6.3 Astra",
+            run_ssr=run_ssr,
+            remotion_dir=REMOTION if run_ssr else None,
+        )
+        self.assertEqual(0, after_report["error_count"], after_report["anomalies"])
+        if run_ssr:
+            self.assertEqual("pass", after_report["ssr_status"], after_report)
+
 
 if __name__ == "__main__":
     unittest.main()

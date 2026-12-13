@@ -123,7 +123,7 @@ from .stages.timeline import (
     TELEMETRY_SCHEMA_VERSION, PRICING_VERSION,
     TimelineContractError,
     build_timing_transform, validate_timing_transform, resolve_processed_word_alignment,
-    build_timeline, validate_timeline, timeline_chapters, timeline_subtitles,
+    build_timeline, validate_timeline, timeline_chapters, timeline_subtitles, strip_editorial_markup,
     probe_and_decode_audio, validate_cached_audio_section, verify_rendered_media,
     compute_theme_fingerprint, compute_renderer_fingerprint, compute_beats_fingerprint,
     compute_alignment_fingerprint, compute_audio_fingerprint,
@@ -1556,8 +1556,8 @@ def _youtube_chapters(timing: dict[str, Any]) -> list[str]:
 
 
 def _build_seo_metadata(script_data: dict[str, Any], topic: str, duration_minutes: int) -> dict[str, Any]:
-    title = str(script_data.get("title") or topic or "Video Factory Render").strip()
-    subtitle = str(script_data.get("subtitle") or "").strip()
+    title = strip_editorial_markup(script_data.get("title") or topic or "Video Factory Render").strip()
+    subtitle = strip_editorial_markup(script_data.get("subtitle") or "").strip()
     sections = script_data.get("sections") if isinstance(script_data.get("sections"), list) else []
     title_words = _seo_words(title)
     thumbnail_text = " ".join(title_words[:3]) or title[:48]
@@ -1566,7 +1566,7 @@ def _build_seo_metadata(script_data: dict[str, Any], topic: str, duration_minute
             title,
             subtitle,
             str(topic or ""),
-            " ".join(str(section.get("section_title", "")) for section in sections if isinstance(section, dict)),
+            " ".join(strip_editorial_markup(section.get("section_title", "")) for section in sections if isinstance(section, dict)),
         ]
     )
     keyword_candidates = _unique_preserve_order(_seo_words(base_text))
@@ -1609,10 +1609,10 @@ def _llm_seo_overrides(
     """
     if not LLM_SEO_ENABLED or not (api_key or "").strip():
         return {}
-    title = str(script_data.get("title") or topic or "").strip()
-    subtitle = str(script_data.get("subtitle") or "").strip()
+    title = strip_editorial_markup(script_data.get("title") or topic or "").strip()
+    subtitle = strip_editorial_markup(script_data.get("subtitle") or "").strip()
     sections = script_data.get("sections") if isinstance(script_data.get("sections"), list) else []
-    section_titles = [str(s.get("section_title", "")).strip() for s in sections if isinstance(s, dict)]
+    section_titles = [strip_editorial_markup(s.get("section_title", "")).strip() for s in sections if isinstance(s, dict)]
     outline = "; ".join(t for t in section_titles if t)[:600]
     aud_clean = str(audience or "").strip()
     aud_profile = _audience_profile(aud_clean)
@@ -1689,10 +1689,10 @@ def _merge_seo_metadata(baseline: dict[str, Any], llm: dict[str, Any]) -> dict[s
     if not llm:
         return baseline
     merged = dict(baseline)
-    llm_title = str(llm.get("youtube_title") or "").strip()
+    llm_title = strip_editorial_markup(llm.get("youtube_title") or "").strip()
     if llm_title:
         merged["youtube_title"] = llm_title[:95]
-    llm_thumb = str(llm.get("thumbnail_text") or "").strip()
+    llm_thumb = strip_editorial_markup(llm.get("thumbnail_text") or "").strip()
     if llm_thumb and not is_generic_thumbnail_hook(llm_thumb):
         merged["thumbnail_text"] = llm_thumb[:48]
     llm_banner = sanitize_thumbnail_banner(llm.get("thumbnail_banner"), max_chars=24)
@@ -2460,7 +2460,7 @@ def build_drawio_spec_for_section(section: dict[str, Any]) -> Optional[dict[str,
             edges.append(data)
 
     return {
-        "title": str(section.get("section_title", "Diagram")).strip() or "Diagram",
+        "title": strip_editorial_markup(section.get("section_title", "Diagram")).strip() or "Diagram",
         "preset": "16:9",
         "nodes": nodes,
         "edges": edges,
@@ -2498,7 +2498,7 @@ def generate_drawio_assets(
 
     for completed, (index, section, spec) in enumerate(candidates, start=1):
         section_id = str(section.get("id", f"section_{index+1}")).strip() or f"section_{index+1}"
-        section_title = str(section.get("section_title", section_id)).strip() or section_id
+        section_title = strip_editorial_markup(section.get("section_title", section_id)).strip() or section_id
         base_name = f"section-{index+1:02d}-{_slugify_fragment(section_title)}"
         try:
             response = request_bridge_json(

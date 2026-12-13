@@ -1440,6 +1440,32 @@ def _precompute_section_beat_sync(
     return sync_plan, sync_stats
 
 
+def _fit_quote_excerpt(excerpt: str, *, max_chars: int = 240, max_lines: int = 6, columns: int = 63) -> str:
+    """Return an exact prefix substring of `excerpt` fitting QuoteCard's char and line budgets."""
+    quote = str(excerpt or "")
+    if not quote.strip():
+        return ""
+    if len(quote) > max_chars:
+        boundary = quote.rfind(" ", 0, max_chars + 1)
+        quote = quote[:boundary].rstrip() if boundary > 0 else quote[:max_chars].rstrip()
+
+    def _wrapped_lines(value: str) -> int:
+        total = 0
+        for line in value.split("\n"):
+            units = sum(4.0 if ch == "\t" else (1.6 if ord(ch) > 0x2FFF else 1.0) for ch in line)
+            total += max(1, math.ceil(units / max(1, columns)))
+        return total
+
+    while quote and _wrapped_lines(quote) > max_lines:
+        if "\n" in quote:
+            quote = quote.rsplit("\n", 1)[0].rstrip()
+        else:
+            cut = max(1, len(quote) - columns)
+            boundary = quote.rfind(" ", 0, cut + 1)
+            quote = quote[:boundary].rstrip() if boundary > 0 else quote[:cut].rstrip()
+    return quote if quote.strip() else ""
+
+
 def _select_beat_type_and_focus(
     section: dict[str, Any],
     *,
@@ -1694,14 +1720,27 @@ def _select_beat_type_and_focus(
             {"mode": "pan-focus", "start_scale": 1.0, "end_scale": 1.15, "focus_box": {"x": 0.1, "y": 0.2, "width": 0.8, "height": 0.5}},
         )
 
-    # 6. Sourced kinetic stat when beat words contain a backed numeric token
+    # 6. Sourced kinetic stat when beat words contain a numeric token backed by a linked claim
     beat_numbers = numeric_tokens(beat_text)
     if beat_numbers and claim_ids:
-        return (
-            "kinetic-stat",
-            {"stat_value": beat_numbers[0], "claim_id": claim_ids[0]},
-            {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.22, "focus_box": {"x": 0.15, "y": 0.22, "width": 0.7, "height": 0.56}},
-        )
+        matched_stat: Optional[tuple[str, str]] = None
+        for cid in claim_ids:
+            claim = verified_claims_by_id.get(cid)
+            if not isinstance(claim, dict):
+                continue
+            claim_numbers = set(numeric_tokens(str(claim.get("text") or "")))
+            backed = [tok for tok in beat_numbers if tok in claim_numbers]
+            if backed:
+                chosen = next((tok for tok in backed if " " in tok), backed[0])
+                matched_stat = (cid, chosen)
+                break
+        if matched_stat is not None:
+            matched_cid, matched_val = matched_stat
+            return (
+                "kinetic-stat",
+                {"stat_value": matched_val, "claim_id": matched_cid},
+                {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.22, "focus_box": {"x": 0.15, "y": 0.22, "width": 0.7, "height": 0.56}},
+            )
 
     # 7. Sourced quote card when section references a verified claim with an excerpt
     if claim_ids and beat_index == beat_count - 1 and beat_count > 1:
@@ -1709,15 +1748,13 @@ def _select_beat_type_and_focus(
         supports = claim.get("supports") or []
         excerpt = supports[0].get("excerpt", claim.get("text", "")) if supports and isinstance(supports[0], dict) else claim.get("text", "")
         source_id = supports[0].get("source_id", "verified_source") if supports and isinstance(supports[0], dict) else "verified_source"
-        quote = str(excerpt)
-        if len(quote) > 240:
-            boundary = quote.rfind(" ", 0, 241)
-            quote = quote[:boundary].rstrip() if boundary > 0 else quote[:240]
-        return (
-            "quote-card",
-            {"quote_text": quote, "source_id": str(source_id), "claim_id": claim_ids[0]},
-            {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.14, "focus_box": {"x": 0.12, "y": 0.2, "width": 0.76, "height": 0.6}},
-        )
+        quote = _fit_quote_excerpt(str(excerpt))
+        if quote:
+            return (
+                "quote-card",
+                {"quote_text": quote, "source_id": str(source_id), "claim_id": claim_ids[0]},
+                {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.14, "focus_box": {"x": 0.12, "y": 0.2, "width": 0.76, "height": 0.6}},
+            )
 
     # 8. Cold open hook on section 0 beat 0
     if section_index == 0 and beat_index == 0:

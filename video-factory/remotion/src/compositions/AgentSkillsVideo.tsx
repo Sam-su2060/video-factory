@@ -1,5 +1,5 @@
 import { dmSansFontFamily, jetBrainsFontFamily, editorialSerifFontFamily } from "../fonts";
-import { EditorialHeadline } from "../components/EditorialHeadline";
+import { EditorialHeadline, stripEditorialMarkup } from "../components/EditorialHeadline";
 import { validatePrecomputedCodeTokens, type PrecomputedCodeTokens } from "../codeTokens";
 import { validatePrecomputedElkLayout, type PrecomputedElkLayout } from "../elkLayout";
 import { validatePrecomputedTerminalRecording, type PrecomputedTerminalRecording } from "../terminalRecording";
@@ -2336,7 +2336,7 @@ const TerminalPanel: React.FC<{
           textTransform: "uppercase",
         }}
       >
-        <span>{title}</span>
+        <span>{stripEditorialMarkup(title)}</span>
         <span style={{ color: validatedRecording ? "#34d399" : "#22d3ee" }}>
           {validatedRecording ? "Approved sandboxed fixture" : toolLabel}
         </span>
@@ -2639,7 +2639,7 @@ export const SectionVisual: React.FC<{
   const prevBeat = beatIndex > 0 && section.beats ? section.beats[beatIndex - 1] : undefined;
   const beatStart = beat ? beat.start_frame - sectionStartFrame : 0;
   const beatDuration = beat ? beat.end_frame - beat.start_frame : 1;
-  requireTextDensity(section.section_title, 1280, FONT_SIZE_HEADING, 2);
+  requireTextDensity(stripEditorialMarkup(section.section_title), 1280, FONT_SIZE_HEADING, 2);
 
   const enter = spring({
     frame,
@@ -2715,7 +2715,14 @@ export const SectionVisual: React.FC<{
     const item = evidence.find(e => e.claim_id === target?.claim_id && (!target.source_id || e.source_id === target.source_id));
     const receipt = findPreviewReceipt(receipts, target, item);
     return <AbsoluteFill style={{ padding: "48px 96px 24px", display: "flex", flexDirection: "column", gap: 12 }}>
-      <h1 style={{ margin: 0, fontSize: FONT_SIZE_HEADING }}>{section.section_title}</h1>
+      <h1 style={{ margin: 0, fontSize: FONT_SIZE_HEADING }}>
+        <EditorialHeadline
+          text={section.section_title}
+          sansFontFamily={dmSansFontFamily}
+          serifFontFamily={serifFontFamilyFallback}
+          accentColor={theme.secondaryAccent || theme.accent}
+        />
+      </h1>
       {section.content_kind === "illustrative" ? (
         <div data-visual-hint style={visualHintPillStyle(theme.accent)}>
           Illustrative example
@@ -2725,7 +2732,7 @@ export const SectionVisual: React.FC<{
         {!item ? <div data-evidence-missing style={{ fontSize: FONT_SIZE_BODY }}>Evidence unavailable · preview only</div> :
           scene === "evidence-shot" && receipt && evidenceShotLayout(receipt) ? <EvidenceShot receipt={receipt} accent={theme.accent} beatStart={beatStart} /> :
           scene === "quote-card" || scene === "evidence-shot" ? <QuoteCard evidence={item} quote={target?.quote_text || item.excerpt} accent={theme.accent} /> :
-          <KineticStat evidence={item} value={target?.stat_value || ""} label={section.section_title} accent={theme.accent} />}
+          <KineticStat evidence={item} value={target?.stat_value || ""} label={stripEditorialMarkup(section.section_title)} accent={theme.accent} />}
       </CameraFrame>
     </AbsoluteFill>;
   }
@@ -2964,7 +2971,7 @@ export const SectionVisual: React.FC<{
           <BenchmarkChart chart={section.benchmark_chart} accent={theme.accent} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} lightCard={lightCard} />
         ) : null}
         {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && leaderboardMode && section.leaderboard_items ? (
-          <LeaderboardPanel items={section.leaderboard_items} title={section.section_title} accent={theme.accent} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} lightCard={lightCard} />
+          <LeaderboardPanel items={section.leaderboard_items} title={stripEditorialMarkup(section.section_title)} accent={theme.accent} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} lightCard={lightCard} />
         ) : null}
         {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && scorecardMode && section.metric_cards ? (
           <MetricScorecard items={section.metric_cards} accent={theme.accent} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} lightCard={lightCard} />
@@ -2975,7 +2982,7 @@ export const SectionVisual: React.FC<{
           <TerminalPanel
             commands={commandList}
             theme={theme}
-            title={`${section.section_title} Workflow`}
+            title={`${stripEditorialMarkup(section.section_title)} Workflow`}
             toolLabel={toolLabel}
             keyPoints={keyPoints}
             beat={beat}
@@ -3062,7 +3069,7 @@ const ProgressHeader: React.FC<{
           fontFamily: dmSansFontFamily,
         }}
       >
-        <span>{title}</span>
+        <span>{stripEditorialMarkup(title)}</span>
       </div>
       <div style={{ height: 4, background: "rgba(255,255,255,0.1)", borderRadius: 999, overflow: "hidden" }}>
         <div
@@ -3176,7 +3183,12 @@ const IntroSequence: React.FC<{ title: string; subtitle?: string; presenter?: st
         ) : null}
         <div style={{ width: interpolate(accentBar, [0, 1], [0, 120]), height: 5, background: `linear-gradient(90deg, transparent, ${theme.accent})`, borderRadius: 3, boxShadow: `0 0 20px ${theme.accent}` }} />
         <h1 style={{ margin: 0, fontSize: 76, lineHeight: 1.08, letterSpacing: -1.5, fontWeight: 700, color: "#ffffff", fontFamily: dmSansFontFamily, transform: `translateY(${interpolate(titleEnter, [0, 1], [titleTravel, 0])}px)`, opacity: titleEnter, textShadow: "0 12px 40px rgba(0,0,0,0.6)", textAlign: "center", maxWidth: 1400 }}>
-          {title}
+          <EditorialHeadline
+            text={title}
+            sansFontFamily={dmSansFontFamily}
+            serifFontFamily={serifFontFamilyFallback}
+            accentColor={theme.secondaryAccent || theme.accent}
+          />
         </h1>
         {subtitle ? <div style={{ fontSize: 28, fontWeight: 500, color: "rgba(219,234,254,0.85)", letterSpacing: 1.2, fontFamily: dmSansFontFamily, transform: `translateY(${interpolate(subtitleEnter, [0, 1], [subtitleTravel, 0])}px)`, opacity: subtitleEnter, textAlign: "center", maxWidth: 1000 }}>{subtitle}</div> : null}
         <div style={{ width: interpolate(accentBar, [0, 1], [0, 80]), height: 3, background: theme.accent, borderRadius: 2, opacity: 0.6, boxShadow: `0 0 12px ${theme.accent}` }} />

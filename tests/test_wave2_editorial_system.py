@@ -262,7 +262,7 @@ for (const ext of ['.ts', '.tsx']) {
 Module._extensions['.woff2'] = (m, filename) => { m.exports = filename; };
 
 const comp = localRequire(path.resolve('src', 'compositions/AgentSkillsVideo.tsx'));
-const { EditorialHeadline, parseEditorialSegments } = localRequire(path.resolve('src', 'components/EditorialHeadline.tsx'));
+const { EditorialHeadline, parseEditorialSegments, stripEditorialMarkup } = localRequire(path.resolve('src', 'components/EditorialHeadline.tsx'));
 const { VisualMetaphorCard } = localRequire(path.resolve('src', 'scenes/VisualMetaphorCard.tsx'));
 
 const parsed = parseEditorialSegments('Why *Cost* Dropped *Fast*');
@@ -271,10 +271,22 @@ assert.deepEqual(
   [['Why ', false], ['Cost', true], [' Dropped ', false], ['Fast', true]],
 );
 
+const parsedEq = parseEditorialSegments('The Price of ==Superhuman== Promises');
+assert.deepEqual(
+  parsedEq.map((s) => [s.text, s.italic]),
+  [['The Price of ', false], ['Superhuman', true], [' Promises', false]],
+);
+assert.equal(stripEditorialMarkup('Why ==Cost== *Dropped*'), 'Why Cost Dropped');
+
 const headHtml = renderToStaticMarkup(React.createElement(EditorialHeadline, { text: 'Plain Headline *Emphasis*' }));
 assert.ok(headHtml.includes('data-editorial-headline="true"'));
 assert.ok(headHtml.includes('data-editorial-emphasis="true"'));
 assert.ok(!headHtml.includes('*'));
+
+const eqHeadHtml = renderToStaticMarkup(React.createElement(EditorialHeadline, { text: 'The Price of ==Superhuman== Promises' }));
+assert.ok(eqHeadHtml.includes('data-editorial-emphasis="true"'));
+assert.ok(eqHeadHtml.includes('Superhuman'));
+assert.ok(!eqHeadHtml.includes('=='));
 
 const cobalt = comp.getTheme('Demo', 'studio-cobalt');
 const contrast = comp.getTheme('Demo', 'editorial-contrast');
@@ -338,6 +350,51 @@ process.stdout.write('OK\n');
         res = subprocess.run([str(node), "-e", node_script], cwd=REMOTION, capture_output=True, text=True, timeout=30)
         self.assertEqual(0, res.returncode, res.stderr or res.stdout)
         self.assertIn("OK", res.stdout)
+
+    def test_editorial_markup_stripped_from_seo_and_chapters(self) -> None:
+        from video_factory.stages.timeline import strip_editorial_markup, timeline_chapters
+
+        self.assertEqual("The Price of Superhuman Promises", strip_editorial_markup("The Price of ==Superhuman== Promises"))
+        self.assertEqual("Why Cost Dropped", strip_editorial_markup("Why *Cost* ==Dropped=="))
+        self.assertEqual("a == b", strip_editorial_markup("a == b"))
+
+        timing = {
+            "total_duration_frames": 2400,
+            "sections": [
+                {"id": "s1", "section_title": "The Price of ==Superhuman== Promises", "start_frame": 15},
+                {"id": "s2", "section_title": "What Changed: The ==Astra== Engine", "start_frame": 690},
+                {"id": "s3", "section_title": "Inside the *Thinking* Loop", "start_frame": 1380},
+            ],
+        }
+        chapters = timeline_chapters(timing)
+        self.assertEqual(
+            [
+                "00:00 The Price of Superhuman Promises",
+                "00:23 What Changed: The Astra Engine",
+                "00:46 Inside the Thinking Loop",
+            ],
+            chapters,
+        )
+
+        server = load_server_module()
+        seo = server._build_seo_metadata(
+            {
+                "title": "Inside ==GPT-6.3== Astra",
+                "subtitle": "Real *impact* for daily work",
+                "sections": [
+                    {"id": "s1", "section_title": "The Price of ==Superhuman== Promises", "duration_seconds": 20.0},
+                    {"id": "s2", "section_title": "What Changed: The ==Astra== Engine", "duration_seconds": 20.0},
+                    {"id": "s3", "section_title": "Inside the *Thinking* Loop", "duration_seconds": 20.0},
+                ],
+            },
+            topic="GPT-6.3 Astra",
+            duration_minutes=1,
+        )
+        self.assertNotIn("==", seo["youtube_title"])
+        self.assertNotIn("==", seo["youtube_description"])
+        self.assertNotIn("*", seo["youtube_description"])
+        self.assertNotIn("==", seo["pinned_comment"])
+        self.assertTrue(all("==" not in ch and "*" not in ch for ch in seo["chapters"]))
 
 
 if __name__ == "__main__":

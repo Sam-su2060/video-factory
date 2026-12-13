@@ -639,6 +639,22 @@ def _format_chapter_time(seconds: int) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
+_EDITORIAL_MARKUP_RE = re.compile(r"==([^\n=]{1,80})==|\*([^\n*]{1,80})\*")
+
+
+def strip_editorial_markup(text: Any) -> str:
+    """Strip balanced `==phrase==` and `*phrase*` editorial headline markers to plain text."""
+    raw = str(text or "")
+    if "==" not in raw and "*" not in raw:
+        return raw
+
+    def _replace(match: re.Match[str]) -> str:
+        inner = match.group(1) if match.group(1) is not None else match.group(2)
+        return inner if inner and inner.strip() else match.group(0)
+
+    return _EDITORIAL_MARKUP_RE.sub(_replace, raw)
+
+
 def timeline_chapters(timeline_or_timing: dict[str, Any]) -> list[str]:
     """Compute YouTube chapters from authoritative section start frames and total_duration_frames."""
     sections = timeline_or_timing.get("sections", []) if isinstance(timeline_or_timing, dict) else []
@@ -648,7 +664,7 @@ def timeline_chapters(timeline_or_timing: dict[str, Any]) -> list[str]:
         section = entry.get("section", entry) if isinstance(entry, dict) else {}
         start_frame = int(entry.get("start_frame", 0)) if isinstance(entry, dict) else 0
         seconds = 0 if index == 0 else start_frame // FPS
-        title = str(
+        title = strip_editorial_markup(
             entry.get("section_title")
             or section.get("section_title")
             or entry.get("id")

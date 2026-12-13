@@ -6,21 +6,21 @@ export type EditorialTextSegment = {
 };
 
 /**
- * Parse single-asterisk `*emphasis*` spans into safe plain-text segments without HTML injection.
- * Unbalanced asterisks or empty markers remain literal characters.
+ * Parse `==emphasis==` and single-asterisk `*emphasis*` spans into safe plain-text segments
+ * without HTML injection. Unbalanced or empty markers remain literal characters.
  */
 export function parseEditorialSegments(raw: string): EditorialTextSegment[] {
   const input = String(raw || "");
-  if (!input.includes("*")) {
+  if (!input.includes("==") && !input.includes("*")) {
     return input ? [{ text: input, italic: false }] : [];
   }
   const segments: EditorialTextSegment[] = [];
-  const pattern = /\*([^\n*]{1,80})\*/g;
+  const pattern = /==([^\n=]{1,80})==|\*([^\n*]{1,80})\*/g;
   let cursor = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(input)) !== null) {
     const start = match.index;
-    const inner = match[1];
+    const inner = match[1] ?? match[2] ?? "";
     if (!inner.trim()) {
       continue;
     }
@@ -34,6 +34,16 @@ export function parseEditorialSegments(raw: string): EditorialTextSegment[] {
     segments.push({ text: input.slice(cursor), italic: false });
   }
   return segments;
+}
+
+/**
+ * Strip balanced `==emphasis==` and `*emphasis*` markers to plain text while leaving
+ * unbalanced or empty markers literal.
+ */
+export function stripEditorialMarkup(raw: string): string {
+  return parseEditorialSegments(raw)
+    .map((seg) => seg.text)
+    .join("");
 }
 
 export type EditorialHeadlineProps = {

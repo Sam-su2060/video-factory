@@ -1,6 +1,6 @@
 import React from "react";
 import { interpolate, useCurrentFrame } from "remotion";
-import { EditorialHeadline } from "../components/EditorialHeadline";
+import { EditorialHeadline, stripEditorialMarkup } from "../components/EditorialHeadline";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, requireTextDensity } from "../theme/tokens";
 import type { VisualBeat } from "../visualBeats";
 
@@ -37,7 +37,7 @@ export const ChapterStinger: React.FC<{
   const frame = useCurrentFrame();
   const enter = interpolate(frame, [0, 12], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
 
-  requireTextDensity(stinger.chapter_title, compact ? 760 : 1280, compact ? 54 : 68, 2);
+  requireTextDensity(stripEditorialMarkup(stinger.chapter_title), compact ? 760 : 1280, compact ? 54 : 68, 2);
   if (stinger.kicker) {
     requireTextDensity(stinger.kicker, compact ? 760 : 1080, FONT_SIZE_BODY, 2);
   }
