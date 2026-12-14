@@ -116,6 +116,7 @@ export const MotionArchitectureScene: React.FC<{
   beatDuration?: number;
   focusedStageIndex?: number;
   sectionDurationFrames?: number;
+  lightCard?: boolean;
 }> = ({
   variant,
   stages,
@@ -126,6 +127,7 @@ export const MotionArchitectureScene: React.FC<{
   beatDuration = 120,
   focusedStageIndex,
   sectionDurationFrames,
+  lightCard = false,
 }) => {
   const frame = useCurrentFrame();
   const localFrame = Math.max(0, frame - beatStart);
@@ -162,6 +164,7 @@ export const MotionArchitectureScene: React.FC<{
   return (
     <div
       data-scene={variant}
+      data-card-surface={lightCard ? "light" : "dark"}
       data-motion-phase={phaseLabel}
       data-active-stage={items[activeIndex]?.id ?? "none"}
       data-disclosure={disclosureLabel}
@@ -173,9 +176,13 @@ export const MotionArchitectureScene: React.FC<{
         boxSizing: "border-box",
         padding: "28px 34px 30px",
         borderRadius: 28,
-        background: "linear-gradient(155deg, rgba(15, 23, 42, 0.94) 0%, rgba(10, 15, 30, 0.97) 100%)",
-        border: `1.5px solid ${accent}48`,
-        boxShadow: `inset 0 1px 0 rgba(255,255,255,0.12), 0 28px 56px rgba(0,0,0,0.58), 0 0 36px ${accent}1a`,
+        background: lightCard
+          ? "#ffffff"
+          : "linear-gradient(155deg, rgba(15, 23, 42, 0.94) 0%, rgba(10, 15, 30, 0.97) 100%)",
+        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1.5px solid ${accent}48`,
+        boxShadow: lightCard
+          ? "0 24px 60px rgba(0, 0, 0, 0.24)"
+          : `inset 0 1px 0 rgba(255,255,255,0.12), 0 28px 56px rgba(0,0,0,0.58), 0 0 36px ${accent}1a`,
         transform: spec.perspective,
         display: "flex",
         flexDirection: "column",
@@ -192,11 +199,11 @@ export const MotionArchitectureScene: React.FC<{
             style={{
               padding: "8px 18px",
               borderRadius: 999,
-              background: `${accent}24`,
-              border: `1px solid ${accent}77`,
+              background: lightCard ? "#eff6ff" : `${accent}24`,
+              border: lightCard ? "1px solid #bfdbfe" : `1px solid ${accent}77`,
               fontSize: FONT_SIZE_SECONDARY,
               fontWeight: 700,
-              color: "#f8fafc",
+              color: lightCard ? "#1e3a8a" : "#f8fafc",
             }}
           >
             {spec.badge}
@@ -208,30 +215,30 @@ export const MotionArchitectureScene: React.FC<{
               borderRadius: 999,
               background:
                 variant === "motion-failure-recovery" && phaseIndex === 1
-                  ? "rgba(245, 158, 11, 0.22)"
+                  ? (lightCard ? "#fef3c7" : "rgba(245, 158, 11, 0.22)")
                   : variant === "motion-failure-recovery" && phaseIndex === 2
-                    ? "rgba(16, 185, 129, 0.22)"
-                    : "rgba(56, 189, 248, 0.16)",
+                    ? (lightCard ? "#dcfce7" : "rgba(16, 185, 129, 0.22)")
+                    : (lightCard ? "#ecfdf5" : "rgba(56, 189, 248, 0.16)"),
               border:
                 variant === "motion-failure-recovery" && phaseIndex === 1
-                  ? "1px solid #f59e0b"
+                  ? "1px solid #d97706"
                   : variant === "motion-failure-recovery" && phaseIndex === 2
-                    ? "1px solid #10b981"
-                    : `1px solid ${spec.accentSecondary}66`,
+                    ? "1px solid #059669"
+                    : `1px solid ${lightCard ? `${accent}66` : `${spec.accentSecondary}66`}`,
               fontSize: FONT_SIZE_SECONDARY,
               fontWeight: 700,
               color:
                 variant === "motion-failure-recovery" && phaseIndex === 1
-                  ? "#fbbf24"
+                  ? (lightCard ? "#b45309" : "#fbbf24")
                   : variant === "motion-failure-recovery" && phaseIndex === 2
-                    ? "#34d399"
-                    : spec.accentSecondary,
+                    ? (lightCard ? "#047857" : "#34d399")
+                    : (lightCard ? "#047857" : spec.accentSecondary),
             }}
           >
             {phaseLabel}
           </div>
         </div>
-        <div style={{ fontSize: FONT_SIZE_SECONDARY, color: "#cbd5e1", fontWeight: 600 }}>
+        <div style={{ fontSize: FONT_SIZE_SECONDARY, color: lightCard ? "#475569" : "#cbd5e1", fontWeight: 600 }}>
           {claimStatBadge ? claimStatBadge : disclosureLabel}
         </div>
       </div>
@@ -241,16 +248,16 @@ export const MotionArchitectureScene: React.FC<{
         <svg viewBox="0 0 1500 58" style={{ width: "100%", height: 58, overflow: "visible" }}>
           <defs>
             <linearGradient
-              id={`track-grad-${variant}`}
+              id={`track-grad-${variant}-${lightCard ? "light" : "dark"}`}
               gradientUnits="userSpaceOnUse"
               x1="40"
               y1="29"
               x2="1460"
               y2="29"
             >
-              <stop offset="0%" stopColor={accent} stopOpacity="0.35" />
-              <stop offset="50%" stopColor={spec.accentSecondary} stopOpacity="0.95" />
-              <stop offset="100%" stopColor={accent} stopOpacity="0.45" />
+              <stop offset="0%" stopColor={lightCard ? "#2563eb" : accent} stopOpacity={lightCard ? "0.45" : "0.35"} />
+              <stop offset="50%" stopColor={lightCard ? "#059669" : spec.accentSecondary} stopOpacity="0.95" />
+              <stop offset="100%" stopColor={lightCard ? "#2563eb" : accent} stopOpacity={lightCard ? "0.5" : "0.45"} />
             </linearGradient>
           </defs>
           {variant === "motion-failure-recovery" ? (
@@ -266,7 +273,7 @@ export const MotionArchitectureScene: React.FC<{
               <path
                 d="M 40 16 L 1460 16"
                 fill="none"
-                stroke={phaseIndex === 0 ? spec.accentSecondary : "rgba(148,163,184,0.3)"}
+                stroke={phaseIndex === 0 ? (lightCard ? "#2563eb" : spec.accentSecondary) : (lightCard ? "rgba(148,163,184,0.45)" : "rgba(148,163,184,0.3)")}
                 strokeWidth="4"
               />
             </>
@@ -274,7 +281,7 @@ export const MotionArchitectureScene: React.FC<{
             <path
               d="M 40 29 L 1460 29"
               fill="none"
-              stroke={`url(#track-grad-${variant})`}
+              stroke={`url(#track-grad-${variant}-${lightCard ? "light" : "dark"})`}
               strokeWidth="6"
               strokeLinecap="round"
               strokeDasharray="22 14"
@@ -317,8 +324,10 @@ export const MotionArchitectureScene: React.FC<{
                   gap: 24,
                   padding: "16px 24px",
                   borderRadius: 18,
-                  background: active ? "rgba(30, 41, 59, 0.95)" : "rgba(15, 23, 42, 0.72)",
-                  border: active ? `2px solid ${accent}` : "1px solid rgba(148,163,184,0.25)",
+                  background: lightCard ? (active ? "#eff6ff" : "#f8fafc") : (active ? "rgba(30, 41, 59, 0.95)" : "rgba(15, 23, 42, 0.72)"),
+                  border: lightCard
+                    ? (active ? `2px solid ${accent}` : "1.5px solid #e2e8f0")
+                    : (active ? `2px solid ${accent}` : "1px solid rgba(148,163,184,0.25)"),
                   transform: active ? "translateX(8px)" : "translateX(0px)",
                 }}
               >
@@ -327,8 +336,8 @@ export const MotionArchitectureScene: React.FC<{
                     style={{
                       padding: "6px 14px",
                       borderRadius: 12,
-                      background: active ? `${accent}33` : "rgba(51, 65, 85, 0.65)",
-                      color: active ? "#ffffff" : "#cbd5e1",
+                      background: lightCard ? (active ? "#dbeafe" : "#e2e8f0") : (active ? `${accent}33` : "rgba(51, 65, 85, 0.65)"),
+                      color: lightCard ? (active ? "#1e3a8a" : "#334155") : (active ? "#ffffff" : "#cbd5e1"),
                       fontSize: FONT_SIZE_SECONDARY,
                       fontWeight: 700,
                       flexShrink: 0,
@@ -336,15 +345,15 @@ export const MotionArchitectureScene: React.FC<{
                   >
                     {stage.role}
                   </div>
-                  <div style={{ fontSize: FONT_SIZE_BODY, fontWeight: 700, color: "#f8fafc" }}>{stage.label}</div>
+                  <div style={{ fontSize: FONT_SIZE_BODY, fontWeight: 700, color: lightCard ? "#0f172a" : "#f8fafc" }}>{stage.label}</div>
                 </div>
-                <div style={{ width: 280, height: 22, borderRadius: 999, background: "rgba(30,41,59,0.95)", overflow: "hidden", flexShrink: 0 }}>
+                <div style={{ width: 280, height: 22, borderRadius: 999, background: lightCard ? "#e2e8f0" : "rgba(30,41,59,0.95)", overflow: "hidden", flexShrink: 0 }}>
                   <div
                     style={{
                       width: `${Math.round(barRatio * 100)}%`,
                       height: "100%",
                       borderRadius: 999,
-                      background: active ? `linear-gradient(90deg, ${accent}, ${spec.accentSecondary})` : "#64748b",
+                      background: active ? `linear-gradient(90deg, ${accent}, ${lightCard ? "#2563eb" : spec.accentSecondary})` : (lightCard ? "#94a3b8" : "#64748b"),
                     }}
                   />
                 </div>
@@ -365,12 +374,19 @@ export const MotionArchitectureScene: React.FC<{
             const faulted = variant === "motion-failure-recovery" && idx === 0 && phaseIndex >= 1;
             const recovered = variant === "motion-failure-recovery" && idx === items.length - 1 && phaseIndex === 2;
             const borderColor = faulted
-              ? "#f59e0b"
+              ? "#d97706"
               : recovered
-                ? "#10b981"
+                ? "#059669"
                 : active
                   ? accent
-                  : "rgba(148,163,184,0.28)";
+                  : lightCard
+                    ? "#e2e8f0"
+                    : "rgba(148,163,184,0.28)";
+            const rightCornerTag = faulted
+              ? "Isolated"
+              : recovered
+                ? "Active"
+                : (/\d/.test(stage.role) ? "" : `0${idx + 1}`);
             return (
               <div
                 key={stage.id}
@@ -378,9 +394,13 @@ export const MotionArchitectureScene: React.FC<{
                 style={{
                   padding: "22px 26px",
                   borderRadius: 20,
-                  background: active ? "rgba(30, 41, 59, 0.96)" : "rgba(15, 23, 42, 0.78)",
-                  border: active || faulted || recovered ? `2px solid ${borderColor}` : `1px solid ${borderColor}`,
-                  boxShadow: active ? `0 16px 32px rgba(0,0,0,0.42), 0 0 24px ${borderColor}30` : "none",
+                  background: lightCard ? (active ? "#eff6ff" : "#f8fafc") : (active ? "rgba(30, 41, 59, 0.96)" : "rgba(15, 23, 42, 0.78)"),
+                  border: active || faulted || recovered
+                    ? `2px solid ${borderColor}`
+                    : `${lightCard ? "1.5px" : "1px"} solid ${borderColor}`,
+                  boxShadow: lightCard
+                    ? (active ? "0 14px 28px rgba(37, 99, 235, 0.14)" : "0 6px 16px rgba(15, 23, 42, 0.06)")
+                    : (active ? `0 16px 32px rgba(0,0,0,0.42), 0 0 24px ${borderColor}30` : "none"),
                   transform: active ? "translateY(-6px)" : "translateY(0px)",
                   display: "flex",
                   flexDirection: "column",
@@ -392,18 +412,22 @@ export const MotionArchitectureScene: React.FC<{
                     style={{
                       fontSize: FONT_SIZE_SECONDARY,
                       fontWeight: 700,
-                      color: faulted ? "#fbbf24" : recovered ? "#34d399" : active ? accent : "#94a3b8",
+                      color: lightCard
+                        ? (faulted ? "#b45309" : recovered ? "#047857" : active ? "#047857" : "#475569")
+                        : (faulted ? "#fbbf24" : recovered ? "#34d399" : active ? accent : "#94a3b8"),
                       letterSpacing: 1,
                       textTransform: "uppercase",
                     }}
                   >
                     {stage.role}
                   </span>
-                  <span style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: "#cbd5e1" }}>
-                    {faulted ? "Isolated" : recovered ? "Active" : `0${idx + 1}`}
-                  </span>
+                  {rightCornerTag ? (
+                    <span style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: lightCard ? "#64748b" : "#cbd5e1" }}>
+                      {rightCornerTag}
+                    </span>
+                  ) : null}
                 </div>
-                <div style={{ fontSize: FONT_SIZE_BODY, fontWeight: 700, lineHeight: 1.22, color: "#f8fafc" }}>
+                <div style={{ fontSize: FONT_SIZE_BODY, fontWeight: 700, lineHeight: 1.22, color: lightCard ? "#0f172a" : "#f8fafc" }}>
                   {stage.label}
                 </div>
               </div>

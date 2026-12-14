@@ -691,11 +691,42 @@ def format_srt_timestamp(seconds: float) -> str:
 
 def _subtitle_chunks(text: str, duration: float) -> list[str]:
     text = " ".join(text.split())
-    width = max(12, min(83, int(len(text) * 5 / duration)))
-    chunks = []
-    for phrase in textwrap.wrap(text, width=width, break_on_hyphens=False):
-        lines = textwrap.wrap(phrase, width=42, break_on_hyphens=False)
-        chunks.extend("\n".join(lines[i : i + 2]) for i in range(0, len(lines), 2))
+    if not text:
+        return []
+    max_cue_chars = max(24, min(84, int(len(text) * 5.0 / max(float(duration), 0.5))))
+    lines = textwrap.wrap(text, width=42, break_on_hyphens=False)
+    chunks: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        if idx + 1 < len(lines) and (len(lines[idx]) + 1 + len(lines[idx + 1])) <= max_cue_chars:
+            chunks.append(f"{lines[idx]}\n{lines[idx + 1]}")
+            idx += 2
+        else:
+            chunks.append(lines[idx])
+            idx += 1
+
+    # Rebalance any trailing 1-word orphan cue so it never flashes briefly by itself.
+    if len(chunks) >= 2 and len(chunks[-1].split()) == 1:
+        orphan = chunks[-1].strip()
+        prev = chunks[-2]
+        if "\n" not in prev and (len(prev) + 1 + len(orphan)) <= max_cue_chars:
+            chunks[-2] = f"{prev}\n{orphan}"
+            chunks.pop()
+        else:
+            split_prev = prev.rsplit(None, 1)
+            if len(split_prev) == 2 and len(split_prev[0].strip()) > 0:
+                new_prev = split_prev[0].rstrip()
+                moved_word = split_prev[1]
+                joined = f"{moved_word} {orphan}"
+                new_last = joined if len(joined) <= 42 else f"{moved_word}\n{orphan}"
+                if (
+                    len(new_prev.splitlines()) <= 2
+                    and all(len(ln) <= 42 for ln in new_prev.splitlines())
+                    and len(new_last.splitlines()) <= 2
+                    and all(len(ln) <= 42 for ln in new_last.splitlines())
+                ):
+                    chunks[-2] = new_prev
+                    chunks[-1] = new_last
     return chunks
 
 

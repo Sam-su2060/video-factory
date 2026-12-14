@@ -1315,17 +1315,29 @@ def _precompute_section_beat_sync(
 
     # Right-side / chart / leaderboard / scorecard / comparison / table focus
     editorial_clipping = section.get("editorial_clipping")
-    right_items = (
+    structured_editorial_right = (
         (section.get("benchmark_chart") or {}).get("items")
         or section.get("leaderboard_items")
         or section.get("metric_cards")
-        or []
     )
-    if isinstance(editorial_clipping, dict) and str(editorial_clipping.get("excerpt", "")).strip() and isinstance(right_items, list) and right_items:
+    has_editorial = isinstance(editorial_clipping, dict) and bool(str(editorial_clipping.get("excerpt", "")).strip())
+    right_items = (
+        list(structured_editorial_right)
+        if isinstance(structured_editorial_right, list) and structured_editorial_right
+        else (list(section.get("key_points")[:4]) if isinstance(section.get("key_points"), list) else [])
+    )
+    if has_editorial and right_items:
         seq, stats = _assign_section_focus_sequence(
-            beat_texts, [_item_text_for_sync(x) for x in right_items], allow_overview_beat0=True, fallback_sequential=False
+            beat_texts,
+            [_item_text_for_sync(x) for x in right_items],
+            allow_overview_beat0=False,
+            fallback_sequential=True,
+            anti_oscillate=True,
+            ensure_coverage=True,
+            strict_monotonic=True,
         )
         sync_plan["focus_indices"] = seq
+        sync_plan["focus_item_count"] = len(right_items)
         sync_stats = stats
     else:
         benchmark_chart = section.get("benchmark_chart")
@@ -1341,8 +1353,17 @@ def _precompute_section_beat_sync(
         strict_seq = False
         if isinstance(stat_contrast, dict) and str(stat_contrast.get("before_value", "")).strip() and str(stat_contrast.get("after_value", "")).strip():
             focus_items = [
-                str(stat_contrast.get("before_label") or "Before").strip(),
-                str(stat_contrast.get("after_label") or "After").strip(),
+                f"{stat_contrast.get('before_label') or 'Before'} {stat_contrast.get('before_value') or ''}".strip(),
+                " ".join(
+                    part
+                    for part in (
+                        str(stat_contrast.get("after_label") or "After").strip(),
+                        str(stat_contrast.get("after_value") or "").strip(),
+                        str(stat_contrast.get("delta_badge") or "").strip(),
+                        str(stat_contrast.get("kicker") or "").strip(),
+                    )
+                    if part
+                ),
             ]
             strict_seq = True
         elif isinstance(quote_wall, list) and len(quote_wall) >= 1:
@@ -1417,6 +1438,7 @@ def _precompute_section_beat_sync(
         has_primary_insight_panel = bool(
             (isinstance(section.get("comparison_items"), list) and len(section["comparison_items"]) >= 2)
             or (isinstance(section.get("table_rows"), list) and section["table_rows"])
+            or (has_editorial and not structured_editorial_right)
             or str(section.get("code") or "").strip()
             or str(section.get("config_snippet") or "").strip()
             or commands
@@ -1605,18 +1627,28 @@ def _select_beat_type_and_focus(
     # 5. Editorial split, benchmark chart, leaderboard, or metric scorecard
     editorial_clipping = section.get("editorial_clipping")
     if isinstance(editorial_clipping, dict) and str(editorial_clipping.get("excerpt", "")).strip():
-        right_items = (
+        structured_right = (
             (section.get("benchmark_chart") or {}).get("items")
             or section.get("leaderboard_items")
             or section.get("metric_cards")
-            or []
         )
+        if isinstance(structured_right, list) and structured_right:
+            right_items = structured_right
+            using_kp_right = False
+        else:
+            right_items = key_points[:4] if key_points else []
+            using_kp_right = bool(right_items)
         total_items = len(right_items) if isinstance(right_items, list) else 0
         target_payload: dict[str, Any] = {"total_items": total_items}
         if matched_focus is not None and total_items > 0:
             target_payload["focus_index"] = min(total_items - 1, matched_focus)
         elif not isinstance(focus_seq, list) and total_items > 0:
             target_payload["focus_index"] = min(total_items - 1, beat_index)
+        if using_kp_right and key_points:
+            if matched_kp is not None:
+                target_payload["key_point_index"] = min(total_items - 1, matched_kp)
+            elif "focus_index" in target_payload:
+                target_payload["key_point_index"] = target_payload["focus_index"]
         return (
             "editorial-split",
             target_payload,

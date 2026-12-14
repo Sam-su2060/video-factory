@@ -293,7 +293,9 @@ def derive_vs_labels(topic: str, entities: list[str] | None = None) -> tuple[str
 def sanitize_visual_prompt(value: Any, *, max_chars: int = MAX_CUSTOM_PROMPT_CHARS) -> str:
     if not isinstance(value, str):
         return ""
-    cleaned = " ".join(value.split()).strip()
+    cleaned = re.sub(r"==([^=\n]+)==", r"\1", value)
+    cleaned = re.sub(r"\*([^*\n]+)\*", r"\1", cleaned)
+    cleaned = " ".join(cleaned.split()).strip()
     return cleaned[:max_chars]
 
 

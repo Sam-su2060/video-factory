@@ -142,6 +142,60 @@ def _estimate_wrapped_lines(text: str, width_px: float, font_size: float) -> int
     return total
 
 
+_ADVERSE_METRIC_RE = re.compile(
+    r"\b(?:cost|costs|price|pricing|spend|spending|bill|bills|billing|expense|expenses|"
+    r"latency|delay|delays|lag|error|errors|risk|risks|overhead|slower|expensive|failure)\b",
+    re.IGNORECASE,
+)
+_POSITIVE_METRIC_RE = re.compile(
+    r"\b(?:accuracy|speed|score|reliability|throughput|efficiency|success|faster|pass)\b",
+    re.IGNORECASE,
+)
+_KP_STOPWORDS = {
+    "with", "from", "that", "this", "what", "when", "where", "your", "into", "over",
+    "more", "less", "than", "then", "very", "most", "some", "each", "only", "just",
+    "have", "will", "about", "real", "user", "users", "high", "poor", "daily",
+}
+_OFFICIAL_SOURCE_CLAIM_RE = re.compile(
+    r"\b(?:system card|model card|official|report|paper|whitepaper|disclosure|blog|docs|technical report)\b",
+    re.IGNORECASE,
+)
+
+
+def infer_stat_contrast_tone(delta_badge: Any, kicker: Any) -> str:
+    """Infer 'warning' vs 'positive' tone when a stat_contrast badge/kicker signals regression."""
+    delta = str(delta_badge or "").strip()
+    kick = str(kicker or "").strip()
+    combined = f"{delta} {kick}".lower()
+    if re.search(r"(?:\+|\bx\b|\bmore\b|\bhigher\b|\bslower\b|\bup\b|\bincrease)", combined) and _ADVERSE_METRIC_RE.search(combined):
+        return "warning"
+    if ("-" in delta or re.search(r"\b(?:lower|drop|worse|down|decrease)\b", combined)) and _POSITIVE_METRIC_RE.search(combined):
+        return "warning"
+    if re.search(r"\b(?:higher cost|more expensive|slower|costlier)\b", combined):
+        return "warning"
+    return "positive"
+
+
+def _key_point_supported_in_narration(key_point: str, haystack: str) -> bool:
+    clean = " ".join(str(key_point or "").strip().lower().split())
+    if len(clean) < 2 or clean in haystack:
+        return True
+    tokens = [tok for tok in re.findall(r"[a-z0-9]{4,}", clean) if tok not in _KP_STOPWORDS]
+    if not tokens:
+        tokens = [tok for tok in re.findall(r"[a-z0-9]{3,}", clean) if tok not in {"the", "and", "for"}]
+    if not tokens:
+        return True
+    hay_words = re.findall(r"[a-z0-9]{3,}", haystack)
+    for tok in tokens:
+        if tok in haystack:
+            return True
+        if len(tok) >= 5:
+            stem = tok[:5]
+            if any(hw.startswith(stem) for hw in hay_words):
+                return True
+    return False
+
+
 def _item_labels_for_section(section: dict[str, Any]) -> tuple[str, list[str]]:
     """Return (panel_kind, primary_labels) for visible structured panels."""
     sc = section.get("stat_contrast")
@@ -164,6 +218,20 @@ def _item_labels_for_section(section: dict[str, Any]) -> tuple[str, list[str]]:
             for r in board["rounds"][:5]
             if isinstance(r, dict)
         ]
+    ec = section.get("editorial_clipping")
+    if isinstance(ec, dict) and str(ec.get("excerpt") or "").strip():
+        bench = section.get("benchmark_chart")
+        lb = section.get("leaderboard_items")
+        mc = section.get("metric_cards")
+        kps = section.get("key_points")
+        if isinstance(bench, dict) and isinstance(bench.get("items"), list) and len(bench["items"]) >= 2:
+            return "editorial", [str(it.get("label") or it.get("name") or "").strip() for it in bench["items"] if isinstance(it, dict)]
+        if isinstance(lb, list) and len(lb) >= 2:
+            return "editorial", [str(it.get("name") or it.get("label") or "").strip() for it in lb if isinstance(it, dict)]
+        if isinstance(mc, list) and len(mc) >= 2:
+            return "editorial", [str(it.get("label") or it.get("title") or "").strip() for it in mc if isinstance(it, dict)]
+        if isinstance(kps, list) and kps:
+            return "editorial", [str(k).strip() for k in kps[:4] if str(k).strip()]
     comparisons = section.get("comparison_items")
     if isinstance(comparisons, list) and len(comparisons) >= 2:
         return "comparison", [str(it.get("label") or it.get("value") or "").strip() for it in comparisons if isinstance(it, dict)]
@@ -519,6 +587,53 @@ def verify_pre_tts_plan(
                         scene_type=panel_kind,
                         details={"unvisited_indices": missing_idx},
                     )
+
+        # 2b. Visible key_points narration parity + ungrounded official editorial quote check
+        raw_kps = section.get("key_points") if isinstance(section.get("key_points"), list) else []
+        title_and_text_lower = f"{str(section.get('section_title') or '').lower()} {text_lower}"
+        displays_kp = (
+            (hint in {"concept", "motion", "comparison", "table"} or panel_kind in {"comparison", "table"})
+            and panel_kind != "editorial"
+        )
+        if displays_kp and raw_kps:
+            kp_limit = 3 if (hint in {"comparison", "table"} or panel_kind in {"comparison", "table"}) else 4
+            unspoken_kps = [
+                str(kp).strip()
+                for kp in raw_kps[:kp_limit]
+                if str(kp).strip() and not _key_point_supported_in_narration(str(kp), title_and_text_lower)
+            ]
+            if unspoken_kps:
+                kp_severity = "error" if len(text.split()) >= 25 else "warning"
+                add_anomaly(
+                    "visual_narration_parity_gap",
+                    "content_fixable",
+                    kp_severity,
+                    f"Section {sid} displays key_points not explained in narration: {unspoken_kps[:4]}",
+                    section_index=idx,
+                    section_id=sid,
+                    scene_type=panel_kind or hint,
+                    details={"missing_key_points": unspoken_kps[:4]},
+                )
+
+        ec_obj = section.get("editorial_clipping")
+        if (
+            claims
+            and content_kind(section) != "illustrative"
+            and isinstance(ec_obj, dict)
+            and str(ec_obj.get("excerpt") or "").strip()
+        ):
+            src_lbl = str(ec_obj.get("source_label") or "").strip()
+            if _OFFICIAL_SOURCE_CLAIM_RE.search(src_lbl) and not (section.get("claim_ids") or []):
+                add_anomaly(
+                    "ungrounded_editorial_quote",
+                    "content_fixable",
+                    "error",
+                    f"Section {sid} cites official editorial source {src_lbl!r} with no linked claim_ids",
+                    section_index=idx,
+                    section_id=sid,
+                    scene_type="editorial",
+                    details={"source_label": src_lbl},
+                )
 
         # 3. InsightList & concept/motion key_point_index monotonic order + coverage check
         key_points = section.get("key_points") if isinstance(section.get("key_points"), list) else []
@@ -1193,6 +1308,7 @@ def build_section_repair_prompt(
             "visual_hint": sec.get("visual_hint", "concept"),
             "content_kind": content_kind(sec),
             "claim_ids": list(sec.get("claim_ids") or []),
+            "original_word_count": len(str(sec.get("text") or "").split()),
             "text": sec.get("text", ""),
             "key_points": list(sec.get("key_points") or []),
             "anomalies": [
@@ -1217,11 +1333,12 @@ def build_section_repair_prompt(
         "Fix ONLY the anomalies listed on each section.\n"
         "IMMUTABLE RULES:\n"
         "1. Preserve each section's 'id', 'visual_hint', 'content_kind', and 'claim_ids' unchanged.\n"
-        "2. Do NOT invent new facts, benchmarks, versions, or sources. Keep illustrative examples explicitly disclosed.\n"
-        "3. For visual_narration_parity_gap / visual_item_unvisited: explicitly narrate every visible comparison card label, table row, chart bar, or metric card in 'text' in the same order shown.\n"
+        "2. Do NOT invent new facts, benchmarks, versions, or sources. Keep illustrative examples explicitly disclosed. For ungrounded_editorial_quote, rewrite as clearly disclosed illustrative/explanatory or quote only verified claim_ids.\n"
+        "3. For visual_narration_parity_gap / visual_item_unvisited: explicitly narrate every visible comparison card label, table row, chart bar, metric card, or key_point in 'text' in the same order shown, and keep 'key_points' aligned with what 'text' actually narrates (remove or rewrite unspoken bullets).\n"
         "4. For text_density_overflow: shorten comparison 'value' (<=4 words), 'detail' (<=12 words), table cells (<=6 words), key_points (<=7 words), scoreboard names (<=36 chars) / round notes (<=70 chars), quote_wall quotes (<=170 chars), editorial excerpts (<=290 chars), and kickers (<=105 chars).\n"
         "5. For placeholder_or_banned_prose: remove banned marketing buzzwords and replace placeholder diagram labels ('Node A', 'Service 1') or generic commands ('monitoring-tool').\n"
         "6. For duration_budget_drift: expand or trim narration word counts cleanly to match the target duration.\n"
+        "7. PRESERVE NARRATION LENGTH: Unless fixing duration_budget_drift, keep each repaired section's 'text' within +-25% of its original_word_count (never collapse a full section down to a single short sentence when tightening visual card text).\n"
         f"CLAIM CATALOG: {json.dumps(catalog, ensure_ascii=True)}\n"
         "Return ONLY valid JSON: {\"sections\": [{\"id\": \"...\", \"text\": \"...\", ...repaired optional fields...}]}\n"
         f"FAILING SECTIONS: {json.dumps(packets, ensure_ascii=True)}"
@@ -1237,6 +1354,7 @@ def apply_targeted_section_repairs(
     allowed_ids: list[str],
     *,
     claim_catalog: Any = None,
+    allow_length_shrink: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str], list[str]]:
     """Transactionally merge valid repaired section fields while preserving immutable metadata."""
     if not isinstance(repaired_payload, dict) or not isinstance(repaired_payload.get("sections"), list):
@@ -1278,6 +1396,13 @@ def apply_targeted_section_repairs(
         if not isinstance(new_text, str) or not new_text.strip():
             updated.append(deepcopy(sec))
             rejected.append(f"{sid}:empty_repaired_text")
+            continue
+
+        orig_words = len(str(sec.get("text") or "").split())
+        new_words = len(new_text.strip().split())
+        if not allow_length_shrink and orig_words >= 30 and new_words < max(20, int(orig_words * 0.55)):
+            updated.append(deepcopy(sec))
+            rejected.append(f"{sid}:narration_collapsed")
             continue
 
         merged = deepcopy(sec)
@@ -1376,6 +1501,8 @@ def apply_targeted_section_repairs(
                 tone = str(raw_sc.get("tone") or "").strip().lower()
                 if tone in {"positive", "warning", "neutral"}:
                     sc_out["tone"] = tone
+                else:
+                    sc_out["tone"] = infer_stat_contrast_tone(db, kk)
                 merged["stat_contrast"] = sc_out
         if isinstance(cand.get("quote_wall"), list) and cand["quote_wall"]:
             valid_qw = []

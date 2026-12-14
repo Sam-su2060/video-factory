@@ -134,6 +134,7 @@ export type VideoTheme = {
   cardMuted?: string;
   cardBorder?: string;
   secondaryAccent?: string;
+  headlineItalicColor?: string;
   creamBg?: string;
 };
 
@@ -310,6 +311,7 @@ export const THEME_PALETTES: Record<string, VideoTheme> = {
     cardMuted: "#475569",
     cardBorder: "rgba(15, 23, 42, 0.12)",
     secondaryAccent: "#f59e0b",
+    headlineItalicColor: "#fbbf24",
     creamBg: "#f5f2ea",
   },
   "studio-cobalt": {
@@ -322,6 +324,7 @@ export const THEME_PALETTES: Record<string, VideoTheme> = {
     cardMuted: "#475569",
     cardBorder: "rgba(15, 23, 42, 0.10)",
     secondaryAccent: "#e05a47",
+    headlineItalicColor: "#fde68a",
     creamBg: "#f5f2ea",
   },
 };
@@ -413,19 +416,59 @@ const DIAGRAM_KIND_STYLES: Record<string, { palette: keyof typeof DIAGRAM_TONE_S
   internet: { palette: "amber", roleLabel: "INTERNET" },
 };
 
-const resolveDiagramNodeStyle = (node: { kind?: string; tone?: string }, index: number) => {
+const LIGHT_DIAGRAM_TONE_STYLES = {
+  control: {
+    border: "#2563eb",
+    glow: "rgba(37, 99, 235, 0.18)",
+    bg: "#eff6ff",
+    pillBg: "#dbeafe",
+    pillText: "#1d4ed8",
+    role: "Control",
+    marker: "diag-arrow-control",
+  },
+  infra: {
+    border: "#4f46e5",
+    glow: "rgba(79, 70, 229, 0.18)",
+    bg: "#eef2ff",
+    pillBg: "#e0e7ff",
+    pillText: "#4338ca",
+    role: "Engine",
+    marker: "diag-arrow-infra",
+  },
+  workload: {
+    border: "#059669",
+    glow: "rgba(5, 150, 105, 0.18)",
+    bg: "#ecfdf5",
+    pillBg: "#d1fae5",
+    pillText: "#047857",
+    role: "Data",
+    marker: "diag-arrow-workload",
+  },
+  amber: {
+    border: "#d97706",
+    glow: "rgba(217, 119, 6, 0.18)",
+    bg: "#fffbeb",
+    pillBg: "#fef3c7",
+    pillText: "#b45309",
+    role: "External",
+    marker: "diag-arrow-amber",
+  },
+} as const;
+
+const resolveDiagramNodeStyle = (node: { kind?: string; tone?: string }, index: number, lightCard = false) => {
+  const paletteMap = lightCard ? LIGHT_DIAGRAM_TONE_STYLES : DIAGRAM_TONE_STYLES;
   const kind = (node.kind || "").trim().toLowerCase();
   if (kind && DIAGRAM_KIND_STYLES[kind]) {
     const spec = DIAGRAM_KIND_STYLES[kind];
-    return { ...DIAGRAM_TONE_STYLES[spec.palette], roleLabel: spec.roleLabel };
+    return { ...paletteMap[spec.palette], roleLabel: spec.roleLabel };
   }
   const tone = node.tone;
   if (tone === "control" || tone === "infra" || tone === "workload") {
-    const base = DIAGRAM_TONE_STYLES[tone];
+    const base = paletteMap[tone];
     return { ...base, roleLabel: base.role.toUpperCase() };
   }
   const cycle = ["control", "infra", "workload", "amber"] as const;
-  const fallback = DIAGRAM_TONE_STYLES[cycle[index % cycle.length]];
+  const fallback = paletteMap[cycle[index % cycle.length]];
   return { ...fallback, roleLabel: fallback.role.toUpperCase() };
 };
 
@@ -434,6 +477,13 @@ const SEMANTIC_CARD_PALETTE = [
   { border: "#38bdf8", text: "#7dd3fc", glow: "rgba(56, 189, 248, 0.24)", bg: "rgba(56, 189, 248, 0.08)" },
   { border: "#818cf8", text: "#c7d2fe", glow: "rgba(129, 140, 248, 0.24)", bg: "rgba(129, 140, 248, 0.08)" },
   { border: "#34d399", text: "#6ee7b7", glow: "rgba(52, 211, 153, 0.24)", bg: "rgba(52, 211, 153, 0.08)" },
+] as const;
+
+const LIGHT_CONCEPT_PALETTE = [
+  { border: "#059669", text: "#047857", bg: "#ecfdf5" },
+  { border: "#2563eb", text: "#1d4ed8", bg: "#eff6ff" },
+  { border: "#d97706", text: "#b45309", bg: "#fffbeb" },
+  { border: "#dc2626", text: "#b91c1c", bg: "#fef2f2" },
 ] as const;
 
 const toPascalCase = (str: string) => {
@@ -1138,6 +1188,7 @@ const ConceptPanel: React.FC<{
   visible.forEach(point => requireTextDensity(point, 560, FONT_SIZE_BODY, 2));
   const iconMap = icons as Record<string, LucideIcon>;
   const IconComponent = iconMap[toPascalCase(iconName)] ?? icons.Zap;
+  const lightCard = isLightCardTheme(theme);
   const hasFocus = beat?.focal_target?.key_point_index !== undefined && beat?.focal_target?.key_point_index !== null;
   const activePoint = hasFocus
     ? Math.min(Math.max(0, visible.length - 1), beat!.focal_target!.key_point_index!)
@@ -1155,15 +1206,16 @@ const ConceptPanel: React.FC<{
     return (
       <div
         data-concept-layout="step-timeline"
+        data-card-surface={lightCard ? "light" : "dark"}
         style={{
           width: "100%",
           maxWidth: 1600,
           minHeight: 460,
           borderRadius: 24,
           padding: "30px 36px",
-          border: `1.5px solid ${theme.accent}45`,
-          background: "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
-          boxShadow: `0 28px 70px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.1)`,
+          border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1.5px solid ${theme.accent}45`,
+          background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
+          boxShadow: lightCard ? "0 24px 60px rgba(0, 0, 0, 0.24)" : `0 28px 70px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.1)`,
           display: "flex",
           flexDirection: "column",
           justifyContent: "center",
@@ -1175,6 +1227,7 @@ const ConceptPanel: React.FC<{
           const isFocused = rev.isRevealed && hasFocus && index === activePoint;
           const isDimmed = rev.isRevealed && hasFocus && index !== activePoint;
           const pal = SEMANTIC_CARD_PALETTE[index % SEMANTIC_CARD_PALETTE.length];
+          const lpal = LIGHT_CONCEPT_PALETTE[index % LIGHT_CONCEPT_PALETTE.length];
           return (
             <div
               key={`${point}-${index}`}
@@ -1186,10 +1239,16 @@ const ConceptPanel: React.FC<{
                 gap: 24,
                 padding: "18px 24px",
                 borderRadius: 18,
-                background: isFocused ? `linear-gradient(90deg, ${pal.bg}, rgba(11, 20, 40, 0.94))` : "rgba(11, 20, 40, 0.84)",
-                border: `1.5px solid ${isFocused ? pal.border : `${pal.border}55`}`,
-                boxShadow: isFocused ? `0 0 26px ${pal.glow}` : "0 10px 24px rgba(0,0,0,0.28)",
-                opacity: rev.isRevealed ? rev.opacityScale * (isDimmed ? 0.72 : 1) : 0,
+                background: lightCard
+                  ? (isFocused ? lpal.bg : "#f8fafc")
+                  : (isFocused ? `linear-gradient(90deg, ${pal.bg}, rgba(11, 20, 40, 0.94))` : "rgba(11, 20, 40, 0.84)"),
+                border: lightCard
+                  ? `2px solid ${isFocused ? lpal.border : "#e2e8f0"}`
+                  : `1.5px solid ${isFocused ? pal.border : `${pal.border}55`}`,
+                boxShadow: lightCard
+                  ? (isFocused ? "0 12px 24px rgba(37, 99, 235, 0.12)" : "0 4px 12px rgba(15, 23, 42, 0.05)")
+                  : (isFocused ? `0 0 26px ${pal.glow}` : "0 10px 24px rgba(0,0,0,0.28)"),
+                opacity: rev.isRevealed ? rev.opacityScale * (isDimmed ? 0.65 : 1) : 0,
                 transform: `translateY(${rev.slideY}px)`,
               }}
             >
@@ -1202,19 +1261,19 @@ const ConceptPanel: React.FC<{
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  background: isFocused ? pal.border : pal.bg,
-                  border: `1px solid ${pal.border}88`,
-                  color: isFocused ? "#050a18" : pal.text,
+                  background: lightCard ? (isFocused ? lpal.border : "#e2e8f0") : (isFocused ? pal.border : pal.bg),
+                  border: lightCard ? "none" : `1px solid ${pal.border}88`,
+                  color: lightCard ? (isFocused ? "#ffffff" : "#334155") : (isFocused ? "#050a18" : pal.text),
                   fontSize: FONT_SIZE_SECONDARY,
                   fontWeight: 800,
                 }}
               >
                 0{index + 1}
               </div>
-              <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: "#f8fafc", flex: 1 }}>
+              <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: lightCard ? "#0f172a" : "#f8fafc", flex: 1 }}>
                 {point}
               </div>
-              <IconComponent size={32} color={isFocused ? pal.text : "#94a3b8"} strokeWidth={1.8} />
+              <IconComponent size={32} color={isFocused ? (lightCard ? lpal.text : pal.text) : (lightCard ? "#64748b" : "#94a3b8")} strokeWidth={1.8} />
             </div>
           );
         })}
@@ -1225,21 +1284,23 @@ const ConceptPanel: React.FC<{
   if (variant === "spotlight-grid") {
     const [lead, ...supporting] = visible;
     const leadPal = SEMANTIC_CARD_PALETTE[1];
+    const leadLight = LIGHT_CONCEPT_PALETTE[1];
     const leadRev = cardReveal(0);
     const leadFocused = leadRev.isRevealed && hasFocus && activePoint === 0;
     const leadDimmed = leadRev.isRevealed && hasFocus && activePoint !== 0;
     return (
       <div
         data-concept-layout="spotlight-grid"
+        data-card-surface={lightCard ? "light" : "dark"}
         style={{
           width: "100%",
           maxWidth: 1600,
           minHeight: 460,
           borderRadius: 24,
           padding: "30px 34px",
-          border: `1.5px solid ${theme.accent}45`,
-          background: "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
-          boxShadow: `0 28px 70px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.1)`,
+          border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1.5px solid ${theme.accent}45`,
+          background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
+          boxShadow: lightCard ? "0 24px 60px rgba(0, 0, 0, 0.24)" : `0 28px 70px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.1)`,
           display: "flex",
           flexDirection: "column",
           justifyContent: "space-between",
@@ -1255,10 +1316,16 @@ const ConceptPanel: React.FC<{
             gap: 28,
             padding: "26px 30px",
             borderRadius: 20,
-            background: `linear-gradient(135deg, ${leadPal.bg}, rgba(11,20,40,0.95))`,
-            border: `1.5px solid ${leadFocused || !hasFocus ? `${leadPal.border}99` : `${leadPal.border}44`}`,
-            boxShadow: leadFocused || !hasFocus ? `0 0 28px ${leadPal.glow}` : "0 10px 24px rgba(0,0,0,0.28)",
-            opacity: leadRev.isRevealed ? leadRev.opacityScale * (leadDimmed ? 0.72 : 1) : 0,
+            background: lightCard
+              ? (leadFocused ? leadLight.bg : "#f8fafc")
+              : `linear-gradient(135deg, ${leadPal.bg}, rgba(11,20,40,0.95))`,
+            border: lightCard
+              ? `2px solid ${leadFocused || !hasFocus ? theme.accent : "#e2e8f0"}`
+              : `1.5px solid ${leadFocused || !hasFocus ? `${leadPal.border}99` : `${leadPal.border}44`}`,
+            boxShadow: lightCard
+              ? (leadFocused ? "0 12px 24px rgba(37, 99, 235, 0.12)" : "0 6px 16px rgba(15, 23, 42, 0.05)")
+              : (leadFocused || !hasFocus ? `0 0 28px ${leadPal.glow}` : "0 10px 24px rgba(0,0,0,0.28)"),
+            opacity: leadRev.isRevealed ? leadRev.opacityScale * (leadDimmed ? 0.65 : 1) : 0,
             transform: `translateY(${leadRev.slideY}px)`,
           }}
         >
@@ -1271,17 +1338,17 @@ const ConceptPanel: React.FC<{
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              background: "rgba(7,13,28,0.92)",
-              border: `1.5px solid ${leadPal.border}88`,
+              background: lightCard ? "#ffffff" : "rgba(7,13,28,0.92)",
+              border: lightCard ? `1.5px solid ${theme.accent}` : `1.5px solid ${leadPal.border}88`,
             }}
           >
-            <IconComponent size={48} color={leadPal.text} strokeWidth={1.8} />
+            <IconComponent size={48} color={lightCard ? theme.accent : leadPal.text} strokeWidth={1.8} />
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: leadPal.text }}>
-              Core Signal
+            <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: lightCard ? leadLight.text : leadPal.text }}>
+              Key Takeaway
             </div>
-            <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 800, color: "#f8fafc" }}>{lead || "Overview"}</div>
+            <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 800, color: lightCard ? "#0f172a" : "#f8fafc" }}>{lead || "Overview"}</div>
           </div>
         </div>
         {supporting.length > 0 ? (
@@ -1291,6 +1358,7 @@ const ConceptPanel: React.FC<{
               const isFocused = supRev.isRevealed && hasFocus && index + 1 === activePoint;
               const isDimmed = supRev.isRevealed && hasFocus && index + 1 !== activePoint;
               const pal = SEMANTIC_CARD_PALETTE[(index + 2) % SEMANTIC_CARD_PALETTE.length];
+              const lpal = LIGHT_CONCEPT_PALETTE[(index + 2) % LIGHT_CONCEPT_PALETTE.length];
               return (
                 <div
                   key={`${point}-${index}`}
@@ -1300,20 +1368,26 @@ const ConceptPanel: React.FC<{
                     minHeight: 150,
                     borderRadius: 18,
                     padding: "20px 22px",
-                    background: isFocused ? `linear-gradient(180deg, ${pal.bg}, rgba(11,20,40,0.94))` : "rgba(11,20,40,0.88)",
-                    border: `1.5px solid ${isFocused ? pal.border : `${pal.border}55`}`,
-                    boxShadow: isFocused ? `0 0 24px ${pal.glow}` : "0 12px 24px rgba(0,0,0,0.3)",
-                    opacity: supRev.isRevealed ? supRev.opacityScale * (isDimmed ? 0.72 : 1) : 0,
+                    background: lightCard
+                      ? (isFocused ? lpal.bg : "#f8fafc")
+                      : (isFocused ? `linear-gradient(180deg, ${pal.bg}, rgba(11,20,40,0.94))` : "rgba(11,20,40,0.88)"),
+                    border: lightCard
+                      ? `2px solid ${isFocused ? theme.accent : "#e2e8f0"}`
+                      : `1.5px solid ${isFocused ? pal.border : `${pal.border}55`}`,
+                    boxShadow: lightCard
+                      ? (isFocused ? "0 12px 24px rgba(37, 99, 235, 0.12)" : "0 6px 16px rgba(15, 23, 42, 0.05)")
+                      : (isFocused ? `0 0 24px ${pal.glow}` : "0 12px 24px rgba(0,0,0,0.3)"),
+                    opacity: supRev.isRevealed ? supRev.opacityScale * (isDimmed ? 0.65 : 1) : 0,
                     transform: `translateY(${supRev.slideY}px)`,
                     display: "flex",
                     flexDirection: "column",
                     justifyContent: "space-between",
                   }}
                 >
-                  <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: pal.text }}>
-                    Signal {index + 2}
+                  <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: lightCard ? (isFocused ? "#047857" : lpal.text) : pal.text }}>
+                    Takeaway {index + 2}
                   </div>
-                  <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: "#f8fafc" }}>{point}</div>
+                  <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: lightCard ? "#0f172a" : "#f8fafc" }}>{point}</div>
                 </div>
               );
             })}
@@ -1326,15 +1400,16 @@ const ConceptPanel: React.FC<{
   return (
     <div
       data-concept-layout="split-signals"
+      data-card-surface={lightCard ? "light" : "dark"}
       style={{
         width: "100%",
         maxWidth: 1600,
         minHeight: 460,
         borderRadius: 24,
         overflow: "hidden",
-        border: `1.5px solid ${theme.accent}45`,
-        background: "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
-        boxShadow: `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18, inset 0 1px 0 rgba(255,255,255,0.1)`,
+        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1.5px solid ${theme.accent}45`,
+        background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
+        boxShadow: lightCard ? "0 24px 60px rgba(0, 0, 0, 0.24)" : `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18, inset 0 1px 0 rgba(255,255,255,0.1)`,
         display: "grid",
         gridTemplateColumns: "220px 1fr",
       }}
@@ -1342,11 +1417,11 @@ const ConceptPanel: React.FC<{
       <div
         style={{
           padding: "34px 28px",
-          borderRight: "1px solid rgba(255,255,255,0.08)",
+          borderRight: lightCard ? "1px solid #e2e8f0" : "1px solid rgba(255,255,255,0.08)",
           display: "flex",
           flexDirection: "column",
           justifyContent: "space-between",
-          background: `radial-gradient(circle at top left, ${theme.accent}24, transparent 58%)`,
+          background: lightCard ? "#f8fafc" : `radial-gradient(circle at top left, ${theme.accent}24, transparent 58%)`,
         }}
       >
         <div
@@ -1357,15 +1432,15 @@ const ConceptPanel: React.FC<{
             alignItems: "center",
             justifyContent: "center",
             borderRadius: 32,
-            border: `1.5px solid ${theme.accent}66`,
-            background: "rgba(11,20,40,0.9)",
-            boxShadow: `0 12px 30px rgba(0,0,0,0.35), 0 0 40px ${theme.accent}1a`,
+            border: lightCard ? `1.5px solid ${theme.accent}` : `1.5px solid ${theme.accent}66`,
+            background: lightCard ? "#ffffff" : "rgba(11,20,40,0.9)",
+            boxShadow: lightCard ? "0 10px 24px rgba(15, 23, 42, 0.08)" : `0 12px 30px rgba(0,0,0,0.35), 0 0 40px ${theme.accent}1a`,
           }}
         >
           <IconComponent size={74} color={theme.accent} strokeWidth={1.6} />
         </div>
-        <div style={{ fontSize: FONT_SIZE_SECONDARY, lineHeight: 1.6, color: "rgba(226,232,240,0.88)", fontWeight: 700, letterSpacing: 1.8, textTransform: "uppercase" }}>
-          Key Signals
+        <div style={{ fontSize: FONT_SIZE_SECONDARY, lineHeight: 1.6, color: lightCard ? "#334155" : "rgba(226,232,240,0.88)", fontWeight: 700, letterSpacing: 1.8, textTransform: "uppercase" }}>
+          Key Takeaways
         </div>
       </div>
       <div style={{ padding: "34px 32px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 18 }}>
@@ -1374,6 +1449,7 @@ const ConceptPanel: React.FC<{
           const isFocused = rev.isRevealed && hasFocus && index === activePoint;
           const isDimmed = rev.isRevealed && hasFocus && index !== activePoint;
           const pal = SEMANTIC_CARD_PALETTE[index % SEMANTIC_CARD_PALETTE.length];
+          const lpal = LIGHT_CONCEPT_PALETTE[index % LIGHT_CONCEPT_PALETTE.length];
           return (
             <div
               key={`${point}-${index}`}
@@ -1383,20 +1459,26 @@ const ConceptPanel: React.FC<{
                 minHeight: 132,
                 borderRadius: 18,
                 padding: "20px 22px",
-                background: isFocused ? `linear-gradient(180deg, ${pal.bg}, rgba(11,20,40,0.94))` : "rgba(11,20,40,0.86)",
-                border: `1.5px solid ${isFocused ? pal.border : `${pal.border}55`}`,
-                boxShadow: isFocused ? `0 0 26px ${pal.glow}` : "0 16px 30px rgba(0,0,0,0.28)",
-                opacity: rev.isRevealed ? rev.opacityScale * (isDimmed ? 0.72 : 1) : 0,
+                background: lightCard
+                  ? (isFocused ? lpal.bg : "#f8fafc")
+                  : (isFocused ? `linear-gradient(180deg, ${pal.bg}, rgba(11,20,40,0.94))` : "rgba(11,20,40,0.86)"),
+                border: lightCard
+                  ? `2px solid ${isFocused ? theme.accent : "#e2e8f0"}`
+                  : `1.5px solid ${isFocused ? pal.border : `${pal.border}55`}`,
+                boxShadow: lightCard
+                  ? (isFocused ? "0 12px 24px rgba(37, 99, 235, 0.12)" : "0 6px 16px rgba(15, 23, 42, 0.05)")
+                  : (isFocused ? `0 0 26px ${pal.glow}` : "0 16px 30px rgba(0,0,0,0.28)"),
+                opacity: rev.isRevealed ? rev.opacityScale * (isDimmed ? 0.65 : 1) : 0,
                 transform: `translateY(${rev.slideY}px)`,
                 display: "flex",
                 flexDirection: "column",
                 justifyContent: "space-between",
               }}
             >
-              <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: pal.text }}>
-                Focus {index + 1}
+              <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: lightCard ? lpal.text : pal.text }}>
+                Point {index + 1}
               </div>
-              <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: "#f8fafc" }}>{point}</div>
+              <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: lightCard ? "#0f172a" : "#f8fafc" }}>{point}</div>
             </div>
           );
         })}
@@ -1586,6 +1668,7 @@ const DiagramBoard: React.FC<{
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const lightCard = isLightCardTheme(theme);
   const drawProgress = spring({
     frame,
     fps,
@@ -1740,8 +1823,8 @@ const DiagramBoard: React.FC<{
     const revealedIds = beat?.focal_target?.revealed_node_ids;
     const edgeRevealed = !revealedIds || (revealedIds.includes(edge.from) && revealedIds.includes(edge.to));
     const edgeIncident = Boolean(activeId && (edge.from === activeId || edge.to === activeId));
-    const fromStyle = resolveDiagramNodeStyle(from, nodeIndexMap[from.id] ?? index);
-    const edgeColor = edgeIncident ? "#38bdf8" : fromStyle.border;
+    const fromStyle = resolveDiagramNodeStyle(from, nodeIndexMap[from.id] ?? index, lightCard);
+    const edgeColor = edgeIncident ? (lightCard ? "#2563eb" : "#38bdf8") : fromStyle.border;
     const markerId = edgeIncident ? "diag-arrow-active" : fromStyle.marker;
 
     let pulsePoint: { x: number; y: number } | null = null;
@@ -1809,18 +1892,23 @@ const DiagramBoard: React.FC<{
     };
   });
 
+  const activeTonePalette = lightCard ? LIGHT_DIAGRAM_TONE_STYLES : DIAGRAM_TONE_STYLES;
+
   return (
     <div
       data-diagram-engine={hasElkRoutes ? "elkjs" : "layered-fallback"}
+      data-card-surface={lightCard ? "light" : "dark"}
       style={{
         width: 1600,
         height: 700,
         maxWidth: "100%",
         borderRadius: 24,
         position: "relative",
-        background: "linear-gradient(180deg, rgba(7, 13, 28, 0.94), rgba(4, 8, 18, 0.98))",
-        border: "1.5px solid rgba(56, 189, 248, 0.28)",
-        boxShadow: `inset 0 1px 0 rgba(255,255,255,0.12), 0 30px 80px rgba(0,0,0,0.6), 0 0 60px ${theme.accent}1a`,
+        background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(7, 13, 28, 0.94), rgba(4, 8, 18, 0.98))",
+        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : "1.5px solid rgba(56, 189, 248, 0.28)",
+        boxShadow: lightCard
+          ? "0 24px 60px rgba(0, 0, 0, 0.24)"
+          : `inset 0 1px 0 rgba(255,255,255,0.12), 0 30px 80px rgba(0,0,0,0.6), 0 0 60px ${theme.accent}1a`,
         overflow: "hidden",
       }}
     >
@@ -1828,7 +1916,7 @@ const DiagramBoard: React.FC<{
         style={{
           position: "absolute",
           inset: 0,
-          backgroundImage: "radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px)",
+          backgroundImage: `radial-gradient(${lightCard ? "rgba(15, 23, 42, 0.10)" : "rgba(148, 163, 184, 0.16)"} 1px, transparent 1px)`,
           backgroundSize: "28px 28px",
         }}
       />
@@ -1838,11 +1926,11 @@ const DiagramBoard: React.FC<{
         <defs>
           {(
             [
-              ["diag-arrow-active", "#38bdf8"],
-              ["diag-arrow-control", DIAGRAM_TONE_STYLES.control.border],
-              ["diag-arrow-infra", DIAGRAM_TONE_STYLES.infra.border],
-              ["diag-arrow-workload", DIAGRAM_TONE_STYLES.workload.border],
-              ["diag-arrow-amber", DIAGRAM_TONE_STYLES.amber.border],
+              ["diag-arrow-active", lightCard ? "#2563eb" : "#38bdf8"],
+              ["diag-arrow-control", activeTonePalette.control.border],
+              ["diag-arrow-infra", activeTonePalette.infra.border],
+              ["diag-arrow-workload", activeTonePalette.workload.border],
+              ["diag-arrow-amber", activeTonePalette.amber.border],
             ] as const
           ).map(([markerId, fillColor]) => (
             <marker
@@ -1865,7 +1953,7 @@ const DiagramBoard: React.FC<{
             key={idx}
             d={d}
             fill="none"
-            stroke="rgba(56, 189, 248, 0.45)"
+            stroke={lightCard ? "rgba(37, 99, 235, 0.35)" : "rgba(56, 189, 248, 0.45)"}
             strokeWidth={2}
             strokeLinecap="square"
           />
@@ -1914,7 +2002,7 @@ const DiagramBoard: React.FC<{
           [0, 1],
           { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
         );
-        const toneStyle = resolveDiagramNodeStyle(node, index);
+        const toneStyle = resolveDiagramNodeStyle(node, index, lightCard);
         const isActive = beat?.focal_target?.active_node_id === node.id;
         const isRevealed = !beat?.focal_target?.revealed_node_ids || beat.focal_target.revealed_node_ids.includes(node.id);
         const revealStart = firstFrameByNode.get(node.id) ?? 0;
@@ -1951,14 +2039,18 @@ const DiagramBoard: React.FC<{
                   ? `1.5px solid ${toneStyle.border}88`
                   : `1.5px solid ${toneStyle.border}44`,
               background: toneStyle.bg,
-              boxShadow: isActive
-                ? `0 0 32px ${toneStyle.glow}, 0 18px 36px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.18)`
-                : "0 14px 28px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.08)",
+              boxShadow: lightCard
+                ? (isActive
+                    ? `0 14px 28px ${toneStyle.glow}`
+                    : "0 6px 16px rgba(15, 23, 42, 0.08)")
+                : (isActive
+                    ? `0 0 32px ${toneStyle.glow}, 0 18px 36px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.18)`
+                    : "0 14px 28px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.08)"),
               display: "flex",
               alignItems: "stretch",
               justifyContent: "space-between",
               flexDirection: "column",
-              color: "#f8fafc",
+              color: lightCard ? "#0f172a" : "#f8fafc",
               fontSize: FONT_SIZE_BODY,
               fontWeight: 700,
               fontFamily: dmSansFontFamily,
@@ -2003,7 +2095,7 @@ const DiagramBoard: React.FC<{
                       height: 8,
                       borderRadius: 999,
                       background: toneStyle.border,
-                      boxShadow: `0 0 10px ${toneStyle.border}`,
+                      boxShadow: lightCard ? "none" : `0 0 10px ${toneStyle.border}`,
                     }}
                   />
                 ) : null}
@@ -2014,7 +2106,7 @@ const DiagramBoard: React.FC<{
                   fontFamily: jetBrainsFontFamily,
                   fontSize: FONT_SIZE_SECONDARY,
                   fontWeight: 700,
-                  color: "rgba(226, 232, 240, 0.56)",
+                  color: lightCard ? "#64748b" : "rgba(226, 232, 240, 0.56)",
                 }}
               >
                 {stepTag}
@@ -2046,15 +2138,15 @@ const DiagramBoard: React.FC<{
                 width={pillRect.width}
                 height={pillRect.height}
                 rx={14}
-                fill="#071022"
-                fillOpacity={0.96}
+                fill={lightCard ? "#ffffff" : "#071022"}
+                fillOpacity={lightCard ? 0.98 : 0.96}
                 stroke={edgeIncident ? edgeColor : `${edgeColor}aa`}
                 strokeWidth={1.6}
               />
               <text
                 x={cx}
                 y={twoLines ? cy - 8 : cy + 9}
-                fill="#f8fafc"
+                fill={lightCard ? "#0f172a" : "#f8fafc"}
                 fontSize={FONT_SIZE_SECONDARY}
                 fontWeight={700}
                 fontFamily={dmSansFontFamily}
@@ -2218,8 +2310,8 @@ const TablePanel: React.FC<{
           : `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18, inset 0 1px 0 rgba(255,255,255,0.1)`,
       }}
     >
-      <div style={{ padding: "20px 26px", borderBottom: lightCard ? "1px solid #e2e8f0" : `1px solid ${theme.accent}33`, color: lightCard ? theme.accent : theme.accent, fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, letterSpacing: 1.6, textTransform: "uppercase" }}>
-        Operational Snapshot
+      <div style={{ padding: "20px 26px", borderBottom: lightCard ? "1px solid #e2e8f0" : `1px solid ${theme.accent}33`, color: lightCard ? "#047857" : theme.accent, fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, letterSpacing: 1.6, textTransform: "uppercase" }}>
+        Summary Comparison
       </div>
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${columnCount}, 1fr)`, background: lightCard ? "#f1f5f9" : `${theme.accent}1a` }}>
         {headers.map((header) => (
@@ -2700,9 +2792,9 @@ export const SectionVisual: React.FC<{
     !comparisonMode;
   const conceptVariants: ConceptLayoutVariant[] = ["split-signals", "spotlight-grid", "step-timeline"];
   const conceptVariant: ConceptLayoutVariant = section.layout_variant ?? conceptVariants[sectionIndex % conceptVariants.length];
-  const iconMap = icons as Record<string, LucideIcon>;
-  const SectionIcon = iconMap[toPascalCase(section.visual_icon)] ?? icons.Zap;
   const lightCard = isLightCardTheme(theme);
+  const headlineAccent = theme.headlineItalicColor || theme.secondaryAccent || theme.accent;
+  const citationColor = theme.surfaceMode === "cobalt_studio" ? "rgba(241, 245, 249, 0.88)" : "#94a3b8";
   const scene = beat?.scene ?? beat?.beat_type;
   const activeMotionScene: MotionSceneName | undefined =
     (scene && (MOTION_SCENES as readonly string[]).includes(scene) ? (scene as MotionSceneName) : undefined) ??
@@ -2720,7 +2812,7 @@ export const SectionVisual: React.FC<{
           text={section.section_title}
           sansFontFamily={dmSansFontFamily}
           serifFontFamily={serifFontFamilyFallback}
-          accentColor={theme.secondaryAccent || theme.accent}
+          accentColor={headlineAccent}
         />
       </h1>
       {section.content_kind === "illustrative" ? (
@@ -2739,7 +2831,7 @@ export const SectionVisual: React.FC<{
 
   if (!activeMotionScene && (diagramMode || hasDiagramAsset)) {
     return (
-      <AbsoluteFill style={{ padding: "36px 96px 140px", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+      <AbsoluteFill style={{ padding: "36px 96px 84px", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
         <div
           style={{
             flex: "0 0 auto",
@@ -2753,22 +2845,7 @@ export const SectionVisual: React.FC<{
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 20, flex: 1, minWidth: 0 }}>
-            <div
-              style={{
-                width: 58,
-                height: 58,
-                borderRadius: 16,
-                border: `1px solid ${theme.accent}4f`,
-                background: "rgba(15, 23, 42, 0.74)",
-                boxShadow: `0 10px 22px rgba(0,0,0,0.28), 0 0 20px ${theme.accent}1a`,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                flexShrink: 0,
-              }}
-            >
-              <SectionIcon size={26} color={theme.accent} strokeWidth={1.8} />
-            </div>
+            <TopicIcon iconName={section.visual_icon} theme={theme} />
             <h1
               style={{
                 margin: 0,
@@ -2789,7 +2866,7 @@ export const SectionVisual: React.FC<{
                 text={section.section_title}
                 sansFontFamily={dmSansFontFamily}
                 serifFontFamily={serifFontFamilyFallback}
-                accentColor={theme.secondaryAccent || theme.accent}
+                accentColor={headlineAccent}
               />
             </h1>
           </div>
@@ -2809,6 +2886,22 @@ export const SectionVisual: React.FC<{
             )}
           </CameraFrame>
         </div>
+        {section.source_citation ? (
+          <div
+            data-source-citation
+            style={{
+              width: SAFE_FRAME.width,
+              textAlign: "left",
+              fontSize: FONT_SIZE_SECONDARY,
+              color: citationColor,
+              fontFamily: dmSansFontFamily,
+              paddingTop: 4,
+              zIndex: 10,
+            }}
+          >
+            • {section.source_citation}
+          </div>
+        ) : null}
       </AbsoluteFill>
     );
   }
@@ -2847,7 +2940,7 @@ export const SectionVisual: React.FC<{
             text={section.section_title}
             sansFontFamily={dmSansFontFamily}
             serifFontFamily={serifFontFamilyFallback}
-            accentColor={theme.secondaryAccent || theme.accent}
+            accentColor={headlineAccent}
           />
         </h1>
         {section.content_kind === "illustrative" ? (
@@ -2863,7 +2956,7 @@ export const SectionVisual: React.FC<{
           const linkedEvidence = evidence.find((e) => section.claim_ids?.includes(e.claim_id) && e.stat_values.length > 0);
           const claimStatBadge = linkedEvidence ? `${linkedEvidence.stat_values[0]} · Claim-linked` : undefined;
           const disclosureLabel =
-            section.content_kind === "illustrative" ? "Illustrative architecture flow" : "Architecture flow preview";
+            section.content_kind === "illustrative" ? "Illustrative architecture flow" : "Step-by-step walkthrough";
           const threeEnabled = Boolean(section.three_pilot_enabled || beat?.focal_target?.three_pilot_enabled);
           return activeMotionScene === "motion-three-architecture" ? (
             <ThreeArchitecturePilot
@@ -2888,6 +2981,7 @@ export const SectionVisual: React.FC<{
               beatDuration={beatDuration}
               focusedStageIndex={beat?.focal_target?.key_point_index}
               sectionDurationFrames={sectionDurationFrames}
+              lightCard={lightCard}
             />
           );
         })() : null}
@@ -2958,6 +3052,8 @@ export const SectionVisual: React.FC<{
             clipping={section.editorial_clipping}
             accent={theme.accent}
             beat={beat}
+            beats={section.beats}
+            sectionStartFrame={sectionStartFrame}
             beatStart={beatStart}
             keyPoints={keyPoints}
             benchmarkChart={section.benchmark_chart}
@@ -2965,6 +3061,7 @@ export const SectionVisual: React.FC<{
             metricCards={section.metric_cards}
             monoFontFamily={jetBrainsFontFamily}
             lightCard={lightCard}
+            sourceColor={citationColor}
           />
         ) : null}
         {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && benchmarkMode && section.benchmark_chart ? (
@@ -3018,7 +3115,7 @@ export const SectionVisual: React.FC<{
             width: SAFE_FRAME.width,
             textAlign: "left",
             fontSize: FONT_SIZE_SECONDARY,
-            color: "#94a3b8",
+            color: citationColor,
             fontFamily: dmSansFontFamily,
             paddingTop: 4,
             zIndex: 10,
@@ -3187,7 +3284,7 @@ const IntroSequence: React.FC<{ title: string; subtitle?: string; presenter?: st
             text={title}
             sansFontFamily={dmSansFontFamily}
             serifFontFamily={serifFontFamilyFallback}
-            accentColor={theme.secondaryAccent || theme.accent}
+            accentColor={theme.headlineItalicColor || theme.secondaryAccent || theme.accent}
           />
         </h1>
         {subtitle ? <div style={{ fontSize: 28, fontWeight: 500, color: "rgba(219,234,254,0.85)", letterSpacing: 1.2, fontFamily: dmSansFontFamily, transform: `translateY(${interpolate(subtitleEnter, [0, 1], [subtitleTravel, 0])}px)`, opacity: subtitleEnter, textAlign: "center", maxWidth: 1000 }}>{subtitle}</div> : null}

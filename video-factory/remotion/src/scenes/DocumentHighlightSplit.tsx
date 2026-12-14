@@ -1,7 +1,7 @@
 import React from "react";
 import { interpolate, useCurrentFrame } from "remotion";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, LINE_BUDGETS, requireTextDensity } from "../theme/tokens";
-import type { VisualBeat } from "../visualBeats";
+import { computeProgressiveReveal, type VisualBeat } from "../visualBeats";
 import { BenchmarkChart, type BenchmarkChartData } from "./BenchmarkChart";
 import { LeaderboardPanel, type LeaderboardItem } from "./LeaderboardPanel";
 import { MetricScorecard, type MetricCardItem } from "./MetricScorecard";
@@ -25,6 +25,8 @@ export const DocumentHighlightSplit: React.FC<{
   clipping: EditorialClipping;
   accent: string;
   beat?: VisualBeat;
+  beats?: VisualBeat[];
+  sectionStartFrame?: number;
   beatStart?: number;
   keyPoints?: string[];
   benchmarkChart?: BenchmarkChartData;
@@ -32,10 +34,13 @@ export const DocumentHighlightSplit: React.FC<{
   metricCards?: MetricCardItem[];
   monoFontFamily?: string;
   lightCard?: boolean;
+  sourceColor?: string;
 }> = ({
   clipping,
   accent,
   beat,
+  beats,
+  sectionStartFrame = 0,
   beatStart = 0,
   keyPoints = [],
   benchmarkChart,
@@ -43,6 +48,7 @@ export const DocumentHighlightSplit: React.FC<{
   metricCards,
   monoFontFamily = "monospace",
   lightCard = false,
+  sourceColor = "#94a3b8",
 }) => {
   const frame = useCurrentFrame();
   requireTextDensity(clipping.excerpt, 700, FONT_SIZE_SECONDARY, LINE_BUDGETS.quote + 2);
@@ -71,9 +77,23 @@ export const DocumentHighlightSplit: React.FC<{
     after = clipping.excerpt.slice(matchIdx + phrase.length);
   }
 
+  const visiblePoints = keyPoints.slice(0, 4);
+  const focusReveal = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", visiblePoints.length);
+  const kpReveal = computeProgressiveReveal(beats, sectionStartFrame, "key_point_index", visiblePoints.length);
+  const revealState = focusReveal.progressive ? focusReveal : kpReveal;
+  const focusedRaw = beat?.focal_target?.focus_index ?? beat?.focal_target?.key_point_index;
+  const hasFocus =
+    focusedRaw !== undefined &&
+    focusedRaw !== null &&
+    Number.isInteger(focusedRaw) &&
+    focusedRaw >= 0 &&
+    visiblePoints.length > 0;
+  const activePoint = hasFocus ? Math.min(visiblePoints.length - 1, focusedRaw!) : 0;
+
   return (
     <div
       data-scene="document-highlight-split"
+      data-card-surface={lightCard ? "light" : "dark"}
       style={{
         width: "100%",
         maxWidth: 1640,
@@ -90,7 +110,7 @@ export const DocumentHighlightSplit: React.FC<{
             padding: "28px 30px",
             background: "#f8fafc",
             color: "#0f172a",
-            boxShadow: "0 24px 60px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.14)",
+            boxShadow: lightCard ? "0 24px 60px rgba(0, 0, 0, 0.24)" : "0 24px 60px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.14)",
           }}
         >
           {(clipping.headline || clipping.published_label) ? (
@@ -125,36 +145,59 @@ export const DocumentHighlightSplit: React.FC<{
             {after}
           </div>
         </div>
-        <div style={{ fontSize: FONT_SIZE_SECONDARY, color: "#94a3b8", paddingLeft: 4 }}>
+        <div style={{ fontSize: FONT_SIZE_SECONDARY, color: sourceColor, paddingLeft: 4 }}>
           • {clipping.source_label}
         </div>
       </div>
 
       <div style={{ width: "100%", display: "flex", flexDirection: "column", justifyContent: "center" }}>
         {benchmarkChart && benchmarkChart.items.length >= 2 ? (
-          <BenchmarkChart chart={benchmarkChart} accent={accent} beat={beat} compact monoFontFamily={monoFontFamily} lightCard={lightCard} />
+          <BenchmarkChart chart={benchmarkChart} accent={accent} beat={beat} beats={beats} sectionStartFrame={sectionStartFrame} compact monoFontFamily={monoFontFamily} lightCard={lightCard} />
         ) : leaderboardItems && leaderboardItems.length >= 2 ? (
-          <LeaderboardPanel items={leaderboardItems} accent={accent} beat={beat} compact monoFontFamily={monoFontFamily} lightCard={lightCard} />
+          <LeaderboardPanel items={leaderboardItems} accent={accent} beat={beat} beats={beats} sectionStartFrame={sectionStartFrame} compact monoFontFamily={monoFontFamily} lightCard={lightCard} />
         ) : metricCards && metricCards.length >= 2 ? (
-          <MetricScorecard items={metricCards} accent={accent} beat={beat} layout="stacked" monoFontFamily={monoFontFamily} lightCard={lightCard} />
+          <MetricScorecard items={metricCards} accent={accent} beat={beat} beats={beats} sectionStartFrame={sectionStartFrame} layout="stacked" monoFontFamily={monoFontFamily} lightCard={lightCard} />
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-            {keyPoints.slice(0, 4).map((pt, idx) => (
-              <div
-                key={`${pt}-${idx}`}
-                style={{
-                  borderRadius: lightCard ? 20 : 16,
-                  padding: "20px 24px",
-                  background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(11, 16, 28, 0.96), rgba(7, 10, 18, 0.98))",
-                  border: lightCard ? `2px solid ${idx === 0 ? accent : "#e2e8f0"}` : `1.5px solid ${idx === 0 ? accent : "rgba(148, 163, 184, 0.22)"}`,
-                  fontSize: FONT_SIZE_BODY,
-                  fontWeight: 600,
-                  color: lightCard ? "#0f172a" : "#f8fafc",
-                }}
-              >
-                {pt}
-              </div>
-            ))}
+            {visiblePoints.map((pt, idx) => {
+              const firstFrame = revealState.progressive ? (revealState.firstFrameByIndex.get(idx) ?? 0) : 0;
+              const isRevealed = !revealState.progressive || frame >= firstFrame;
+              const itemReveal = revealState.progressive
+                ? (isRevealed ? interpolate(frame, [firstFrame, firstFrame + 14], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }) : 0)
+                : 1;
+              const isFocused = isRevealed && idx === activePoint;
+              const isDimmed = isRevealed && hasFocus && idx !== activePoint;
+              return (
+                <div
+                  key={`${pt}-${idx}`}
+                  data-editorial-point-index={idx}
+                  data-focused={isFocused ? "true" : "false"}
+                  data-revealed={isRevealed ? "true" : "false"}
+                  style={{
+                    borderRadius: lightCard ? 20 : 16,
+                    padding: "20px 24px",
+                    background: lightCard
+                      ? (isFocused ? "#eff6ff" : "#ffffff")
+                      : isFocused
+                        ? `linear-gradient(180deg, ${accent}1c, rgba(11, 16, 28, 0.98))`
+                        : "linear-gradient(180deg, rgba(11, 16, 28, 0.96), rgba(7, 10, 18, 0.98))",
+                    border: lightCard
+                      ? `2px solid ${isFocused ? accent : "#e2e8f0"}`
+                      : `1.5px solid ${isFocused ? accent : "rgba(148, 163, 184, 0.22)"}`,
+                    boxShadow: lightCard
+                      ? (isFocused ? "0 14px 28px rgba(37, 99, 235, 0.16)" : "0 8px 20px rgba(15, 23, 42, 0.10)")
+                      : undefined,
+                    fontSize: FONT_SIZE_BODY,
+                    fontWeight: isFocused ? 700 : 600,
+                    color: lightCard ? "#0f172a" : "#f8fafc",
+                    opacity: isRevealed ? itemReveal * (isDimmed ? 0.65 : 1) : 0,
+                    transform: revealState.progressive ? `translateY(${interpolate(itemReveal, [0, 1], [12, 0])}px)` : "none",
+                  }}
+                >
+                  {pt}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

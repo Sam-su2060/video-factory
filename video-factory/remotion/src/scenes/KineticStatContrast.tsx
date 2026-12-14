@@ -13,6 +13,41 @@ export type StatContrastData = {
   tone?: "positive" | "warning" | "neutral";
 };
 
+const ADVERSE_METRIC_RE = /\b(?:cost|costs|price|pricing|spend|spending|bill|bills|billing|expense|expenses|latency|delay|delays|lag|error|errors|risk|risks|overhead|slower|expensive|failure)\b/i;
+const POSITIVE_METRIC_RE = /\b(?:accuracy|speed|score|reliability|throughput|efficiency|success|faster|pass)\b/i;
+
+export function inferStatContrastTone(data: StatContrastData): "positive" | "warning" | "neutral" {
+  if (data.tone === "positive" || data.tone === "warning" || data.tone === "neutral") {
+    return data.tone;
+  }
+  const delta = (data.delta_badge || "").trim();
+  const combined = `${delta} ${data.kicker || ""}`.toLowerCase();
+  if (/(?:\+|\bx\b|\bmore\b|\bhigher\b|\bslower\b|\bup\b|\bincrease)/.test(combined) && ADVERSE_METRIC_RE.test(combined)) {
+    return "warning";
+  }
+  if ((delta.includes("-") || /\b(?:lower|drop|worse|down|decrease)\b/.test(combined)) && POSITIVE_METRIC_RE.test(combined)) {
+    return "warning";
+  }
+  if (/\b(?:higher cost|more expensive|slower|costlier)\b/.test(combined)) {
+    return "warning";
+  }
+  return "positive";
+}
+
+function formatStatValue(val: string): string {
+  return String(val || "").replace(/\s*\/\s*/g, "/\u00A0");
+}
+
+function statValueFontSize(val: string, compact: boolean, isAfter: boolean): number {
+  const len = formatStatValue(val).length;
+  if (isAfter) {
+    if (compact) return len > 11 ? 46 : len > 8 ? 54 : 64;
+    return len > 12 ? 56 : len > 9 ? 66 : len > 7 ? 76 : 88;
+  }
+  if (compact) return len > 11 ? 40 : len > 8 ? 46 : 54;
+  return len > 12 ? 48 : len > 9 ? 56 : len > 7 ? 64 : 72;
+}
+
 export const KineticStatContrast: React.FC<{
   data: StatContrastData;
   accent: string;
@@ -62,13 +97,25 @@ export const KineticStatContrast: React.FC<{
         : spring({ frame: Math.max(0, frame - 10), fps, config: { damping: 18, stiffness: 110 } }))
     : 0;
 
-  const isPositive = data.tone !== "warning";
-  const afterAccent = isPositive ? accent : secondaryAccent;
+  const resolvedTone = inferStatContrastTone(data);
+  const isWarning = resolvedTone === "warning";
+  const isNeutral = resolvedTone === "neutral";
+  const afterAccent = isWarning ? secondaryAccent : isNeutral ? "#2563eb" : accent;
   const cardBg = lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(10, 14, 24, 0.96), rgba(6, 9, 16, 0.98))";
   const innerBeforeBg = lightCard ? "#f8fafc" : "rgba(15, 23, 42, 0.72)";
-  const innerAfterBg = lightCard ? (isPositive ? "#eff6ff" : "#fef2f2") : `linear-gradient(160deg, ${afterAccent}26, rgba(10, 16, 30, 0.96))`;
+  const innerAfterBg = lightCard
+    ? (isWarning ? "#fef2f2" : isNeutral ? "#f8fafc" : "#ecfdf5")
+    : `linear-gradient(160deg, ${afterAccent}26, rgba(10, 16, 30, 0.96))`;
+  const pillBg = lightCard
+    ? (isWarning ? "#fee2e2" : isNeutral ? "#f1f5f9" : "#dcfce7")
+    : `${afterAccent}22`;
+  const pillInk = lightCard
+    ? (isWarning ? "#b91c1c" : isNeutral ? "#334155" : "#15803d")
+    : "#f8fafc";
   const titleInk = lightCard ? "#0f172a" : "#ffffff";
   const mutedInk = lightCard ? "#475569" : "#94a3b8";
+  const formattedBefore = formatStatValue(data.before_value);
+  const formattedAfter = formatStatValue(data.after_value);
 
   return (
     <div
@@ -118,15 +165,16 @@ export const KineticStatContrast: React.FC<{
           </div>
           <div
             style={{
-              fontSize: compact ? 54 : 74,
-              lineHeight: 1.02,
+              fontSize: statValueFontSize(data.before_value, compact, false),
+              lineHeight: 1.05,
               fontWeight: 800,
               fontFamily: monoFontFamily,
               color: lightCard ? "#64748b" : "#94a3b8",
-              textDecoration: pop1 > 0.5 ? "line-through" : "none",
+              textDecoration: rev1 && pop1 > 0.5 ? "line-through" : "none",
+              whiteSpace: "nowrap",
             }}
           >
-            {data.before_value}
+            {formattedBefore}
           </div>
         </div>
 
@@ -138,7 +186,7 @@ export const KineticStatContrast: React.FC<{
             alignItems: "center",
             justifyContent: "center",
             gap: 10,
-            opacity: pop1,
+            opacity: rev1 ? pop1 : 0.25,
           }}
         >
           <div
@@ -146,26 +194,26 @@ export const KineticStatContrast: React.FC<{
               width: 58,
               height: 58,
               borderRadius: 999,
-              background: afterAccent,
+              background: rev1 ? afterAccent : (lightCard ? "#cbd5e1" : "rgba(148,163,184,0.35)"),
               color: "#ffffff",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
               fontSize: 30,
               fontWeight: 900,
-              boxShadow: `0 10px 26px ${afterAccent}55`,
+              boxShadow: rev1 ? `0 10px 26px ${afterAccent}55` : "none",
             }}
           >
             {compact ? "↓" : "→"}
           </div>
-          {data.delta_badge ? (
+          {data.delta_badge && rev1 ? (
             <div
               style={{
                 padding: "5px 14px",
                 borderRadius: 999,
-                background: lightCard ? (isPositive ? "#dcfce7" : "#fee2e2") : `${afterAccent}22`,
+                background: pillBg,
                 border: `1px solid ${afterAccent}88`,
-                color: lightCard ? (isPositive ? "#15803d" : "#b91c1c") : "#f8fafc",
+                color: pillInk,
                 fontSize: FONT_SIZE_SECONDARY,
                 fontWeight: 800,
                 fontFamily: monoFontFamily,
@@ -177,7 +225,7 @@ export const KineticStatContrast: React.FC<{
           ) : null}
         </div>
 
-        {/* After state */}
+        {/* After state (shows subtle dashed slot while unrevealed so right half is balanced, while keeping data-revealed="false") */}
         <div
           data-contrast-side="after"
           data-focused={rev1 && focusedIdx === 1 ? "true" : "false"}
@@ -185,31 +233,43 @@ export const KineticStatContrast: React.FC<{
           style={{
             borderRadius: 20,
             padding: compact ? "22px 24px" : "34px 36px",
-            background: innerAfterBg,
-            border: `2.5px solid ${afterAccent}`,
-            boxShadow: focusedIdx === 1 ? `0 16px 38px ${afterAccent}36` : "0 10px 24px rgba(0,0,0,0.14)",
-            opacity: rev1 ? pop1 * (focusedIdx === 0 ? 0.62 : 1) : 0,
-            transform: `scale(${interpolate(pop1, [0, 1], [0.92, 1])})`,
+            background: rev1 ? innerAfterBg : (lightCard ? "#f8fafc" : "rgba(15, 23, 42, 0.36)"),
+            border: rev1 ? `2.5px solid ${afterAccent}` : `2px dashed ${lightCard ? "#cbd5e1" : "rgba(148, 163, 184, 0.25)"}`,
+            boxShadow: rev1 ? (focusedIdx === 1 ? `0 16px 38px ${afterAccent}36` : "0 10px 24px rgba(0,0,0,0.14)") : "none",
+            opacity: rev1 ? pop1 * (focusedIdx === 0 ? 0.62 : 1) : 1,
+            transform: rev1 ? `scale(${interpolate(pop1, [0, 1], [0.92, 1])})` : "scale(1)",
             display: "flex",
             flexDirection: "column",
             gap: 10,
           }}
         >
-          <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, textTransform: "uppercase", letterSpacing: 1.2, color: afterAccent }}>
-            {data.after_label}
-          </div>
-          <div
-            style={{
-              fontSize: compact ? 66 : 92,
-              lineHeight: 0.98,
-              fontWeight: 900,
-              fontFamily: monoFontFamily,
-              color: titleInk,
-              letterSpacing: -2,
-            }}
-          >
-            {data.after_value}
-          </div>
+          {rev1 ? (
+            <>
+              <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, textTransform: "uppercase", letterSpacing: 1.2, color: lightCard && isWarning ? "#b91c1c" : afterAccent }}>
+                {data.after_label}
+              </div>
+              <div
+                style={{
+                  fontSize: statValueFontSize(data.after_value, compact, true),
+                  lineHeight: 1.02,
+                  fontWeight: 900,
+                  fontFamily: monoFontFamily,
+                  color: titleInk,
+                  letterSpacing: -1.5,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {formattedAfter}
+              </div>
+            </>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14, opacity: 0.45 }}>
+              <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, textTransform: "uppercase", letterSpacing: 1.2, color: mutedInk }}>
+                {data.after_label}
+              </div>
+              <div style={{ height: compact ? 54 : 74, width: "68%", borderRadius: 12, background: lightCard ? "#e2e8f0" : "rgba(148,163,184,0.18)" }} />
+            </div>
+          )}
         </div>
       </div>
 
@@ -228,7 +288,7 @@ export const KineticStatContrast: React.FC<{
             fontFamily: serifFontFamily,
             fontStyle: "italic",
             fontSize: compact ? 30 : 38,
-            color: afterAccent,
+            color: lightCard && isWarning ? "#b91c1c" : afterAccent,
             flexShrink: 0,
           }}
         >

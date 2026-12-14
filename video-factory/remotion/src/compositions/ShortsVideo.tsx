@@ -333,7 +333,7 @@ export const ShortsSectionVisual: React.FC<{
             text={section.section_title}
             sansFontFamily={dmSansFontFamily}
             serifFontFamily={serifFontFamilyFallback}
-            accentColor={theme.secondaryAccent || theme.accent}
+            accentColor={theme.headlineItalicColor || theme.secondaryAccent || theme.accent}
           />
         </h1>
       </div>
@@ -663,7 +663,7 @@ export const ShortsVideo: React.FC<ShortsVideoProps> = ({
                 text={title}
                 sansFontFamily={dmSansFontFamily}
                 serifFontFamily={serifFontFamilyFallback}
-                accentColor={theme.secondaryAccent || theme.accent}
+                accentColor={theme.headlineItalicColor || theme.secondaryAccent || theme.accent}
               />
             </h1>
           </AbsoluteFill>
