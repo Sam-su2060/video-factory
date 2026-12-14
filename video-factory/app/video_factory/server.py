@@ -108,6 +108,7 @@ from .stages.thumbnail import (
     derive_subject_thumbnail_hook,
     derive_vs_labels,
     ensure_youtube_png_size_limit,
+    extract_thumbnail_hero_data,
     is_generic_thumbnail_hook,
     normalize_background_to_png,
     normalize_thumbnail_mode,
@@ -1963,6 +1964,16 @@ def generate_thumbnail(
 
     clean_banner = sanitize_thumbnail_banner(banner_text, max_chars=24)
     clean_callout = sanitize_thumbnail_banner(badge_callout, max_chars=20)
+    hero_data = extract_thumbnail_hero_data(
+        sections or [],
+        topic=topic or title,
+        title=title,
+        entities=entities,
+        banner_text=clean_banner,
+        request_category=request_category,
+    )
+    if not clean_banner and hero_data.get("auto_banner"):
+        clean_banner = str(hero_data["auto_banner"])
     effective_layout = (
         resolve_thumbnail_layout(
             effective_mode,
@@ -1971,6 +1982,7 @@ def generate_thumbnail(
             entities=entities,
             banner_text=clean_banner,
             audience_profile=audience_profile,
+            hero_data=hero_data,
         )
         if effective_mode != "remotion_template"
         else "remotion_template"
@@ -1979,8 +1991,8 @@ def generate_thumbnail(
     final_right = ""
     if effective_layout == "split_vs":
         auto_left, auto_right = derive_vs_labels(topic or title, entities)
-        final_left = sanitize_thumbnail_banner(left_label, max_chars=18) or auto_left
-        final_right = sanitize_thumbnail_banner(right_label, max_chars=18) or auto_right
+        final_left = sanitize_thumbnail_banner(left_label, max_chars=18) or str(hero_data.get("left_label") or "") or auto_left
+        final_right = sanitize_thumbnail_banner(right_label, max_chars=18) or str(hero_data.get("right_label") or "") or auto_right
 
     meta: dict[str, Any] = {
         "schema_version": 1,
@@ -2029,9 +2041,9 @@ def generate_thumbnail(
     )
     render_still = remotion_still_fn or _run_remotion_still
 
-    # 1. TopicThumbnailStill archetypes: ai_hybrid, bold_banner, split_vs.
+    # 1. TopicThumbnailStill archetypes: remotion_data, ai_hybrid, bold_banner, split_vs.
     if (
-        effective_mode in {"ai_hybrid", "bold_banner", "split_vs"}
+        effective_mode in {"remotion_data", "ai_hybrid", "bold_banner", "split_vs"}
         and can_render_remotion
         and (remotion_still_fn is not None or (REMOTION_DIR / "src" / "compositions" / "TopicThumbnailStill.tsx").exists())
     ):
@@ -2100,6 +2112,7 @@ def generate_thumbnail(
                 "badge_callout": clean_callout,
                 "left_label": final_left,
                 "right_label": final_right,
+                "hero_data": hero_data,
             }
             _atomic_write_json(topic_props_path, topic_props)
             if render_still("TopicThumbnailStill", thumb_path, topic_props_path):
@@ -5084,6 +5097,24 @@ def _sanitize_table_headers(value: Any) -> list[str]:
     return headers
 
 
+def _clean_table_cell(raw: Any, column_count: int) -> str:
+    """Truncate table cells on word boundaries per column width and drop unclosed parentheticals."""
+    text = " ".join(str(raw or "").split()).strip()
+    if not text:
+        return ""
+    max_chars = 56 if column_count <= 2 else (40 if column_count == 3 else 30)
+    shortened = False
+    if len(text) > max_chars:
+        text = _truncate_on_word_boundary(text, max_chars)
+        shortened = True
+    if text.count("(") > text.count(")"):
+        text = re.sub(r"\s*\([^)]*$", "", text).rstrip(" ,;:-").strip()
+        shortened = True
+    if shortened:
+        text = clean_trailing_connectors(text) or text
+    return text[:max_chars].strip()
+
+
 def _sanitize_table_rows(value: Any, column_count: int) -> list[list[str]]:
     if not isinstance(value, list) or column_count <= 0:
         return []
@@ -5091,7 +5122,7 @@ def _sanitize_table_rows(value: Any, column_count: int) -> list[list[str]]:
     for raw_row in value:
         if not isinstance(raw_row, list):
             continue
-        row = [str(cell).strip()[:40] for cell in raw_row[:column_count]]
+        row = [_clean_table_cell(cell, column_count) for cell in raw_row[:column_count]]
         if len(row) < column_count:
             row.extend([""] * (column_count - len(row)))
         if any(cell for cell in row):
@@ -5351,7 +5382,14 @@ def _sanitize_scoreboard(value: Any) -> Optional[dict[str, Any]]:
         right_score = int(value.get("right_score")) if value.get("right_score") is not None else computed_right
     except (TypeError, ValueError):
         right_score = computed_right
-    if not (0 <= left_score <= 20 and 0 <= right_score <= 20):
+    if (
+        left_score < 0
+        or right_score < 0
+        or left_score > len(rounds)
+        or right_score > len(rounds)
+        or (left_score + right_score) > len(rounds)
+        or (computed_left + computed_right > 0 and (left_score != computed_left or right_score != computed_right))
+    ):
         left_score = computed_left
         right_score = computed_right
     out: dict[str, Any] = {
@@ -8563,6 +8601,9 @@ def _regenerate_job_thumbnail_locked(
         presenter = str(request_meta.get("presenter") or "").strip()
         decision_plan_meta = _read_json(job_dir / "decision_plan.json", default={})
         prev_thumb_meta = _read_json(job_dir / "thumbnail_meta.json", default={})
+        if req.mode is None and not mode and req.reuse_background and (job_dir / "thumbnail_bg.png").is_file():
+            prev_mode = str(prev_thumb_meta.get("mode") or "").strip().lower()
+            mode = prev_mode if prev_mode in {"ai_hybrid", "bold_banner", "split_vs"} else "ai_hybrid"
         req_banner = getattr(req, "banner_text", None)
         req_callout = getattr(req, "badge_callout", None)
         req_left = getattr(req, "left_label", None)

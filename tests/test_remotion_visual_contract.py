@@ -125,7 +125,8 @@ class RemotionVisualContractTest(unittest.TestCase):
         self.assertIn("data-diagram-engine", source)
         self.assertIn("resolveDiagramNodeStyle", source)
         self.assertIn("data-diagram-labels-overlay", source)
-        self.assertIn("36px 96px 140px", source)
+        self.assertIn("36px 96px 84px", source)
+        self.assertIn("data-source-citation", source)
 
 
 if __name__ == "__main__":

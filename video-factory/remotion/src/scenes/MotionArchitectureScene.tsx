@@ -149,7 +149,14 @@ export const MotionArchitectureScene: React.FC<{
       ? sectionProgress
       : progress;
   const phaseIndex = phaseProgress < 0.38 ? 0 : phaseProgress < 0.72 ? 1 : 2;
-  const phaseLabel = spec.phaseLabels[phaseIndex];
+  const isKeyPointDerivedFlow =
+    variant === "motion-request-flow" &&
+    items.length > 0 &&
+    items.every((s) => s.id.startsWith("point_"));
+  const badgeText = isKeyPointDerivedFlow ? "Step-by-Step Flow" : spec.badge;
+  const phaseLabel = isKeyPointDerivedFlow
+    ? (["Stage 1", "Stage 2", "Stage 3"] as const)[phaseIndex]
+    : spec.phaseLabels[phaseIndex];
 
   requireTextDensity(disclosureLabel, 900, FONT_SIZE_SECONDARY, 2);
   items.forEach((item) => {
@@ -178,11 +185,11 @@ export const MotionArchitectureScene: React.FC<{
         borderRadius: 28,
         background: lightCard
           ? "#ffffff"
-          : "linear-gradient(155deg, rgba(15, 23, 42, 0.94) 0%, rgba(10, 15, 30, 0.97) 100%)",
-        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1.5px solid ${accent}48`,
+          : "rgba(19, 27, 42, 0.94)",
+        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : "1px solid rgba(148, 163, 184, 0.16)",
         boxShadow: lightCard
           ? "0 24px 60px rgba(0, 0, 0, 0.24)"
-          : `inset 0 1px 0 rgba(255,255,255,0.12), 0 28px 56px rgba(0,0,0,0.58), 0 0 36px ${accent}1a`,
+          : "0 24px 60px rgba(0, 0, 0, 0.45)",
         transform: spec.perspective,
         display: "flex",
         flexDirection: "column",
@@ -206,7 +213,7 @@ export const MotionArchitectureScene: React.FC<{
               color: lightCard ? "#1e3a8a" : "#f8fafc",
             }}
           >
-            {spec.badge}
+            {badgeText}
           </div>
           <div
             data-phase-pill

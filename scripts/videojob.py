@@ -175,7 +175,7 @@ def _validated_brief(brief: dict[str, object] | None) -> dict[str, object]:
         elif name == "diagram_engine":
             valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "remotion_elk", "drawio", "off"}
         elif name == "thumbnail_mode":
-            valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "default", "ai_hybrid", "bold_banner", "split_vs", "remotion_template"}
+            valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "default", "remotion_data", "ai_hybrid", "bold_banner", "split_vs", "remotion_template"}
         elif name == "aspect_ratio":
             valid = isinstance(value, str) and value.strip().lower() in {"", "auto", "default", *ALLOWED_ASPECT_RATIOS}
         elif name == "source_job_id":

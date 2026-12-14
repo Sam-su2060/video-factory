@@ -689,6 +689,28 @@ def format_srt_timestamp(seconds: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
+def _balance_two_line_chunk(chunk: str, width: int = 42) -> str:
+    """Rebalance 2-line cues so line 2 is never a lonely single-word orphan."""
+    lines = chunk.splitlines()
+    if len(lines) != 2:
+        return chunk
+    w1 = lines[0].split()
+    w2 = lines[1].split()
+    if len(w2) != 1 or len(w1) < 3:
+        return chunk
+    best_split: tuple[str, str] | None = None
+    best_diff = 10**9
+    for k in range(1, len(w1) - 1):
+        cand1 = " ".join(w1[:-k])
+        cand2 = " ".join([*w1[-k:], *w2])
+        if len(cand1) <= width and len(cand2) <= width:
+            diff = abs(len(cand1) - len(cand2))
+            if diff < best_diff:
+                best_diff = diff
+                best_split = (cand1, cand2)
+    return f"{best_split[0]}\n{best_split[1]}" if best_split else chunk
+
+
 def _subtitle_chunks(text: str, duration: float) -> list[str]:
     text = " ".join(text.split())
     if not text:
@@ -727,7 +749,7 @@ def _subtitle_chunks(text: str, duration: float) -> list[str]:
                 ):
                     chunks[-2] = new_prev
                     chunks[-1] = new_last
-    return chunks
+    return [_balance_two_line_chunk(c, width=42) for c in chunks]
 
 
 def timeline_subtitles(

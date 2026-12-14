@@ -74,10 +74,10 @@ class Wave2EditorialSystemTest(unittest.TestCase):
         self.assertTrue(any("studio-cobalt" in opt for opt in opts))
 
         comp_plan = decide_video_plan("GPT-5.4 vs Claude Opus 4.6 comparison", audience="General public everyday users")
-        self.assertEqual("studio-cobalt", comp_plan["effective_theme_palette"])
+        self.assertEqual("editorial-obsidian", comp_plan["effective_theme_palette"])
 
         rel_plan = decide_video_plan("Gemini 4 Release Overview", overrides={"visual_focus": "editorial"})
-        self.assertEqual("editorial-contrast", rel_plan["effective_theme_palette"])
+        self.assertEqual("editorial-obsidian", rel_plan["effective_theme_palette"])
 
     def test_wave2_3_server_beats_critic_verifier_and_ssr_contract(self) -> None:
         server = load_server_module()

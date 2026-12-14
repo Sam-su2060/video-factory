@@ -612,7 +612,7 @@ export const ShortsVideo: React.FC<ShortsVideoProps> = ({
 
   const timing = resolveRenderTiming(effective, render_timing);
   effective.forEach((section, index) => validateVisualBeats(section.beats, section, timing.sections[index]));
-  const theme = getTheme(title, theme_palette || "studio-cobalt");
+  const theme = getTheme(title, theme_palette || "editorial-obsidian");
 
   const activeSecIdx = timing.sections.findIndex((r) => frame >= r.start_frame && frame < r.end_frame);
   const currentSec = activeSecIdx >= 0 ? effective[activeSecIdx] : undefined;

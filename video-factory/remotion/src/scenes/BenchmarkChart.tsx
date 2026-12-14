@@ -50,14 +50,14 @@ export const BenchmarkChart: React.FC<{
   }
   const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", items.length);
 
-  const surfaceBg = lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(10, 14, 24, 0.96), rgba(6, 9, 16, 0.98))";
-  const surfaceBorder = lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : "1px solid rgba(148, 163, 184, 0.18)";
-  const surfaceShadow = lightCard ? "0 24px 60px rgba(0, 0, 0, 0.24)" : "0 24px 60px rgba(0,0,0,0.55)";
-  const titleColor = lightCard ? "#0f172a" : "#f8fafc";
+  const surfaceBg = lightCard ? "#ffffff" : "#131b2a";
+  const surfaceBorder = lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : "1px solid rgba(148, 163, 184, 0.16)";
+  const surfaceShadow = lightCard ? "0 24px 60px rgba(0, 0, 0, 0.24)" : "0 24px 60px rgba(0, 0, 0, 0.45)";
+  const titleColor = lightCard ? "#0f172a" : "#eef2f6";
   const mutedColor = lightCard ? "#475569" : "#94a3b8";
-  const heroLabelColor = lightCard ? "#0f172a" : "#ffffff";
+  const heroLabelColor = lightCard ? "#0f172a" : "#eef2f6";
   const normalLabelColor = lightCard ? "#334155" : "#cbd5e1";
-  const trackBg = lightCard ? "#e2e8f0" : "rgba(255, 255, 255, 0.06)";
+  const trackBg = lightCard ? "#e2e8f0" : "rgba(148, 163, 184, 0.14)";
 
   return (
     <div
@@ -106,7 +106,7 @@ export const BenchmarkChart: React.FC<{
                   config: { damping: 20, stiffness: 95 },
                 });
             const ratio = Math.max(0.08, Math.min(1, item.value / maxValue));
-            const barHeight = Math.round((compact ? 220 : 280) * ratio * grow);
+            const barHeight = Math.round((compact ? 220 : 280) * ratio * (isRevealed ? grow : 0.25));
             const isHero = isRevealed && (Boolean(item.highlight) || focusedIdx === index);
             const dimmed = isRevealed && focusedIdx !== undefined && focusedIdx !== index;
             const valueText = item.display_value || `${item.value}${chart.unit ? ` ${chart.unit}` : ""}`;
@@ -119,7 +119,7 @@ export const BenchmarkChart: React.FC<{
                   flexDirection: "column",
                   alignItems: "center",
                   gap: 10,
-                  opacity: isRevealed ? (dimmed ? 0.58 : 1) : 0,
+                  opacity: isRevealed ? (dimmed ? 0.58 : 1) : 0.22,
                 }}
               >
                 {item.delta ? (
@@ -187,7 +187,7 @@ export const BenchmarkChart: React.FC<{
               <div
                 key={`${item.label}-${index}`}
                 data-revealed={isRevealed ? "true" : "false"}
-                style={{ display: "flex", flexDirection: "column", gap: 8, opacity: isRevealed ? (dimmed ? 0.56 : 1) : 0 }}
+                style={{ display: "flex", flexDirection: "column", gap: 8, opacity: isRevealed ? (dimmed ? 0.56 : 1) : 0.22 }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12 }}>
                   <div style={{ display: "flex", alignItems: "baseline", gap: 12, minWidth: 0 }}>
@@ -214,7 +214,7 @@ export const BenchmarkChart: React.FC<{
                 <div style={{ width: "100%", height: compact ? 26 : 34, borderRadius: 10, background: trackBg, overflow: "hidden" }}>
                   <div
                     style={{
-                      width: `${Math.round(ratio * grow * 100)}%`,
+                      width: `${isRevealed ? Math.round(ratio * grow * 100) : 8}%`,
                       height: "100%",
                       borderRadius: 10,
                       background: isHero

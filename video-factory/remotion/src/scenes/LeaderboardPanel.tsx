@@ -34,9 +34,9 @@ export const LeaderboardPanel: React.FC<{
     requireTextDensity(item.name, compact ? 480 : 860, FONT_SIZE_BODY, 2);
   });
 
-  const surfaceBg = lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(10, 14, 24, 0.96), rgba(6, 9, 16, 0.98))";
-  const surfaceBorder = lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : "1px solid rgba(148, 163, 184, 0.18)";
-  const surfaceShadow = lightCard ? "0 24px 60px rgba(0, 0, 0, 0.24)" : "0 24px 60px rgba(0,0,0,0.55)";
+  const surfaceBg = lightCard ? "#ffffff" : "#131b2a";
+  const surfaceBorder = lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : "1px solid rgba(148, 163, 184, 0.16)";
+  const surfaceShadow = lightCard ? "0 24px 60px rgba(0, 0, 0, 0.24)" : "0 24px 60px rgba(0, 0, 0, 0.45)";
   const titleColor = lightCard ? "#475569" : "#94a3b8";
 
   return (
@@ -73,10 +73,10 @@ export const LeaderboardPanel: React.FC<{
           const dimmed = isRevealed && focusedIdx !== undefined && focusedIdx !== index;
           const rowBg = lightCard
             ? (isHero ? "#eff6ff" : "#f8fafc")
-            : (isHero ? `linear-gradient(90deg, ${accent}22, rgba(15, 23, 42, 0.92))` : "rgba(15, 23, 42, 0.56)");
+            : (isHero ? `linear-gradient(90deg, ${accent}22, rgba(22, 32, 50, 0.94))` : "rgba(22, 32, 50, 0.65)");
           const rowBorder = lightCard
             ? `1.5px solid ${isHero ? accent : "#e2e8f0"}`
-            : `1.5px solid ${isHero ? accent : "rgba(148, 163, 184, 0.16)"}`;
+            : `1px solid ${isHero ? accent : "rgba(148, 163, 184, 0.16)"}`;
           return (
             <div
               key={`${item.rank}-${item.name}-${index}`}
@@ -91,8 +91,8 @@ export const LeaderboardPanel: React.FC<{
                 background: rowBg,
                 border: rowBorder,
                 boxShadow: isHero && !lightCard ? `0 0 24px ${accent}30` : "none",
-                opacity: isRevealed ? reveal * (dimmed ? 0.58 : 1) : 0,
-                transform: `translateY(${interpolate(reveal, [0, 1], [12, 0])}px)`,
+                opacity: isRevealed ? reveal * (dimmed ? 0.58 : 1) : 0.22,
+                transform: `translateY(${isRevealed ? interpolate(reveal, [0, 1], [12, 0]) : 4}px)`,
               }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: 18, minWidth: 0 }}>

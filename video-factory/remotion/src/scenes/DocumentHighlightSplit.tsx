@@ -179,17 +179,17 @@ export const DocumentHighlightSplit: React.FC<{
                     background: lightCard
                       ? (isFocused ? "#eff6ff" : "#ffffff")
                       : isFocused
-                        ? `linear-gradient(180deg, ${accent}1c, rgba(11, 16, 28, 0.98))`
-                        : "linear-gradient(180deg, rgba(11, 16, 28, 0.96), rgba(7, 10, 18, 0.98))",
+                        ? `linear-gradient(180deg, ${accent}1f, rgba(19, 27, 42, 0.96))`
+                        : "rgba(19, 27, 42, 0.94)",
                     border: lightCard
                       ? `2px solid ${isFocused ? accent : "#e2e8f0"}`
-                      : `1.5px solid ${isFocused ? accent : "rgba(148, 163, 184, 0.22)"}`,
+                      : `1.5px solid ${isFocused ? accent : "rgba(148, 163, 184, 0.16)"}`,
                     boxShadow: lightCard
                       ? (isFocused ? "0 14px 28px rgba(37, 99, 235, 0.16)" : "0 8px 20px rgba(15, 23, 42, 0.10)")
                       : undefined,
                     fontSize: FONT_SIZE_BODY,
                     fontWeight: isFocused ? 700 : 600,
-                    color: lightCard ? "#0f172a" : "#f8fafc",
+                    color: lightCard ? "#0f172a" : "#eef2f6",
                     opacity: isRevealed ? itemReveal * (isDimmed ? 0.65 : 1) : 0,
                     transform: revealState.progressive ? `translateY(${interpolate(itemReveal, [0, 1], [12, 0])}px)` : "none",
                   }}

@@ -17,7 +17,7 @@ const BOARD_HEIGHT = 700;
 const BOARD_MARGIN = 12;
 const FONT_SIZE_BODY = 36;
 const FONT_SIZE_SECONDARY = 28;
-const MIN_NODE_WIDTH = 224;
+const MIN_NODE_WIDTH = 244;
 const MAX_NODE_WIDTH = 460;
 const NODE_PADDING_X = 40;
 const MIN_NODE_GAP = 24;
@@ -70,17 +70,35 @@ function estimateTextWidthPx(text, fontSize = FONT_SIZE_SECONDARY) {
   return width;
 }
 
-function estimateWrappedLines(text, innerWidth, fontSize) {
-  const columns = Math.max(1, Math.floor(innerWidth / (fontSize * 0.64)));
+function estimateWordWrappedLines(text, innerWidth, fontSize) {
   let total = 0;
+  const safeInner = Math.max(40, innerWidth - 4);
   for (const rawLine of String(text).split("\n")) {
-    let units = 0;
-    for (const ch of rawLine) {
-      units += ch === "\t" ? 4 : ch.codePointAt(0) > 0x2fff ? 1.6 : 1;
+    const words = rawLine.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) {
+      total += 1;
+      continue;
     }
-    total += Math.max(1, Math.ceil(units / columns));
+    let lineCount = 1;
+    let lineW = 0;
+    const spaceW = estimateTextWidthPx(" ", fontSize);
+    for (const word of words) {
+      const wordW = estimateTextWidthPx(word, fontSize);
+      if (wordW > safeInner && lineW === 0) {
+        lineCount += Math.ceil(wordW / safeInner) - 1;
+        lineW = wordW % safeInner || safeInner;
+      } else if (lineW === 0) {
+        lineW = wordW;
+      } else if (lineW + spaceW + wordW <= safeInner) {
+        lineW += spaceW + wordW;
+      } else {
+        lineCount += 1;
+        lineW = wordW;
+      }
+    }
+    total += lineCount;
   }
-  return total;
+  return Math.max(1, total);
 }
 
 function resolveSemanticTone(node, index) {
@@ -95,14 +113,21 @@ function resolveSemanticTone(node, index) {
   return DEFAULT_TONE_CYCLE[index % DEFAULT_TONE_CYCLE.length];
 }
 
-function measureNodeBox(label, minWidth = MIN_NODE_WIDTH, compactHeight = false) {
+function measureNodeBox(label, minWidth = MIN_NODE_WIDTH, compactHeight = false, maxWidth = MAX_NODE_WIDTH) {
   const trimmed = String(label || "").trim();
   const floorWidth = Math.max(MIN_NODE_WIDTH, minWidth);
-  for (let w = floorWidth; w <= MAX_NODE_WIDTH; w += 8) {
-    const lines = estimateWrappedLines(trimmed, w - NODE_PADDING_X, FONT_SIZE_BODY);
+  const effectiveMaxW = Math.max(floorWidth, Math.min(MAX_NODE_WIDTH, maxWidth));
+  for (let w = floorWidth; w <= effectiveMaxW; w += 8) {
+    const lines = estimateWordWrappedLines(trimmed, w - NODE_PADDING_X, FONT_SIZE_BODY);
     if (lines <= 2) {
-      const height = compactHeight ? (lines > 1 ? 144 : 136) : (lines > 1 ? 176 : 164);
+      const height = compactHeight ? (lines > 1 ? 156 : 140) : (lines > 1 ? 184 : 164);
       return { width: w, height };
+    }
+  }
+  for (let w = floorWidth; w <= effectiveMaxW; w += 8) {
+    const lines = estimateWordWrappedLines(trimmed, w - NODE_PADDING_X, FONT_SIZE_BODY);
+    if (lines <= 3) {
+      return { width: w, height: compactHeight ? 196 : 216 };
     }
   }
   throw new Error(`elk_overdense_node_label:${trimmed.slice(0, 40)}`);
@@ -741,19 +766,31 @@ async function computeOneLayout(elk, spec) {
   }
 
   const isMultiRow = parsedNodes.length >= 4;
-  const widthModes = parsedNodes.length >= 4 && minWidth > MIN_NODE_WIDTH ? [minWidth, MIN_NODE_WIDTH] : [minWidth];
+  const widthModes = [{ baseMinWidth: minWidth, maxW: MAX_NODE_WIDTH }];
+  if (isMultiRow && minWidth > MIN_NODE_WIDTH) {
+    widthModes.push({ baseMinWidth: MIN_NODE_WIDTH, maxW: MAX_NODE_WIDTH });
+  }
+  if (isMultiRow) {
+    widthModes.push({ baseMinWidth: MIN_NODE_WIDTH, maxW: 268 });
+  }
   const betweenCandidates = [148, 128, 104, 84, 56, 28, 14];
   const nodeNodeCandidates = [56, 44];
   const heightModes = parsedNodes.length >= 5 ? [false, true] : [false];
 
   let lastErr = serpentineErr;
-  for (const baseMinWidth of widthModes) {
-    const sizedNodes =
-      baseMinWidth === minWidth
-        ? parsedNodes
-        : parsedNodes.map((n) => ({ ...n, ...measureNodeBox(n.label, baseMinWidth, false) }));
-    const edgeNodeCandidates = isMultiRow ? (baseMinWidth < minWidth ? [14, 10] : [14]) : [24];
-    const padding = baseMinWidth < minWidth ? 4 : 8;
+  for (const { baseMinWidth, maxW } of widthModes) {
+    let sizedNodes;
+    try {
+      sizedNodes =
+        baseMinWidth === minWidth && maxW === MAX_NODE_WIDTH
+          ? parsedNodes
+          : parsedNodes.map((n) => ({ ...n, ...measureNodeBox(n.label, baseMinWidth, false, maxW) }));
+    } catch (err) {
+      lastErr = err;
+      continue;
+    }
+    const edgeNodeCandidates = isMultiRow ? (baseMinWidth < minWidth || maxW < MAX_NODE_WIDTH ? [14, 10] : [14]) : [24];
+    const padding = baseMinWidth < minWidth || maxW < MAX_NODE_WIDTH ? 4 : 8;
 
     for (const forceTwoLine of [false, true]) {
       let elkEdges;
@@ -776,9 +813,15 @@ async function computeOneLayout(elk, spec) {
       }
 
       for (const compactHeight of heightModes) {
-        const children = compactHeight
-          ? sizedNodes.map((n) => ({ ...n, ...measureNodeBox(n.label, baseMinWidth, true) }))
-          : sizedNodes;
+        let children;
+        try {
+          children = compactHeight
+            ? sizedNodes.map((n) => ({ ...n, ...measureNodeBox(n.label, baseMinWidth, true, maxW) }))
+            : sizedNodes;
+        } catch (err) {
+          lastErr = err;
+          continue;
+        }
         for (const edgeNodeBetweenLayers of edgeNodeCandidates) {
           for (const betweenLayers of betweenCandidates) {
             for (const nodeNode of nodeNodeCandidates) {

@@ -116,7 +116,7 @@ ALLOWED_RESEARCH_MODES = ("auto", "on_all", "on_7d", "on_30d", "on_90d", "off")
 ALLOWED_MOTION_MODES = ("auto", "on", "off")
 ALLOWED_THREE_D_MODES = ("auto", "on", "off")
 ALLOWED_DIAGRAM_ENGINES = ("auto", "remotion_elk", "drawio", "off")
-ALLOWED_THUMBNAIL_MODES = ("ai_hybrid", "bold_banner", "split_vs", "remotion_template", "auto")
+ALLOWED_THUMBNAIL_MODES = ("remotion_data", "ai_hybrid", "bold_banner", "split_vs", "remotion_template", "auto")
 ALLOWED_ASPECT_RATIOS = ("16:9", "9:16")
 AUDIENCE_PRESETS: tuple[dict[str, str], ...] = (
     {
@@ -185,7 +185,7 @@ FACTORY_DEFAULTS: dict[str, Any] = {
     "motion_mode": "auto",
     "three_d_mode": "auto",
     "diagram_engine": "auto",
-    "thumbnail_mode": "ai_hybrid",
+    "thumbnail_mode": "remotion_data",
     "aspect_ratio": "16:9",
     "audience": "",
     "tone": "",
@@ -344,7 +344,7 @@ def validate_default_value(key: str, value: Any, *, aspect_ratio: str = "16:9") 
         elif key in {"motion_mode", "three_d_mode", "diagram_engine"} and normalized in {"", "default"}:
             normalized = "auto"
         elif key == "thumbnail_mode" and normalized in {"", "default"}:
-            normalized = "ai_hybrid"
+            normalized = "remotion_data"
         if normalized not in enum_map[key]:
             raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
         return normalized
@@ -621,7 +621,7 @@ def build_start_payload(
         "motion_mode": motion_mode,
         "three_d_mode": three_d_mode,
         "diagram_engine": diagram_engine,
-        "thumbnail_mode": str(effective.get("thumbnail_mode", "ai_hybrid")).strip().lower() or "ai_hybrid",
+        "thumbnail_mode": str(effective.get("thumbnail_mode", "remotion_data")).strip().lower() or "remotion_data",
         "aspect_ratio": effective_aspect_ratio,
         **({"source_job_id": clean_source_job} if clean_source_job else {}),
         "audience": effective["audience"],
@@ -1665,10 +1665,10 @@ STUDIO_HTML = """<!doctype html>
           <div class="row" style="justify-content:space-between;">
             <div>
               <h3 class="section-title" style="margin:0;font-size:15px;">Topic Thumbnail</h3>
-              <div class="subtitle" id="thumb-meta-text">Hybrid AI topic artwork + crisp typography (1280x720, &lt;2 MiB PNG)</div>
+              <div class="subtitle" id="thumb-meta-text">Pure Remotion data-driven cards or optional AI artwork (1280x720, &lt;2 MiB PNG)</div>
             </div>
             <div class="row">
-              <button type="button" class="btn" id="btn-regen-thumb">Regenerate AI Thumbnail</button>
+              <button type="button" class="btn" id="btn-regen-thumb">Regenerate Thumbnail</button>
               <button type="button" class="btn secondary" id="btn-toggle-thumb-edit">Edit Thumbnail</button>
             </div>
           </div>
@@ -1689,9 +1689,10 @@ STUDIO_HTML = """<!doctype html>
                   <div>
                     <label for="thumb-edit-mode">Thumbnail Style</label>
                     <select id="thumb-edit-mode">
-                      <option value="ai_hybrid">ai_hybrid (AI topic art + crisp text)</option>
+                      <option value="remotion_data">remotion_data (Smart Auto — crisp Remotion data card, zero AI)</option>
                       <option value="bold_banner">bold_banner (Giant headline + vivid impact ribbon)</option>
                       <option value="split_vs">split_vs (50/50 head-to-head VS showdown)</option>
+                      <option value="ai_hybrid">ai_hybrid (AI topic art + crisp text)</option>
                       <option value="remotion_template">remotion_template (Studio vector card)</option>
                       <option value="auto">auto (Pick archetype by topic)</option>
                     </select>
@@ -1990,17 +1991,19 @@ function fieldSpecs() {
     { key: "motion_mode", label: "Motion Graphics", type: "select", options: (optionsData.motion_modes || ["auto", "on", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (Decision Engine)" : v })) },
     { key: "three_d_mode", label: "3D Architecture Scenes", type: "select", options: (optionsData.three_d_modes || ["auto", "on", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (bounded by Decision Engine)" : v })) },
     { key: "diagram_engine", label: "Diagram Engine", type: "select", options: (optionsData.diagram_engines || ["auto", "remotion_elk", "drawio", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (Decision Engine)" : v })) },
-    { key: "thumbnail_mode", label: "Thumbnail Style", type: "select", options: (optionsData.thumbnail_modes || ["ai_hybrid", "bold_banner", "split_vs", "remotion_template", "auto"]).map(v => ({
+    { key: "thumbnail_mode", label: "Thumbnail Style", type: "select", options: (optionsData.thumbnail_modes || ["remotion_data", "ai_hybrid", "bold_banner", "split_vs", "remotion_template", "auto"]).map(v => ({
       value: v,
-      label: v === "ai_hybrid"
-        ? "ai_hybrid (AI topic art + crisp text)"
-        : v === "bold_banner"
-          ? "bold_banner (Giant headline + impact ribbon)"
-          : v === "split_vs"
-            ? "split_vs (50/50 head-to-head VS showdown)"
-            : v === "remotion_template"
-              ? "remotion_template (Studio vector card)"
-              : "auto (Pick archetype by topic)"
+      label: v === "remotion_data"
+        ? "remotion_data (Smart Auto — crisp Remotion data card, zero AI)"
+        : v === "ai_hybrid"
+          ? "ai_hybrid (AI topic art + crisp text)"
+          : v === "bold_banner"
+            ? "bold_banner (Giant headline + impact ribbon)"
+            : v === "split_vs"
+              ? "split_vs (50/50 head-to-head VS showdown)"
+              : v === "remotion_template"
+                ? "remotion_template (Studio vector card)"
+                : "auto (Pick archetype by topic)"
     })) },
     { key: "captions_enabled", label: "Burned-in Captions (video pixels)", type: "bool" },
     { key: "background_music", label: "Background Music", type: "bool" },
@@ -2066,7 +2069,7 @@ function renderDefaults() {
     `Motion: ${defaultsData.motion_mode || "auto"}`,
     `3D: ${defaultsData.three_d_mode || (defaultsData.three_pilot_enabled ? "on" : "auto")}`,
     `Diagrams: ${defaultsData.diagram_engine || (defaultsData.render_drawio_diagrams ? "drawio" : "auto")}`,
-    `Thumbnail: ${defaultsData.thumbnail_mode || "ai_hybrid"}`,
+    `Thumbnail: ${defaultsData.thumbnail_mode || "remotion_data"}`,
     `Frame: ${defaultsData.frame_color || "purple"}`,
     `Focus: ${defaultsData.visual_focus || "auto"}`,
     `Theme: ${defaultsData.theme_palette || "auto"}`,
@@ -2276,9 +2279,11 @@ async function selectJob(jobId, updateUrl = true) {
     document.getElementById("thumb-edit-left").value = tm.left_label || "";
     document.getElementById("thumb-edit-right").value = tm.right_label || "";
     const modeSel = document.getElementById("thumb-edit-mode");
-    const desiredMode = tm.layout && [...modeSel.options].some(o => o.value === tm.layout)
-      ? tm.layout
-      : (tm.mode && [...modeSel.options].some(o => o.value === tm.mode) ? tm.mode : "ai_hybrid");
+    const desiredMode = tm.mode === "remotion_data" && [...modeSel.options].some(o => o.value === "remotion_data")
+      ? "remotion_data"
+      : tm.layout && [...modeSel.options].some(o => o.value === tm.layout)
+        ? tm.layout
+        : (tm.mode && [...modeSel.options].some(o => o.value === tm.mode) ? tm.mode : "remotion_data");
     modeSel.value = desiredMode;
     const fc = tm.frame_color || job.frame_color || defaultsData.frame_color || "purple";
     const frameSel = document.getElementById("thumb-edit-frame");
@@ -2498,7 +2503,7 @@ async function runThumbnailRegenerate(payload) {
     const kb = data.thumbnail_size_bytes ? `${Math.round(data.thumbnail_size_bytes / 1024)} KB` : "";
     statusEl.textContent = meta.fallback_used
       ? `Thumbnail updated via fallback template (${kb}).`
-      : `Thumbnail regenerated (${meta.mode || "ai_hybrid"}${kb ? ", " + kb : ""})!`;
+      : `Thumbnail regenerated (${meta.mode || "remotion_data"}${kb ? ", " + kb : ""})!`;
     await selectJob(selectedJobId, false);
   } catch (_err) {
     statusEl.textContent = "Thumbnail regeneration request failed.";
@@ -2510,7 +2515,7 @@ async function runThumbnailRegenerate(payload) {
   }
 }
 document.getElementById("btn-regen-thumb").onclick = () => {
-  runThumbnailRegenerate({ mode: "ai_hybrid", reuse_background: false });
+  runThumbnailRegenerate({ mode: (defaultsData && defaultsData.thumbnail_mode) || "remotion_data", reuse_background: false });
 };
 document.getElementById("btn-regen-thumb-custom").onclick = () => {
   const payload = {

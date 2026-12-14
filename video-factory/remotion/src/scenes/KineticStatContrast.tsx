@@ -90,6 +90,7 @@ export const KineticStatContrast: React.FC<{
   const f1 = revealState.progressive ? (revealState.firstFrameByIndex.get(1) ?? 12) : 12;
   const rev0 = !revealState.progressive || frame >= f0;
   const rev1 = !revealState.progressive || frame >= f1;
+  const isColdOpen = beat?.scene === "cold-open-hook" && !rev1;
   const pop0 = rev0 ? interpolate(frame, [f0, f0 + 14], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }) : 0;
   const pop1 = rev1
     ? (revealState.progressive
@@ -101,18 +102,18 @@ export const KineticStatContrast: React.FC<{
   const isWarning = resolvedTone === "warning";
   const isNeutral = resolvedTone === "neutral";
   const afterAccent = isWarning ? secondaryAccent : isNeutral ? "#2563eb" : accent;
-  const cardBg = lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(10, 14, 24, 0.96), rgba(6, 9, 16, 0.98))";
-  const innerBeforeBg = lightCard ? "#f8fafc" : "rgba(15, 23, 42, 0.72)";
+  const cardBg = lightCard ? "#ffffff" : "#131b2a";
+  const innerBeforeBg = lightCard ? "#f8fafc" : "rgba(22, 32, 50, 0.85)";
   const innerAfterBg = lightCard
     ? (isWarning ? "#fef2f2" : isNeutral ? "#f8fafc" : "#ecfdf5")
-    : `linear-gradient(160deg, ${afterAccent}26, rgba(10, 16, 30, 0.96))`;
+    : `linear-gradient(160deg, ${afterAccent}22, rgba(19, 27, 42, 0.96))`;
   const pillBg = lightCard
     ? (isWarning ? "#fee2e2" : isNeutral ? "#f1f5f9" : "#dcfce7")
     : `${afterAccent}22`;
   const pillInk = lightCard
     ? (isWarning ? "#b91c1c" : isNeutral ? "#334155" : "#15803d")
-    : "#f8fafc";
-  const titleInk = lightCard ? "#0f172a" : "#ffffff";
+    : "#eef2f6";
+  const titleInk = lightCard ? "#0f172a" : "#eef2f6";
   const mutedInk = lightCard ? "#475569" : "#94a3b8";
   const formattedBefore = formatStatValue(data.before_value);
   const formattedAfter = formatStatValue(data.after_value);
@@ -127,8 +128,8 @@ export const KineticStatContrast: React.FC<{
         borderRadius: 24,
         padding: compact ? "24px 22px" : "36px 40px",
         background: cardBg,
-        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1.5px solid ${accent}38`,
-        boxShadow: lightCard ? "0 24px 60px rgba(0,0,0,0.22)" : "0 28px 70px rgba(0,0,0,0.58)",
+        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : "1px solid rgba(148, 163, 184, 0.16)",
+        boxShadow: lightCard ? "0 24px 60px rgba(0,0,0,0.22)" : "0 24px 60px rgba(0, 0, 0, 0.45)",
         display: "flex",
         flexDirection: "column",
         gap: compact ? 20 : 28,
@@ -152,7 +153,7 @@ export const KineticStatContrast: React.FC<{
             borderRadius: 20,
             padding: compact ? "20px 22px" : "30px 32px",
             background: innerBeforeBg,
-            border: `2px solid ${focusedIdx === 0 ? accent : lightCard ? "#cbd5e1" : "rgba(148, 163, 184, 0.25)"}`,
+            border: `2px solid ${!isColdOpen && focusedIdx === 0 ? accent : lightCard ? "#cbd5e1" : "rgba(148, 163, 184, 0.25)"}`,
             opacity: rev0 ? pop0 * (focusedIdx === 1 ? 0.65 : 1) : 0,
             transform: `translateY(${interpolate(pop0, [0, 1], [14, 0])}px)`,
             display: "flex",
@@ -263,11 +264,33 @@ export const KineticStatContrast: React.FC<{
               </div>
             </>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 14, opacity: 0.45 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 14, opacity: isColdOpen ? 0.72 : 0.45 }}>
               <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, textTransform: "uppercase", letterSpacing: 1.2, color: mutedInk }}>
                 {data.after_label}
               </div>
-              <div style={{ height: compact ? 54 : 74, width: "68%", borderRadius: 12, background: lightCard ? "#e2e8f0" : "rgba(148,163,184,0.18)" }} />
+              {isColdOpen ? (
+                <div
+                  data-cold-open-teaser="true"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 10,
+                    alignSelf: "flex-start",
+                    padding: "10px 18px",
+                    borderRadius: 999,
+                    background: lightCard ? "#e2e8f0" : "rgba(148, 163, 184, 0.16)",
+                    border: `1px solid ${lightCard ? "#cbd5e1" : "rgba(148, 163, 184, 0.28)"}`,
+                    fontSize: FONT_SIZE_SECONDARY,
+                    fontWeight: 700,
+                    color: titleInk,
+                  }}
+                >
+                  <span style={{ color: accent, fontWeight: 900 }}>VS</span>
+                  <span>Comparing...</span>
+                </div>
+              ) : (
+                <div style={{ height: compact ? 54 : 74, width: "68%", borderRadius: 12, background: lightCard ? "#e2e8f0" : "rgba(148,163,184,0.18)" }} />
+              )}
             </div>
           )}
         </div>

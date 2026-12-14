@@ -300,7 +300,17 @@ export const THEME_PALETTES: Record<string, VideoTheme> = {
   "purple-neon": { bg1: "#070c1b", bg2: "#1d1b3f", accent: "#a78bfa" },
   "amber-incident": { bg1: "#070c19", bg2: "#1e2038", accent: "#f59e0b" },
   "rose-pulse": { bg1: "#080b19", bg2: "#211638", accent: "#f472b6" },
-  "editorial-obsidian": { bg1: "#050608", bg2: "#0b0f19", accent: "#3b82f6" },
+  "editorial-obsidian": {
+    bg1: "#0a0e17",
+    bg2: "#111827",
+    accent: "#34d399",
+    secondaryAccent: "#fbbf24",
+    headlineItalicColor: "#fde68a",
+    cardBg: "#131b2a",
+    cardText: "#eef2f6",
+    cardMuted: "#94a3b8",
+    cardBorder: "rgba(148, 163, 184, 0.16)",
+  },
   "editorial-contrast": {
     bg1: "#0d0d0f",
     bg2: "#16181f",
@@ -1213,9 +1223,9 @@ const ConceptPanel: React.FC<{
           minHeight: 460,
           borderRadius: 24,
           padding: "30px 36px",
-          border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1.5px solid ${theme.accent}45`,
-          background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
-          boxShadow: lightCard ? "0 24px 60px rgba(0, 0, 0, 0.24)" : `0 28px 70px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.1)`,
+          border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1px solid ${theme.cardBorder || "rgba(148, 163, 184, 0.16)"}`,
+          background: lightCard ? "#ffffff" : (theme.cardBg || "rgba(19, 27, 42, 0.94)"),
+          boxShadow: lightCard ? "0 24px 60px rgba(0, 0, 0, 0.24)" : "0 24px 60px rgba(0, 0, 0, 0.45)",
           display: "flex",
           flexDirection: "column",
           justifyContent: "center",
@@ -1248,8 +1258,8 @@ const ConceptPanel: React.FC<{
                 boxShadow: lightCard
                   ? (isFocused ? "0 12px 24px rgba(37, 99, 235, 0.12)" : "0 4px 12px rgba(15, 23, 42, 0.05)")
                   : (isFocused ? `0 0 26px ${pal.glow}` : "0 10px 24px rgba(0,0,0,0.28)"),
-                opacity: rev.isRevealed ? rev.opacityScale * (isDimmed ? 0.65 : 1) : 0,
-                transform: `translateY(${rev.slideY}px)`,
+                opacity: rev.isRevealed ? rev.opacityScale * (isDimmed ? 0.65 : 1) : 0.22,
+                transform: `translateY(${rev.isRevealed ? rev.slideY : 4}px)`,
               }}
             >
               <div
@@ -1298,9 +1308,9 @@ const ConceptPanel: React.FC<{
           minHeight: 460,
           borderRadius: 24,
           padding: "30px 34px",
-          border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1.5px solid ${theme.accent}45`,
-          background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
-          boxShadow: lightCard ? "0 24px 60px rgba(0, 0, 0, 0.24)" : `0 28px 70px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.1)`,
+          border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1px solid ${theme.cardBorder || "rgba(148, 163, 184, 0.16)"}`,
+          background: lightCard ? "#ffffff" : (theme.cardBg || "rgba(19, 27, 42, 0.94)"),
+          boxShadow: lightCard ? "0 24px 60px rgba(0, 0, 0, 0.24)" : "0 24px 60px rgba(0, 0, 0, 0.45)",
           display: "flex",
           flexDirection: "column",
           justifyContent: "space-between",
@@ -1325,8 +1335,8 @@ const ConceptPanel: React.FC<{
             boxShadow: lightCard
               ? (leadFocused ? "0 12px 24px rgba(37, 99, 235, 0.12)" : "0 6px 16px rgba(15, 23, 42, 0.05)")
               : (leadFocused || !hasFocus ? `0 0 28px ${leadPal.glow}` : "0 10px 24px rgba(0,0,0,0.28)"),
-            opacity: leadRev.isRevealed ? leadRev.opacityScale * (leadDimmed ? 0.65 : 1) : 0,
-            transform: `translateY(${leadRev.slideY}px)`,
+            opacity: leadRev.isRevealed ? leadRev.opacityScale * (leadDimmed ? 0.65 : 1) : 0.22,
+            transform: `translateY(${leadRev.isRevealed ? leadRev.slideY : 4}px)`,
           }}
         >
           <div
@@ -1377,8 +1387,8 @@ const ConceptPanel: React.FC<{
                     boxShadow: lightCard
                       ? (isFocused ? "0 12px 24px rgba(37, 99, 235, 0.12)" : "0 6px 16px rgba(15, 23, 42, 0.05)")
                       : (isFocused ? `0 0 24px ${pal.glow}` : "0 12px 24px rgba(0,0,0,0.3)"),
-                    opacity: supRev.isRevealed ? supRev.opacityScale * (isDimmed ? 0.65 : 1) : 0,
-                    transform: `translateY(${supRev.slideY}px)`,
+                    opacity: supRev.isRevealed ? supRev.opacityScale * (isDimmed ? 0.65 : 1) : 0.22,
+                    transform: `translateY(${supRev.isRevealed ? supRev.slideY : 4}px)`,
                     display: "flex",
                     flexDirection: "column",
                     justifyContent: "space-between",
@@ -1407,9 +1417,9 @@ const ConceptPanel: React.FC<{
         minHeight: 460,
         borderRadius: 24,
         overflow: "hidden",
-        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1.5px solid ${theme.accent}45`,
-        background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
-        boxShadow: lightCard ? "0 24px 60px rgba(0, 0, 0, 0.24)" : `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18, inset 0 1px 0 rgba(255,255,255,0.1)`,
+        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1px solid ${theme.cardBorder || "rgba(148, 163, 184, 0.16)"}`,
+        background: lightCard ? "#ffffff" : (theme.cardBg || "rgba(19, 27, 42, 0.94)"),
+        boxShadow: lightCard ? "0 24px 60px rgba(0, 0, 0, 0.24)" : "0 24px 60px rgba(0, 0, 0, 0.45)",
         display: "grid",
         gridTemplateColumns: "220px 1fr",
       }}
@@ -1468,8 +1478,8 @@ const ConceptPanel: React.FC<{
                 boxShadow: lightCard
                   ? (isFocused ? "0 12px 24px rgba(37, 99, 235, 0.12)" : "0 6px 16px rgba(15, 23, 42, 0.05)")
                   : (isFocused ? `0 0 26px ${pal.glow}` : "0 16px 30px rgba(0,0,0,0.28)"),
-                opacity: rev.isRevealed ? rev.opacityScale * (isDimmed ? 0.65 : 1) : 0,
-                transform: `translateY(${rev.slideY}px)`,
+                opacity: rev.isRevealed ? rev.opacityScale * (isDimmed ? 0.65 : 1) : 0.22,
+                transform: `translateY(${rev.isRevealed ? rev.slideY : 4}px)`,
                 display: "flex",
                 flexDirection: "column",
                 justifyContent: "space-between",
@@ -1904,11 +1914,11 @@ const DiagramBoard: React.FC<{
         maxWidth: "100%",
         borderRadius: 24,
         position: "relative",
-        background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(7, 13, 28, 0.94), rgba(4, 8, 18, 0.98))",
-        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : "1.5px solid rgba(56, 189, 248, 0.28)",
+        background: lightCard ? "#ffffff" : (theme.cardBg || "rgba(19, 27, 42, 0.94)"),
+        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1px solid ${theme.cardBorder || "rgba(148, 163, 184, 0.16)"}`,
         boxShadow: lightCard
           ? "0 24px 60px rgba(0, 0, 0, 0.24)"
-          : `inset 0 1px 0 rgba(255,255,255,0.12), 0 30px 80px rgba(0,0,0,0.6), 0 0 60px ${theme.accent}1a`,
+          : "0 24px 60px rgba(0, 0, 0, 0.45)",
         overflow: "hidden",
       }}
     >
@@ -2076,15 +2086,16 @@ const DiagramBoard: React.FC<{
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
-                  gap: 8,
-                  padding: "2px 14px",
+                  gap: 6,
+                  padding: "2px 12px",
                   borderRadius: 999,
                   border: `1px solid ${toneStyle.border}88`,
                   background: toneStyle.pillBg,
-                  fontSize: FONT_SIZE_SECONDARY,
+                  fontSize: 22,
                   fontWeight: 700,
                   textTransform: "uppercase",
-                  letterSpacing: 1.1,
+                  letterSpacing: 1.0,
+                  whiteSpace: "nowrap",
                   color: toneStyle.pillText,
                 }}
               >
@@ -2104,8 +2115,9 @@ const DiagramBoard: React.FC<{
               <span
                 style={{
                   fontFamily: jetBrainsFontFamily,
-                  fontSize: FONT_SIZE_SECONDARY,
+                  fontSize: 22,
                   fontWeight: 700,
+                  flexShrink: 0,
                   color: lightCard ? "#64748b" : "rgba(226, 232, 240, 0.56)",
                 }}
               >
@@ -2197,11 +2209,11 @@ const ComparisonPanel: React.FC<{
         maxWidth: 1600,
         borderRadius: 24,
         padding: 28,
-        background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(7,13,28,0.94), rgba(4,8,18,0.98))",
-        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1.5px solid ${theme.accent}44`,
+        background: lightCard ? "#ffffff" : (theme.cardBg || "rgba(19, 27, 42, 0.94)"),
+        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1px solid ${theme.cardBorder || "rgba(148, 163, 184, 0.16)"}`,
         boxShadow: lightCard
           ? "0 24px 60px rgba(0, 0, 0, 0.24)"
-          : `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18, inset 0 1px 0 rgba(255,255,255,0.1)`,
+          : "0 24px 60px rgba(0, 0, 0, 0.45)",
       }}
     >
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${columns}, 1fr)`, gap: 18 }}>
@@ -2236,8 +2248,8 @@ const ComparisonPanel: React.FC<{
                 boxShadow: lightCard
                   ? (isFocused ? "0 14px 28px rgba(37, 99, 235, 0.14)" : "0 8px 18px rgba(15, 23, 42, 0.06)")
                   : isFocused ? `0 0 30px ${pal.glow}` : "0 14px 28px rgba(0,0,0,0.35)",
-                opacity: isRevealed ? reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66) : 0,
-                transform: `translateY(${interpolate(reveal, [0, 1], [18, 0])}px)`,
+                opacity: isRevealed ? reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66) : 0.22,
+                transform: `translateY(${isRevealed ? interpolate(reveal, [0, 1], [18, 0]) : 4}px)`,
                 display: "flex",
                 flexDirection: "column",
               }}
@@ -2303,11 +2315,11 @@ const TablePanel: React.FC<{
         maxWidth: 1600,
         borderRadius: 24,
         overflow: "hidden",
-        background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(7,13,28,0.95), rgba(4,8,18,0.98))",
-        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1.5px solid ${theme.accent}44`,
+        background: lightCard ? "#ffffff" : (theme.cardBg || "rgba(19, 27, 42, 0.94)"),
+        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1px solid ${theme.cardBorder || "rgba(148, 163, 184, 0.16)"}`,
         boxShadow: lightCard
           ? "0 24px 60px rgba(0, 0, 0, 0.24)"
-          : `0 28px 70px rgba(0,0,0,0.6), 0 0 50px ${theme.accent}18, inset 0 1px 0 rgba(255,255,255,0.1)`,
+          : "0 24px 60px rgba(0, 0, 0, 0.45)",
       }}
     >
       <div style={{ padding: "20px 26px", borderBottom: lightCard ? "1px solid #e2e8f0" : `1px solid ${theme.accent}33`, color: lightCard ? "#047857" : theme.accent, fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, letterSpacing: 1.6, textTransform: "uppercase" }}>
@@ -2823,8 +2835,15 @@ export const SectionVisual: React.FC<{
       <CameraFrame motion={beat?.camera_motion} prevMotion={prevBeat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
         {!item ? <div data-evidence-missing style={{ fontSize: FONT_SIZE_BODY }}>Evidence unavailable · preview only</div> :
           scene === "evidence-shot" && receipt && evidenceShotLayout(receipt) ? <EvidenceShot receipt={receipt} accent={theme.accent} beatStart={beatStart} /> :
-          scene === "quote-card" || scene === "evidence-shot" ? <QuoteCard evidence={item} quote={target?.quote_text || item.excerpt} accent={theme.accent} /> :
-          <KineticStat evidence={item} value={target?.stat_value || ""} label={stripEditorialMarkup(section.section_title)} accent={theme.accent} />}
+          scene === "quote-card" || scene === "evidence-shot" ? <QuoteCard evidence={item} quote={target?.quote_text || item.excerpt} accent={theme.accent} lightCard={lightCard} /> : (() => {
+            const rawVal = target?.stat_value || "";
+            const formattedVal = /^\d{5,}$/.test(rawVal.trim()) ? rawVal.trim().replace(/\B(?=(\d{3})+(?!\d))/g, ",") : rawVal.trim();
+            const matchedPoint = rawVal
+              ? keyPoints.find((kp) => kp.includes(rawVal.trim()) || (formattedVal && kp.includes(formattedVal)))
+              : undefined;
+            const statLabel = matchedPoint || stripEditorialMarkup(section.section_title);
+            return <KineticStat evidence={item} value={rawVal} label={statLabel} accent={theme.accent} lightCard={lightCard} />;
+          })()}
       </CameraFrame>
     </AbsoluteFill>;
   }
@@ -2954,7 +2973,14 @@ export const SectionVisual: React.FC<{
         {activeMotionScene ? (() => {
           const stages = normalizeMotionStages(section.diagram_nodes, keyPoints, section.section_title, activeMotionScene);
           const linkedEvidence = evidence.find((e) => section.claim_ids?.includes(e.claim_id) && e.stat_values.length > 0);
-          const claimStatBadge = linkedEvidence ? `${linkedEvidence.stat_values[0]} · Claim-linked` : undefined;
+          const formattedStat = linkedEvidence
+            ? (/^\d{5,}$/.test(linkedEvidence.stat_values[0].trim())
+                ? linkedEvidence.stat_values[0].trim().replace(/\B(?=(\d{3})+(?!\d))/g, ",")
+                : linkedEvidence.stat_values[0])
+            : "";
+          const claimStatBadge = linkedEvidence
+            ? (section.content_kind === "illustrative" ? `${formattedStat} · Claim-linked` : formattedStat)
+            : undefined;
           const disclosureLabel =
             section.content_kind === "illustrative" ? "Illustrative architecture flow" : "Step-by-step walkthrough";
           const threeEnabled = Boolean(section.three_pilot_enabled || beat?.focal_target?.three_pilot_enabled);

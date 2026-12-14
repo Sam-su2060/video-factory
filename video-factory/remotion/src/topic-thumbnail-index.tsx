@@ -14,11 +14,12 @@ export const TopicThumbnailRoot: React.FC = () => (
       background_image: "",
       frame_color: "purple",
       eyebrow: "",
-      layout: "ai_hybrid",
+      layout: "data_hero",
       banner_text: "",
       badge_callout: "",
       left_label: "",
       right_label: "",
+      hero_data: undefined,
     }}
   />
 );

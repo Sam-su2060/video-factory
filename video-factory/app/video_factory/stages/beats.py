@@ -1219,7 +1219,24 @@ def _infer_2d_motion_variant(cue_text: str) -> str:
     lower = cue_text.lower()
     if any(tok in lower for tok in ("recover", "failover", "retry", "circuit", "fallback", "fault", "outage")):
         return "motion-failure-recovery"
-    if any(tok in lower for tok in ("scale", "scaling", "worker pool", "parallel lane", "queue", "throughput", "concurren", "fan-out", "fanout")):
+    if any(
+        tok in lower
+        for tok in (
+            "worker pool",
+            "worker queue",
+            "worker node",
+            "parallel lane",
+            "task queue",
+            "job queue",
+            "message queue",
+            "autoscale",
+            "autoscaling",
+            "horizontal scaling",
+            "fan-out",
+            "fanout",
+            "concurren",
+        )
+    ):
         return "motion-worker-scale"
     return "motion-request-flow"
 

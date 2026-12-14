@@ -56,8 +56,8 @@ export const ScoreboardTracker: React.FC<{
   });
 
   const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", rounds.length);
-  const outerBg = lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(10, 14, 24, 0.96), rgba(6, 9, 16, 0.98))";
-  const ink = lightCard ? "#0f172a" : "#ffffff";
+  const outerBg = lightCard ? "#ffffff" : "#131b2a";
+  const ink = lightCard ? "#0f172a" : "#eef2f6";
   const mutedInk = lightCard ? "#475569" : "#94a3b8";
 
   return (
@@ -70,8 +70,8 @@ export const ScoreboardTracker: React.FC<{
         borderRadius: 24,
         padding: compact ? "22px 22px" : "30px 36px",
         background: outerBg,
-        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : `1.5px solid ${accent}38`,
-        boxShadow: lightCard ? "0 24px 60px rgba(0, 0, 0, 0.22)" : "0 28px 70px rgba(0, 0, 0, 0.58)",
+        border: lightCard ? "1px solid rgba(15, 23, 42, 0.10)" : "1px solid rgba(148, 163, 184, 0.16)",
+        boxShadow: lightCard ? "0 24px 60px rgba(0, 0, 0, 0.22)" : "0 24px 60px rgba(0, 0, 0, 0.45)",
         display: "flex",
         flexDirection: "column",
         gap: compact ? 16 : 22,
@@ -167,8 +167,8 @@ export const ScoreboardTracker: React.FC<{
                 border: lightCard
                   ? `1.5px solid ${isFocused ? accent : "#e2e8f0"}`
                   : `1.5px solid ${isFocused ? winnerColor : "rgba(148, 163, 184, 0.16)"}`,
-                opacity: isRevealed ? reveal * (isDimmed ? 0.58 : 1) : 0,
-                transform: `translateY(${interpolate(reveal, [0, 1], [10, 0])}px)`,
+                opacity: isRevealed ? reveal * (isDimmed ? 0.58 : 1) : 0.22,
+                transform: `translateY(${isRevealed ? interpolate(reveal, [0, 1], [10, 0]) : 4}px)`,
               }}
             >
               <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>

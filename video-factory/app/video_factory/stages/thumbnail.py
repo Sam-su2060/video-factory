@@ -21,9 +21,9 @@ import urllib.error
 import urllib.request
 
 
-THUMBNAIL_MODES = ("auto", "ai_hybrid", "bold_banner", "split_vs", "remotion_template")
-THUMBNAIL_LAYOUTS = ("ai_hybrid", "bold_banner", "split_vs")
-DEFAULT_THUMBNAIL_MODE = "ai_hybrid"
+THUMBNAIL_MODES = ("auto", "remotion_data", "ai_hybrid", "bold_banner", "split_vs", "remotion_template")
+THUMBNAIL_LAYOUTS = ("data_hero", "metric_contrast", "ai_hybrid", "bold_banner", "split_vs")
+DEFAULT_THUMBNAIL_MODE = "remotion_data"
 DEFAULT_THUMBNAIL_IMAGE_MODEL = "google/gemini-3.1-flash-image"
 OPENROUTER_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}/[a-z0-9][a-z0-9._:-]{0,80}$")
 
@@ -142,12 +142,12 @@ def normalize_thumbnail_model(value: Any, *, default: str = DEFAULT_THUMBNAIL_IM
 
 def resolve_effective_thumbnail_mode(requested_mode: str, *, env_default: str, has_api_key: bool) -> str:
     """Resolve ``auto``/empty mode into a concrete thumbnail pipeline mode."""
-    mode = normalize_thumbnail_mode(requested_mode, default="") or normalize_thumbnail_mode(
-        env_default, default=DEFAULT_THUMBNAIL_MODE
-    )
-    if mode == "remotion_template":
-        return "remotion_template"
-    if mode in {"bold_banner", "split_vs"}:
+    req = normalize_thumbnail_mode(requested_mode, default="")
+    env_resolved = normalize_thumbnail_mode(env_default, default=DEFAULT_THUMBNAIL_MODE)
+    mode = env_resolved if req in {"", "auto"} else req
+    if mode in {"", "auto"}:
+        mode = DEFAULT_THUMBNAIL_MODE
+    if mode in {"remotion_data", "remotion_template", "bold_banner", "split_vs"}:
         return mode
     if not has_api_key:
         return "remotion_template"
@@ -162,16 +162,26 @@ def resolve_thumbnail_layout(
     entities: list[str] | None = None,
     banner_text: str = "",
     audience_profile: str = "",
+    hero_data: dict[str, Any] | None = None,
 ) -> str:
     """Resolve which TopicThumbnailStill layout archetype to render."""
     eff = (effective_mode or "").strip().lower()
     if eff in {"bold_banner", "split_vs"}:
         return eff
+    cat = (request_category or "").strip().lower()
+    clean_entities = [str(e).strip() for e in (entities or []) if str(e).strip()]
+    if eff == "remotion_data":
+        hero_kind = str((hero_data or {}).get("kind") or "").strip().lower()
+        if hero_kind == "bars":
+            return "data_hero"
+        if hero_kind == "metric_contrast":
+            return "metric_contrast"
+        if cat == "head_to_head_comparison" and (len(clean_entities) >= 2 or hero_kind == "vs"):
+            return "split_vs"
+        return "data_hero"
     req = (requested_mode or "").strip().lower()
     if req == "ai_hybrid":
         return "ai_hybrid"
-    cat = (request_category or "").strip().lower()
-    clean_entities = [str(e).strip() for e in (entities or []) if str(e).strip()]
     if req in {"", "auto", "default"}:
         if cat == "head_to_head_comparison" and len(clean_entities) >= 2:
             return "split_vs"
@@ -181,6 +191,232 @@ def resolve_thumbnail_layout(
         }:
             return "bold_banner"
     return "ai_hybrid"
+
+
+def _ascii_clean_label(value: Any, max_len: int) -> str:
+    raw = str(value or "")
+    raw = re.sub(r"==([^=\n]+)==", r"\1", raw)
+    raw = re.sub(r"\*([^*\n]+)\*", r"\1", raw)
+    ascii_text = raw.encode("ascii", errors="ignore").decode("ascii")
+    cleaned = " ".join(ascii_text.split()).strip()
+    if len(cleaned) <= max_len:
+        return cleaned
+    words = cleaned.split()
+    kept: list[str] = []
+    for word in words:
+        candidate = " ".join([*kept, word])
+        if len(candidate) <= max_len:
+            kept.append(word)
+        else:
+            break
+    if kept:
+        return clean_trailing_connectors(" ".join(kept)) or " ".join(kept)
+    return cleaned[:max_len].strip()
+
+
+def extract_thumbnail_hero_data(
+    sections: list[dict[str, Any]] | None,
+    *,
+    topic: str = "",
+    title: str = "",
+    entities: list[str] | None = None,
+    banner_text: str = "",
+    request_category: str = "",
+) -> dict[str, Any]:
+    """Extract structured hero metrics/bars/takeaways for pure-Remotion thumbnails."""
+    secs = [s for s in (sections or []) if isinstance(s, dict)]
+    first_bench: tuple[dict[str, Any], dict[str, Any]] | None = None
+    first_leader: tuple[dict[str, Any], list[dict[str, Any]]] | None = None
+    first_contrast: tuple[dict[str, Any], dict[str, Any]] | None = None
+    first_board: tuple[dict[str, Any], dict[str, Any]] | None = None
+    first_comp: tuple[dict[str, Any], list[dict[str, Any]]] | None = None
+    first_cards: tuple[dict[str, Any], list[dict[str, Any]]] | None = None
+    collected_points: list[dict[str, str]] = []
+
+    for sec in secs:
+        bench = sec.get("benchmark_chart")
+        if first_bench is None and isinstance(bench, dict) and isinstance(bench.get("items"), list) and len(bench["items"]) >= 2:
+            first_bench = (sec, bench)
+        leaders = sec.get("leaderboard_items")
+        if first_leader is None and isinstance(leaders, list) and len(leaders) >= 2:
+            first_leader = (sec, leaders)
+        sc = sec.get("stat_contrast")
+        if (
+            first_contrast is None
+            and isinstance(sc, dict)
+            and str(sc.get("before_value") or "").strip()
+            and str(sc.get("after_value") or "").strip()
+        ):
+            first_contrast = (sec, sc)
+        sb = sec.get("scoreboard")
+        if first_board is None and isinstance(sb, dict) and isinstance(sb.get("rounds"), list) and len(sb["rounds"]) >= 1:
+            first_board = (sec, sb)
+        comp = sec.get("comparison_items")
+        if first_comp is None and isinstance(comp, list) and len(comp) >= 2:
+            first_comp = (sec, comp)
+        mcards = sec.get("metric_cards")
+        if first_cards is None and isinstance(mcards, list) and len(mcards) >= 2:
+            first_cards = (sec, mcards)
+        for kp in sec.get("key_points") or []:
+            lbl = _ascii_clean_label(kp, 46)
+            if lbl and len(collected_points) < 4 and all(p["label"].lower() != lbl.lower() for p in collected_points):
+                collected_points.append({"label": lbl, "display_value": "", "ratio": 0.0, "highlight": len(collected_points) == 0})
+
+    auto_banner = sanitize_thumbnail_banner(banner_text, max_chars=24)
+    if not auto_banner and first_contrast is not None:
+        auto_banner = sanitize_thumbnail_banner(first_contrast[1].get("delta_badge", ""), max_chars=24)
+
+    footer_label = ""
+    footer_value = ""
+    if first_board is not None:
+        sb_sec, sb = first_board
+        rounds = [r for r in (sb.get("rounds") or []) if isinstance(r, dict)]
+        comp_l = sum(1 for r in rounds if str(r.get("winner", "")).strip().lower() == "left")
+        comp_r = sum(1 for r in rounds if str(r.get("winner", "")).strip().lower() == "right")
+        l_score = sb.get("left_score")
+        r_score = sb.get("right_score")
+        if not (isinstance(l_score, int) and isinstance(r_score, int) and 0 <= l_score <= len(rounds) and 0 <= r_score <= len(rounds)):
+            l_score, r_score = comp_l, comp_r
+        l_name = _ascii_clean_label(sb.get("left_name") or "", 18)
+        footer_label = _ascii_clean_label(sb_sec.get("section_title") or "Head-to-Head Scoreboard", 26)
+        footer_value = f"{l_score} - {r_score}" + (f" ({l_name})" if l_name and l_score >= r_score else "")
+        footer_value = footer_value[:28]
+
+    hero: dict[str, Any] = {
+        "kind": "points",
+        "kicker": _ascii_clean_label(title or topic or "KEY BENCHMARKS", 34).upper(),
+        "items": [],
+        "before_label": "",
+        "before_value": "",
+        "after_label": "",
+        "after_value": "",
+        "delta_badge": "",
+        "tone": "positive",
+        "footer_label": footer_label,
+        "footer_value": footer_value,
+        "left_label": "",
+        "right_label": "",
+        "left_stat": "",
+        "right_stat": "",
+        "auto_banner": auto_banner,
+    }
+
+    if first_bench is not None:
+        b_sec, bench = first_bench
+        raw_items = [it for it in bench.get("items", []) if isinstance(it, dict)][:3]
+        vals = []
+        for it in raw_items:
+            try:
+                vals.append(max(0.0, float(it.get("value") or 0.0)))
+            except (TypeError, ValueError):
+                vals.append(0.0)
+        max_v = max(vals) if vals and max(vals) > 0 else 1.0
+        items_out = []
+        for idx, (it, val) in enumerate(zip(raw_items, vals)):
+            lbl = _ascii_clean_label(it.get("label") or f"Model {idx + 1}", 24)
+            disp = _ascii_clean_label(it.get("display_value") or f"{val:g}", 20)
+            ratio = round(max(0.24, min(0.96, (val / max_v) * 0.94)), 3)
+            items_out.append({
+                "label": lbl,
+                "display_value": disp,
+                "ratio": ratio,
+                "highlight": bool(it.get("highlight", idx == 0)),
+            })
+        if len(items_out) >= 2:
+            hero["kind"] = "bars"
+            hero["kicker"] = _ascii_clean_label(bench.get("title") or b_sec.get("section_title") or "BENCHMARK RESULTS", 34).upper()
+            hero["items"] = items_out
+            return hero
+
+    if first_leader is not None:
+        l_sec, leaders = first_leader
+        raw_items = [it for it in leaders if isinstance(it, dict)][:3]
+        parsed_vals = []
+        for idx, it in enumerate(raw_items):
+            score_str = str(it.get("score") or "")
+            m = re.search(r"(\d+(?:\.\d+)?)", score_str)
+            parsed_vals.append(float(m.group(1)) if m else float(max(1, 3 - idx)))
+        max_v = max(parsed_vals) if parsed_vals and max(parsed_vals) > 0 else 1.0
+        items_out = []
+        for idx, (it, val) in enumerate(zip(raw_items, parsed_vals)):
+            lbl = _ascii_clean_label(it.get("name") or f"#{idx + 1}", 24)
+            disp = _ascii_clean_label(it.get("score") or "", 20)
+            ratio = round(max(0.28, min(0.96, (val / max_v) * 0.94)), 3)
+            items_out.append({
+                "label": lbl,
+                "display_value": disp,
+                "ratio": ratio,
+                "highlight": bool(it.get("highlight", idx == 0)),
+            })
+        if len(items_out) >= 2:
+            hero["kind"] = "bars"
+            hero["kicker"] = _ascii_clean_label(l_sec.get("section_title") or "LEADERBOARD", 34).upper()
+            hero["items"] = items_out
+            return hero
+
+    if first_contrast is not None:
+        c_sec, sc = first_contrast
+        hero["kind"] = "metric_contrast"
+        hero["kicker"] = _ascii_clean_label(sc.get("kicker") or c_sec.get("section_title") or "KEY CONTRAST", 34).upper()
+        hero["before_label"] = _ascii_clean_label(sc.get("before_label") or "Before", 24).upper()
+        hero["before_value"] = _ascii_clean_label(sc.get("before_value") or "", 16)
+        hero["after_label"] = _ascii_clean_label(sc.get("after_label") or "After", 24).upper()
+        hero["after_value"] = _ascii_clean_label(sc.get("after_value") or "", 16)
+        hero["delta_badge"] = sanitize_thumbnail_banner(sc.get("delta_badge") or "", max_chars=20)
+        tone = str(sc.get("tone") or "").strip().lower()
+        hero["tone"] = tone if tone in {"positive", "warning", "neutral"} else "positive"
+        return hero
+
+    if str(request_category or "").strip().lower() == "head_to_head_comparison" and (
+        len([e for e in (entities or []) if str(e).strip()]) >= 2 or first_board is not None
+    ):
+        left_lbl, right_lbl = derive_vs_labels(topic or title, entities)
+        hero["kind"] = "vs"
+        hero["left_label"] = left_lbl
+        hero["right_label"] = right_lbl
+        if first_board is not None:
+            _sb_sec, sb = first_board
+            rounds = [r for r in (sb.get("rounds") or []) if isinstance(r, dict)]
+            comp_l = sum(1 for r in rounds if str(r.get("winner", "")).strip().lower() == "left")
+            comp_r = sum(1 for r in rounds if str(r.get("winner", "")).strip().lower() == "right")
+            hero["left_stat"] = f"{comp_l} WINS" if comp_l + comp_r > 0 else ""
+            hero["right_stat"] = f"{comp_r} WINS" if comp_l + comp_r > 0 else ""
+        return hero
+
+    if first_cards is not None:
+        mc_sec, mcards = first_cards
+        hero["kicker"] = _ascii_clean_label(mc_sec.get("section_title") or "KEY METRICS", 34).upper()
+        hero["items"] = [
+            {
+                "label": _ascii_clean_label(it.get("label") or "", 28),
+                "display_value": _ascii_clean_label(it.get("value") or "", 18),
+                "ratio": 0.0,
+                "highlight": idx == 0 or str(it.get("tone") or "") == "hero",
+            }
+            for idx, it in enumerate(mcards[:3])
+            if isinstance(it, dict)
+        ]
+        if hero["items"]:
+            return hero
+
+    if first_comp is not None:
+        cp_sec, comp = first_comp
+        hero["kicker"] = _ascii_clean_label(cp_sec.get("section_title") or "HEAD TO HEAD", 34).upper()
+        hero["items"] = [
+            {
+                "label": _ascii_clean_label(it.get("label") or "", 28),
+                "display_value": _ascii_clean_label(it.get("value") or "", 20),
+                "ratio": 0.0,
+                "highlight": idx == 0,
+            }
+            for idx, it in enumerate(comp[:3])
+            if isinstance(it, dict)
+        ]
+        if hero["items"]:
+            return hero
+
+    hero["items"] = collected_points[:3]
+    return hero
 
 
 def is_generic_thumbnail_hook(text: str) -> bool:

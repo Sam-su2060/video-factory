@@ -278,11 +278,12 @@ def analyze_topic_signals(
     else:
         rec_duration = 120
 
-    # Theme palette recommendation
-    if category == "head_to_head_comparison" or (general_public_audience and rec_focus in {"tables", "editorial"}):
-        rec_theme = "studio-cobalt"
-    elif category == "model_release" or rec_focus == "editorial":
-        rec_theme = "editorial-contrast"
+    # Theme palette recommendation (eye-comfortable Obsidian Slate dark mode by default)
+    if (
+        category in {"head_to_head_comparison", "model_release"}
+        or rec_focus in {"tables", "editorial"}
+    ):
+        rec_theme = "editorial-obsidian"
     else:
         rec_theme = str(intake.get("recommended_theme_palette") or "")
 
