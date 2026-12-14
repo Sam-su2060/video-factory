@@ -178,7 +178,7 @@ FACTORY_DEFAULTS: dict[str, Any] = {
     "spine_template": "",
     "visual_focus": "",
     "theme_palette": "",
-    "frame_color": "purple",
+    "frame_color": "theme",
     "script_model": "google/gemini-3.8-flash",
     "reasoning_effort": "low",
     "research_mode": "auto",

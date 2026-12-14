@@ -56,6 +56,17 @@ export const ScoreboardTracker: React.FC<{
   });
 
   const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", rounds.length);
+  const revealedFlags = rounds.map((_, idx) => {
+    const firstFrame = revealState.progressive ? (revealState.firstFrameByIndex.get(idx) ?? 0) : 0;
+    return !revealState.progressive || frame >= firstFrame;
+  });
+  const allRevealed = revealedFlags.every(Boolean);
+  const liveLeftScore = allRevealed
+    ? board.left_score
+    : rounds.reduce((acc, r, idx) => acc + (revealedFlags[idx] && r.winner === "left" ? 1 : 0), 0);
+  const liveRightScore = allRevealed
+    ? board.right_score
+    : rounds.reduce((acc, r, idx) => acc + (revealedFlags[idx] && r.winner === "right" ? 1 : 0), 0);
   const outerBg = lightCard ? "#ffffff" : "#131b2a";
   const ink = lightCard ? "#0f172a" : "#eef2f6";
   const mutedInk = lightCard ? "#475569" : "#94a3b8";
@@ -113,9 +124,9 @@ export const ScoreboardTracker: React.FC<{
             color: ink,
           }}
         >
-          <span>{board.left_score}</span>
+          <span>{liveLeftScore}</span>
           <span style={{ color: mutedInk, fontSize: compact ? 28 : 34 }}>–</span>
-          <span>{board.right_score}</span>
+          <span>{liveRightScore}</span>
         </div>
         <div
           style={{

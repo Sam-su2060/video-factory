@@ -251,6 +251,76 @@ def _item_labels_for_section(section: dict[str, Any]) -> tuple[str, list[str]]:
     return "", []
 
 
+_ORDERED_FOCUS_PANELS = frozenset({
+    "scorecard",
+    "benchmark",
+    "leaderboard",
+    "stat_contrast",
+    "scoreboard",
+    "comparison",
+    "quote_wall",
+})
+
+_SPOKEN_NUM_HINTS: dict[str, tuple[str, ...]] = {
+    "0": ("zero", "none"),
+    "1": ("one", "single", "once"),
+    "2": ("two", "double", "twice", "couple"),
+    "3": ("three", "triple"),
+    "4": ("four", "quadruple"),
+    "5": ("five",),
+    "6": ("six",),
+    "7": ("seven",),
+    "8": ("eight",),
+    "9": ("nine",),
+    "10": ("ten",),
+    "100": ("hundred", "100"),
+    "1000": ("thousand", "1000", "1k"),
+}
+
+
+def _numeric_value_spoken_in_text(raw_val: str, text_lower: str) -> bool:
+    """Return True if any numeric figure inside raw_val is spoken (digit or word form) in text_lower."""
+    cleaned = str(raw_val or "").strip()
+    if not cleaned:
+        return True
+    nums = re.findall(r"\d+(?:,\d{3})*(?:\.\d+)?", cleaned)
+    if not nums:
+        return True
+    narration_tokens = set(numeric_tokens(text_lower))
+    narration_bare = {tok.split()[0] for tok in narration_tokens if tok}
+    for num_str in nums:
+        plain = num_str.replace(",", "")
+        norm_float = plain.rstrip("0").rstrip(".") if "." in plain else plain
+        if plain in text_lower or norm_float in text_lower or plain in narration_bare or norm_float in narration_bare:
+            return True
+        if "." in plain:
+            whole, frac = plain.split(".", 1)
+            # Match spoken currency like "$49.98" -> "49 dollars and 98 cents" or "$4.40" -> "4 dollars 40 cents".
+            frac_trimmed = frac.lstrip("0") or "0"
+            if whole in text_lower and (frac in text_lower or frac_trimmed in text_lower):
+                return True
+            if whole in narration_bare and (frac in narration_bare or frac_trimmed in narration_bare):
+                return True
+        else:
+            # Match spoken thousands/hundreds like "$5,000" -> "five thousand", "$400" -> "four hundred".
+            try:
+                ival = int(plain)
+            except ValueError:
+                ival = -1
+            if ival >= 1000 and ival % 1000 == 0 and "thousand" in text_lower:
+                lead = str(ival // 1000)
+                if lead in text_lower or any(w in text_lower for w in _SPOKEN_NUM_HINTS.get(lead, ())):
+                    return True
+            if 100 <= ival < 1000 and ival % 100 == 0 and "hundred" in text_lower:
+                lead = str(ival // 100)
+                if lead in text_lower or any(w in text_lower for w in _SPOKEN_NUM_HINTS.get(lead, ())):
+                    return True
+            for hint_word in _SPOKEN_NUM_HINTS.get(plain, ()):
+                if re.search(rf"\b{re.escape(hint_word)}\b", text_lower):
+                    return True
+    return False
+
+
 def _label_present_in_narration(label: str, text_lower: str) -> bool:
     clean = " ".join(str(label or "").strip().lower().split())
     if len(clean) < 2:
@@ -543,16 +613,27 @@ def verify_pre_tts_plan(
         panel_kind, item_labels = _item_labels_for_section(section)
         if any(x is not None for x in focus_seq):
             transitions, revisits = _count_oscillations(focus_seq)
-            if revisits >= 1:
+            non_null_focus = [x for x in focus_seq if isinstance(x, int)]
+            focus_backward = (
+                panel_kind in _ORDERED_FOCUS_PANELS
+                and len(non_null_focus) >= 2
+                and any(b < a for a, b in zip(non_null_focus, non_null_focus[1:]))
+            )
+            if revisits >= 1 or focus_backward:
                 add_anomaly(
                     "beat_focus_oscillation",
                     "plan_fixable",
                     "error",
-                    f"Section {sid} focus_index revisits/oscillates across beats ({focus_seq})",
+                    f"Section {sid} focus_index revisits or jumps backward across beats ({focus_seq})",
                     section_index=idx,
                     section_id=sid,
                     scene_type=panel_kind or hint,
-                    details={"focus_sequence": focus_seq, "transitions": transitions, "revisits": revisits},
+                    details={
+                        "focus_sequence": focus_seq,
+                        "transitions": transitions,
+                        "revisits": revisits,
+                        "backward_jump": focus_backward,
+                    },
                 )
 
         # 2. Visual item coverage + parity
@@ -568,6 +649,32 @@ def verify_pre_tts_plan(
                     section_id=sid,
                     scene_type=panel_kind,
                     details={"missing_labels": unspoken[:5]},
+                )
+
+            # 2a. Verify headline numeric values in stat_contrast and metric_cards are spoken in narration
+            unspoken_values: list[str] = []
+            if panel_kind == "stat_contrast" and isinstance(section.get("stat_contrast"), dict):
+                sc_obj = section["stat_contrast"]
+                for vk in ("before_value", "after_value"):
+                    v = str(sc_obj.get(vk) or "").strip()
+                    if v and not _numeric_value_spoken_in_text(v, text_lower):
+                        unspoken_values.append(v)
+            elif panel_kind == "scorecard" and isinstance(section.get("metric_cards"), list):
+                for card in section["metric_cards"][:4]:
+                    if isinstance(card, dict):
+                        v = str(card.get("value") or "").strip()
+                        if v and not _numeric_value_spoken_in_text(v, text_lower):
+                            unspoken_values.append(f"{card.get('label', '')}: {v}".strip(": "))
+            if unspoken_values:
+                add_anomaly(
+                    "visual_narration_parity_gap",
+                    "content_fixable",
+                    "error",
+                    f"Section {sid} displays {panel_kind} numeric values never spoken in narration: {unspoken_values[:4]}",
+                    section_index=idx,
+                    section_id=sid,
+                    scene_type=panel_kind,
+                    details={"missing_values": unspoken_values[:4]},
                 )
 
             if len(beats) >= len(item_labels) and any(x is not None for x in focus_seq):
@@ -1160,18 +1267,24 @@ def repair_beat_sheet_deterministically(
             for b in beats
         ]
 
-        # 1. Smooth oscillation/revisits on focus_index into clean monotonic progression
+        # 1. Smooth oscillation/revisits/backward jumps on focus_index into clean monotonic progression
         panel_kind, labels = _item_labels_for_section(sec)
         focus_vals = [(b.get("focal_target") or {}).get("focus_index") for b in beats]
         if labels and any(v is not None for v in focus_vals):
             _, revisits = _count_oscillations(focus_vals)
-            if revisits >= 1:
+            non_null_fv = [v for v in focus_vals if isinstance(v, int)]
+            backward_fv = (
+                panel_kind in _ORDERED_FOCUS_PANELS
+                and len(non_null_fv) >= 2
+                and any(b < a for a, b in zip(non_null_fv, non_null_fv[1:]))
+            )
+            if revisits >= 1 or backward_fv:
                 n_items = len(labels)
                 scores, _ = _score_beats_against_items(beat_texts, labels)
                 mono_seq, _ = _assign_monotonic_focus_sequence(scores, allow_overview_beat0=False, cover_all=True)
                 for b_i, b in enumerate(beats):
                     ft = b.setdefault("focal_target", {})
-                    if b_i == 0 and len(beats) > n_items and focus_vals[0] is None and panel_kind != "comparison":
+                    if b_i == 0 and len(beats) > n_items and focus_vals[0] is None and panel_kind not in _ORDERED_FOCUS_PANELS:
                         continue
                     ft["focus_index"] = mono_seq[b_i] if mono_seq[b_i] is not None else min(n_items - 1, (b_i * n_items) // max(1, len(beats)))
                 actions.append(f"smoothed_oscillation:{sec.get('id', idx)}")

@@ -42,6 +42,10 @@ export const MetricScorecard: React.FC<{
     throw new Error("Invalid metric card focus");
   }
   const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", visible.length);
+  const earliestRevealFrame = revealState.progressive && revealState.firstFrameByIndex.size > 0
+    ? Math.min(...Array.from(revealState.firstFrameByIndex.values()))
+    : 0;
+  const isOverviewBeat = revealState.progressive && focusedIdx === undefined && frame < earliestRevealFrame;
   const cols = Math.max(1, Math.min(4, visible.length));
   visible.forEach((item) => {
     requireTextDensity(item.label, layout === "stacked" ? 560 : 1480 / cols, FONT_SIZE_SECONDARY, 2);
@@ -78,7 +82,7 @@ export const MetricScorecard: React.FC<{
                 background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(11, 16, 28, 0.96), rgba(7, 10, 18, 0.98))",
                 border: lightCard ? `2px solid ${isFocused ? tone.border : "#e2e8f0"}` : `1.5px solid ${isFocused ? tone.border : `${tone.border}66`}`,
                 boxShadow: isFocused && tone.glow !== "none" ? `0 0 24px ${tone.glow}` : lightCard ? "0 16px 32px rgba(0,0,0,0.18)" : "0 12px 24px rgba(0,0,0,0.4)",
-                opacity: isRevealed ? reveal * (focusedIdx === undefined || isFocused ? 1 : 0.62) : 0,
+                opacity: isRevealed ? reveal * (focusedIdx === undefined || isFocused ? 1 : 0.62) : isOverviewBeat ? 0.72 : 0,
                 transform: `translateY(${interpolate(reveal, [0, 1], [12, 0])}px)`,
                 display: "flex",
                 justifyContent: "space-between",
@@ -148,7 +152,7 @@ export const MetricScorecard: React.FC<{
               background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(11, 16, 28, 0.96), rgba(7, 10, 18, 0.98))",
               border: lightCard ? `2px solid ${isFocused ? tone.border : "#e2e8f0"}` : `1.5px solid ${isFocused ? tone.border : `${tone.border}77`}`,
               boxShadow: isFocused && tone.glow !== "none" ? `0 0 32px ${tone.glow}` : lightCard ? "0 20px 44px rgba(0,0,0,0.22)" : "0 20px 44px rgba(0,0,0,0.48)",
-              opacity: isRevealed ? reveal * (focusedIdx === undefined || isFocused ? 1 : 0.62) : 0,
+              opacity: isRevealed ? reveal * (focusedIdx === undefined || isFocused ? 1 : 0.62) : isOverviewBeat ? 0.72 : 0,
               transform: `translateY(${interpolate(reveal, [0, 1], [18, 0])}px)`,
               display: "flex",
               flexDirection: "column",

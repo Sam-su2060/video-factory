@@ -1528,7 +1528,10 @@ def _slugify_fragment(value: str) -> str:
 
 
 SEO_STOP_WORDS = {
-    "a", "an", "and", "are", "as", "for", "from", "how", "in", "into", "of", "on", "or", "the", "to", "use", "using", "with",
+    "a", "about", "after", "all", "an", "and", "are", "as", "at", "be", "before", "but", "by",
+    "for", "from", "how", "in", "inside", "into", "is", "it", "its", "not", "of", "off", "on",
+    "or", "our", "out", "over", "that", "the", "their", "this", "to", "under", "use", "using",
+    "versus", "vs", "was", "were", "what", "when", "where", "which", "who", "why", "with", "your",
 }
 
 
@@ -1664,6 +1667,7 @@ def _llm_seo_overrides(
         + '"youtube_tags": ["8-15 lowercase search tags"], '
         + '"thumbnail_text": "2-4 punchy uppercase-friendly ASCII words naming the specific subject or core contrast, max 36 chars, high CTR — NEVER emit generic filler like \'SYSTEMS BREAKDOWN\', \'DEEP DIVE\', \'TECH OVERVIEW\', or \'TECHNICAL GUIDE\'", '
         + '"thumbnail_banner": "optional 2-3 word uppercase impact ribbon, max 22 ASCII chars (e.g. \'10X CHEAPER!\', \'BEATS RIVALS?\', \'3 BIG LIMITS\'), or empty string", '
+        + '"pinned_comment": "1 concise, natural viewer discussion question grounded in this specific video topic (max 140 chars)", '
         + '"thumbnail_visual_prompt": "1-2 concise sentences describing a dramatic, text-free 16:9 photoreal or tactile editorial visual metaphor with concrete recognizable domain objects — NO generic glowing crystal cubes, NO floating neon brains, NO words, letters, numbers, or logos"}'
     )
     try:
@@ -1714,6 +1718,9 @@ def _merge_seo_metadata(baseline: dict[str, Any], llm: dict[str, Any]) -> dict[s
     llm_visual_prompt = sanitize_visual_prompt(llm.get("thumbnail_visual_prompt"), max_chars=500)
     if llm_visual_prompt:
         merged["thumbnail_visual_prompt"] = llm_visual_prompt
+    llm_pinned = strip_editorial_markup(llm.get("pinned_comment") or "").strip()
+    if llm_pinned and len(llm_pinned) >= 12:
+        merged["pinned_comment"] = llm_pinned[:180]
     llm_tags = llm.get("youtube_tags")
     if isinstance(llm_tags, list) and llm_tags:
         merged["youtube_tags"] = _unique_preserve_order(
@@ -2106,6 +2113,8 @@ def generate_thumbnail(
                 "subtitle": thumb_props["subtitle"],
                 "background_image": rel_bg,
                 "frame_color": frame_color or "purple",
+                "theme_palette": theme_palette or "",
+                "request_category": request_category or "",
                 "eyebrow": (presenter or "").strip()[:32],
                 "layout": effective_layout,
                 "banner_text": clean_banner,
@@ -3999,7 +4008,18 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
 
 def _append_sources_to_description(description: str, sources: list[str]) -> str:
     """Append a 'Sources' block (credibility + attribution) to a YouTube description."""
-    clean = _unique_preserve_order([str(s).strip() for s in sources if str(s).strip()])[:8]
+    seen: set[str] = set()
+    clean: list[str] = []
+    for raw in sources:
+        url = str(raw or "").strip()
+        if not url:
+            continue
+        norm = url.rstrip("/").lower()
+        if norm not in seen:
+            seen.add(norm)
+            clean.append(url)
+        if len(clean) >= 8:
+            break
     if not clean:
         return description
     block = "\n".join(["", "Sources", *clean])
@@ -4041,18 +4061,27 @@ def _run_decision_llm_triage(
     api_key: str = "",
     model_override: str = "",
 ) -> Optional[Callable[[str], Any]]:
-    if not DECISION_LLM_ENABLED or not api_key:
+    effective_key = (api_key or "").strip() or OPENROUTER_API_KEY
+    if not DECISION_LLM_ENABLED or not effective_key:
         return None
 
     def _call(prompt: str) -> Any:
-        client = _openrouter_client(api_key).with_options(max_retries=0, timeout=15.0)
+        client = make_openrouter_client(effective_key).with_options(max_retries=0, timeout=15.0)
+        selected_model = model_override or DECISION_LLM_MODEL
         response = _create_openrouter_completion(
             client,
-            model=model_override or DECISION_LLM_MODEL,
+            model=selected_model,
             response_format={"type": "json_object"},
             messages=[{"role": "user", "content": prompt}],
             max_tokens=700,
             reasoning_effort="minimal",
+        )
+        _record_active_llm_call(
+            stage="decision",
+            provider="openrouter",
+            model=selected_model,
+            response=response,
+            prompt_text=prompt,
         )
         raw = (response.choices[0].message.content or "").strip()
         if not raw:
@@ -4060,6 +4089,52 @@ def _run_decision_llm_triage(
         return json.loads(raw)
 
     return _call
+
+
+_STORYBOARD_ARCHETYPE_GUIDANCE: dict[str, str] = {
+    "incident_analysis": (
+        "TOPIC ARCHITECTURE (Incident / Failure Investigation): Structure this like a crisp forensic postmortem — "
+        "(1) cold-open failure trigger or symptom (prefer 'terminal', 'editorial', 'code', or 'quote_wall'), "
+        "(2) verified timeline or evidence context ('editorial', 'metaphor', or 'concept'), "
+        "(3) internal root-cause mechanism ('diagram' or 'code'), "
+        "(4) concrete mitigation / architectural fix ('config', 'code', or 'diagram'), and "
+        "(5) operational trade-offs & hardening checklist ('table' or 'comparison'). "
+        "Do NOT force generic benchmark charts, scoreboards, or 'motion' walkthrough cards when forensic evidence, diagrams, or code explain the root cause better. "
+    ),
+    "head_to_head_comparison": (
+        "TOPIC ARCHITECTURE (Head-to-Head Showdown): Structure this like an investigative buyer's guide — "
+        "(1) concrete decision stakes or cost/performance gap ('stat_contrast' or 'metaphor'), "
+        "(2) quantitative benchmark arena ('benchmark' or 'leaderboard'), "
+        "(3) head-to-head category rounds or criteria matrix ('scoreboard' or 'table'), "
+        "(4) where the apparent winner does NOT win ('comparison' or 'editorial'), and "
+        "(5) clear scenario-based verdict ('scorecard' or 'table'). "
+        "Do NOT insert generic 'motion' flow cards or SRE failover diagrams unless an architectural loop genuinely explains a measured performance gap. "
+    ),
+    "model_release": (
+        "TOPIC ARCHITECTURE (Editorial Release Briefing): Structure this like data journalism — "
+        "(1) headline shift or real-world contrast ('stat_contrast' or 'editorial'), "
+        "(2) official doc/model-card proof paired with data ('editorial' or 'quote_wall'), "
+        "(3) benchmark & pricing reality check ('benchmark', 'leaderboard', or 'scorecard'), "
+        "(4) where it doesn't win / real limits ('comparison' or 'metaphor'), and "
+        "(5) practical adoption takeaway ('concept' or 'code'). "
+    ),
+    "tool_or_framework": (
+        "TOPIC ARCHITECTURE (Practitioner Walkthrough): Structure this around real hands-on adoption — "
+        "(1) concrete end-state payoff ('terminal', 'stat_contrast', or 'metaphor'), "
+        "(2) clean component mental model ('diagram'), "
+        "(3) real configuration or code implementation ('config' or 'code'), "
+        "(4) command execution & verification ('terminal' or 'table'), and "
+        "(5) real-world limits & when NOT to use it ('comparison' or 'concept'). "
+    ),
+    "technical_explainer": (
+        "TOPIC ARCHITECTURE (Mechanism Deep-Dive): Structure this to illuminate how the system actually works — "
+        "(1) intuitive hook or mental-model contrast ('metaphor' or 'stat_contrast'), "
+        "(2) spatial system topology ('diagram'), "
+        "(3) concrete mechanics walkthrough ('code', 'diagram', or 'motion' ONLY when dynamic multi-step flow is the lesson), "
+        "(4) failure modes & trade-offs ('comparison' or 'table'), and "
+        "(5) practical takeaway ('concept' or 'scorecard'). "
+    ),
+}
 
 
 def build_architect_prompt(
@@ -4083,7 +4158,7 @@ def build_architect_prompt(
     if motion_enabled is False:
         motion_guidance = (
             "MOTION POLICY: Motion scenes are OFF for this video — never choose visual_hint='motion'; "
-            "use clear comparison, table, benchmark, terminal, config, code, diagram, or concept visuals. "
+            "use clear comparison, table, benchmark, terminal, config, code, diagram, editorial, metaphor, or concept visuals. "
         )
     elif diagram_engine == "off":
         motion_guidance = (
@@ -4098,11 +4173,25 @@ def build_architect_prompt(
             "'scoreboard', 'quote_wall', 'scorecard', 'benchmark', and 'comparison' — avoid wide multi-column tables "
             "or dense multi-node architecture diagrams. "
         )
+    category_key = ""
+    if isinstance(intake_plan, dict) and intake_plan.get("request_category"):
+        category_key = str(intake_plan["request_category"]).strip().lower()
+    elif spine_template:
+        _spine_to_cat = {
+            "incident_analysis": "incident_analysis",
+            "comparison": "head_to_head_comparison",
+            "release_explainer": "model_release",
+            "walkthrough": "tool_or_framework",
+            "how_it_works": "technical_explainer",
+        }
+        category_key = _spine_to_cat.get(str(spine_template).strip().lower(), "")
+    archetype_guidance = _STORYBOARD_ARCHETYPE_GUIDANCE.get(category_key, "")
     brief = (
         _format_brief(audience, key_points, tone)
         + _format_spine(spine_template)
         + _format_visual_focus(visual_focus)
         + _format_three_pilot_guidance(three_pilot_enabled)
+        + archetype_guidance
         + motion_guidance
         + shorts_guidance
         + format_lessons_for_prompt(learned_lessons)
@@ -4134,35 +4223,40 @@ def build_architect_prompt(
         director_role = f"You are a senior video director and information designer {duration_clause}accessible, mainstream YouTube explainer about '{topic}'. "
         visual_pref = (
             "Because this video is for a general public audience, NEVER choose 'terminal', 'config', or 'code' visuals; "
-            "prefer clear 'comparison', 'scorecard', 'table', 'benchmark', 'editorial', 'motion', 'concept', and simple high-level 'diagram' visuals "
+            "prefer clear 'comparison', 'scorecard', 'table', 'benchmark', 'editorial', 'metaphor', 'quote_wall', 'concept', and simple high-level 'diagram' visuals "
             "that explain real-world impact without jargon; "
         )
     elif aud_profile == "tech_curious":
         director_role = f"You are a senior video director and information designer {duration_clause}engaging, accessible tech YouTube explainer about '{topic}'. "
         visual_pref = (
-            "For tech-curious general viewers, prefer clear 'comparison', 'scorecard', 'benchmark', 'editorial', 'table', 'concept', and clean 'diagram' visuals "
+            "For tech-curious general viewers, prefer clear 'comparison', 'scorecard', 'benchmark', 'editorial', 'metaphor', 'table', 'concept', and clean 'diagram' visuals "
             "over dense 'terminal'/'config'/'code' panels unless strictly essential; "
         )
     else:
         director_role = f"You are a senior video director and information designer {duration_clause}technical YouTube explainer about '{topic}'. "
-        visual_pref = "For technical software/AI topics prefer concrete visuals ('benchmark', 'editorial', 'scorecard', 'terminal', 'config', 'code') when supported; "
+        visual_pref = "For technical software/AI topics prefer concrete visuals matched to the topic archetype ('diagram', 'code', 'config', 'terminal', 'editorial', 'benchmark', 'scoreboard', 'metaphor', 'scorecard') when supported; "
+    caveat_clause = (
+        "CAVEAT & LIMITS BEAT (MANDATORY for releases, tools, and comparisons): Include one dedicated section explicitly covering "
+        "'Where it doesn't win / Real limits' (pricing ceilings, weak spots, latency, or gaps vs rivals) so the video feels like balanced journalism rather than a press release. "
+        if category_key not in {"incident_analysis"}
+        else "ROOT CAUSE & REMEDIATION BEAT (MANDATORY for incidents): Dedicate clear sections to the verified root cause mechanism and concrete engineering remediation/prevention rather than a generic marketing comparison. "
+    )
     return (
         director_role
         + "Design the storyboard ONLY — no narration text. "
         + f"{brief}"
         + f"{duration_field}"
-        + "Think like a professional editorial studio: every section needs a deliberate visual treatment that best teaches "
-        + "that section's idea, and the video as a whole must feel visually varied, crisp, and stitched around one continuous thesis. "
+        + "Think like a bespoke editorial studio — NOT a fixed template factory. Every video's section count, narrative rhythm, "
+        + "and visual sequence MUST emerge organically from THIS topic's material so two different topics never share a cookie-cutter section pattern. "
         + "EVIDENCE FIRST: This storyboard is a plan, not factual evidence. Do not invent incidents, measurements "
         + "or observed command output. Plan one concrete problem, implementation, failure mode and remedy; "
         + "use an explicitly hypothetical scenario when no documented incident is supplied. "
         + "COLD OPEN (FIRST 15 SECONDS): Start with concrete human tension, recent backstory/conflict, or direct viewer stakes — "
         + "NEVER textbook or whitepaper openers like 'Production engineering teams often assume...' or 'Rigorous evaluation across standardized benchmarks...'. "
-        + "CAVEAT & LIMITS BEAT (MANDATORY for releases, tools, and comparisons): Include one dedicated section explicitly covering "
-        + "'Where it doesn't win / Real limits' (pricing ceilings, weak spots, latency, or gaps vs rivals) so the video feels like balanced journalism rather than a press release. "
+        + caveat_clause
         + "EVERYDAY METRIC TRANSLATION: Whenever planning a pricing, speed, or benchmark section, translate raw API/token numbers into everyday user terms (e.g. cost per real task/video, subscription limits, or time saved). "
         + "VISUAL-NARRATION SYNC (MANDATORY): For each section, design objective and visual_hint so the spoken narration walks through "
-        + "the exact on-screen entities/rows/points in the exact same order. Never leave comparison entities or table rows unspoken. "
+        + "the exact on-screen entities/rows/metrics/points in the exact same order. Never plan a visual showing numbers or rivals that belong to a different section's narration. "
         + "Plan tool-specific examples only where supported; otherwise use disclosed non-executable pseudocode "
         + "or a conceptual visual, never invented monitoring-tool/dashboard commands. "
         + f"Return ONLY valid JSON: {{\"title\":\"...\",\"subtitle\":\"...\",\"narrative_arc\":\"one-sentence story spine\","
@@ -4170,25 +4264,25 @@ def build_architect_prompt(
         + "\"visual_hint\":\"diagram|architecture|workflow|terminal|config|code|table|comparison|benchmark|leaderboard|scorecard|editorial|stat_contrast|quote_wall|scoreboard|metaphor|stinger|motion|concept\","
         + "\"visual_reason\":\"why this visual teaches this section best\","
         + "\"diagram_archetype\":\"layered-architecture|request-flow|pipeline|feedback-loop|hub-and-spoke\"}]}. "
-        + f"Plan {min_sections}-{max_sections} crisp sections (target ~20-28 seconds per section so visuals stay brisk and engaging). "
+        + f"Plan {min_sections}-{max_sections} crisp sections (target ~20-28 seconds per section so visuals stay brisk and engaging — pick the natural count for the story rather than padding to the maximum). "
         + "VISUAL SELECTION RULES (MANDATORY): "
         + "'diagram', 'architecture', and 'workflow' all render as a diagram on screen — treat them as ONE visual family. "
         + f"At most {max_diagrams} sections may be diagram-family, and no two consecutive sections may both be diagram-family. "
         + "Use a diagram ONLY where spatial structure (components, data flow, feedback) is the lesson itself. "
         + "Use 'benchmark' for quantitative model/tool score comparisons, 'leaderboard' for ranked evaluations, "
         + "'scorecard' for pricing/latency/safety metrics, 'editorial' for official doc/model-card excerpts paired with data, "
-        + "'stat_contrast' for bold big-number before/after leaps with a clear 'Impact:' takeaway, "
+        + "'stat_contrast' for bold big-number before/after leaps with a clear 'Impact:' takeaway (ONLY when that exact section narrates both numbers!), "
         + "'quote_wall' for 1-3 real sourced investor/founder/developer reaction cards, "
         + "'scoreboard' for head-to-head Model A vs Model B category rounds, "
         + "'metaphor' for visual explanations using ratio strips, countdown timers, or crossed-out legacy workflows, "
         + "'stinger' for crisp full-card chapter dividers (1 max per video), "
         + "'table' for criteria/feature/option matrices, 'comparison' for before/after or trade-off contrasts, "
-        + "'terminal' for hands-on command walkthroughs, 'config' or 'code' for files a practitioner would write, "
+        + "'terminal' for hands-on command walkthroughs (actual commands only, never error logs), 'config' or 'code' for files/traces a practitioner would inspect or write, "
         + "'concept' for big-idea framing with key bullets. "
         + visual_pref
         + "evidence and disclosure take priority over visual quotas. "
         + "Include 'diagram_archetype' only for diagram-family sections, and vary archetypes across the video. "
-        + "Order sections as a coherent investigative narrative: tension/hook first, then verified numbers/mechanics, then caveats/trade-offs, then forward-looking takeaway."
+        + "Avoid repeating the same visual_hint twice unless genuinely distinct; vary section architecture so each topic has its own unmistakable visual signature."
     )
 
 
@@ -4528,11 +4622,13 @@ def build_prompt(
         + "- 'key_points': 2-4 short on-screen bullets (2-6 words each) that make the scene clearer and more concrete. "
         + "TOPIC ALIGNMENT (MANDATORY): every section's visuals must match that exact section's topic and narrative. "
         + "VISUAL-NARRATION SYNC (MANDATORY): for EVERY section, walk through key_points, comparison_items, table_rows, "
-        + "benchmark_chart.items, leaderboard_items, metric_cards, and command_list in the exact same order as they are "
-        + "spoken in 'text'. Never display items not explained in narration, never mismatch item counts, and keep "
-        + "comparison/table sections in 'comparison'/'table' (never silently replacing them with generic motion bars). "
+        + "benchmark_chart.items, leaderboard_items, metric_cards, stat_contrast before/after figures, and command_list in the exact same order as they are "
+        + "spoken in 'text'. EVERY specific dollar figure, percentage, multiplier, or named contender shown in stat_contrast, metric_cards, benchmark_chart, or table_rows "
+        + "MUST be explicitly spoken in THAT SAME section's 'text' — never put another section's numbers on screen, never leave a displayed card/row/number unspoken, "
+        + "and never silently replace comparison/table sections with generic motion bars. "
+        + "If content_kind is 'illustrative', explicitly say 'for example', 'in a hypothetical scenario', or 'for illustration' inside 'text'. "
         + "Do NOT use Kubernetes, Docker, SQL, or any other domain defaults unless the section explicitly discusses them. "
-        + "If visual_hint is 'terminal', provide 'command_list' with supported tool-specific commands and explain their prerequisites; do not pad to a command count or promise copy-paste safety. "
+        + "If visual_hint is 'terminal', provide 'command_list' with supported executable commands ONLY (never put stderr/log output lines inside command_list — use 'code' for error traces or logs) and explain their prerequisites; do not pad to a command count or promise copy-paste safety. "
         + "If visual_hint is 'config' or 'code', provide 'config_snippet' (or 'code') tailored to the section topic. "
         + "SNIPPET DEPTH: Prefer 6-14 meaningful lines when supported, using real JSON newline escapes (never a literal backslash-n sequence). "
         + "Never invent keys, versions, AMIs or numeric defaults to fill a panel; illustrative literals remain subject to numeric/evidence checks. "
@@ -4919,9 +5015,19 @@ def _normalize_command_text(command: str) -> str:
         i += 1
 
     result = " ".join(out)
-    result = re.sub(r"\s*:\s*", ":", result)
+    # Collapse accidental spaces around colons only in URLs, spoken "colon" tokens, or explicit host:port
+    # (never strip the space after error prefixes like "APIError: 400" or "Process terminated: exit code 1").
+    result = re.sub(r"(?i)\b(https?|ftp|ssh|file)\s*:\s*//", r"\1://", result)
+    result = re.sub(r"\s+:\s*", ":", result)
+    result = re.sub(
+        r"\b(localhost|\d{1,3}(?:\.\d{1,3}){3}|[a-z0-9-]+(?:\.[a-z0-9-]+)+):\s*(\d{2,5})(?=$|\s|/)",
+        r"\1:\2",
+        result,
+    )
     result = re.sub(r"\s*=\s*", "=", result)
-    result = re.sub(r"\s*\.\s*", ".", result)
+    # Collapse spaces around dots only between alphanumeric tokens (e.g. "foo . bar" -> "foo.bar"),
+    # NEVER gluing a preceding flag to a relative path like "--parse-dir ./media_tools" or "git add .".
+    result = re.sub(r"(?<=[A-Za-z0-9])\s*\.\s*(?=[A-Za-z0-9])", ".", result)
     result = re.sub(r"/\s+([A-Za-z0-9._-])", r"/\1", result)
     prev = None
     while prev != result:
@@ -5139,9 +5245,9 @@ def _sanitize_comparison_items(value: Any) -> list[dict[str, str]]:
     for raw_item in value:
         if not isinstance(raw_item, dict):
             continue
-        label = str(raw_item.get("label", "")).strip()[:28]
-        item_value = str(raw_item.get("value", "")).strip()[:36]
-        detail = str(raw_item.get("detail", "")).strip()[:80]
+        label = _truncate_on_word_boundary(str(raw_item.get("label", "")).strip(), 28)
+        item_value = _truncate_on_word_boundary(str(raw_item.get("value", "")).strip(), 36)
+        detail = _truncate_on_word_boundary(str(raw_item.get("detail", "")).strip(), 80)
         if label and (item_value or detail):
             items.append({"label": label, "value": item_value, "detail": detail})
         if len(items) >= 4:
@@ -5468,17 +5574,34 @@ def _sanitize_stinger_data(value: Any) -> Optional[dict[str, str]]:
     return out
 
 
+_TRAILING_DANGLING_WORDS = frozenset({
+    "a", "an", "and", "as", "at", "by", "for", "from", "how", "in", "into",
+    "of", "on", "or", "the", "to", "via", "vs", "what", "when", "where",
+    "which", "who", "why", "with",
+})
+
+
 def _truncate_on_word_boundary(value: str, max_chars: int) -> str:
-    """Shorten text to at most max_chars without cutting inside a word."""
+    """Shorten text to at most max_chars without cutting inside a word or leaving dangling connectors."""
     cleaned = " ".join(str(value or "").split()).strip()
     if not cleaned or len(cleaned) <= max_chars:
         return cleaned
     cut = cleaned.rfind(" ", 0, max_chars + 1)
     if cut >= max(1, max_chars // 2):
         trimmed = cleaned[:cut].rstrip(" ,:;-–—/·")
-        if trimmed:
-            return trimmed
-    return cleaned[:max_chars].rstrip(" ,:;-–—/·")
+    else:
+        trimmed = cleaned[:max_chars].rstrip(" ,:;-–—/·")
+    words = trimmed.split()
+    while len(words) > 2:
+        tail = words[-1].strip(" ,:;-–—/·?!").lower()
+        if tail in _TRAILING_DANGLING_WORDS:
+            words.pop()
+            if words:
+                words[-1] = words[-1].rstrip(" ,:;-–—/·")
+        else:
+            break
+    final = " ".join(words).rstrip(" ,:;-–—/·")
+    return final or trimmed or cleaned[:max_chars].rstrip(" ,:;-–—/·")
 
 
 def _sanitize_source_citation(value: Any) -> str:

@@ -214,6 +214,13 @@ def _ascii_clean_label(value: Any, max_len: int) -> str:
     return cleaned[:max_len].strip()
 
 
+_ADVERSE_THUMBNAIL_METRIC_RE = re.compile(
+    r"\b(?:loss|penalty|latency|overhead|error|errors|failure|failures|crash|refusal|"
+    r"breach|vulnerability|downtime|outage|risk|tax|abort|dropped|killed|cost\s+tax)\b",
+    re.IGNORECASE,
+)
+
+
 def extract_thumbnail_hero_data(
     sections: list[dict[str, Any]] | None,
     *,
@@ -278,10 +285,11 @@ def extract_thumbnail_hero_data(
         if not (isinstance(l_score, int) and isinstance(r_score, int) and 0 <= l_score <= len(rounds) and 0 <= r_score <= len(rounds)):
             l_score, r_score = comp_l, comp_r
         l_name = _ascii_clean_label(sb.get("left_name") or "", 18)
-        footer_label = _ascii_clean_label(sb_sec.get("section_title") or "Head-to-Head Scoreboard", 26)
+        footer_label = "Scoreboard"
         footer_value = f"{l_score} - {r_score}" + (f" ({l_name})" if l_name and l_score >= r_score else "")
-        footer_value = footer_value[:28]
+        footer_value = footer_value[:24]
 
+    is_incident_cat = str(request_category or "").strip().lower() == "incident_analysis"
     hero: dict[str, Any] = {
         "kind": "points",
         "kicker": _ascii_clean_label(title or topic or "KEY BENCHMARKS", 34).upper(),
@@ -291,7 +299,7 @@ def extract_thumbnail_hero_data(
         "after_label": "",
         "after_value": "",
         "delta_badge": "",
-        "tone": "positive",
+        "tone": "warning" if is_incident_cat else "positive",
         "footer_label": footer_label,
         "footer_value": footer_value,
         "left_label": "",
@@ -396,6 +404,15 @@ def extract_thumbnail_hero_data(
             for idx, it in enumerate(mcards[:3])
             if isinstance(it, dict)
         ]
+        # Adverse/risk metric cards (e.g. "Context Loss Penalty: 100%") must render with warning tone, never positive green.
+        adverse_cards = any(
+            str(it.get("tone") or "").strip().lower() == "risk"
+            or bool(_ADVERSE_THUMBNAIL_METRIC_RE.search(f"{it.get('label', '')} {it.get('badge', '')}"))
+            for it in mcards[:3]
+            if isinstance(it, dict)
+        )
+        if adverse_cards or is_incident_cat:
+            hero["tone"] = "warning"
         if hero["items"]:
             return hero
 

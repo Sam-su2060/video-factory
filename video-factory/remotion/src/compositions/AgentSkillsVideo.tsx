@@ -2304,6 +2304,10 @@ const TablePanel: React.FC<{
   if (beat?.focal_target?.focus_index !== undefined && beat.focal_target.focus_index >= rows.length) throw new Error("Invalid table focus");
   rows.forEach(row => row.forEach(cell => requireTextDensity(cell, 1560 / columnCount - 40, FONT_SIZE_BODY, 2)));
   const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", rows.length);
+  const earliestRowFrame = revealState.progressive && revealState.firstFrameByIndex.size > 0
+    ? Math.min(...Array.from(revealState.firstFrameByIndex.values()))
+    : 0;
+  const isTableOverview = revealState.progressive && beat?.focal_target?.focus_index === undefined && frame < earliestRowFrame;
   const lightCard = isLightCardTheme(theme);
 
   return (
@@ -2358,7 +2362,7 @@ const TablePanel: React.FC<{
                     : "rgba(15,23,42,0.68)",
               borderLeft: `4px solid ${lightCard ? (isFocused ? theme.accent : "#cbd5e1") : (isFocused ? pal.border : `${pal.border}88`)}`,
               boxShadow: isFocused && !lightCard ? `inset 0 0 24px ${pal.glow}` : undefined,
-              opacity: isRevealed ? reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66) : 0,
+              opacity: isRevealed ? reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66) : isTableOverview ? 0.58 : 0,
               transform: revealState.progressive ? `translateY(${interpolate(reveal, [0, 1], [12, 0])}px)` : undefined,
             }}
           >
@@ -2450,10 +2454,14 @@ const TerminalPanel: React.FC<{
         {displayCommands.map((command, i) => {
           const stepInfo = validatedRecording?.steps[i];
           const isActive = i === activeIndex;
+          const isOutputErrorLine = /^(?:[A-Z][A-Za-z0-9_]*Error\b|Error\s*:|Exception\s*:|Traceback\b|Process\s+terminated|Exit\s+code\b|Fatal\s*:|\[(?:ERROR|FATAL)\])/i.test(command.trim());
+          const isOutputInfoLine = !isOutputErrorLine && /^(?:Warning\s*:|\[(?:WARN|INFO|DEBUG)\]|HTTP\/\d|Status\s*[:=]|Output\s*:)/i.test(command.trim());
+          const isOutputLine = isOutputErrorLine || isOutputInfoLine;
           return (
             <ProgressiveFocus key={`${command}-${i}`} active={isActive} accent={theme.accent}>
               <div
                 data-terminal-command-index={i}
+                data-terminal-line-kind={isOutputLine ? "output" : "command"}
                 style={{
                   display: "flex",
                   alignItems: "center",
@@ -2467,8 +2475,22 @@ const TerminalPanel: React.FC<{
                 }}
               >
                 <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                  {!command.startsWith("$") ? <span style={{ color: "#22c55e" }}>$</span> : null}
-                  <span style={{ color: "#e2e8f0", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{command}</span>
+                  {isOutputLine ? (
+                    <span style={{ color: isOutputErrorLine ? "#f87171" : "#fbbf24", fontWeight: 700 }}>
+                      {isOutputErrorLine ? "!" : ">"}
+                    </span>
+                  ) : !command.startsWith("$") ? (
+                    <span style={{ color: "#22c55e" }}>$</span>
+                  ) : null}
+                  <span
+                    style={{
+                      color: isOutputErrorLine ? "#fca5a5" : isOutputInfoLine ? "#fde68a" : "#e2e8f0",
+                      whiteSpace: "pre-wrap",
+                      overflowWrap: "anywhere",
+                    }}
+                  >
+                    {command}
+                  </span>
                 </div>
                 {stepInfo ? (
                   <span style={{ fontSize: FONT_SIZE_SECONDARY, color: "#94a3b8", flexShrink: 0 }}>

@@ -103,13 +103,29 @@ def _repair_query_typos(text: str) -> str:
     return cleaned
 
 
+_VERSION_OR_MODEL_TOKEN_RE = re.compile(r"(?:\d|[A-Z])")
+_SECURITY_INCIDENT_RE = re.compile(
+    r"\b(?:cve-\d{4}-\d+|breach|vulnerability|zero-day|exploit|ransomware|compromise|attack|jailbreak)\b",
+    re.IGNORECASE,
+)
+_OPS_INFRA_RE = re.compile(
+    r"\b(?:kubernetes|k8s|docker|podman|terraform|ansible|devops|sre|systemd|nginx|haproxy|prometheus|observability)\b",
+    re.IGNORECASE,
+)
+_AI_MODEL_COMPARISON_RE = re.compile(
+    r"\b(?:gpt[- ]?\d|claude|gemini|llama|mistral|deepseek|qwen|grok|sonnet|opus|haiku|astra|fable|neon|llm|models?)\b",
+    re.IGNORECASE,
+)
+
+
 def extract_comparison_entities(topic: str) -> list[str]:
     """Extract distinct contender names around 'vs'/'versus' expressions."""
     raw = str(topic or "").strip()
     if not raw or not _VS_SPLIT_RE.search(raw):
         return []
-    # Focus on the clause containing vs/versus (e.g. after '...' or ':').
-    clauses = re.split(r"[.!?\n]+|\.{2,}|[:;—–]", raw)
+    # Focus on the clause containing vs/versus (e.g. after '...' or ':'),
+    # without splitting decimal version numbers like "GPT-6.3" or "fable5.2".
+    clauses = re.split(r"(?<!\d)\.(?!\d)|[!?;\n—–]+|\.{2,}|:", raw)
     target_clause = next((c for c in reversed(clauses) if _VS_SPLIT_RE.search(c)), raw)
     parts = _VS_SPLIT_RE.split(target_clause)
     entities: list[str] = []
@@ -120,13 +136,38 @@ def extract_comparison_entities(topic: str) -> list[str]:
         if not filtered:
             continue
         if idx == 0:
-            # First contender sits immediately before the first "vs" (up to 2 tokens, e.g. "Claude Opus").
-            cand_tokens = filtered[-2:] if len(filtered) >= 2 and filtered[-2][0].isupper() and filtered[-1][0].isupper() else [filtered[-1]]
+            # First contender sits immediately before the first "vs" (up to 3 tokens if versioned, e.g. "GPT-6.3 Astra").
+            if len(filtered) >= 2 and (
+                (filtered[-2][0].isupper() and filtered[-1][0].isupper())
+                or any(ch.isdigit() for ch in filtered[-2])
+                or any(ch.isdigit() for ch in filtered[-1])
+            ):
+                if len(filtered) >= 3 and filtered[-3][0].isupper() and any(ch.isdigit() for ch in filtered[-2]):
+                    cand_tokens = filtered[-3:]
+                else:
+                    cand_tokens = filtered[-2:]
+            else:
+                cand_tokens = [filtered[-1]]
         elif idx == len(parts) - 1:
-            # Final contender sits immediately after the last "vs".
-            cand_tokens = filtered[:2] if len(filtered) >= 2 and filtered[0][0].isupper() and filtered[1][0].isupper() else [filtered[0]]
+            # Final contender sits immediately after the last "vs" (e.g. "gemini 4 neon" or "Claude Fable 5.2").
+            if len(filtered) >= 3 and (any(ch.isdigit() for ch in filtered[1]) or any(ch.isdigit() for ch in filtered[2])):
+                cand_tokens = filtered[:3]
+            elif len(filtered) >= 2 and (
+                (filtered[0][0].isupper() and filtered[1][0].isupper())
+                or any(ch.isdigit() for ch in filtered[0])
+                or any(ch.isdigit() for ch in filtered[1])
+            ):
+                cand_tokens = filtered[:2]
+            else:
+                cand_tokens = [filtered[0]]
         else:
-            cand_tokens = filtered[:2] if len(filtered) >= 2 and all(t[0].isupper() for t in filtered[:2]) else [filtered[0]]
+            # Middle contender between two "vs" delimiters: keep the full compact contender phrase (up to 3 tokens).
+            if len(filtered) <= 3:
+                cand_tokens = filtered
+            elif all(_VERSION_OR_MODEL_TOKEN_RE.search(t) for t in filtered[:2]):
+                cand_tokens = filtered[:2]
+            else:
+                cand_tokens = [filtered[0]]
         entity = " ".join(cand_tokens).strip()
         if entity and len(entity) <= 40 and entity.casefold() not in seen:
             seen.add(entity.casefold())
@@ -278,14 +319,22 @@ def analyze_topic_signals(
     else:
         rec_duration = 120
 
-    # Theme palette recommendation (eye-comfortable Obsidian Slate dark mode by default)
-    if (
-        category in {"head_to_head_comparison", "model_release"}
-        or rec_focus in {"tables", "editorial"}
-    ):
+    # Theme palette recommendation: pick a distinct, topic-coherent dark palette per archetype
+    # so unrelated topics do not reuse an identical fixed visual template.
+    if category == "incident_analysis":
+        rec_theme = "rose-pulse" if _SECURITY_INCIDENT_RE.search(combined) else "amber-incident"
+    elif category == "head_to_head_comparison":
+        rec_theme = "editorial-obsidian" if _AI_MODEL_COMPARISON_RE.search(combined) else "indigo-violet"
+    elif category == "model_release":
+        rec_theme = "editorial-obsidian"
+    elif category == "tool_or_framework":
+        rec_theme = "emerald-ops" if _OPS_INFRA_RE.search(combined) else "midnight-cyan"
+    elif category == "technical_explainer":
+        rec_theme = "purple-neon" if _AI_MODEL_COMPARISON_RE.search(combined) else "teal-frost"
+    elif rec_focus in {"tables", "editorial"}:
         rec_theme = "editorial-obsidian"
     else:
-        rec_theme = str(intake.get("recommended_theme_palette") or "")
+        rec_theme = str(intake.get("recommended_theme_palette") or "midnight-cyan")
 
     queries = _build_decision_research_queries(
         category,
@@ -363,11 +412,15 @@ def build_decision_triage_prompt(
         "}\n"
         "RULES:\n"
         "1. Enable needs_web_research=true whenever named tools/products/models/releases/incidents/comparisons appear so facts are grounded (false ONLY for timeless abstract concepts or explicitly hypothetical prompts).\n"
-        "2. For multi-way comparisons (e.g. 'herdr vs orca vs rex'), emit 3-4 clean queries covering the comparison AND each individual tool, choose spine='comparison' and visual_focus='tables' (or 'editorial'), and keep recommended_three_d_enabled=false.\n"
-        "3. Set recommended_motion_enabled=true ONLY when animated system flows/queues/pipelines truly teach the mechanism; never force motion onto pure feature matrices or news recaps.\n"
-        "4. Set recommended_three_d_enabled=true (with spatial_architecture_score >= 0.75) ONLY when the topic genuinely centers on spatial multi-node distributed/network architecture; keep false for comparisons, tables, code walkthroughs, general-public briefs, or abstract topics.\n"
-        "5. Provide 2-4 concise, typo-free research_queries and choose recommended_duration_seconds in 60..480.\n"
-        "6. If audience targets general public, everyday users, beginners, or non-technical viewers, avoid visual_focus='code' and frame editorial_angle around clear, plain-English real-world impact rather than niche engineering internals."
+        "2. Classify accurately by intent: stories about refusals, guardrails, shutdowns, outages, CVEs, bugs, or safety failures are 'incident_analysis' with spine='incident_analysis' (NEVER 'model_release' just because an AI model like Claude or GPT is named!).\n"
+        "3. For multi-way comparisons (e.g. 'GPT-6.3 Astra vs Claude Fable 5.2 vs Gemini 4 Neon' or 'herdr vs orca vs rex'), extract full intact contender names into entities, emit 3-4 clean queries covering the comparison AND each individual contender, choose spine='comparison' and visual_focus='tables' (or 'editorial'), and keep recommended_three_d_enabled=false.\n"
+        "4. VISUAL IDENTITY & PALETTE VARIETY: Pick a recommended_theme_palette that authentically fits the topic's domain & mood instead of repeating one default across unrelated videos: "
+        "'amber-incident' (outages/refusals/guardrails/postmortems), 'rose-pulse' (security breaches/exploits/CVEs), 'editorial-obsidian' (AI model releases & benchmark journalism), "
+        "'indigo-violet' (developer tool showdowns & comparisons), 'midnight-cyan' (CLI/SDK/code walkthroughs), 'emerald-ops' (DevOps/SRE/infra pipelines), 'teal-frost' (systems & protocol explainers), 'purple-neon' (AI agent internals & architectures).\n"
+        "5. Set recommended_motion_enabled=true ONLY when animated system flows/queues/pipelines truly teach the mechanism; never force motion onto pure feature matrices, benchmark showdowns, or news recaps.\n"
+        "6. Set recommended_three_d_enabled=true (with spatial_architecture_score >= 0.75) ONLY when the topic genuinely centers on spatial multi-node distributed/network architecture; keep false for comparisons, tables, code walkthroughs, general-public briefs, or abstract topics.\n"
+        "7. Provide 2-4 concise, typo-free research_queries and choose recommended_duration_seconds in 60..480 matched to the genuine depth of the topic.\n"
+        "8. If audience targets general public, everyday users, beginners, or non-technical viewers, avoid visual_focus='code' and frame editorial_angle around clear, plain-English real-world impact rather than niche engineering internals."
     )
 
 

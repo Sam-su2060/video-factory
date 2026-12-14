@@ -155,7 +155,7 @@ export const MotionArchitectureScene: React.FC<{
     items.every((s) => s.id.startsWith("point_"));
   const badgeText = isKeyPointDerivedFlow ? "Step-by-Step Flow" : spec.badge;
   const phaseLabel = isKeyPointDerivedFlow
-    ? (["Stage 1", "Stage 2", "Stage 3"] as const)[phaseIndex]
+    ? (hasLockedFocus ? `Stage ${activeIndex + 1}` : (["Stage 1", "Stage 2", "Stage 3"] as const)[phaseIndex])
     : spec.phaseLabels[phaseIndex];
 
   requireTextDensity(disclosureLabel, 900, FONT_SIZE_SECONDARY, 2);

@@ -289,7 +289,25 @@ export const KineticStatContrast: React.FC<{
                   <span>Comparing...</span>
                 </div>
               ) : (
-                <div style={{ height: compact ? 54 : 74, width: "68%", borderRadius: 12, background: lightCard ? "#e2e8f0" : "rgba(148,163,184,0.18)" }} />
+                <div
+                  data-pending-teaser="true"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 10,
+                    alignSelf: "flex-start",
+                    padding: "10px 18px",
+                    borderRadius: 999,
+                    background: lightCard ? "#e2e8f0" : "rgba(148, 163, 184, 0.14)",
+                    border: `1px solid ${lightCard ? "#cbd5e1" : "rgba(148, 163, 184, 0.24)"}`,
+                    fontSize: FONT_SIZE_SECONDARY,
+                    fontWeight: 700,
+                    color: mutedInk,
+                  }}
+                >
+                  <span style={{ color: accent, fontWeight: 900 }}>VS</span>
+                  <span>Comparing...</span>
+                </div>
               )}
             </div>
           )}

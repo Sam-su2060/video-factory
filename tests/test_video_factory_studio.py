@@ -238,7 +238,7 @@ class VideoFactoryStudioTest(unittest.TestCase):
         self.assertEqual("am_liam", initial["defaults"]["tts_voice"])
         self.assertEqual("google/gemini-3.8-flash", initial["defaults"]["script_model"])
         self.assertEqual("low", initial["defaults"]["reasoning_effort"])
-        self.assertEqual("purple", initial["defaults"]["frame_color"])
+        self.assertEqual("theme", initial["defaults"]["frame_color"])
         self.assertIs(False, initial["defaults"]["captions_enabled"])
         self.assertEqual(studio.FALLBACK_KOKORO_VOICES, initial["options"]["voices"])
         self.assertIn("google/gemini-4-hydrogen", initial["options"]["script_models"])

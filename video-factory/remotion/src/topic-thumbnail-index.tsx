@@ -13,6 +13,8 @@ export const TopicThumbnailRoot: React.FC = () => (
       subtitle: "Hybrid AI visual",
       background_image: "",
       frame_color: "purple",
+      theme_palette: "",
+      request_category: "",
       eyebrow: "",
       layout: "data_hero",
       banner_text: "",

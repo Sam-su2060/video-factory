@@ -699,6 +699,8 @@ def _tokenize_for_sync(text: str) -> set[str]:
             continue
         if len(norm) >= 2:
             tokens.add(norm)
+        if len(norm) >= 4 and norm.isalpha() and norm.endswith("s") and not norm.endswith("ss"):
+            tokens.add(norm[:-1])
         if len(norm) >= 5 and norm.isalpha():
             tokens.add(norm[:5])
     for tok in numeric_tokens(raw):
@@ -1096,21 +1098,41 @@ def _assign_section_focus_sequence(
     if ensure_coverage and n_beats >= n_items and len(visited) < n_items:
         missing = [i for i in range(n_items) if i not in visited]
         for missing_idx in missing:
-            # Prefer empty Beat 0 or contiguous run slots so insertion never creates a revisit!
-            candidates = [b_i for b_i, val in enumerate(result) if val is None]
+            # Never shove a higher index (e.g. item 2) into an empty Beat 0 ahead of earlier items (0, 1) —
+            # that causes out-of-order reveals like [2, 0, 0, 1, 1, 1]. Only use a None slot if placing
+            # missing_idx there preserves forward order relative to adjacent assigned beats.
+            def _preserves_order(slot_idx: int, item_idx: int) -> bool:
+                prev_vals = [v for v in result[:slot_idx] if v is not None]
+                next_vals = [v for v in result[slot_idx + 1 :] if v is not None]
+                if prev_vals and max(prev_vals) > item_idx:
+                    return False
+                if next_vals and min(next_vals) < item_idx:
+                    return False
+                return True
+
+            candidates = [b_i for b_i, val in enumerate(result) if val is None and _preserves_order(b_i, missing_idx)]
             if not candidates:
                 counts: dict[int, int] = {}
                 for val in result:
                     if val is not None:
                         counts[val] = counts.get(val, 0) + 1
-                # Pick a boundary slot whose neighbors won't turn it into an A->B->A sandwich.
-                candidates = [
+                # Pick a boundary slot whose neighbors won't turn it into an A->B->A sandwich or backward jump.
+                ordered_boundary = [
                     b_i
                     for b_i, val in enumerate(result)
                     if val is not None
                     and counts.get(val, 0) >= 2
                     and scores[b_i][val] < 3.5
                     and (b_i == 0 or result[b_i - 1] != val or b_i == len(result) - 1 or result[b_i + 1] != val)
+                    and _preserves_order(b_i, missing_idx)
+                ]
+                candidates = ordered_boundary or [
+                    b_i
+                    for b_i, val in enumerate(result)
+                    if val is not None
+                    and counts.get(val, 0) >= 2
+                    and (b_i == 0 or result[b_i - 1] != val or b_i == len(result) - 1 or result[b_i + 1] != val)
+                    and _preserves_order(b_i, missing_idx)
                 ]
             if not candidates:
                 continue
@@ -1173,17 +1195,42 @@ def _compute_diagram_beat_targets(
             non_sinks = [nid for nid in node_ids if out_edges.get(nid)]
             start_nodes = [non_sinks[0] if non_sinks else node_ids[0]]
 
+        id_to_orig_idx = {nid: idx for idx, nid in enumerate(node_ids)}
+
+        def _branch_spoken_rank(nid: str, min_beat: int) -> tuple[float, int]:
+            orig_i = id_to_orig_idx.get(nid, 0)
+            if not raw_scores:
+                return (float(orig_i), orig_i)
+            start_b = max(0, min(len(raw_scores) - 1, min_beat))
+            window = [(b_i, raw_scores[b_i][orig_i]) for b_i in range(start_b, len(raw_scores)) if orig_i < len(raw_scores[b_i])]
+            # Find the peak beat in the post-parent window so introductory Beat-0 echoes don't drag sink nodes ahead.
+            strong = [(b_i, sc) for b_i, sc in window if sc >= 1.5]
+            if strong:
+                peak_b, peak_sc = max(strong, key=lambda pair: (round(pair[1], 3), -pair[0]))
+                return (float(peak_b) - min(0.25, peak_sc * 0.01), orig_i)
+            if window:
+                best_b, best_sc = max(window, key=lambda pair: (round(pair[1], 3), -pair[0]))
+                if best_sc > 0:
+                    return (float(best_b), orig_i)
+            return (float(len(raw_scores) + orig_i), orig_i)
+
         queue = list(start_nodes)
         seen_q: set[str] = set()
+        depth_by_id: dict[str, int] = {nid: 0 for nid in start_nodes}
         while queue:
             cur = queue.pop(0)
             if cur in seen_q:
                 continue
             seen_q.add(cur)
             ordered_ids.append(cur)
-            for nxt in out_edges.get(cur, []):
-                if nxt not in seen_q:
-                    queue.append(nxt)
+            cur_depth = depth_by_id.get(cur, 0)
+            children = [nxt for nxt in out_edges.get(cur, []) if nxt not in seen_q]
+            if len(children) > 1 and raw_scores:
+                min_child_beat = min(len(raw_scores) - 1, max(1, cur_depth))
+                children.sort(key=lambda ch: _branch_spoken_rank(ch, min_child_beat))
+            for nxt in children:
+                depth_by_id.setdefault(nxt, cur_depth + 1)
+                queue.append(nxt)
         for nid in node_ids:
             if nid not in seen_q:
                 ordered_ids.append(nid)
@@ -1217,7 +1264,20 @@ def _compute_diagram_beat_targets(
 def _infer_2d_motion_variant(cue_text: str) -> str:
     """Pick the closest reviewed 2D motion template from section terminology."""
     lower = cue_text.lower()
-    if any(tok in lower for tok in ("recover", "failover", "retry", "circuit", "fallback", "fault", "outage")):
+    if any(
+        tok in lower
+        for tok in (
+            "failover",
+            "circuit breaker",
+            "circuit-breaker",
+            "fault",
+            "outage",
+            "recover",
+            "recovery",
+            "standby",
+            "fail over",
+        )
+    ):
         return "motion-failure-recovery"
     if any(
         tok in lower
@@ -1241,6 +1301,18 @@ def _infer_2d_motion_variant(cue_text: str) -> str:
     return "motion-request-flow"
 
 
+_CONCEPT_TITLE_MOTION_CUES = (
+    "failover",
+    "recovery",
+    "worker pool",
+    "request flow",
+    "pipeline",
+    "scaling",
+    "circuit breaker",
+    "queue",
+)
+
+
 def _resolve_motion_scene_for_section(
     section: dict[str, Any],
     *,
@@ -1260,6 +1332,7 @@ def _resolve_motion_scene_for_section(
             return "motion-request-flow"
         return explicit
 
+    title_lower = str(section.get("section_title", "")).lower()
     kp_text = " ".join(str(k) for k in (section.get("key_points") or []) if isinstance(k, str))
     cue_text = f"{section.get('section_title', '')} {hint} {section.get('text', '')}"
     if hint in {"architecture", "motion"}:
@@ -1270,7 +1343,11 @@ def _resolve_motion_scene_for_section(
     if hint == "concept" and section_index > 0 and beat_index >= 0 and beat_count >= 2:
         key_points = section.get("key_points") if isinstance(section.get("key_points"), list) else []
         lower = f"{cue_text} {kp_text}".lower()
-        if len(key_points) >= 2 and any(tok in lower for tok in _STRONG_CONCEPT_MOTION_CUES):
+        title_hit = any(tok in title_lower for tok in _CONCEPT_TITLE_MOTION_CUES)
+        cue_hits = sum(1 for tok in _STRONG_CONCEPT_MOTION_CUES if tok in lower)
+        # Only upgrade a planned 'concept' section into a 2D motion architecture scene when
+        # the title itself names a flow/failover/scaling mechanism or >=2 strong flow cues align.
+        if len(key_points) >= 2 and (title_hit or cue_hits >= 2):
             if three_enabled and section_index % 2 == 1 and beat_index == 0:
                 return THREE_PILOT_SCENE
             return _infer_2d_motion_variant(cue_text)
@@ -1389,6 +1466,7 @@ def _precompute_section_beat_sync(
                 for q in quote_wall[:3]
                 if isinstance(q, dict)
             ]
+            strict_seq = True
         elif isinstance(scoreboard, dict) and isinstance(scoreboard.get("rounds"), list) and scoreboard["rounds"]:
             focus_items = [
                 f"{r.get('category', '')} {r.get('note', '')}".strip()
@@ -1414,10 +1492,13 @@ def _precompute_section_beat_sync(
                 sync_plan["focus_item_count"] = 1
         elif isinstance(benchmark_chart, dict) and isinstance(benchmark_chart.get("items"), list) and len(benchmark_chart["items"]) >= 2:
             focus_items = benchmark_chart["items"]
+            strict_seq = True
         elif isinstance(leaderboard_items, list) and len(leaderboard_items) >= 2:
             focus_items = leaderboard_items
+            strict_seq = True
         elif isinstance(metric_cards, list) and len(metric_cards) >= 2:
             focus_items = metric_cards
+            strict_seq = True
         elif isinstance(comparisons, list) and len(comparisons) >= 2:
             focus_items = comparisons
             strict_seq = True

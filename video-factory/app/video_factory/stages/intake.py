@@ -30,7 +30,7 @@ REQUEST_CATEGORIES: dict[str, dict[str, Any]] = {
         "spine": "walkthrough",
         "recency_days": 90,
         "visual_focus": "",
-        "theme_palette": "",
+        "theme_palette": "midnight-cyan",
         "angle_template": (
             "Show what '{subject}' changes in practitioner workflows, verified capabilities/commands, "
             "and concrete setup limits or failure modes."
@@ -59,7 +59,7 @@ REQUEST_CATEGORIES: dict[str, dict[str, Any]] = {
         "spine": "how_it_works",
         "recency_days": 0,
         "visual_focus": "",
-        "theme_palette": "",
+        "theme_palette": "teal-frost",
         "angle_template": (
             "Explain the core mechanism of '{subject}' through one concrete problem, implementation path, "
             "failure mode, and practical remedy."
@@ -80,7 +80,9 @@ _DURATION_RE = re.compile(
 
 _INCIDENT_RE = re.compile(
     r"\b(?:cve-\d{4}-\d+|outage|breach|incident|postmortem|post-mortem|vulnerability|zero-day|"
-    r"exploit|ransomware|compromise|downtime|root cause)\b",
+    r"exploit|ransomware|compromise|downtime|root\s+cause|refus(?:ed|al|als|ing)|"
+    r"shut\s+down|shutdown|guardrails?|kill[- ]?switch|false[- ]?positives?|"
+    r"safety\s+(?:classifier|filter|tripwire|block)|aborted|crash(?:ed|ing))\b",
     re.IGNORECASE,
 )
 _COMPARISON_RE = re.compile(
