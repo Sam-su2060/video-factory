@@ -527,7 +527,7 @@ def _append_creative_brief(cmd: list[str], body: dict[str, Any]) -> None:
         if brief["diagram_engine"].strip().lower() not in {"auto", "remotion_elk", "drawio", "off"}:
             raise ValueError("invalid creative brief value for diagram_engine")
     if "thumbnail_mode" in brief and brief["thumbnail_mode"]:
-        if brief["thumbnail_mode"].strip().lower() not in {"auto", "default", "remotion_data", "ai_hybrid", "bold_banner", "split_vs", "remotion_template"}:
+        if brief["thumbnail_mode"].strip().lower() not in {"auto", "default", "remotion_data", "metric_contrast", "blueprint_schematic", "editorial_poster", "ai_hybrid", "bold_banner", "split_vs", "remotion_template"}:
             raise ValueError("invalid creative brief value for thumbnail_mode")
     if "aspect_ratio" in brief and brief["aspect_ratio"]:
         if brief["aspect_ratio"].strip().lower() not in {"auto", "default", "16:9", "9:16"}:

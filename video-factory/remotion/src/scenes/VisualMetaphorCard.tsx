@@ -63,6 +63,10 @@ export const VisualMetaphorCard: React.FC<{
     throw new Error("Invalid metaphor focus");
   }
   const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", Math.max(2, totalSlots || 2));
+  const earliestRevealFrame = revealState.progressive && revealState.firstFrameByIndex.size > 0
+    ? Math.min(...Array.from(revealState.firstFrameByIndex.values()))
+    : 0;
+  const isOverviewBeat = revealState.progressive && focusedIdx === undefined && frame < earliestRevealFrame;
 
   return (
     <div
@@ -133,8 +137,8 @@ export const VisualMetaphorCard: React.FC<{
                   justifyContent: "center",
                   gap: 8,
                   textAlign: "center",
-                  opacity: isRevealed ? pop : 0,
-                  transform: `translateY(${interpolate(pop, [0, 1], [12, 0])}px)`,
+                  opacity: isRevealed ? pop : isOverviewBeat ? 0.42 : 0,
+                  transform: `translateY(${isRevealed ? interpolate(pop, [0, 1], [12, 0]) : 0}px)`,
                 }}
               >
                 <div

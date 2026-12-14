@@ -13,6 +13,14 @@ import re
 from typing import Any, Callable, Optional
 
 from .beats import NON_SYSTEM_DIAGRAM_TOPIC_RE
+from .creative_history import (
+    VALID_DESIGN_SYSTEMS,
+    build_creative_constraints,
+    choose_novel_design_system,
+    choose_novel_palette,
+    default_design_system_for_category,
+    format_creative_history_for_prompt,
+)
 from .intake import REQUEST_CATEGORIES, classify_video_request, extract_clean_subject
 
 DECISION_SCHEMA_VERSION = 1
@@ -343,6 +351,8 @@ def analyze_topic_signals(
         list(intake.get("research_queries") or []),
     )
 
+    rec_design_system = default_design_system_for_category(category, rec_focus)
+
     return {
         **intake,
         "entities": entities,
@@ -354,6 +364,7 @@ def analyze_topic_signals(
         "non_system_topic": non_system,
         "recommended_visual_focus": rec_focus,
         "recommended_theme_palette": rec_theme,
+        "recommended_design_system": rec_design_system,
         "recommended_motion_enabled": rec_motion,
         "recommended_three_d_enabled": rec_three_d,
         "recommended_diagram_engine": rec_diagram_engine,
@@ -370,6 +381,7 @@ def build_decision_triage_prompt(
     key_points: Any = None,
     tone: str = "",
     requested_duration_seconds: int = 0,
+    recent_creative_history: Optional[list[dict[str, Any]]] = None,
 ) -> str:
     """Build a compact JSON-only Stage 0 Director Triage prompt for a fast LLM."""
     kp_list = key_points if isinstance(key_points, list) else ([str(key_points)] if key_points else [])
@@ -386,10 +398,21 @@ def build_decision_triage_prompt(
             "non_system_topic": bool(signals.get("non_system_topic")),
         },
     }
+    history_block = ""
+    if recent_creative_history:
+        constraints = build_creative_constraints(
+            recent_creative_history,
+            request_category=str(signals.get("request_category") or ""),
+            topic=topic,
+        )
+        formatted = format_creative_history_for_prompt(constraints, target="decision")
+        if formatted:
+            history_block = "\n" + formatted
     return (
         "You are the Stage 0 Decision Engine for a technical YouTube video pipeline. "
         "Analyze the user's request and decide the optimal production configuration BEFORE research and scripting.\n"
-        f"INPUT: {json.dumps(context, ensure_ascii=True)}\n"
+        f"INPUT: {json.dumps(context, ensure_ascii=True)}"
+        f"{history_block}\n"
         "Return ONLY valid JSON with this exact schema:\n"
         "{"
         "\"request_category\":\"model_release|tool_or_framework|head_to_head_comparison|incident_analysis|technical_explainer\","
@@ -402,6 +425,7 @@ def build_decision_triage_prompt(
         "\"recommended_spine\":\"how_it_works|walkthrough|comparison|release_explainer|incident_analysis\","
         "\"recommended_visual_focus\":\"|diagrams|code|motion|tables|editorial\","
         "\"recommended_theme_palette\":\"|midnight-cyan|teal-frost|indigo-violet|emerald-ops|purple-neon|amber-incident|rose-pulse|editorial-obsidian|editorial-contrast|studio-cobalt\","
+        "\"recommended_design_system\":\"editorial_magazine|systems_blueprint|benchmark_lab|incident_dossier|clean_keynote\","
         "\"recommended_motion_enabled\":false,"
         "\"recommended_three_d_enabled\":false,"
         "\"spatial_architecture_score\":0.0,"
@@ -414,9 +438,10 @@ def build_decision_triage_prompt(
         "1. Enable needs_web_research=true whenever named tools/products/models/releases/incidents/comparisons appear so facts are grounded (false ONLY for timeless abstract concepts or explicitly hypothetical prompts).\n"
         "2. Classify accurately by intent: stories about refusals, guardrails, shutdowns, outages, CVEs, bugs, or safety failures are 'incident_analysis' with spine='incident_analysis' (NEVER 'model_release' just because an AI model like Claude or GPT is named!).\n"
         "3. For multi-way comparisons (e.g. 'GPT-6.3 Astra vs Claude Fable 5.2 vs Gemini 4 Neon' or 'herdr vs orca vs rex'), extract full intact contender names into entities, emit 3-4 clean queries covering the comparison AND each individual contender, choose spine='comparison' and visual_focus='tables' (or 'editorial'), and keep recommended_three_d_enabled=false.\n"
-        "4. VISUAL IDENTITY & PALETTE VARIETY: Pick a recommended_theme_palette that authentically fits the topic's domain & mood instead of repeating one default across unrelated videos: "
-        "'amber-incident' (outages/refusals/guardrails/postmortems), 'rose-pulse' (security breaches/exploits/CVEs), 'editorial-obsidian' (AI model releases & benchmark journalism), "
-        "'indigo-violet' (developer tool showdowns & comparisons), 'midnight-cyan' (CLI/SDK/code walkthroughs), 'emerald-ops' (DevOps/SRE/infra pipelines), 'teal-frost' (systems & protocol explainers), 'purple-neon' (AI agent internals & architectures).\n"
+        "4. VISUAL IDENTITY & PALETTE VARIETY: Pick a recommended_theme_palette AND recommended_design_system that authentically fit the topic's domain & mood instead of repeating one default across unrelated videos: "
+        "'amber-incident' (outages/refusals/guardrails/postmortems), 'rose-pulse' (security breaches/exploits/CVEs), 'editorial-obsidian'/'editorial-contrast' (AI model releases & journalism), "
+        "'indigo-violet'/'studio-cobalt' (comparisons & product benchmarks), 'midnight-cyan' (CLI/SDK/code walkthroughs), 'emerald-ops' (DevOps/SRE/infra pipelines), 'teal-frost' (systems & protocol explainers), 'purple-neon' (AI agent internals & architectures). "
+        "Choose recommended_design_system from 'editorial_magazine' (journalism/model cards), 'systems_blueprint' (engineering grid & architecture schematics), 'benchmark_lab' (high-contrast benchmark & score comparisons), 'incident_dossier' (investigative incident timelines), or 'clean_keynote' (minimal uncluttered explainer).\n"
         "5. Set recommended_motion_enabled=true ONLY when animated system flows/queues/pipelines truly teach the mechanism; never force motion onto pure feature matrices, benchmark showdowns, or news recaps.\n"
         "6. Set recommended_three_d_enabled=true (with spatial_architecture_score >= 0.75) ONLY when the topic genuinely centers on spatial multi-node distributed/network architecture; keep false for comparisons, tables, code walkthroughs, general-public briefs, or abstract topics.\n"
         "7. Provide 2-4 concise, typo-free research_queries and choose recommended_duration_seconds in 60..480 matched to the genuine depth of the topic.\n"
@@ -443,6 +468,7 @@ def validate_decision_plan(
     *,
     overrides: Optional[dict[str, Any]] = None,
     constraints: Optional[dict[str, Any]] = None,
+    recent_creative_history: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Validate optional LLM triage output and enforce deterministic policy & override rules."""
     ovr = dict(overrides or {})
@@ -459,6 +485,11 @@ def validate_decision_plan(
     rec_spine = str(base.get("recommended_spine") or "how_it_works")
     rec_focus = str(base.get("recommended_visual_focus") or "")
     rec_theme = str(base.get("recommended_theme_palette") or "")
+    rec_design = str(
+        base.get("recommended_design_system") or default_design_system_for_category(category, rec_focus)
+    ).strip().lower()
+    if rec_design not in VALID_DESIGN_SYSTEMS:
+        rec_design = default_design_system_for_category(category, rec_focus)
     rec_motion = bool(base.get("recommended_motion_enabled", False))
     rec_three_d = bool(base.get("recommended_three_d_enabled", False))
     spatial_score = float(base.get("spatial_architecture_score", 0.0))
@@ -499,6 +530,11 @@ def validate_decision_plan(
         theme_cand = str(raw_llm.get("recommended_theme_palette") or "").strip().lower()
         if theme_cand in VALID_THEME_PALETTES:
             rec_theme = theme_cand
+        design_cand = str(raw_llm.get("recommended_design_system") or "").strip().lower()
+        if design_cand in VALID_DESIGN_SYSTEMS:
+            rec_design = design_cand
+        elif category != base["request_category"]:
+            rec_design = default_design_system_for_category(category, rec_focus)
         if type(raw_llm.get("recommended_motion_enabled")) is bool:
             rec_motion = raw_llm["recommended_motion_enabled"]
         if type(raw_llm.get("recommended_three_d_enabled")) is bool:
@@ -559,6 +595,30 @@ def validate_decision_plan(
     exp_theme = str(ovr.get("theme_palette") or "").strip().lower()
     eff_theme = exp_theme if exp_theme in VALID_THEME_PALETTES and exp_theme else rec_theme
     overridden["theme_palette"] = bool(exp_theme and exp_theme in VALID_THEME_PALETTES)
+
+    exp_design = str(ovr.get("design_system") or "").strip().lower()
+    eff_design = exp_design if exp_design in VALID_DESIGN_SYSTEMS else rec_design
+    overridden["design_system"] = bool(exp_design and exp_design in VALID_DESIGN_SYSTEMS)
+
+    palette_rotated = False
+    design_rotated = False
+    if recent_creative_history:
+        eff_theme, palette_rotated = choose_novel_palette(
+            eff_theme,
+            category,
+            recent_creative_history,
+            explicit_override=overridden["theme_palette"],
+        )
+        eff_design, design_rotated = choose_novel_design_system(
+            eff_design,
+            category,
+            recent_creative_history,
+            explicit_override=overridden["design_system"],
+        )
+        if palette_rotated:
+            policy_notes.append("palette_rotated_for_variety")
+        if design_rotated:
+            policy_notes.append("design_system_rotated_for_variety")
 
     # Research resolution
     exp_research = ovr.get("research_enabled")
@@ -671,7 +731,7 @@ def validate_decision_plan(
         "diagram_engine": llm_rationale.get("diagram_engine") or f"Diagram engine='{eff_diagram_engine}'",
     }
 
-    return {
+    result = {
         "schema_version": DECISION_SCHEMA_VERSION,
         "engine_version": DECISION_ENGINE_VERSION,
         "classifier_version": base.get("classifier_version", "intake-v1"),
@@ -692,6 +752,7 @@ def validate_decision_plan(
         "recommended_recency_days": rec_recency,
         "recommended_visual_focus": rec_focus,
         "recommended_theme_palette": rec_theme,
+        "recommended_design_system": rec_design,
         "recommended_motion_enabled": rec_motion,
         "recommended_three_d_enabled": rec_three_d,
         "recommended_diagram_engine": rec_diagram,
@@ -701,6 +762,7 @@ def validate_decision_plan(
         "effective_spine": eff_spine,
         "effective_visual_focus": eff_focus,
         "effective_theme_palette": eff_theme,
+        "effective_design_system": eff_design,
         "effective_motion_enabled": eff_motion,
         "effective_three_pilot_enabled": eff_three_d,
         "effective_diagram_engine": eff_diagram_engine,
@@ -709,6 +771,9 @@ def validate_decision_plan(
         "policy_notes": policy_notes,
         "rationale": rationale,
     }
+    if recent_creative_history:
+        result["creative_variety_applied"] = bool(palette_rotated or design_rotated)
+    return result
 
 
 def decide_video_plan(
@@ -720,6 +785,7 @@ def decide_video_plan(
     overrides: Optional[dict[str, Any]] = None,
     constraints: Optional[dict[str, Any]] = None,
     llm_caller: Optional[Callable[[str], Any]] = None,
+    recent_creative_history: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Run Stage 0 deterministic analysis, optional fast LLM triage, and policy validation."""
     signals = analyze_topic_signals(topic, audience=audience, key_points=key_points, tone=tone)
@@ -733,9 +799,16 @@ def decide_video_plan(
             key_points=key_points,
             tone=tone,
             requested_duration_seconds=int(req_dur) if isinstance(req_dur, int) else 0,
+            recent_creative_history=recent_creative_history,
         )
         try:
             raw_llm = llm_caller(prompt)
         except Exception:
             raw_llm = None
-    return validate_decision_plan(raw_llm, signals, overrides=overrides, constraints=constraints)
+    return validate_decision_plan(
+        raw_llm,
+        signals,
+        overrides=overrides,
+        constraints=constraints,
+        recent_creative_history=recent_creative_history,
+    )

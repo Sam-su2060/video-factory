@@ -3,7 +3,14 @@ import { AbsoluteFill, Img, staticFile } from "remotion";
 import { dmSansFontFamily, editorialSerifFontFamily, jetBrainsFontFamily } from "../fonts";
 import { thumbnailLines } from "./ThumbnailStill";
 
-export type TopicThumbnailLayout = "data_hero" | "metric_contrast" | "ai_hybrid" | "bold_banner" | "split_vs";
+export type TopicThumbnailLayout =
+  | "data_hero"
+  | "metric_contrast"
+  | "blueprint_schematic"
+  | "editorial_poster"
+  | "ai_hybrid"
+  | "bold_banner"
+  | "split_vs";
 
 export type ThumbnailHeroItem = {
   label: string;
@@ -29,6 +36,11 @@ export type ThumbnailHeroData = {
   left_stat?: string;
   right_stat?: string;
   auto_banner?: string;
+  schematic_nodes?: Array<{ label: string; kind?: string }>;
+  schematic_edges?: Array<{ from_idx: number; to_idx: number; label?: string }>;
+  editorial_quote?: string;
+  editorial_source?: string;
+  spec_pills?: string[];
 };
 
 export type TopicThumbnailStillProps = {
@@ -37,6 +49,7 @@ export type TopicThumbnailStillProps = {
   background_image?: string;
   frame_color?: string;
   theme_palette?: string;
+  design_system?: string;
   request_category?: string;
   eyebrow?: string;
   layout?: TopicThumbnailLayout;
@@ -199,6 +212,40 @@ const DATA_HERO_THEMES: Record<string, DataHeroThemeStyle> = {
     heroValueColor: "#d8b4fe",
     barFillGradient: "linear-gradient(90deg, #9333ea, #22d3ee)",
   },
+  "editorial-contrast": {
+    bgBase: "#0d0d10",
+    bgGradient:
+      "radial-gradient(circle at 82% 24%, rgba(37, 99, 235, 0.24) 0%, transparent 48%), " +
+      "radial-gradient(circle at 18% 86%, rgba(245, 158, 11, 0.18) 0%, transparent 45%), " +
+      "linear-gradient(135deg, #0d0d10 0%, #161822 55%, #111520 100%)",
+    barTopGradient: "linear-gradient(90deg, #3b82f6, #fbbf24)",
+    serifColor: "#fbbf24",
+    bannerGradient: "linear-gradient(90deg, #2563eb, #3b82f6)",
+    bannerText: "#ffffff",
+    bannerShadow: "0 12px 28px rgba(37, 99, 235, 0.38)",
+    kickerColor: "#60a5fa",
+    heroFill: "rgba(37, 99, 235, 0.14)",
+    heroBorder: "rgba(96, 165, 250, 0.45)",
+    heroValueColor: "#93c5fd",
+    barFillGradient: "linear-gradient(90deg, #2563eb, #fbbf24)",
+  },
+  "studio-cobalt": {
+    bgBase: "#14379e",
+    bgGradient:
+      "radial-gradient(circle at 80% 24%, rgba(147, 197, 253, 0.30) 0%, transparent 50%), " +
+      "radial-gradient(circle at 18% 84%, rgba(16, 185, 129, 0.20) 0%, transparent 46%), " +
+      "linear-gradient(135deg, #123396 0%, #1e4ed8 55%, #1b44be 100%)",
+    barTopGradient: "linear-gradient(90deg, #34d399, #fde68a)",
+    serifColor: "#fde68a",
+    bannerGradient: "linear-gradient(90deg, #059669, #10b981)",
+    bannerText: "#022c22",
+    bannerShadow: "0 12px 28px rgba(16, 185, 129, 0.35)",
+    kickerColor: "#93c5fd",
+    heroFill: "rgba(16, 185, 129, 0.16)",
+    heroBorder: "rgba(110, 231, 183, 0.50)",
+    heroValueColor: "#6ee7b7",
+    barFillGradient: "linear-gradient(90deg, #10b981, #93c5fd)",
+  },
 };
 
 function resolveDataHeroTheme(
@@ -334,7 +381,12 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
   const bgAsset = safeStaticImage(background_image);
   const badgeText = safeEyebrow(eyebrow);
   const effectiveLayout: TopicThumbnailLayout =
-    layout === "data_hero" || layout === "metric_contrast" || layout === "bold_banner" || layout === "split_vs"
+    layout === "data_hero" ||
+    layout === "metric_contrast" ||
+    layout === "blueprint_schematic" ||
+    layout === "editorial_poster" ||
+    layout === "bold_banner" ||
+    layout === "split_vs"
       ? layout
       : "ai_hybrid";
   const bannerText = safeAsciiChip(banner_text || hero_data?.auto_banner, 24).toUpperCase();
@@ -652,8 +704,9 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
 
   if (effectiveLayout === "metric_contrast") {
     const isWarning = hero_data?.tone === "warning";
-    const heroColor = isWarning ? "#f87171" : "#34d399";
-    const heroBorder = isWarning ? "rgba(248, 113, 113, 0.48)" : "rgba(52, 211, 153, 0.45)";
+    const mcTheme = resolveDataHeroTheme(theme_palette, request_category, hero_data?.tone);
+    const heroColor = isWarning ? "#f87171" : mcTheme.heroValueColor;
+    const heroBorder = isWarning ? "rgba(248, 113, 113, 0.48)" : mcTheme.heroBorder;
     const beforeVal = safeAsciiChip(hero_data?.before_value || "BEFORE", 16);
     const afterVal = safeAsciiChip(hero_data?.after_value || "AFTER", 16);
     const deltaVal = safeAsciiChip(hero_data?.delta_badge || bannerText, 20);
@@ -665,12 +718,11 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
       <AbsoluteFill
         data-topic-thumbnail="hybrid-v1"
         data-thumbnail-layout="metric_contrast"
+        data-thumbnail-theme={String(theme_palette || (isWarning ? "amber-incident" : "editorial-obsidian"))}
         data-thumbnail-banner={bannerText || undefined}
         style={{
-          backgroundColor: "#090b10",
-          backgroundImage:
-            "radial-gradient(circle at 75% 50%, rgba(245, 158, 11, 0.20) 0%, transparent 50%), " +
-            "linear-gradient(135deg, #090b10 0%, #121622 60%, #17131d 100%)",
+          backgroundColor: mcTheme.bgBase,
+          backgroundImage: mcTheme.bgGradient,
           color: "#ffffff",
           fontFamily: dmSansFontFamily,
           overflow: "hidden",
@@ -693,20 +745,32 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
         >
           <div data-thumbnail-zone="left-copy" style={{ width: "52%", display: "flex", flexDirection: "column", gap: 20 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-              <div style={{ width: 58, height: 8, borderRadius: 999, backgroundImage: "linear-gradient(90deg, #34d399, #fbbf24)" }} />
+              <div style={{ width: 58, height: 8, borderRadius: 999, backgroundImage: mcTheme.barTopGradient }} />
               {badgeText ? (
-                <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: "0.12em", textTransform: "uppercase", color: "#94a3b8" }}>
+                <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: "0.12em", textTransform: "uppercase", color: "#cbd5e1" }}>
                   {badgeText}
                 </div>
               ) : null}
             </div>
 
             <div style={{ fontSize: mcHeadingSize, lineHeight: mcHeadingLineHeight, fontWeight: 900, letterSpacing: -2.4, display: "flex", flexDirection: "column", gap: 4 }}>
-              {heading.map((line, index) => (
-                <div key={index} style={{ color: heading.length > 1 && index === heading.length - 1 ? "#fbbf24" : "#ffffff" }}>
-                  {line}
-                </div>
-              ))}
+              {heading.map((line, index) => {
+                const isSerifAccent = heading.length > 1 && index === heading.length - 1;
+                return (
+                  <div
+                    key={index}
+                    style={{
+                      fontFamily: isSerifAccent ? editorialSerifFontFamily : dmSansFontFamily,
+                      fontStyle: isSerifAccent ? "italic" : "normal",
+                      fontWeight: isSerifAccent ? 400 : 900,
+                      letterSpacing: isSerifAccent ? -1.0 : -2.4,
+                      color: isSerifAccent ? mcTheme.serifColor : "#ffffff",
+                    }}
+                  >
+                    {line}
+                  </div>
+                );
+              })}
             </div>
 
             {bannerText ? (
@@ -715,14 +779,13 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
                   style={{
                     padding: "12px 24px",
                     borderRadius: 12,
-                    backgroundImage: isWarning
-                      ? "linear-gradient(90deg, #dc2626, #f97316)"
-                      : "linear-gradient(90deg, #059669, #10b981)",
-                    color: isWarning ? "#ffffff" : "#022c22",
+                    backgroundImage: isWarning ? "linear-gradient(90deg, #dc2626, #f97316)" : mcTheme.bannerGradient,
+                    color: isWarning ? "#ffffff" : mcTheme.bannerText,
                     fontSize: 28,
                     fontWeight: 900,
                     letterSpacing: "0.04em",
                     textTransform: "uppercase",
+                    boxShadow: mcTheme.bannerShadow,
                   }}
                 >
                   {bannerText}
@@ -743,7 +806,7 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
             data-thumbnail-zone="right-hero"
             style={{
               width: "44%",
-              backgroundColor: "#111827",
+              backgroundColor: "rgba(15, 23, 42, 0.92)",
               border: `2px solid ${heroBorder}`,
               borderRadius: 24,
               padding: "38px 32px",
@@ -756,7 +819,7 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
               transform: "rotate(2deg)",
             }}
           >
-            <div style={{ fontSize: 19, color: "#94a3b8", textTransform: "uppercase", letterSpacing: "0.08em", fontWeight: 800, textAlign: "center" }}>
+            <div style={{ fontSize: 19, color: mcTheme.kickerColor, textTransform: "uppercase", letterSpacing: "0.08em", fontWeight: 800, textAlign: "center" }}>
               {rightCap}
             </div>
             <div
@@ -788,8 +851,8 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
             {deltaVal ? (
               <div
                 style={{
-                  backgroundColor: isWarning ? "rgba(239, 68, 68, 0.16)" : "rgba(16, 185, 129, 0.16)",
-                  color: isWarning ? "#fca5a5" : "#6ee7b7",
+                  backgroundColor: isWarning ? "rgba(239, 68, 68, 0.16)" : mcTheme.heroFill,
+                  color: isWarning ? "#fca5a5" : mcTheme.heroValueColor,
                   border: `1px solid ${heroBorder}`,
                   padding: "8px 22px",
                   borderRadius: 999,
@@ -801,6 +864,400 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
                 {deltaVal}
               </div>
             ) : null}
+          </div>
+        </div>
+      </AbsoluteFill>
+    );
+  }
+
+  if (effectiveLayout === "blueprint_schematic") {
+    const bpTheme = resolveDataHeroTheme(theme_palette, request_category, hero_data?.tone);
+    const rawNodes = Array.isArray(hero_data?.schematic_nodes) ? hero_data!.schematic_nodes!.slice(0, 4) : [];
+    const fallbackNodes = (hero_data?.spec_pills || detail)
+      .slice(0, 3)
+      .map((lbl, idx) => ({ label: safeAsciiChip(lbl, 22), kind: idx === 0 ? "ingest" : "stage" }));
+    const nodes = (rawNodes.length >= 2 ? rawNodes : fallbackNodes).slice(0, 4);
+    const edges = Array.isArray(hero_data?.schematic_edges) ? hero_data!.schematic_edges! : [];
+    const bpHeadingSize = heading.length === 1 ? 88 : heading.length === 2 ? 76 : 64;
+    const bpHeadingLineHeight = heading.length === 1 ? "90px" : heading.length === 2 ? "78px" : "68px";
+
+    return (
+      <AbsoluteFill
+        data-topic-thumbnail="hybrid-v1"
+        data-thumbnail-layout="blueprint_schematic"
+        data-thumbnail-theme={String(theme_palette || "midnight-cyan")}
+        data-thumbnail-banner={bannerText || undefined}
+        style={{
+          backgroundColor: bpTheme.bgBase,
+          backgroundImage: bpTheme.bgGradient,
+          color: "#f8fafc",
+          fontFamily: dmSansFontFamily,
+          overflow: "hidden",
+        }}
+      >
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            backgroundImage:
+              "linear-gradient(rgba(148, 163, 184, 0.08) 1px, transparent 1px), " +
+              "linear-gradient(90deg, rgba(148, 163, 184, 0.08) 1px, transparent 1px)",
+            backgroundSize: "36px 36px",
+          }}
+        />
+        <div
+          style={{
+            position: "relative",
+            zIndex: 4,
+            width: "100%",
+            height: "100%",
+            padding: "52px 60px",
+            boxSizing: "border-box",
+            display: "flex",
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 40,
+          }}
+        >
+          <div data-thumbnail-zone="left-copy" style={{ width: "48%", display: "flex", flexDirection: "column", gap: 18 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <div
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: 8,
+                  border: `1px solid ${bpTheme.heroBorder}`,
+                  backgroundColor: bpTheme.heroFill,
+                  fontFamily: jetBrainsFontFamily,
+                  fontSize: 16,
+                  fontWeight: 800,
+                  letterSpacing: "0.08em",
+                  color: bpTheme.kickerColor,
+                  textTransform: "uppercase",
+                }}
+              >
+                ARCHITECTURE SPEC
+              </div>
+              {badgeText ? (
+                <span style={{ fontSize: 18, fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase", color: "#94a3b8" }}>
+                  {badgeText}
+                </span>
+              ) : null}
+            </div>
+
+            <div
+              style={{
+                fontSize: bpHeadingSize,
+                lineHeight: bpHeadingLineHeight,
+                fontWeight: 900,
+                letterSpacing: -2.2,
+                display: "flex",
+                flexDirection: "column",
+                gap: 4,
+              }}
+            >
+              {heading.map((line, index) => {
+                const isSerif = heading.length > 1 && index === heading.length - 1;
+                return (
+                  <div
+                    key={index}
+                    style={{
+                      fontFamily: isSerif ? editorialSerifFontFamily : dmSansFontFamily,
+                      fontStyle: isSerif ? "italic" : "normal",
+                      fontWeight: isSerif ? 400 : 900,
+                      letterSpacing: isSerif ? -0.8 : -2.2,
+                      color: isSerif ? bpTheme.serifColor : "#f8fafc",
+                    }}
+                  >
+                    {line}
+                  </div>
+                );
+              })}
+            </div>
+
+            {bannerText ? (
+              <div style={{ display: "flex" }}>
+                <div
+                  style={{
+                    padding: "10px 22px",
+                    borderRadius: 10,
+                    backgroundImage: bpTheme.bannerGradient,
+                    color: bpTheme.bannerText,
+                    fontSize: 28,
+                    fontWeight: 900,
+                    textTransform: "uppercase",
+                    boxShadow: bpTheme.bannerShadow,
+                  }}
+                >
+                  {bannerText}
+                </div>
+              </div>
+            ) : null}
+
+            {detail.length > 0 ? (
+              <div style={{ fontSize: 24, lineHeight: "32px", fontWeight: 600, color: "#cbd5e1" }}>
+                {detail.map((line, idx) => (
+                  <div key={idx}>{line}</div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+
+          <div
+            data-thumbnail-zone="right-hero"
+            style={{
+              width: "48%",
+              borderRadius: 22,
+              padding: "26px 28px",
+              boxSizing: "border-box",
+              backgroundColor: "rgba(9, 14, 28, 0.90)",
+              border: `1.5px solid ${bpTheme.heroBorder}`,
+              boxShadow: "0 24px 60px rgba(0, 0, 0, 0.55)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 12,
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid rgba(148, 163, 184, 0.18)", paddingBottom: 10 }}>
+              <span style={{ fontFamily: jetBrainsFontFamily, fontSize: 16, fontWeight: 800, color: bpTheme.kickerColor, letterSpacing: "0.08em", textTransform: "uppercase" }}>
+                {safeAsciiChip(hero_data?.kicker || "SYSTEM PIPELINE", 28)}
+              </span>
+              <span style={{ fontFamily: jetBrainsFontFamily, fontSize: 14, color: "#94a3b8" }}>
+                {nodes.length} STAGES
+              </span>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {nodes.map((node, idx) => {
+                const isLast = idx === nodes.length - 1;
+                const matchedEdge = edges.find((e) => Number(e.from_idx) === idx);
+                return (
+                  <React.Fragment key={`${node.label}-${idx}`}>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 12,
+                        padding: "13px 16px",
+                        borderRadius: 14,
+                        backgroundColor: idx === 1 || isLast ? bpTheme.heroFill : "rgba(255, 255, 255, 0.04)",
+                        border: idx === 1 || isLast ? `1.5px solid ${bpTheme.heroBorder}` : "1px solid rgba(148, 163, 184, 0.20)",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                        <span
+                          style={{
+                            fontFamily: jetBrainsFontFamily,
+                            fontSize: 16,
+                            fontWeight: 800,
+                            padding: "4px 9px",
+                            borderRadius: 8,
+                            backgroundColor: bpTheme.bgBase,
+                            color: bpTheme.heroValueColor,
+                            border: `1px solid ${bpTheme.heroBorder}`,
+                          }}
+                        >
+                          0{idx + 1}
+                        </span>
+                        <span style={{ fontSize: 22, fontWeight: 700, color: "#f8fafc" }}>
+                          {safeAsciiChip(node.label, 24)}
+                        </span>
+                      </div>
+                      {node.kind ? (
+                        <span style={{ fontFamily: jetBrainsFontFamily, fontSize: 14, fontWeight: 700, textTransform: "uppercase", color: "#94a3b8" }}>
+                          {safeAsciiChip(node.kind, 12)}
+                        </span>
+                      ) : null}
+                    </div>
+                    {!isLast ? (
+                      <div style={{ display: "flex", alignItems: "center", gap: 10, paddingLeft: 24 }}>
+                        <span style={{ fontSize: 18, fontWeight: 900, color: bpTheme.kickerColor }}>↓</span>
+                        {matchedEdge?.label ? (
+                          <span style={{ fontFamily: jetBrainsFontFamily, fontSize: 14, color: "#94a3b8" }}>
+                            {safeAsciiChip(matchedEdge.label, 22)}
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </React.Fragment>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </AbsoluteFill>
+    );
+  }
+
+  if (effectiveLayout === "editorial_poster") {
+    const pal = String(theme_palette || "").trim().toLowerCase();
+    const isLightPaper = pal === "editorial-contrast" || pal === "studio-cobalt" || pal === "teal-frost" || pal === "midnight-cyan";
+    const edTheme = resolveDataHeroTheme(theme_palette, request_category, hero_data?.tone);
+    const paperBg = isLightPaper ? "#f5f2ea" : edTheme.bgBase;
+    const paperInk = isLightPaper ? "#0f172a" : "#f8fafc";
+    const paperMuted = isLightPaper ? "#475569" : "#cbd5e1";
+    const paperRule = isLightPaper ? "rgba(15, 23, 42, 0.16)" : "rgba(148, 163, 184, 0.22)";
+    const accentColor = isLightPaper ? (pal === "teal-frost" ? "#0f766e" : "#1d4ed8") : edTheme.serifColor;
+    const quoteText = safeAsciiChip(hero_data?.editorial_quote || "", 120);
+    const quoteSource = safeAsciiChip(hero_data?.editorial_source || badgeText || "FIELD REPORT", 36);
+    const pills = (hero_data?.spec_pills?.length ? hero_data.spec_pills : hero_data?.items?.map((i) => i.label) || detail)
+      .slice(0, 3)
+      .map((s) => safeAsciiChip(s, 30))
+      .filter(Boolean);
+    const epHeadingSize = heading.length === 1 ? 104 : heading.length === 2 ? 90 : 76;
+    const epHeadingLineHeight = heading.length === 1 ? "106px" : heading.length === 2 ? "92px" : "80px";
+
+    return (
+      <AbsoluteFill
+        data-topic-thumbnail="hybrid-v1"
+        data-thumbnail-layout="editorial_poster"
+        data-thumbnail-theme={pal || "editorial-contrast"}
+        data-poster-paper={isLightPaper ? "light" : "dark"}
+        data-thumbnail-banner={bannerText || undefined}
+        style={{
+          backgroundColor: paperBg,
+          backgroundImage: isLightPaper
+            ? "radial-gradient(circle at 86% 14%, rgba(37, 99, 235, 0.08) 0%, transparent 44%)"
+            : edTheme.bgGradient,
+          color: paperInk,
+          fontFamily: dmSansFontFamily,
+          overflow: "hidden",
+        }}
+      >
+        <div
+          style={{
+            position: "relative",
+            zIndex: 4,
+            width: "100%",
+            height: "100%",
+            padding: "46px 68px",
+            boxSizing: "border-box",
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "space-between",
+          }}
+        >
+          {/* Broadsheet Masthead */}
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              borderBottom: `2px solid ${paperRule}`,
+              paddingBottom: 14,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+              <div style={{ width: 40, height: 6, borderRadius: 999, backgroundColor: accentColor }} />
+              <span style={{ fontFamily: jetBrainsFontFamily, fontSize: 18, fontWeight: 800, letterSpacing: "0.14em", textTransform: "uppercase", color: paperMuted }}>
+                {badgeText || "SPECIAL REPORT"}
+              </span>
+            </div>
+            <span style={{ fontFamily: jetBrainsFontFamily, fontSize: 17, fontWeight: 800, letterSpacing: "0.1em", textTransform: "uppercase", color: accentColor }}>
+              {safeAsciiChip(hero_data?.kicker || "ANALYSIS", 28)}
+            </span>
+          </div>
+
+          {/* Center Typographic Headline & Banner */}
+          <div data-thumbnail-zone="left-copy" style={{ display: "flex", flexDirection: "column", gap: 18, maxWidth: 1120 }}>
+            <div
+              style={{
+                fontSize: epHeadingSize,
+                lineHeight: epHeadingLineHeight,
+                fontWeight: 900,
+                letterSpacing: -2.6,
+                display: "flex",
+                flexDirection: "column",
+                gap: 4,
+              }}
+            >
+              {heading.map((line, index) => {
+                const isSerif = heading.length > 1 && index === heading.length - 1;
+                return (
+                  <div
+                    key={index}
+                    style={{
+                      fontFamily: isSerif ? editorialSerifFontFamily : dmSansFontFamily,
+                      fontStyle: isSerif ? "italic" : "normal",
+                      fontWeight: isSerif ? 400 : 900,
+                      letterSpacing: isSerif ? -1.0 : -2.6,
+                      color: isSerif ? accentColor : paperInk,
+                    }}
+                  >
+                    {line}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 20, flexWrap: "wrap" }}>
+              {bannerText ? (
+                <div
+                  style={{
+                    padding: "11px 24px",
+                    borderRadius: 10,
+                    backgroundImage: edTheme.bannerGradient,
+                    color: edTheme.bannerText,
+                    fontSize: 30,
+                    fontWeight: 900,
+                    letterSpacing: "0.03em",
+                    textTransform: "uppercase",
+                    boxShadow: edTheme.bannerShadow,
+                  }}
+                >
+                  {bannerText}
+                </div>
+              ) : null}
+              {detail.length > 0 ? (
+                <div style={{ fontSize: 27, lineHeight: "34px", fontWeight: 600, color: paperMuted }}>
+                  {detail.join(" ")}
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Bottom Editorial Excerpt / 3-Column Spec Dock */}
+          <div
+            data-thumbnail-zone="right-hero"
+            style={{
+              borderTop: `2px solid ${paperRule}`,
+              paddingTop: 18,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 24,
+            }}
+          >
+            {quoteText ? (
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 24, width: "100%" }}>
+                <div style={{ fontFamily: editorialSerifFontFamily, fontStyle: "italic", fontSize: 30, lineHeight: "36px", color: paperInk, flex: 1 }}>
+                  "{quoteText}"
+                </div>
+                <div style={{ fontFamily: jetBrainsFontFamily, fontSize: 16, fontWeight: 800, color: accentColor, textTransform: "uppercase", whiteSpace: "nowrap" }}>
+                  — {quoteSource}
+                </div>
+              </div>
+            ) : (
+              <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.max(1, pills.length)}, 1fr)`, gap: 18, width: "100%" }}>
+                {pills.map((pill, idx) => (
+                  <div
+                    key={`${pill}-${idx}`}
+                    style={{
+                      padding: "12px 18px",
+                      borderRadius: 12,
+                      backgroundColor: isLightPaper ? "rgba(15, 23, 42, 0.05)" : "rgba(255, 255, 255, 0.05)",
+                      borderLeft: `4px solid ${accentColor}`,
+                      fontSize: 22,
+                      fontWeight: 700,
+                      color: paperInk,
+                    }}
+                  >
+                    {pill}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </AbsoluteFill>

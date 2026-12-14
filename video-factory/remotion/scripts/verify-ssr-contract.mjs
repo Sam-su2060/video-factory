@@ -155,6 +155,7 @@ function main() {
   const evidence = Array.isArray(props.visual_evidence) ? props.visual_evidence : [];
   const receipts = Array.isArray(props.evidence_shots) ? props.evidence_shots : [];
   const paletteKey = String(props.theme_palette || "").trim().toLowerCase();
+  const designSystem = String(props.design_system || "").trim().toLowerCase() || undefined;
   const theme = typeof getTheme === "function"
     ? getTheme(String(props.title || "Video"), paletteKey)
     : { bg1: "#070b14", bg2: "#0f172a", accent: "#38bdf8" };
@@ -201,6 +202,7 @@ function main() {
             evidence,
             receipts,
             editorialStyle,
+            designSystem,
           }),
         );
         renderedByBeat.push({ beat, html });

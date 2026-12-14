@@ -87,12 +87,20 @@ export type AgentVideoSection = {
   visual_icon: string;
 };
 
+export type DesignSystemName =
+  | "editorial_magazine"
+  | "systems_blueprint"
+  | "benchmark_lab"
+  | "incident_dossier"
+  | "clean_keynote";
+
 export type AgentSkillsVideoProps = {
   title?: string;
   subtitle?: string;
   presenter?: string;
   callToAction?: string;
   theme_palette?: string;
+  design_system?: DesignSystemName;
   frame_color?: string;
   voiceoverFile?: string;
   sections?: AgentVideoSection[];
@@ -504,19 +512,23 @@ const toPascalCase = (str: string) => {
     .join("");
 };
 
-const AnimatedBackground: React.FC<{ theme: VideoTheme; editorial?: boolean }> = ({ theme, editorial = false }) => {
+const AnimatedBackground: React.FC<{ theme: VideoTheme; editorial?: boolean; designSystem?: DesignSystemName }> = ({ theme, editorial = false, designSystem }) => {
   const surfaceMode = theme.surfaceMode || "dark";
   const backdrop =
     surfaceMode === "cobalt_studio"
       ? "radial-gradient(circle at 75% 20%, rgba(147, 197, 253, 0.28) 0%, transparent 52%), linear-gradient(135deg, #1640b8 0%, #2563eb 52%, #1d4ed8 100%)"
       : surfaceMode === "light_cards"
         ? `radial-gradient(circle at 50% 18%, ${theme.bg2} 0%, transparent 64%)`
-        : editorial
-          ? `radial-gradient(circle at 50% 18%, ${theme.bg2} 0%, transparent 64%)`
-          : `radial-gradient(circle at 28% 24%, ${theme.bg2} 0%, transparent 60%), radial-gradient(circle at 74% 68%, ${theme.accent}1f 0%, transparent 52%)`;
+        : designSystem === "clean_keynote"
+          ? `linear-gradient(180deg, ${theme.bg1} 0%, ${theme.bg2} 100%)`
+          : designSystem === "benchmark_lab"
+            ? `radial-gradient(circle at 22% 18%, ${theme.accent}24 0%, transparent 48%), radial-gradient(circle at 82% 24%, rgba(56, 189, 248, 0.16) 0%, transparent 50%), linear-gradient(135deg, ${theme.bg1} 0%, ${theme.bg2} 100%)`
+            : editorial
+              ? `radial-gradient(circle at 50% 18%, ${theme.bg2} 0%, transparent 64%)`
+              : `radial-gradient(circle at 28% 24%, ${theme.bg2} 0%, transparent 60%), radial-gradient(circle at 74% 68%, ${theme.accent}1f 0%, transparent 52%)`;
 
   return (
-    <AbsoluteFill data-palette-surface={surfaceMode} style={{ backgroundColor: theme.bg1 }}>
+    <AbsoluteFill data-palette-surface={surfaceMode} data-bg-design={designSystem || undefined} style={{ backgroundColor: theme.bg1 }}>
       <div
         style={{
           position: "absolute",
@@ -525,14 +537,52 @@ const AnimatedBackground: React.FC<{ theme: VideoTheme; editorial?: boolean }> =
           background: backdrop,
         }}
       />
-      <div
-        style={{
-          position: "absolute",
-          inset: 0,
-          opacity: surfaceMode === "dark" ? 0.04 : 0.025,
-          backgroundImage: `url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E")`,
-        }}
-      />
+      {designSystem === "systems_blueprint" ? (
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            backgroundImage:
+              "linear-gradient(rgba(148, 163, 184, 0.06) 1px, transparent 1px), " +
+              "linear-gradient(90deg, rgba(148, 163, 184, 0.06) 1px, transparent 1px)",
+            backgroundSize: "36px 36px",
+          }}
+        />
+      ) : null}
+      {designSystem === "incident_dossier" ? (
+        <div
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 4,
+            background: `linear-gradient(90deg, ${theme.accent}, ${theme.secondaryAccent || theme.accent})`,
+          }}
+        />
+      ) : null}
+      {(designSystem === "editorial_magazine" || designSystem === "benchmark_lab") ? (
+        <div
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 1,
+            background: "rgba(255, 255, 255, 0.10)",
+          }}
+        />
+      ) : null}
+      {designSystem !== "clean_keynote" ? (
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            opacity: surfaceMode === "dark" ? 0.04 : 0.025,
+            backgroundImage: `url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E")`,
+          }}
+        />
+      ) : null}
     </AbsoluteFill>
   );
 };
@@ -2580,18 +2630,19 @@ const CodeBlock: React.FC<{
 
   let lang = validatedShiki?.language ?? "CODE";
   if (!validatedShiki) {
+    const trimmedCode = code.trim();
     const lowerCode = code.toLowerCase();
     if (isYamlLikeCode(code)) lang = "YAML";
     else if (/\b(resource|provider|variable|terraform|locals)\s+["{]/.test(lowerCode)) lang = "HCL";
-    else if (lowerCode.includes("{\"") || (lowerCode.includes("{") && lowerCode.includes("\":") && lowerCode.includes("}"))) lang = "JSON";
-    else if (lowerCode.includes("select ") || lowerCode.includes("create table") || lowerCode.includes("insert into")) lang = "SQL";
-    else if (lowerCode.includes("[") && lowerCode.includes("]") && lowerCode.includes("=")) lang = "TOML";
-    else if (lowerCode.includes("from ") && lowerCode.includes(" as ")) lang = "DOCKERFILE";
-    else if (lowerCode.includes("def ") || (lowerCode.includes("import ") && lowerCode.includes("from "))) lang = "PYTHON";
-    else if (lowerCode.includes("function") || lowerCode.includes("const ") || lowerCode.includes("=>")) lang = "TYPESCRIPT";
-    else if (lowerCode.includes("func ") || lowerCode.includes("package ")) lang = "GO";
-    else if (lowerCode.includes("echo ") || lowerCode.includes("bash") || lowerCode.includes("npm ") || lowerCode.includes("#!/")) lang = "BASH";
-    else if (lowerCode.includes("fn ") || lowerCode.includes("let mut ")) lang = "RUST";
+    else if (/^\s*from\s+\S+/i.test(code) && /\b(run|cmd|copy|entrypoint)\b|\bas\b/i.test(lowerCode)) lang = "DOCKERFILE";
+    else if (/\b(def |import |async\s+def\b|class\s+\w+\s*[:(])/.test(lowerCode) || /\bfrom\s+[a-z0-9_.]+\s+import\b/i.test(code)) lang = "PYTHON";
+    else if (/\b(function\s+\w+|const\s+\w+\s*=|let\s+\w+\s*=|interface\s+\w+|export\s+)/.test(lowerCode) || lowerCode.includes("=>")) lang = "TYPESCRIPT";
+    else if (/\b(func\s+\w+|package\s+\w+)\b/.test(lowerCode)) lang = "GO";
+    else if (/\b(fn\s+\w+|let\s+mut\b|impl\s+\w+)/.test(lowerCode)) lang = "RUST";
+    else if (/\b(select\s+.+\s+from\b|create\s+table\b|insert\s+into\b)/i.test(code)) lang = "SQL";
+    else if (/^#!\/|\b(echo\s+|npm\s+|curl\s+|kubectl\s+|docker\s+|podman\s+)/m.test(lowerCode)) lang = "BASH";
+    else if (/^\[[a-z0-9_.-]+\]/m.test(lowerCode) && code.includes("=")) lang = "TOML";
+    else if (/^\s*[\{\[]/.test(trimmedCode) && (code.includes('":') || code.includes("':"))) lang = "JSON";
   }
 
   return (
@@ -2735,6 +2786,95 @@ const visualHintPillStyle = (accent: string): React.CSSProperties => ({
   color: accent,
 });
 
+const renderDesignHeaderAccessory = (
+  designSystem: DesignSystemName | undefined,
+  sectionIndex: number,
+  totalSections: number,
+  accent: string,
+): React.ReactNode => {
+  if (!designSystem) return null;
+  const stepLabel = `${String(sectionIndex + 1).padStart(2, "0")}/${String(Math.max(1, totalSections)).padStart(2, "0")}`;
+  if (designSystem === "systems_blueprint") {
+    return (
+      <div
+        data-design-chrome="systems_blueprint"
+        style={{
+          fontFamily: jetBrainsFontFamily,
+          fontSize: FONT_SIZE_SECONDARY,
+          fontWeight: 700,
+          letterSpacing: "0.08em",
+          padding: "6px 14px",
+          borderRadius: 10,
+          border: `1px solid ${accent}66`,
+          background: "rgba(15, 23, 42, 0.72)",
+          color: accent,
+          flexShrink: 0,
+        }}
+      >
+        SYS {stepLabel}
+      </div>
+    );
+  }
+  if (designSystem === "benchmark_lab") {
+    return (
+      <div
+        data-design-chrome="benchmark_lab"
+        style={{
+          fontFamily: jetBrainsFontFamily,
+          fontSize: FONT_SIZE_SECONDARY,
+          fontWeight: 800,
+          padding: "6px 16px",
+          borderRadius: 999,
+          border: "1px solid rgba(148, 163, 184, 0.28)",
+          background: "rgba(255, 255, 255, 0.06)",
+          color: "#e2e8f0",
+          flexShrink: 0,
+        }}
+      >
+        {stepLabel}
+      </div>
+    );
+  }
+  if (designSystem === "incident_dossier") {
+    return (
+      <div
+        data-design-chrome="incident_dossier"
+        style={{
+          fontFamily: jetBrainsFontFamily,
+          fontSize: FONT_SIZE_SECONDARY,
+          fontWeight: 800,
+          letterSpacing: "0.08em",
+          padding: "6px 14px",
+          borderLeft: `4px solid ${accent}`,
+          background: "rgba(239, 68, 68, 0.10)",
+          color: accent,
+          flexShrink: 0,
+        }}
+      >
+        STEP {stepLabel}
+      </div>
+    );
+  }
+  if (designSystem === "editorial_magazine") {
+    return (
+      <div
+        data-design-chrome="editorial_magazine"
+        style={{
+          fontFamily: jetBrainsFontFamily,
+          fontSize: FONT_SIZE_SECONDARY,
+          fontWeight: 600,
+          color: "#94a3b8",
+          letterSpacing: "0.06em",
+          flexShrink: 0,
+        }}
+      >
+        {stepLabel}
+      </div>
+    );
+  }
+  return null;
+};
+
 export const SectionVisual: React.FC<{
   section: AgentVideoSection;
   theme: VideoTheme;
@@ -2746,6 +2886,7 @@ export const SectionVisual: React.FC<{
   evidence: VisualEvidence[];
   receipts?: EvidenceShotReceipt[];
   editorialStyle?: boolean;
+  designSystem?: DesignSystemName;
 }> = ({
   section,
   theme,
@@ -2757,6 +2898,7 @@ export const SectionVisual: React.FC<{
   evidence,
   receipts,
   editorialStyle = false,
+  designSystem,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -2886,7 +3028,11 @@ export const SectionVisual: React.FC<{
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 20, flex: 1, minWidth: 0 }}>
-            <TopicIcon iconName={section.visual_icon} theme={theme} />
+            {designSystem === "clean_keynote" ? (
+              <div data-design-chrome="clean_keynote" style={{ width: 6, height: 48, borderRadius: 999, background: theme.accent, flexShrink: 0 }} />
+            ) : (
+              <TopicIcon iconName={section.visual_icon} theme={theme} />
+            )}
             <h1
               style={{
                 margin: 0,
@@ -2911,6 +3057,7 @@ export const SectionVisual: React.FC<{
               />
             </h1>
           </div>
+          {renderDesignHeaderAccessory(designSystem, sectionIndex, totalSections, theme.accent)}
           {section.content_kind === "illustrative" ? (
             <div data-visual-hint style={{ ...visualHintPillStyle(theme.accent), alignSelf: "center", flexShrink: 0 }}>
               Illustrative example
@@ -2949,19 +3096,25 @@ export const SectionVisual: React.FC<{
 
   return (
     <AbsoluteFill style={{ padding: "48px 96px 24px", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
-      <div
-        style={{
-          flex: "0 0 auto",
-          display: "flex",
-          flexDirection: "row",
-          gap: 28,
-          zIndex: 10,
-          alignItems: "center",
-          width: SAFE_FRAME.width,
-          textAlign: "left",
-        }}
-      >
-        <TopicIcon iconName={section.visual_icon} theme={theme} />
+        <div
+          style={{
+            flex: "0 0 auto",
+            display: "flex",
+            flexDirection: "row",
+            gap: 28,
+            zIndex: 10,
+            alignItems: "center",
+            width: SAFE_FRAME.width,
+            textAlign: "left",
+            paddingBottom: designSystem === "editorial_magazine" ? 10 : 0,
+            borderBottom: designSystem === "editorial_magazine" ? "1px solid rgba(148, 163, 184, 0.22)" : undefined,
+          }}
+        >
+        {designSystem === "clean_keynote" ? (
+          <div data-design-chrome="clean_keynote" style={{ width: 6, height: 48, borderRadius: 999, background: theme.accent, flexShrink: 0 }} />
+        ) : (
+          <TopicIcon iconName={section.visual_icon} theme={theme} />
+        )}
         <h1
           style={{
             margin: 0,
@@ -2984,6 +3137,7 @@ export const SectionVisual: React.FC<{
             accentColor={headlineAccent}
           />
         </h1>
+        {renderDesignHeaderAccessory(designSystem, sectionIndex, totalSections, theme.accent)}
         {section.content_kind === "illustrative" ? (
           <div data-visual-hint style={{ ...(editorialStyle ? { ...visualHintPillStyle("#94a3b8"), background: "rgba(148, 163, 184, 0.08)", border: "1px solid rgba(148, 163, 184, 0.25)" } : visualHintPillStyle(theme.accent)), alignSelf: "center" }}>
             Illustrative example
@@ -3287,7 +3441,7 @@ const OutroOverlay: React.FC<{ callToAction: string; theme: VideoTheme }> = ({ c
 
 const INTRO_SECONDS = 0.5;
 
-const IntroSequence: React.FC<{ title: string; subtitle?: string; presenter?: string; theme: VideoTheme; duration?: number }> = ({ title, subtitle, presenter, theme, duration = frameFromSecond(INTRO_SECONDS) }) => {
+const IntroSequence: React.FC<{ title: string; subtitle?: string; presenter?: string; theme: VideoTheme; duration?: number; designSystem?: DesignSystemName }> = ({ title, subtitle, presenter, theme, duration = frameFromSecond(INTRO_SECONDS), designSystem }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const shortIntro = duration <= 30;
@@ -3309,7 +3463,7 @@ const IntroSequence: React.FC<{ title: string; subtitle?: string; presenter?: st
   const cleanPresenter = (presenter || "").trim();
   return (
     <AbsoluteFill style={{ justifyContent: "center", alignItems: "center", opacity: fadeOut }}>
-      <AnimatedBackground theme={theme} />
+      <AnimatedBackground theme={theme} designSystem={designSystem} />
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 28, zIndex: 10 }}>
         {cleanPresenter ? (
           <div style={{
@@ -3342,7 +3496,7 @@ const IntroSequence: React.FC<{ title: string; subtitle?: string; presenter?: st
   );
 };
 
-const EndScreenWithSubscribe: React.FC<{ callToAction: string; theme: VideoTheme; editorial?: boolean; paletteKey?: string }> = ({ callToAction, theme, editorial = false, paletteKey }) => {
+const EndScreenWithSubscribe: React.FC<{ callToAction: string; theme: VideoTheme; editorial?: boolean; paletteKey?: string; designSystem?: DesignSystemName }> = ({ callToAction, theme, editorial = false, paletteKey, designSystem }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const titlePop = spring({ frame: Math.max(0, frame - 5), fps, config: { damping: 18, stiffness: 100, mass: 0.8 } });
@@ -3353,7 +3507,7 @@ const EndScreenWithSubscribe: React.FC<{ callToAction: string; theme: VideoTheme
     : "studio";
   return (
     <AbsoluteFill data-outro-style={outroStyle} style={{ justifyContent: "center", alignItems: "center" }}>
-      <AnimatedBackground theme={theme} editorial={editorial} />
+      <AnimatedBackground theme={theme} editorial={editorial} designSystem={designSystem} />
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 32, zIndex: 10, transform: `scale(${interpolate(titlePop, [0, 1], [0.85, 1])})`, opacity: titlePop }}>
         {!editorial ? (
           <h2 style={{ margin: 0, fontSize: 68, lineHeight: 1.1, letterSpacing: -1, fontWeight: 700, color: "#ffffff", fontFamily: dmSansFontFamily, textShadow: "0 10px 30px rgba(0,0,0,0.5)", textAlign: "center" }}>{callToAction}</h2>
@@ -3464,12 +3618,17 @@ const VIDEO_FRAME_COLORS: Record<string, { border: string; glow: string; innerGl
   },
 };
 
-const VideoFrameOverlay: React.FC<{ frameColor?: string; themeAccent: string; surfaceMode?: VideoTheme["surfaceMode"] }> = ({ frameColor, themeAccent, surfaceMode }) => {
+const VideoFrameOverlay: React.FC<{
+  frameColor?: string;
+  themeAccent: string;
+  surfaceMode?: VideoTheme["surfaceMode"];
+  designSystem?: DesignSystemName;
+}> = ({ frameColor, themeAccent, surfaceMode, designSystem }) => {
   const raw = (frameColor || "").trim().toLowerCase();
   if (raw === "none") {
     return null;
   }
-  if (raw === "theme" && (surfaceMode === "light_cards" || surfaceMode === "cobalt_studio")) {
+  if (raw === "theme" && (surfaceMode === "light_cards" || surfaceMode === "cobalt_studio" || designSystem === "editorial_magazine" || designSystem === "clean_keynote")) {
     return null;
   }
   const resolvedName = !raw || raw === "default" || raw === "auto" ? "purple" : raw;
@@ -3483,6 +3642,7 @@ const VideoFrameOverlay: React.FC<{ frameColor?: string; themeAccent: string; su
         }
       : VIDEO_FRAME_COLORS[resolvedName] || VIDEO_FRAME_COLORS.purple;
   const tag = resolvedName === "theme" || VIDEO_FRAME_COLORS[resolvedName] ? resolvedName : "purple";
+  const isHairlineBlueprint = resolvedName === "theme" && designSystem === "systems_blueprint";
 
   return (
     <div
@@ -3501,9 +3661,9 @@ const VideoFrameOverlay: React.FC<{ frameColor?: string; themeAccent: string; su
           left: 10,
           right: 10,
           bottom: 12,
-          borderRadius: 18,
-          border: `3px solid ${preset.border}`,
-          boxShadow: `0 0 20px ${preset.glow}, inset 0 0 16px ${preset.innerGlow}`,
+          borderRadius: isHairlineBlueprint ? 12 : 18,
+          border: `${isHairlineBlueprint ? 1.5 : 3}px solid ${preset.border}`,
+          boxShadow: isHairlineBlueprint ? "none" : `0 0 20px ${preset.glow}, inset 0 0 16px ${preset.innerGlow}`,
         }}
       />
       <div
@@ -3513,7 +3673,7 @@ const VideoFrameOverlay: React.FC<{ frameColor?: string; themeAccent: string; su
           left: 15,
           right: 15,
           bottom: 17,
-          borderRadius: 14,
+          borderRadius: isHairlineBlueprint ? 8 : 14,
           border: `1px solid ${preset.hairline}`,
         }}
       />
@@ -3521,12 +3681,21 @@ const VideoFrameOverlay: React.FC<{ frameColor?: string; themeAccent: string; su
   );
 };
 
+const VALID_DESIGN_SYSTEM_SET = new Set<DesignSystemName>([
+  "editorial_magazine",
+  "systems_blueprint",
+  "benchmark_lab",
+  "incident_dossier",
+  "clean_keynote",
+]);
+
 export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
   title = "Generated Video",
   subtitle,
   presenter = "Video Factory",
   callToAction = "Thanks for watching",
   theme_palette,
+  design_system,
   frame_color,
   sections = [],
   total_duration_seconds,
@@ -3561,16 +3730,20 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
   effective.forEach((section, index) => validateVisualBeats(section.beats, section, timing.sections[index]));
   const theme = getTheme(title, theme_palette);
   const paletteKey = (theme_palette || "").trim().toLowerCase();
+  const rawDesignSystem = String(design_system || "").trim().toLowerCase() as DesignSystemName;
+  const effectiveDesignSystem: DesignSystemName | undefined = VALID_DESIGN_SYSTEM_SET.has(rawDesignSystem)
+    ? rawDesignSystem
+    : undefined;
   const editorialStyle =
     paletteKey === "editorial-obsidian" ||
     paletteKey === "editorial-contrast" ||
     paletteKey === "studio-cobalt";
 
   return (
-    <AbsoluteFill style={pageStyle}>
-      <AnimatedBackground theme={theme} editorial={editorialStyle} />
+    <AbsoluteFill data-design-system={effectiveDesignSystem || undefined} style={pageStyle}>
+      <AnimatedBackground theme={theme} editorial={editorialStyle} designSystem={effectiveDesignSystem} />
         {timing.intro.end_frame > timing.intro.start_frame ? <Sequence from={timing.intro.start_frame} durationInFrames={timing.intro.end_frame - timing.intro.start_frame}>
-          <IntroSequence title={title} subtitle={subtitle} presenter={presenter} theme={theme} duration={timing.intro.end_frame - timing.intro.start_frame} />
+          <IntroSequence title={title} subtitle={subtitle} presenter={presenter} theme={theme} duration={timing.intro.end_frame - timing.intro.start_frame} designSystem={effectiveDesignSystem} />
         </Sequence> : null}
         {timing.stinger && timing.stinger.end_frame > timing.stinger.start_frame ?
           <Sequence from={timing.stinger.start_frame} durationInFrames={timing.stinger.end_frame - timing.stinger.start_frame}>
@@ -3600,6 +3773,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
                     evidence={visual_evidence}
                     receipts={evidence_shots}
                     editorialStyle={editorialStyle}
+                    designSystem={effectiveDesignSystem}
                 />
               </SectionDissolve>
             </Sequence>
@@ -3608,9 +3782,9 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
 
         {/* End screen with subscribe CTA */}
         <Sequence from={timing.outro.start_frame} durationInFrames={timing.outro.end_frame - timing.outro.start_frame}>
-          <EndScreenWithSubscribe callToAction={callToAction} theme={theme} editorial={editorialStyle} paletteKey={paletteKey} />
+          <EndScreenWithSubscribe callToAction={callToAction} theme={theme} editorial={editorialStyle} paletteKey={paletteKey} designSystem={effectiveDesignSystem} />
         </Sequence>
-        <VideoFrameOverlay frameColor={frame_color} themeAccent={theme.accent} surfaceMode={theme.surfaceMode} />
+        <VideoFrameOverlay frameColor={frame_color} themeAccent={theme.accent} surfaceMode={theme.surfaceMode} designSystem={effectiveDesignSystem} />
         <CaptionBar enabled={captions_enabled} cues={caption_cues} timingMode={caption_timing_mode} fontFamily={dmSansFontFamily} />
         <BottomProgressBar totalFrames={timing.total_duration_frames} accent={theme.accent} />
     </AbsoluteFill>

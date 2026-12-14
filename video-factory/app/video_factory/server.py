@@ -94,6 +94,17 @@ from .stages.lesson_memory import (
     get_active_lessons,
     record_verification_outcome,
 )
+from .stages.creative_history import (
+    VALID_DESIGN_SYSTEMS,
+    build_creative_constraints,
+    default_design_system_for_category,
+    extract_job_creative_record,
+    format_creative_history_for_prompt,
+    get_recent_creative_history,
+    record_job_creative_history,
+    sync_completed_jobs_to_creative_history,
+    update_job_thumbnail_history,
+)
 from .stages.topic_scout import (
     TopicScoutError,
     list_topics,
@@ -1938,6 +1949,8 @@ def generate_thumbnail(
     left_label: str = "",
     right_label: str = "",
     audience_profile: str = "",
+    design_system: str = "",
+    recent_thumbnail_layouts: Optional[list[str]] = None,
     meta_out: Optional[dict[str, Any]] = None,
     remotion_still_fn: Optional[Callable[[str, Path, Path], bool]] = None,
     art_fn: Optional[Callable[..., tuple[bytes, str, dict[str, Any]]]] = None,
@@ -1981,6 +1994,10 @@ def generate_thumbnail(
     )
     if not clean_banner and hero_data.get("auto_banner"):
         clean_banner = str(hero_data["auto_banner"])
+    try:
+        normalized_req_mode = normalize_thumbnail_mode(thumbnail_mode, default="")
+    except ValueError:
+        normalized_req_mode = ""
     effective_layout = (
         resolve_thumbnail_layout(
             effective_mode,
@@ -1990,6 +2007,11 @@ def generate_thumbnail(
             banner_text=clean_banner,
             audience_profile=audience_profile,
             hero_data=hero_data,
+            recent_layouts=(
+                recent_thumbnail_layouts
+                if normalized_req_mode in {"", "auto", "remotion_data"}
+                else None
+            ),
         )
         if effective_mode != "remotion_template"
         else "remotion_template"
@@ -2048,9 +2070,9 @@ def generate_thumbnail(
     )
     render_still = remotion_still_fn or _run_remotion_still
 
-    # 1. TopicThumbnailStill archetypes: remotion_data, ai_hybrid, bold_banner, split_vs.
+    # 1. TopicThumbnailStill archetypes: remotion_data, metric_contrast, blueprint_schematic, editorial_poster, ai_hybrid, bold_banner, split_vs.
     if (
-        effective_mode in {"remotion_data", "ai_hybrid", "bold_banner", "split_vs"}
+        effective_mode in {"remotion_data", "metric_contrast", "blueprint_schematic", "editorial_poster", "ai_hybrid", "bold_banner", "split_vs"}
         and can_render_remotion
         and (remotion_still_fn is not None or (REMOTION_DIR / "src" / "compositions" / "TopicThumbnailStill.tsx").exists())
     ):
@@ -2114,6 +2136,7 @@ def generate_thumbnail(
                 "background_image": rel_bg,
                 "frame_color": frame_color or "purple",
                 "theme_palette": theme_palette or "",
+                "design_system": design_system or "",
                 "request_category": request_category or "",
                 "eyebrow": (presenter or "").strip()[:32],
                 "layout": effective_layout,
@@ -4091,6 +4114,27 @@ def _run_decision_llm_triage(
     return _call
 
 
+def _creative_history_prompt_block(
+    recent_creative_history: Optional[list[dict[str, Any]]],
+    *,
+    request_category: str = "",
+    topic: str = "",
+    target: str = "architect",
+) -> str:
+    if not recent_creative_history:
+        return ""
+    try:
+        creative_constraints = build_creative_constraints(
+            recent_creative_history,
+            request_category=request_category,
+            topic=topic,
+        )
+        block = format_creative_history_for_prompt(creative_constraints, target=target)
+        return (block + " ") if block and not block.endswith(" ") else block
+    except Exception:
+        return ""
+
+
 _STORYBOARD_ARCHETYPE_GUIDANCE: dict[str, str] = {
     "incident_analysis": (
         "TOPIC ARCHITECTURE (Incident / Failure Investigation): Structure this like a crisp forensic postmortem — "
@@ -4152,6 +4196,7 @@ def build_architect_prompt(
     diagram_engine: str = "",
     learned_lessons: Optional[list[dict[str, Any]]] = None,
     aspect_ratio: str = "16:9",
+    recent_creative_history: Optional[list[dict[str, Any]]] = None,
 ) -> str:
     """Storyboard/design pass: a director plans structure and visuals before any narration is written."""
     motion_guidance = ""
@@ -4186,12 +4231,19 @@ def build_architect_prompt(
         }
         category_key = _spine_to_cat.get(str(spine_template).strip().lower(), "")
     archetype_guidance = _STORYBOARD_ARCHETYPE_GUIDANCE.get(category_key, "")
+    creative_history_block = _creative_history_prompt_block(
+        recent_creative_history,
+        request_category=category_key,
+        topic=topic,
+        target="architect",
+    )
     brief = (
         _format_brief(audience, key_points, tone)
         + _format_spine(spine_template)
         + _format_visual_focus(visual_focus)
         + _format_three_pilot_guidance(three_pilot_enabled)
         + archetype_guidance
+        + creative_history_block
         + motion_guidance
         + shorts_guidance
         + format_lessons_for_prompt(learned_lessons)
@@ -4237,7 +4289,8 @@ def build_architect_prompt(
         visual_pref = "For technical software/AI topics prefer concrete visuals matched to the topic archetype ('diagram', 'code', 'config', 'terminal', 'editorial', 'benchmark', 'scoreboard', 'metaphor', 'scorecard') when supported; "
     caveat_clause = (
         "CAVEAT & LIMITS BEAT (MANDATORY for releases, tools, and comparisons): Include one dedicated section explicitly covering "
-        "'Where it doesn't win / Real limits' (pricing ceilings, weak spots, latency, or gaps vs rivals) so the video feels like balanced journalism rather than a press release. "
+        "'Where it doesn't win / Real limits' (pricing ceilings, weak spots, latency, or gaps vs rivals) so the video feels like balanced journalism rather than a press release "
+        "(invent a fresh, topic-specific section_title — never reuse the literal phrase 'Where It Doesn't Win' across videos). "
         if category_key not in {"incident_analysis"}
         else "ROOT CAUSE & REMEDIATION BEAT (MANDATORY for incidents): Dedicate clear sections to the verified root cause mechanism and concrete engineering remediation/prevention rather than a generic marketing comparison. "
     )
@@ -4377,6 +4430,7 @@ def generate_video_blueprint(
     diagram_engine: str = "",
     learned_lessons: Optional[list[dict[str, Any]]] = None,
     aspect_ratio: str = "16:9",
+    recent_creative_history: Optional[list[dict[str, Any]]] = None,
 ) -> Optional[dict[str, Any]]:
     """Run the architect pass. Returns None (single-pass fallback) on any failure."""
     if not ARCHITECT_ENABLED:
@@ -4386,7 +4440,8 @@ def generate_video_blueprint(
                                     three_pilot_enabled=three_pilot_enabled,
                                     intake_plan=intake_plan, evidence_brief=evidence_brief,
                                     motion_enabled=motion_enabled, diagram_engine=diagram_engine,
-                                    learned_lessons=learned_lessons, aspect_ratio=aspect_ratio)
+                                    learned_lessons=learned_lessons, aspect_ratio=aspect_ratio,
+                                    recent_creative_history=recent_creative_history)
     candidates = get_script_candidates(openai_api_key, model_override=model_override) if model_override else get_script_candidates(openai_api_key)
     for client, model, _provider in candidates:
         try:
@@ -4466,6 +4521,7 @@ def build_prompt(
     diagram_engine: str = "",
     learned_lessons: Optional[list[dict[str, Any]]] = None,
     aspect_ratio: str = "16:9",
+    recent_creative_history: Optional[list[dict[str, Any]]] = None,
 ) -> str:
     catalog = compact_claim_catalog(claim_catalog)
     is_short = normalize_aspect_ratio(aspect_ratio) == "9:16"
@@ -4498,11 +4554,21 @@ def build_prompt(
             "and use mobile-friendly vertical scenes ('stat_contrast', 'metaphor', 'scoreboard', 'quote_wall', "
             "'scorecard', 'benchmark', 'comparison', or crisp 'concept' cards). Avoid wide multi-column tables or dense diagrams. "
         )
+    single_pass_history = ""
+    if not planned_sections and recent_creative_history:
+        cat_k = str((intake_plan or {}).get("request_category") or "")
+        single_pass_history = _creative_history_prompt_block(
+            recent_creative_history,
+            request_category=cat_k,
+            topic=topic,
+            target="architect",
+        )
     brief = (
         _format_brief(audience, key_points, tone)
         + _format_spine(spine_template)
         + _format_visual_focus(visual_focus)
         + _format_three_pilot_guidance(three_pilot_enabled)
+        + single_pass_history
         + policy_guidance
         + format_lessons_for_prompt(learned_lessons)
         + intake_brief
@@ -6714,6 +6780,20 @@ def _lesson_memory_db_path(job_dir: Path) -> Path:
     return job_dir.parent / "_memory" / "lessons.sqlite"
 
 
+def _creative_history_db_path(job_dir: Path) -> Optional[Path]:
+    override = os.environ.get("VIDEO_FACTORY_CREATIVE_HISTORY_PATH", "").strip()
+    if override:
+        return Path(override)
+    try:
+        parent = job_dir.parent.resolve()
+        data_root = DATA_DIR.resolve()
+        if parent == data_root or (job_dir.name.startswith("job_") and str(parent) != "/tmp"):
+            return parent / "_memory" / "creative_history.sqlite"
+    except Exception:
+        return None
+    return None
+
+
 def _run_gate1_verification_loop(
     job_id: str,
     job_dir: Path,
@@ -7011,10 +7091,13 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
 
             decision_plan: Optional[dict[str, Any]] = None
             intake_plan: Optional[dict[str, Any]] = None
+            recent_creative_history: list[dict[str, Any]] = []
+            creative_history_db = _creative_history_db_path(job_dir)
             effective_spine = str(request_meta.get("spine_template", ""))
             effective_visual_focus = requested_visual_focus
             effective_recency_days = requested_research_recency_days or RESEARCH_RECENCY_DAYS
             effective_theme_palette = requested_theme_palette
+            effective_design_system = ""
             effective_motion_enabled: Optional[bool] = (
                 False if requested_motion_mode == "off" else (True if (requested_motion_mode == "on" or explicit_three_true or requested_three_d_mode == "on") else None)
             )
@@ -7023,6 +7106,18 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             if not fixed_showcase:
                 stage = _enter_stage("decision")
                 update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
+                if creative_history_db is not None:
+                    try:
+                        if creative_history_db.parent.parent.resolve() == job_dir.parent.resolve():
+                            sync_completed_jobs_to_creative_history(job_dir.parent, creative_history_db)
+                        recent_creative_history = get_recent_creative_history(
+                            creative_history_db,
+                            limit=6,
+                            exclude_job_id=job_id,
+                            aspect_ratio=requested_aspect_ratio,
+                        )
+                    except Exception:
+                        recent_creative_history = []
                 llm_triage_caller = _run_decision_llm_triage(
                     topic,
                     audience=str(request_meta.get("audience", "")),
@@ -7056,8 +7151,16 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         "default_research_enabled": bool(RESEARCH_ENABLED or TAVILY_API_KEY),
                     },
                     llm_caller=llm_triage_caller,
+                    recent_creative_history=recent_creative_history,
                 )
                 _atomic_write_json(job_dir / "decision_plan.json", decision_plan)
+                effective_design_system = str(
+                    decision_plan.get("effective_design_system")
+                    or default_design_system_for_category(
+                        str(decision_plan.get("request_category") or ""),
+                        str(decision_plan.get("effective_visual_focus") or ""),
+                    )
+                )
                 intake_plan = {
                     "schema_version": decision_plan.get("schema_version", 1),
                     "classifier_version": decision_plan.get("classifier_version", "intake-v1"),
@@ -7068,6 +7171,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "research_queries": decision_plan["research_queries"],
                     "effective_spine": decision_plan["effective_spine"],
                     "effective_visual_focus": decision_plan["effective_visual_focus"],
+                    "effective_design_system": effective_design_system,
                     "recommended_recency_days": decision_plan["effective_recency_days"],
                     "recommended_theme_palette": decision_plan["effective_theme_palette"],
                 }
@@ -7088,6 +7192,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         "request_category": decision_plan.get("request_category"),
                         "intake_spine": effective_spine,
                         "intake_visual_focus": effective_visual_focus,
+                        "effective_design_system": effective_design_system,
+                        "effective_theme_palette": effective_theme_palette,
                         "effective_research_enabled": effective_research_enabled,
                         "effective_motion_enabled": effective_motion_enabled,
                         "effective_three_pilot_enabled": effective_three_pilot_enabled,
@@ -7218,6 +7324,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     blueprint_kwargs["learned_lessons"] = active_lessons
                 if shorts_mode:
                     blueprint_kwargs["aspect_ratio"] = "9:16"
+                if recent_creative_history:
+                    blueprint_kwargs["recent_creative_history"] = recent_creative_history
                 blueprint = generate_video_blueprint(
                     job_dir,
                     topic,
@@ -7263,6 +7371,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     prompt_kwargs["learned_lessons"] = script_lessons
                 if shorts_mode:
                     prompt_kwargs["aspect_ratio"] = "9:16"
+                if not blueprint and recent_creative_history:
+                    prompt_kwargs["recent_creative_history"] = recent_creative_history
                 prompt = build_prompt(
                     topic,
                     duration_minutes,
@@ -7528,6 +7638,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 composition_data["presenter"] = requested_presenter
             if effective_theme_palette:
                 composition_data["theme_palette"] = effective_theme_palette
+            if effective_design_system and effective_design_system in VALID_DESIGN_SYSTEMS:
+                composition_data["design_system"] = effective_design_system
             if requested_frame_color:
                 composition_data["frame_color"] = requested_frame_color
             if shorts_mode:
@@ -8305,6 +8417,12 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     entities=(decision_plan or {}).get("entities") if isinstance(decision_plan, dict) else None,
                     banner_text=str(seo_metadata.get("thumbnail_banner") or ""),
                     audience_profile=_audience_profile(str(request_meta.get("audience") or "")),
+                    design_system=effective_design_system,
+                    recent_thumbnail_layouts=[
+                        str(j.get("thumbnail_layout") or "")
+                        for j in recent_creative_history
+                        if isinstance(j, dict) and j.get("thumbnail_layout")
+                    ],
                     meta_out=thumb_meta_result,
                 )
 
@@ -8484,6 +8602,27 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     **telemetry.status_summary(),
                 },
             )
+
+            if not draft and not fixed_showcase and creative_history_db is not None:
+                try:
+                    creative_record = extract_job_creative_record(
+                        job_dir,
+                        status={
+                            "job_id": job_id,
+                            "topic": topic,
+                            "request_category": str((decision_plan or {}).get("request_category") or ""),
+                            "intake_spine": effective_spine,
+                            "intake_visual_focus": effective_visual_focus,
+                            "aspect_ratio": requested_aspect_ratio,
+                        },
+                        props=composition_data,
+                        decision=decision_plan,
+                        thumb_meta=thumb_meta_result if not draft else None,
+                        request_meta=request_meta,
+                    )
+                    record_job_creative_history(creative_history_db, creative_record)
+                except Exception:
+                    pass
 
             log_job_event(
                 job_dir,
@@ -8751,6 +8890,23 @@ def _regenerate_job_thumbnail_locked(
             if req_right is not None
             else str(prev_thumb_meta.get("right_label") or "").strip()
         )
+        recent_thumb_layouts: list[str] = []
+        thumb_history_db = _creative_history_db_path(job_dir)
+        if thumb_history_db is not None and mode in {"", "auto", "remotion_data"}:
+            try:
+                recent_jobs_thumb = get_recent_creative_history(
+                    thumb_history_db,
+                    limit=4,
+                    exclude_job_id=job_id,
+                    aspect_ratio=str(props_meta.get("aspect_ratio") or request_meta.get("aspect_ratio") or ""),
+                )
+                recent_thumb_layouts = [
+                    str(j.get("thumbnail_layout") or "")
+                    for j in recent_jobs_thumb
+                    if isinstance(j, dict) and j.get("thumbnail_layout")
+                ]
+            except Exception:
+                recent_thumb_layouts = []
         meta_result: dict[str, Any] = {}
         thumb_path = generate_thumbnail(
             job_dir,
@@ -8775,12 +8931,25 @@ def _regenerate_job_thumbnail_locked(
             left_label=left_label,
             right_label=right_label,
             audience_profile=_audience_profile(str(request_meta.get("audience") or "")),
+            design_system=str(props_meta.get("design_system") or ""),
+            recent_thumbnail_layouts=recent_thumb_layouts,
             meta_out=meta_result,
             remotion_still_fn=remotion_still_fn,
             art_fn=art_fn,
         )
         if thumb_path is None or not thumb_path.exists():
             raise HTTPException(status_code=500, detail="Thumbnail regeneration failed")
+
+        if thumb_history_db is not None:
+            try:
+                update_job_thumbnail_history(
+                    thumb_history_db,
+                    job_id,
+                    thumbnail_mode=str(meta_result.get("mode") or mode or ""),
+                    thumbnail_layout=str(meta_result.get("layout") or ""),
+                )
+            except Exception:
+                pass
 
         thumb_sha = compute_thumbnail_sha256(thumb_path)
         update_status(

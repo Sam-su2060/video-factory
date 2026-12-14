@@ -116,7 +116,17 @@ ALLOWED_RESEARCH_MODES = ("auto", "on_all", "on_7d", "on_30d", "on_90d", "off")
 ALLOWED_MOTION_MODES = ("auto", "on", "off")
 ALLOWED_THREE_D_MODES = ("auto", "on", "off")
 ALLOWED_DIAGRAM_ENGINES = ("auto", "remotion_elk", "drawio", "off")
-ALLOWED_THUMBNAIL_MODES = ("remotion_data", "ai_hybrid", "bold_banner", "split_vs", "remotion_template", "auto")
+ALLOWED_THUMBNAIL_MODES = (
+    "remotion_data",
+    "metric_contrast",
+    "blueprint_schematic",
+    "editorial_poster",
+    "ai_hybrid",
+    "bold_banner",
+    "split_vs",
+    "remotion_template",
+    "auto",
+)
 ALLOWED_ASPECT_RATIOS = ("16:9", "9:16")
 AUDIENCE_PRESETS: tuple[dict[str, str], ...] = (
     {
@@ -1689,7 +1699,10 @@ STUDIO_HTML = """<!doctype html>
                   <div>
                     <label for="thumb-edit-mode">Thumbnail Style</label>
                     <select id="thumb-edit-mode">
-                      <option value="remotion_data">remotion_data (Smart Auto — crisp Remotion data card, zero AI)</option>
+                      <option value="remotion_data">remotion_data (Smart Auto — rotates data/metric/blueprint/editorial layouts, zero AI)</option>
+                      <option value="metric_contrast">metric_contrast (Before vs After giant stat contrast)</option>
+                      <option value="blueprint_schematic">blueprint_schematic (Architecture schematic flow card)</option>
+                      <option value="editorial_poster">editorial_poster (High-contrast magazine cover + pull-quote)</option>
                       <option value="bold_banner">bold_banner (Giant headline + vivid impact ribbon)</option>
                       <option value="split_vs">split_vs (50/50 head-to-head VS showdown)</option>
                       <option value="ai_hybrid">ai_hybrid (AI topic art + crisp text)</option>
@@ -1991,19 +2004,25 @@ function fieldSpecs() {
     { key: "motion_mode", label: "Motion Graphics", type: "select", options: (optionsData.motion_modes || ["auto", "on", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (Decision Engine)" : v })) },
     { key: "three_d_mode", label: "3D Architecture Scenes", type: "select", options: (optionsData.three_d_modes || ["auto", "on", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (bounded by Decision Engine)" : v })) },
     { key: "diagram_engine", label: "Diagram Engine", type: "select", options: (optionsData.diagram_engines || ["auto", "remotion_elk", "drawio", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (Decision Engine)" : v })) },
-    { key: "thumbnail_mode", label: "Thumbnail Style", type: "select", options: (optionsData.thumbnail_modes || ["remotion_data", "ai_hybrid", "bold_banner", "split_vs", "remotion_template", "auto"]).map(v => ({
+    { key: "thumbnail_mode", label: "Thumbnail Style", type: "select", options: (optionsData.thumbnail_modes || ["remotion_data", "metric_contrast", "blueprint_schematic", "editorial_poster", "ai_hybrid", "bold_banner", "split_vs", "remotion_template", "auto"]).map(v => ({
       value: v,
       label: v === "remotion_data"
-        ? "remotion_data (Smart Auto — crisp Remotion data card, zero AI)"
-        : v === "ai_hybrid"
-          ? "ai_hybrid (AI topic art + crisp text)"
-          : v === "bold_banner"
-            ? "bold_banner (Giant headline + impact ribbon)"
-            : v === "split_vs"
-              ? "split_vs (50/50 head-to-head VS showdown)"
-              : v === "remotion_template"
-                ? "remotion_template (Studio vector card)"
-                : "auto (Pick archetype by topic)"
+        ? "remotion_data (Smart Auto — rotates data/metric/blueprint/editorial layouts, zero AI)"
+        : v === "metric_contrast"
+          ? "metric_contrast (Before vs After giant stat contrast)"
+          : v === "blueprint_schematic"
+            ? "blueprint_schematic (Architecture schematic flow card)"
+            : v === "editorial_poster"
+              ? "editorial_poster (High-contrast magazine cover + pull-quote)"
+              : v === "ai_hybrid"
+                ? "ai_hybrid (AI topic art + crisp text)"
+                : v === "bold_banner"
+                  ? "bold_banner (Giant headline + impact ribbon)"
+                  : v === "split_vs"
+                    ? "split_vs (50/50 head-to-head VS showdown)"
+                    : v === "remotion_template"
+                      ? "remotion_template (Studio vector card)"
+                      : "auto (Pick archetype by topic)"
     })) },
     { key: "captions_enabled", label: "Burned-in Captions (video pixels)", type: "bool" },
     { key: "background_music", label: "Background Music", type: "bool" },

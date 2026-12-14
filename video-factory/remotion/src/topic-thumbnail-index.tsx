@@ -14,6 +14,7 @@ export const TopicThumbnailRoot: React.FC = () => (
       background_image: "",
       frame_color: "purple",
       theme_palette: "",
+      design_system: "",
       request_category: "",
       eyebrow: "",
       layout: "data_hero",

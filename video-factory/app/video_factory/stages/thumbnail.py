@@ -20,9 +20,28 @@ from typing import Any, Callable
 import urllib.error
 import urllib.request
 
+from .creative_history import choose_novel_thumbnail_layout
 
-THUMBNAIL_MODES = ("auto", "remotion_data", "ai_hybrid", "bold_banner", "split_vs", "remotion_template")
-THUMBNAIL_LAYOUTS = ("data_hero", "metric_contrast", "ai_hybrid", "bold_banner", "split_vs")
+THUMBNAIL_MODES = (
+    "auto",
+    "remotion_data",
+    "metric_contrast",
+    "blueprint_schematic",
+    "editorial_poster",
+    "ai_hybrid",
+    "bold_banner",
+    "split_vs",
+    "remotion_template",
+)
+THUMBNAIL_LAYOUTS = (
+    "data_hero",
+    "metric_contrast",
+    "blueprint_schematic",
+    "editorial_poster",
+    "ai_hybrid",
+    "bold_banner",
+    "split_vs",
+)
 DEFAULT_THUMBNAIL_MODE = "remotion_data"
 DEFAULT_THUMBNAIL_IMAGE_MODEL = "google/gemini-3.1-flash-image"
 OPENROUTER_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}/[a-z0-9][a-z0-9._:-]{0,80}$")
@@ -147,7 +166,15 @@ def resolve_effective_thumbnail_mode(requested_mode: str, *, env_default: str, h
     mode = env_resolved if req in {"", "auto"} else req
     if mode in {"", "auto"}:
         mode = DEFAULT_THUMBNAIL_MODE
-    if mode in {"remotion_data", "remotion_template", "bold_banner", "split_vs"}:
+    if mode in {
+        "remotion_data",
+        "metric_contrast",
+        "blueprint_schematic",
+        "editorial_poster",
+        "remotion_template",
+        "bold_banner",
+        "split_vs",
+    }:
         return mode
     if not has_api_key:
         return "remotion_template"
@@ -163,22 +190,38 @@ def resolve_thumbnail_layout(
     banner_text: str = "",
     audience_profile: str = "",
     hero_data: dict[str, Any] | None = None,
+    recent_layouts: list[str] | None = None,
 ) -> str:
-    """Resolve which TopicThumbnailStill layout archetype to render."""
+    """Resolve which TopicThumbnailStill layout archetype to render, rotating via recent_layouts."""
     eff = (effective_mode or "").strip().lower()
-    if eff in {"bold_banner", "split_vs"}:
+    if eff in {"metric_contrast", "blueprint_schematic", "editorial_poster", "bold_banner", "split_vs"}:
         return eff
     cat = (request_category or "").strip().lower()
     clean_entities = [str(e).strip() for e in (entities or []) if str(e).strip()]
     if eff == "remotion_data":
         hero_kind = str((hero_data or {}).get("kind") or "").strip().lower()
         if hero_kind == "bars":
-            return "data_hero"
-        if hero_kind == "metric_contrast":
-            return "metric_contrast"
-        if cat == "head_to_head_comparison" and (len(clean_entities) >= 2 or hero_kind == "vs"):
-            return "split_vs"
-        return "data_hero"
+            natural_layout = "data_hero"
+        elif hero_kind == "metric_contrast":
+            natural_layout = "metric_contrast"
+        elif cat == "head_to_head_comparison" and (len(clean_entities) >= 2 or hero_kind == "vs"):
+            natural_layout = "split_vs"
+        else:
+            natural_layout = "data_hero"
+        if not recent_layouts:
+            return natural_layout
+        eligible: list[str] = [natural_layout]
+        raw_avail = (hero_data or {}).get("available_layouts")
+        if isinstance(raw_avail, list):
+            for cand in raw_avail:
+                c = str(cand or "").strip().lower()
+                if c in THUMBNAIL_LAYOUTS and c != "ai_hybrid" and c not in eligible:
+                    eligible.append(c)
+        for universal in ("editorial_poster", "bold_banner"):
+            if universal not in eligible:
+                eligible.append(universal)
+        chosen, _ = choose_novel_thumbnail_layout(eligible, natural_layout, recent_layouts=recent_layouts)
+        return chosen
     req = (requested_mode or "").strip().lower()
     if req == "ai_hybrid":
         return "ai_hybrid"
@@ -221,24 +264,15 @@ _ADVERSE_THUMBNAIL_METRIC_RE = re.compile(
 )
 
 
-def extract_thumbnail_hero_data(
-    sections: list[dict[str, Any]] | None,
-    *,
-    topic: str = "",
-    title: str = "",
-    entities: list[str] | None = None,
-    banner_text: str = "",
-    request_category: str = "",
-) -> dict[str, Any]:
-    """Extract structured hero metrics/bars/takeaways for pure-Remotion thumbnails."""
-    secs = [s for s in (sections or []) if isinstance(s, dict)]
+def _scan_thumbnail_candidates(secs: list[dict[str, Any]]) -> dict[str, Any]:
     first_bench: tuple[dict[str, Any], dict[str, Any]] | None = None
     first_leader: tuple[dict[str, Any], list[dict[str, Any]]] | None = None
     first_contrast: tuple[dict[str, Any], dict[str, Any]] | None = None
     first_board: tuple[dict[str, Any], dict[str, Any]] | None = None
     first_comp: tuple[dict[str, Any], list[dict[str, Any]]] | None = None
     first_cards: tuple[dict[str, Any], list[dict[str, Any]]] | None = None
-    collected_points: list[dict[str, str]] = []
+    first_diagram: dict[str, Any] | None = None
+    first_editorial: tuple[dict[str, Any], dict[str, Any]] | None = None
 
     for sec in secs:
         bench = sec.get("benchmark_chart")
@@ -264,19 +298,104 @@ def extract_thumbnail_hero_data(
         mcards = sec.get("metric_cards")
         if first_cards is None and isinstance(mcards, list) and len(mcards) >= 2:
             first_cards = (sec, mcards)
-        for kp in sec.get("key_points") or []:
-            lbl = _ascii_clean_label(kp, 46)
-            if lbl and len(collected_points) < 4 and all(p["label"].lower() != lbl.lower() for p in collected_points):
-                collected_points.append({"label": lbl, "display_value": "", "ratio": 0.0, "highlight": len(collected_points) == 0})
+        dnodes = sec.get("diagram_nodes")
+        if first_diagram is None and isinstance(dnodes, list) and len(dnodes) >= 2:
+            first_diagram = sec
+        ed = sec.get("editorial_clipping")
+        if first_editorial is None and isinstance(ed, dict) and str(ed.get("excerpt") or "").strip():
+            first_editorial = (sec, ed)
+
+    return {
+        "bench": first_bench,
+        "leader": first_leader,
+        "contrast": first_contrast,
+        "board": first_board,
+        "comp": first_comp,
+        "cards": first_cards,
+        "diagram": first_diagram,
+        "editorial": first_editorial,
+    }
+
+
+def extract_thumbnail_hero_data(
+    sections: list[dict[str, Any]] | None,
+    *,
+    topic: str = "",
+    title: str = "",
+    entities: list[str] | None = None,
+    banner_text: str = "",
+    request_category: str = "",
+) -> dict[str, Any]:
+    """Extract structured hero metrics/bars/schematics/editorial takeaways for Remotion thumbnails.
+
+    Strictly prefers factual/explanatory sections over ``illustrative`` sections so unverified or
+    illustrative charts never hijack the primary thumbnail ahead of real factual metrics.
+    """
+    secs = [s for s in (sections or []) if isinstance(s, dict)]
+    non_illustrative_secs = [
+        s for s in secs if str(s.get("content_kind") or "").strip().lower() != "illustrative"
+    ]
+    ni = _scan_thumbnail_candidates(non_illustrative_secs)
+    all_cand = _scan_thumbnail_candidates(secs)
+
+    first_board = ni["board"] or all_cand["board"]
+    first_diagram = ni["diagram"] or all_cand["diagram"]
+    first_editorial = ni["editorial"] or all_cand["editorial"]
+    contrast_aux = ni["contrast"] or all_cand["contrast"]
+
+    collected_points: list[dict[str, str]] = []
+    spec_pills: list[str] = []
+    for pool in (non_illustrative_secs, secs):
+        for sec in pool:
+            for kp in sec.get("key_points") or []:
+                lbl = _ascii_clean_label(kp, 46)
+                if lbl and len(collected_points) < 4 and all(p["label"].lower() != lbl.lower() for p in collected_points):
+                    collected_points.append({"label": lbl, "display_value": "", "ratio": 0.0, "highlight": len(collected_points) == 0})
+                pill = _ascii_clean_label(kp, 34)
+                if pill and len(spec_pills) < 3 and all(p.lower() != pill.lower() for p in spec_pills):
+                    spec_pills.append(pill)
+
+    schematic_nodes: list[dict[str, str]] = []
+    schematic_edges: list[dict[str, Any]] = []
+    if first_diagram is not None:
+        raw_nodes = [n for n in (first_diagram.get("diagram_nodes") or []) if isinstance(n, dict)][:4]
+        id_to_idx: dict[str, int] = {}
+        for idx, n in enumerate(raw_nodes):
+            nid = str(n.get("id") or f"n{idx + 1}")
+            id_to_idx[nid] = idx
+            schematic_nodes.append({
+                "label": _ascii_clean_label(n.get("label") or nid, 22),
+                "kind": _ascii_clean_label(n.get("kind") or n.get("tone") or "node", 14).lower(),
+            })
+        for e in first_diagram.get("diagram_edges") or []:
+            if not isinstance(e, dict):
+                continue
+            fi = id_to_idx.get(str(e.get("from") or ""))
+            ti = id_to_idx.get(str(e.get("to") or ""))
+            if fi is not None and ti is not None and fi != ti:
+                schematic_edges.append({
+                    "from_idx": fi,
+                    "to_idx": ti,
+                    "label": _ascii_clean_label(e.get("label") or "", 18),
+                })
+            if len(schematic_edges) >= 3:
+                break
+
+    editorial_quote = ""
+    editorial_source = ""
+    if first_editorial is not None:
+        _ed_sec, ed = first_editorial
+        editorial_quote = _ascii_clean_label(ed.get("excerpt") or "", 120)
+        editorial_source = _ascii_clean_label(ed.get("source_label") or ed.get("headline") or "", 40)
 
     auto_banner = sanitize_thumbnail_banner(banner_text, max_chars=24)
-    if not auto_banner and first_contrast is not None:
-        auto_banner = sanitize_thumbnail_banner(first_contrast[1].get("delta_badge", ""), max_chars=24)
+    if not auto_banner and contrast_aux is not None:
+        auto_banner = sanitize_thumbnail_banner(contrast_aux[1].get("delta_badge", ""), max_chars=24)
 
     footer_label = ""
     footer_value = ""
     if first_board is not None:
-        sb_sec, sb = first_board
+        _sb_sec, sb = first_board
         rounds = [r for r in (sb.get("rounds") or []) if isinstance(r, dict)]
         comp_l = sum(1 for r in rounds if str(r.get("winner", "")).strip().lower() == "left")
         comp_r = sum(1 for r in rounds if str(r.get("winner", "")).strip().lower() == "right")
@@ -290,24 +409,78 @@ def extract_thumbnail_hero_data(
         footer_value = footer_value[:24]
 
     is_incident_cat = str(request_category or "").strip().lower() == "incident_analysis"
+    clean_entities = [str(e).strip() for e in (entities or []) if str(e).strip()]
+    cat_lower = str(request_category or "").strip().lower()
+
+    aux_before_label = _ascii_clean_label(contrast_aux[1].get("before_label") or "Before", 24).upper() if contrast_aux else ""
+    aux_before_value = _ascii_clean_label(contrast_aux[1].get("before_value") or "", 16) if contrast_aux else ""
+    aux_after_label = _ascii_clean_label(contrast_aux[1].get("after_label") or "After", 24).upper() if contrast_aux else ""
+    aux_after_value = _ascii_clean_label(contrast_aux[1].get("after_value") or "", 16) if contrast_aux else ""
+    aux_delta = sanitize_thumbnail_banner(contrast_aux[1].get("delta_badge") or "", max_chars=20) if contrast_aux else ""
+
+    vs_left = ""
+    vs_right = ""
+    vs_left_stat = ""
+    vs_right_stat = ""
+    if cat_lower == "head_to_head_comparison" and (len(clean_entities) >= 2 or first_board is not None):
+        vs_left, vs_right = derive_vs_labels(topic or title, entities)
+        if first_board is not None:
+            _sb_sec2, sb2 = first_board
+            rounds2 = [r for r in (sb2.get("rounds") or []) if isinstance(r, dict)]
+            cl = sum(1 for r in rounds2 if str(r.get("winner", "")).strip().lower() == "left")
+            cr = sum(1 for r in rounds2 if str(r.get("winner", "")).strip().lower() == "right")
+            vs_left_stat = f"{cl} WINS" if cl + cr > 0 else ""
+            vs_right_stat = f"{cr} WINS" if cl + cr > 0 else ""
+
+    avail_layouts: list[str] = []
+    if contrast_aux is not None:
+        avail_layouts.append("metric_contrast")
+    if len(schematic_nodes) >= 2:
+        avail_layouts.append("blueprint_schematic")
+    if (ni["bench"] or ni["leader"] or ni["cards"] or ni["comp"] or all_cand["bench"] or all_cand["leader"] or collected_points):
+        avail_layouts.append("data_hero")
+    if vs_left and vs_right:
+        avail_layouts.append("split_vs")
+    avail_layouts.append("editorial_poster")
+    if auto_banner:
+        avail_layouts.append("bold_banner")
+
     hero: dict[str, Any] = {
         "kind": "points",
         "kicker": _ascii_clean_label(title or topic or "KEY BENCHMARKS", 34).upper(),
         "items": [],
-        "before_label": "",
-        "before_value": "",
-        "after_label": "",
-        "after_value": "",
-        "delta_badge": "",
+        "before_label": aux_before_label,
+        "before_value": aux_before_value,
+        "after_label": aux_after_label,
+        "after_value": aux_after_value,
+        "delta_badge": aux_delta,
         "tone": "warning" if is_incident_cat else "positive",
         "footer_label": footer_label,
         "footer_value": footer_value,
-        "left_label": "",
-        "right_label": "",
-        "left_stat": "",
-        "right_stat": "",
+        "left_label": vs_left,
+        "right_label": vs_right,
+        "left_stat": vs_left_stat,
+        "right_stat": vs_right_stat,
         "auto_banner": auto_banner,
+        "schematic_nodes": schematic_nodes,
+        "schematic_edges": schematic_edges,
+        "editorial_quote": editorial_quote,
+        "editorial_source": editorial_source,
+        "spec_pills": spec_pills,
+        "available_layouts": avail_layouts,
     }
+
+    # Evaluate non-illustrative sections first; only fall back to illustrative sections if no factual candidate exists.
+    has_non_illustrative_primary = any(
+        ni[k] is not None for k in ("bench", "leader", "contrast", "cards", "comp")
+    ) or (cat_lower == "head_to_head_comparison" and (len(clean_entities) >= 2 or ni["board"] is not None))
+    primary_pool = ni if has_non_illustrative_primary else all_cand
+
+    first_bench = primary_pool["bench"]
+    first_leader = primary_pool["leader"]
+    first_contrast = primary_pool["contrast"]
+    first_cards = primary_pool["cards"]
+    first_comp = primary_pool["comp"]
 
     if first_bench is not None:
         b_sec, bench = first_bench
@@ -366,29 +539,12 @@ def extract_thumbnail_hero_data(
         c_sec, sc = first_contrast
         hero["kind"] = "metric_contrast"
         hero["kicker"] = _ascii_clean_label(sc.get("kicker") or c_sec.get("section_title") or "KEY CONTRAST", 34).upper()
-        hero["before_label"] = _ascii_clean_label(sc.get("before_label") or "Before", 24).upper()
-        hero["before_value"] = _ascii_clean_label(sc.get("before_value") or "", 16)
-        hero["after_label"] = _ascii_clean_label(sc.get("after_label") or "After", 24).upper()
-        hero["after_value"] = _ascii_clean_label(sc.get("after_value") or "", 16)
-        hero["delta_badge"] = sanitize_thumbnail_banner(sc.get("delta_badge") or "", max_chars=20)
         tone = str(sc.get("tone") or "").strip().lower()
-        hero["tone"] = tone if tone in {"positive", "warning", "neutral"} else "positive"
+        hero["tone"] = tone if tone in {"positive", "warning", "neutral"} else ("warning" if is_incident_cat else "positive")
         return hero
 
-    if str(request_category or "").strip().lower() == "head_to_head_comparison" and (
-        len([e for e in (entities or []) if str(e).strip()]) >= 2 or first_board is not None
-    ):
-        left_lbl, right_lbl = derive_vs_labels(topic or title, entities)
+    if cat_lower == "head_to_head_comparison" and (len(clean_entities) >= 2 or first_board is not None):
         hero["kind"] = "vs"
-        hero["left_label"] = left_lbl
-        hero["right_label"] = right_lbl
-        if first_board is not None:
-            _sb_sec, sb = first_board
-            rounds = [r for r in (sb.get("rounds") or []) if isinstance(r, dict)]
-            comp_l = sum(1 for r in rounds if str(r.get("winner", "")).strip().lower() == "left")
-            comp_r = sum(1 for r in rounds if str(r.get("winner", "")).strip().lower() == "right")
-            hero["left_stat"] = f"{comp_l} WINS" if comp_l + comp_r > 0 else ""
-            hero["right_stat"] = f"{comp_r} WINS" if comp_l + comp_r > 0 else ""
         return hero
 
     if first_cards is not None:
