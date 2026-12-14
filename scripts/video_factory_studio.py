@@ -2321,10 +2321,11 @@ async function selectJob(jobId, updateUrl = true) {
     retryStatusEl.classList.add("hidden");
   }
   const isFailed = job.status === "failed";
+  const canRegenerate = isFailed || job.status === "completed";
   retryBtn.classList.toggle("hidden", !isFailed);
-  regenBtn.classList.toggle("hidden", !isFailed);
+  regenBtn.classList.toggle("hidden", !canRegenerate);
   retryBtn.disabled = !isFailed;
-  regenBtn.disabled = !isFailed;
+  regenBtn.disabled = !canRegenerate;
   document.getElementById("btn-banner-retry").disabled = !isFailed;
   document.getElementById("btn-banner-regenerate").disabled = !isFailed;
   if (isFailed) {
@@ -2674,8 +2675,8 @@ async function retryJob(jobId, mode = "resume") {
     document.getElementById("btn-regenerate-job"),
     document.getElementById("btn-banner-retry"),
     document.getElementById("btn-banner-regenerate")
-  ];
-  btns.forEach((b) => { if (b) b.disabled = true; });
+  ].filter((b) => b && !b.classList.contains("hidden"));
+  btns.forEach((b) => { b.disabled = true; });
   statusEl.textContent = mode === "regenerate"
     ? `Starting fresh regeneration from ${jobId}...`
     : `Retrying failed job ${jobId} (resuming from saved stages)...`;
@@ -2689,7 +2690,7 @@ async function retryJob(jobId, mode = "resume") {
     const data = await resp.json();
     if (!resp.ok) {
       statusEl.textContent = `Retry failed: ${data.error || data.detail || resp.status}`;
-      btns.forEach((b) => { if (b) b.disabled = false; });
+      btns.forEach((b) => { b.disabled = false; });
       return;
     }
     const targetId = data.job_id || jobId;
@@ -2700,7 +2701,7 @@ async function retryJob(jobId, mode = "resume") {
     await selectJob(targetId);
   } catch (_err) {
     statusEl.textContent = "Retry request failed (network error).";
-    btns.forEach((b) => { if (b) b.disabled = false; });
+    btns.forEach((b) => { b.disabled = false; });
   }
 }
 
@@ -2852,50 +2853,96 @@ function renderTopicList(topics, counts, lastRun) {
     }
 
     const btnRow = el("div", { className: "row" });
-    const canGenerate = t.status === "candidate" || t.status === "failed" || t.live_job_status === "failed";
+    const isLongFailed = t.status === "failed" || t.live_job_status === "failed";
+    const isLongActive = !isLongFailed && (
+      t.live_job_status === "queued"
+      || t.live_job_status === "running"
+      || t.live_job_status === "processing"
+      || (t.status === "queued" && t.live_job_status !== "completed")
+    );
+    const isLongRendered = !isLongFailed && !isLongActive && (t.status === "rendered" || t.live_job_status === "completed");
+    const canGenerate = t.status === "candidate" || isLongFailed;
     const shortFailed = Boolean(t.short_job_id && t.live_short_job_status === "failed");
-    const canGenerateShort = (canGenerate || t.status === "queued" || t.status === "rendered") && (!t.short_job_id || shortFailed);
-    if (canGenerate) {
+    const shortCompleted = Boolean(t.short_job_id && t.live_short_job_status === "completed");
+    const canGenerateShort = (canGenerate || isLongActive || isLongRendered) && (!t.short_job_id || shortFailed);
+    const canRegenerateShort = (canGenerate || isLongActive || isLongRendered) && shortCompleted;
+
+    if (canGenerate || isLongRendered || isLongActive) {
       card.appendChild(buildAudienceBar(initialAud, (preset) => {
         topicAudienceChoices[t.topic_id] = preset.id;
         applyCardFraming(preset.id);
       }));
-      const genBtn = el("button", { type: "button", className: "btn primary sm" }, t.status === "failed" ? "Retry Video" : "Generate Video");
-      genBtn.onclick = () => generateFromTopic(t.topic_id, genBtn, topicAudienceChoices[t.topic_id] || "default", "16:9");
-      const shortBtn = el("button", { type: "button", className: "btn short sm" }, "Generate Short (9:16)");
-      shortBtn.onclick = () => generateFromTopic(t.topic_id, shortBtn, topicAudienceChoices[t.topic_id] || "default", "9:16");
-      const loadBtn = el("button", { type: "button", className: "btn secondary sm" }, "Load in Form");
-      loadBtn.onclick = () => {
-        const chosenId = topicAudienceChoices[t.topic_id] || "default";
-        const framing = topicFramingForPreset(t, chosenId);
-        document.getElementById("topic-input").value = framing.suggestedTopic;
-        document.getElementById("keypoints-input").value = framing.keyPoints.join("\\n");
-        const preset = getAudiencePresetById(chosenId);
-        createAudiencePreset = preset.id;
-        const defInput = document.getElementById("def_audience");
-        if (defInput) {
-          defInput.value = preset.id === "default" ? String(defaultsData.audience || "") : preset.audience;
-          if (preset.id !== "default") defaultsFormTouched = true;
-        }
-        renderCreateAudienceBar();
-        document.getElementById("topic-input").focus();
-        window.scrollTo({ top: 0, behavior: "smooth" });
-      };
+    }
+
+    const loadBtn = el("button", {
+      type: "button",
+      className: "btn secondary sm",
+      title: "Copy topic, key points, and audience preset into the Create Video form to edit before generating",
+    }, "Load in Form");
+    loadBtn.onclick = () => {
+      const chosenId = topicAudienceChoices[t.topic_id] || "default";
+      const framing = topicFramingForPreset(t, chosenId);
+      document.getElementById("topic-input").value = framing.suggestedTopic;
+      document.getElementById("keypoints-input").value = framing.keyPoints.join("\\n");
+      const preset = getAudiencePresetById(chosenId);
+      createAudiencePreset = preset.id;
+      const defInput = document.getElementById("def_audience");
+      if (defInput) {
+        defInput.value = preset.id === "default" ? String(defaultsData.audience || "") : preset.audience;
+        if (preset.id !== "default") defaultsFormTouched = true;
+      }
+      renderCreateAudienceBar();
+      const createStatus = document.getElementById("create-status");
+      if (createStatus) {
+        createStatus.textContent = `Loaded topic "${framing.title.slice(0, 72)}" into form — adjust prompt, key points, or defaults and click Generate Video.`;
+      }
+      document.getElementById("topic-input").focus();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    };
+
+    const appendShortBtn = () => {
+      if (canGenerateShort) {
+        const shortBtn = el("button", { type: "button", className: "btn short sm" }, shortFailed ? "Retry Short (9:16)" : "Generate Short (9:16)");
+        shortBtn.onclick = () => generateFromTopic(t.topic_id, shortBtn, topicAudienceChoices[t.topic_id] || "default", "9:16", false);
+        btnRow.appendChild(shortBtn);
+      } else if (canRegenerateShort) {
+        const regenShortBtn = el("button", {
+          type: "button",
+          className: "btn short sm",
+          title: "Start a brand-new 60s 9:16 Short for this topic using current defaults",
+        }, "Regenerate Short (9:16)");
+        regenShortBtn.onclick = () => generateFromTopic(t.topic_id, regenShortBtn, topicAudienceChoices[t.topic_id] || "default", "9:16", true);
+        btnRow.appendChild(regenShortBtn);
+      }
+    };
+
+    if (canGenerate) {
+      const genBtn = el("button", { type: "button", className: "btn primary sm" }, isLongFailed ? "Retry Video" : "Generate Video");
+      genBtn.onclick = () => generateFromTopic(t.topic_id, genBtn, topicAudienceChoices[t.topic_id] || "default", "16:9", false);
       const snoozeBtn = el("button", { type: "button", className: "btn secondary sm" }, "Snooze 14d");
       snoozeBtn.onclick = () => topicAction(t.topic_id, "snooze", 14);
       const dismissBtn = el("button", { type: "button", className: "btn secondary sm" }, "Dismiss");
       dismissBtn.onclick = () => topicAction(t.topic_id, "dismiss");
       btnRow.append(genBtn);
-      if (canGenerateShort) btnRow.appendChild(shortBtn);
+      appendShortBtn();
       btnRow.append(loadBtn, snoozeBtn, dismissBtn);
+    } else if (isLongRendered) {
+      const regenBtn = el("button", {
+        type: "button",
+        className: "btn primary sm",
+        title: "Start a brand-new 16:9 video job for this topic using current form defaults/overrides",
+      }, "Regenerate Fresh");
+      regenBtn.onclick = () => generateFromTopic(t.topic_id, regenBtn, topicAudienceChoices[t.topic_id] || "default", "16:9", true);
+      btnRow.append(regenBtn);
+      appendShortBtn();
+      btnRow.append(loadBtn);
     } else if (t.status === "dismissed" || t.status === "snoozed") {
       const restoreBtn = el("button", { type: "button", className: "btn secondary sm" }, "Restore to Queue");
       restoreBtn.onclick = () => topicAction(t.topic_id, "restore");
-      btnRow.appendChild(restoreBtn);
-    } else if (canGenerateShort) {
-      const shortBtn = el("button", { type: "button", className: "btn short sm" }, shortFailed ? "Retry Short (9:16)" : "Generate Short (9:16)");
-      shortBtn.onclick = () => generateFromTopic(t.topic_id, shortBtn, topicAudienceChoices[t.topic_id] || "default", "9:16");
-      btnRow.appendChild(shortBtn);
+      btnRow.append(restoreBtn, loadBtn);
+    } else {
+      appendShortBtn();
+      btnRow.append(loadBtn);
     }
     if (t.job_id) {
       const openJobBtn = el("button", { type: "button", className: "btn secondary sm" }, `Open ${t.job_id}`);
@@ -2954,16 +3001,20 @@ async function runTopicScout() {
   }
 }
 
-async function generateFromTopic(topicId, btnEl, audiencePresetId = "default", aspectRatio = "16:9") {
+async function generateFromTopic(topicId, btnEl, audiencePresetId = "default", aspectRatio = "16:9", regenerate = false) {
   const statusEl = document.getElementById("topics-status");
   if (btnEl) btnEl.disabled = true;
   const preset = getAudiencePresetById(audiencePresetId || "default");
   const audSuffix = (preset && preset.id !== "default") ? ` (${preset.label})` : "";
   const isShort = aspectRatio === "9:16";
-  statusEl.textContent = `Starting ${isShort ? "60s Short (9:16)" : "video"} generation for ${topicId}${audSuffix}...`;
+  const targetLabel = isShort ? "60s Short (9:16)" : "video";
+  statusEl.textContent = regenerate
+    ? `Starting fresh ${targetLabel} regeneration for ${topicId}${audSuffix}...`
+    : `Starting ${targetLabel} generation for ${topicId}${audSuffix}...`;
   try {
     const overrides = { ...collectChangedOverrides() };
     const reqBody = { overrides, aspect_ratio: aspectRatio };
+    if (regenerate) reqBody.regenerate = true;
     if (isShort) {
       reqBody.overrides.aspect_ratio = "9:16";
       reqBody.overrides.target_duration_seconds = 60;
@@ -2980,15 +3031,16 @@ async function generateFromTopic(topicId, btnEl, audiencePresetId = "default", a
     });
     const data = await resp.json();
     if (!resp.ok) {
-      statusEl.textContent = "Generate failed: " + (data.error || resp.status);
+      statusEl.textContent = (regenerate ? "Regenerate failed: " : "Generate failed: ") + (data.error || resp.status);
       if (btnEl) btnEl.disabled = false;
       return;
     }
-    statusEl.textContent = `Queued ${isShort ? "Short " : ""}${data.job_id || "job"} from topic ${topicId}${audSuffix}!`;
+    const prefix = data.regenerated ? "Queued fresh " : "Queued ";
+    statusEl.textContent = `${prefix}${isShort ? "Short " : ""}${data.job_id || "job"} from topic ${topicId}${audSuffix}!`;
     await Promise.all([refreshTopics(), refreshJobs()]);
     if (data.job_id) await selectJob(data.job_id);
   } catch (_err) {
-    statusEl.textContent = "Failed to start job from topic.";
+    statusEl.textContent = regenerate ? "Failed to start fresh regeneration from topic." : "Failed to start job from topic.";
     if (btnEl) btnEl.disabled = false;
   }
 }
@@ -4020,6 +4072,15 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_aspect_ratio"})
             return
 
+        raw_regenerate = body.get("regenerate")
+        if raw_regenerate is None:
+            regenerate = False
+        elif type(raw_regenerate) is bool:
+            regenerate = raw_regenerate
+        else:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_regenerate"})
+            return
+
         db_path = _topic_db_path(srv)
         try:
             topic = get_topic(db_path, topic_id)
@@ -4033,28 +4094,39 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "topic_not_found"})
             return
 
+        previous_job_id = ""
         if requested_aspect_ratio == "9:16":
-            if topic.get("short_job_id"):
-                short_failed = False
+            previous_job_id = str(topic.get("short_job_id") or "").strip()
+            if previous_job_id:
+                short_status = ""
                 try:
-                    short_detail = srv.job_reader.get_job(topic["short_job_id"])
-                    short_failed = short_detail["status"] == "failed"
+                    short_detail = srv.job_reader.get_job(previous_job_id)
+                    short_status = str(short_detail.get("status") or "").strip().lower()
                 except RequestValidationError:
-                    short_failed = False
-                if not short_failed:
-                    self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "topic_short_already_covered"})
-                    return
+                    short_status = ""
+                if short_status != "failed":
+                    if not regenerate:
+                        self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "topic_short_already_covered"})
+                        return
+                    if short_status != "completed":
+                        self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "topic_short_in_progress"})
+                        return
         elif topic["status"] in {"queued", "rendered"}:
-            live_failed = False
-            if topic.get("job_id"):
+            previous_job_id = str(topic.get("job_id") or "").strip()
+            live_status = ""
+            if previous_job_id:
                 try:
-                    live_detail = srv.job_reader.get_job(topic["job_id"])
-                    live_failed = live_detail["status"] == "failed"
+                    live_detail = srv.job_reader.get_job(previous_job_id)
+                    live_status = str(live_detail.get("status") or "").strip().lower()
                 except RequestValidationError:
-                    live_failed = False
-            if not live_failed:
-                self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "topic_already_covered"})
-                return
+                    live_status = ""
+            if live_status != "failed":
+                if not regenerate:
+                    self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "topic_already_covered"})
+                    return
+                if live_status in {"queued", "running", "processing"} or (topic["status"] == "queued" and live_status != "completed"):
+                    self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "topic_job_in_progress"})
+                    return
         try:
             effective_overrides = dict(_resolve_audience_overrides(body.get("overrides"), body.get("audience_preset")) or {})
             current_defaults = srv.defaults_store.load()["defaults"]
@@ -4115,18 +4187,29 @@ class StudioHandler(BaseHTTPRequestHandler):
                 mark_topic_queued(db_path, topic_id, job_id=job_id)
         except (TopicScoutError, OSError, sqlite3.Error):
             pass
-        self._send_json(
-            HTTPStatus.OK,
-            {
-                "ok": True,
-                "topic_id": topic_id,
-                "job_id": job_id,
-                "aspect_ratio": requested_aspect_ratio,
-                "angle_mode": "public" if use_public_angle else "technical",
-                "status": str(resp_payload.get("status") or "queued"),
-                "preview_url": f"{srv.public_url}/jobs/{job_id}" if job_id else srv.public_url,
-            },
-        )
+        if regenerate:
+            log_job_event(
+                None,
+                job_id or previous_job_id,
+                "studio_topic_regenerate_queued",
+                level="INFO",
+                stage="studio",
+                message=f"Queued fresh {requested_aspect_ratio} regeneration from topic {topic_id} (previous={previous_job_id or 'none'}) -> {job_id or 'pending'}",
+                service="video-factory-studio",
+            )
+        resp_body: dict[str, Any] = {
+            "ok": True,
+            "topic_id": topic_id,
+            "job_id": job_id,
+            "aspect_ratio": requested_aspect_ratio,
+            "angle_mode": "public" if use_public_angle else "technical",
+            "regenerated": regenerate,
+            "status": str(resp_payload.get("status") or "queued"),
+            "preview_url": f"{srv.public_url}/jobs/{job_id}" if job_id else srv.public_url,
+        }
+        if regenerate and previous_job_id:
+            resp_body["previous_job_id"] = previous_job_id
+        self._send_json(HTTPStatus.OK, resp_body)
 
     def _handle_topic_action(self, topic_id: str, body: dict[str, Any]) -> None:
         srv: StudioHTTPServer = self.server  # type: ignore[assignment]

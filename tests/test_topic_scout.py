@@ -702,6 +702,100 @@ class TopicScoutRoutesAndWorkflowTest(unittest.TestCase):
         self.assertEqual("rendered", cov_topics[0]["status"])
         self.assertEqual("completed", cov_topics[0]["live_job_status"])
 
+        # Covered/completed topic still blocks plain duplicate generate (409), validates bool regenerate (400),
+        # and permits explicit fresh regeneration (regenerate=True) while blocking concurrent in-flight runs.
+        code_cov_dup, _, raw_cov_dup = _http_request(
+            f"{base_url}/api/topics/{t1}/generate", method="POST", headers=csrf, body=b"{}",
+        )
+        self.assertEqual(409, code_cov_dup)
+        self.assertEqual("topic_already_covered", json.loads(raw_cov_dup)["error"])
+
+        code_bad_regen, _, raw_bad_regen = _http_request(
+            f"{base_url}/api/topics/{t1}/generate",
+            method="POST",
+            headers=csrf,
+            body=json.dumps({"regenerate": "yes"}).encode("utf-8"),
+        )
+        self.assertEqual(400, code_bad_regen)
+        self.assertEqual("invalid_regenerate", json.loads(raw_bad_regen)["error"])
+
+        with patch.object(studio, "_post_loopback_webhook", return_value=(200, {"ok": True, "job_id": "job_dead1234", "status": "queued"})) as m_regen_wh:
+            code_regen, _, raw_regen = _http_request(
+                f"{base_url}/api/topics/{t1}/generate",
+                method="POST",
+                headers=csrf,
+                body=json.dumps({"regenerate": True, "audience_preset": "builders"}).encode("utf-8"),
+            )
+        self.assertEqual(200, code_regen)
+        regen_payload = json.loads(raw_regen)
+        self.assertTrue(regen_payload["regenerated"])
+        self.assertEqual("job_cafe4321", regen_payload["previous_job_id"])
+        self.assertEqual("job_dead1234", regen_payload["job_id"])
+        self.assertEqual("technical", regen_payload["angle_mode"])
+        self.assertTrue(m_regen_wh.call_args.args[1]["topic"])
+        t1_after_regen = topic_scout.get_topic(self.topic_db_path, t1)
+        assert t1_after_regen is not None
+        self.assertEqual("queued", t1_after_regen["status"])
+        self.assertEqual("job_dead1234", t1_after_regen["job_id"])
+
+        _write_json(self.data_root / "job_dead1234" / "status.json", {"job_id": "job_dead1234", "status": "running", "stage": "render"})
+        code_inflight, _, raw_inflight = _http_request(
+            f"{base_url}/api/topics/{t1}/generate",
+            method="POST",
+            headers=csrf,
+            body=json.dumps({"regenerate": True}).encode("utf-8"),
+        )
+        self.assertEqual(409, code_inflight)
+        self.assertEqual("topic_job_in_progress", json.loads(raw_inflight)["error"])
+        _write_json(self.data_root / "job_dead1234" / "status.json", {"job_id": "job_dead1234", "status": "completed", "stage": "finalize"})
+
+        # 9:16 Short creation + covered protection + fresh Short regeneration + UI control strings.
+        with patch.object(studio, "_post_loopback_webhook", return_value=(200, {"ok": True, "job_id": "job_55667788", "status": "queued"})):
+            code_short, _, raw_short = _http_request(
+                f"{base_url}/api/topics/{t1}/generate",
+                method="POST",
+                headers=csrf,
+                body=json.dumps({"aspect_ratio": "9:16"}).encode("utf-8"),
+            )
+        self.assertEqual(200, code_short)
+        self.assertEqual("9:16", json.loads(raw_short)["aspect_ratio"])
+
+        _write_json(self.data_root / "job_55667788" / "status.json", {"job_id": "job_55667788", "status": "completed", "stage": "finalize"})
+        code_short_dup, _, raw_short_dup = _http_request(
+            f"{base_url}/api/topics/{t1}/generate",
+            method="POST",
+            headers=csrf,
+            body=json.dumps({"aspect_ratio": "9:16"}).encode("utf-8"),
+        )
+        self.assertEqual(409, code_short_dup)
+        self.assertEqual("topic_short_already_covered", json.loads(raw_short_dup)["error"])
+
+        with patch.object(studio, "_post_loopback_webhook", return_value=(200, {"ok": True, "job_id": "job_99aa11bb", "status": "queued"})):
+            code_short_regen, _, raw_short_regen = _http_request(
+                f"{base_url}/api/topics/{t1}/generate",
+                method="POST",
+                headers=csrf,
+                body=json.dumps({"aspect_ratio": "9:16", "regenerate": True}).encode("utf-8"),
+            )
+        self.assertEqual(200, code_short_regen)
+        short_regen_payload = json.loads(raw_short_regen)
+        self.assertTrue(short_regen_payload["regenerated"])
+        self.assertEqual("job_55667788", short_regen_payload["previous_job_id"])
+        self.assertEqual("job_99aa11bb", short_regen_payload["job_id"])
+
+        _write_json(self.data_root / "job_99aa11bb" / "status.json", {"job_id": "job_99aa11bb", "status": "running", "stage": "tts"})
+        code_short_inflight, _, raw_short_inflight = _http_request(
+            f"{base_url}/api/topics/{t1}/generate",
+            method="POST",
+            headers=csrf,
+            body=json.dumps({"aspect_ratio": "9:16", "regenerate": True}).encode("utf-8"),
+        )
+        self.assertEqual(409, code_short_inflight)
+        self.assertEqual("topic_short_in_progress", json.loads(raw_short_inflight)["error"])
+
+        for expected_ui_token in ("Regenerate Fresh", "Regenerate Short (9:16)", "Load in Form", "isLongRendered"):
+            self.assertIn(expected_ui_token, studio.STUDIO_HTML)
+
         # Manual /api/jobs/start records topic in topics.sqlite.
         with patch.object(studio, "_post_loopback_webhook", return_value=(200, {"ok": True, "job_id": "job_beef5678", "status": "queued"})):
             code_start, _, _ = _http_request(

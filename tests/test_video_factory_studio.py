@@ -721,6 +721,7 @@ class VideoFactoryStudioTest(unittest.TestCase):
         self.assertIn('id="btn-retry-job"', html_text)
         self.assertIn('id="btn-regenerate-job"', html_text)
         self.assertIn('id="job-log-details"', html_text)
+        self.assertIn('const canRegenerate = isFailed || job.status === "completed";', html_text)
 
         # Verify inline JS in STUDIO_HTML parses cleanly under Node.
         import re
@@ -757,7 +758,7 @@ class VideoFactoryStudioTest(unittest.TestCase):
                 body=json.dumps({"mode": "bogus"}).encode("utf-8"),
             )[0],
         )
-        # Completed job resume rejected with 409
+        # Completed job resume rejected with 409, while mode=regenerate succeeds (200)
         self.assertEqual(
             409,
             _http_request(
@@ -767,6 +768,32 @@ class VideoFactoryStudioTest(unittest.TestCase):
                 body=json.dumps({"mode": "resume"}).encode("utf-8"),
             )[0],
         )
+
+        completed_regen_payloads: list[dict] = []
+
+        def fake_completed_regen(req, timeout=30):
+            completed_regen_payloads.append(json.loads(req.data.decode("utf-8")))
+            body = json.dumps({"ok": True, "job_id": "job_55443322", "status": "queued"}).encode("utf-8")
+            return type("Resp", (), {
+                "status": 200,
+                "read": lambda self: body,
+                "__enter__": lambda self: self,
+                "__exit__": lambda self, *a: False,
+            })()
+
+        with patch.object(studio.urllib.request, "urlopen", side_effect=fake_completed_regen):
+            cgcode, _, cgraw = _http_request(
+                f"{self.base_url}/api/jobs/job_1122aabb/retry",
+                method="POST",
+                headers=self.csrf_headers,
+                body=json.dumps({"mode": "regenerate"}).encode("utf-8"),
+            )
+        self.assertEqual(200, cgcode)
+        cgbody = json.loads(cgraw)
+        self.assertEqual("regenerate", cgbody["mode"])
+        self.assertEqual("job_1122aabb", cgbody["previous_job_id"])
+        self.assertEqual("job_55443322", cgbody["job_id"])
+        self.assertEqual("Zero-Trust Service Mesh <Demo>", completed_regen_payloads[0]["topic"])
 
         # Create a failed job with original request.json
         failed_dir = self._create_sample_job("job_3344ccdd")
