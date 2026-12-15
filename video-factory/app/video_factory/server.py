@@ -110,6 +110,18 @@ from .stages.topic_scout import (
     list_topics,
     run_topic_scout,
 )
+from .stages.youtube_style_scout import (
+    DEFAULT_MAX_QUOTA_UNITS as STYLE_DEFAULT_MAX_QUOTA_UNITS,
+    StyleScoutError,
+    apply_pattern_action as apply_style_pattern_action,
+    format_style_playbook_for_prompt,
+    get_active_style_playbook,
+    list_style_playbook,
+    list_watchlist as list_style_watchlist,
+    manage_watchlist_channel,
+    run_youtube_style_scout,
+    update_playbook_settings as update_style_playbook_settings,
+)
 from .stages.thumbnail import (
     DEFAULT_THUMBNAIL_IMAGE_MODEL,
     DEFAULT_THUMBNAIL_MODE,
@@ -293,6 +305,7 @@ SEMANTIC_CRITIC_MODEL = os.environ.get("VIDEO_FACTORY_CRITIC_MODEL", OPENROUTER_
 RESEARCH_ENABLED = os.environ.get("VIDEO_FACTORY_RESEARCH", "false").lower() in ("true", "1", "yes")
 RESEARCH_PROVIDER = os.environ.get("VIDEO_FACTORY_RESEARCH_PROVIDER", "tavily").strip().lower()
 TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "").strip()
+YOUTUBE_API_KEY = os.environ.get("YOUTUBE_API_KEY", "").strip()
 TAVILY_SEARCH_URL = os.environ.get("VIDEO_FACTORY_TAVILY_URL", "https://api.tavily.com/search")
 DECISION_LLM_ENABLED = os.environ.get("VIDEO_FACTORY_DECISION_LLM", "true").lower() in ("true", "1", "yes")
 DECISION_LLM_MODEL = os.environ.get("VIDEO_FACTORY_DECISION_MODEL", OPENROUTER_POLISH_MODEL).strip()
@@ -756,6 +769,35 @@ class TopicScoutRequest(BaseModel):
     use_tavily: StrictBool = True
     use_llm: StrictBool = True
     dry_run: StrictBool = False
+
+
+class StyleScoutRequest(BaseModel):
+    max_quota_units: int = STYLE_DEFAULT_MAX_QUOTA_UNITS
+    allow_search: StrictBool = False
+    use_llm: StrictBool = True
+    dry_run: StrictBool = False
+    auto_activate: Optional[StrictBool] = None
+    min_views: int = 5000
+    min_outlier_ratio: float = 1.5
+    max_outliers: int = 12
+
+
+class StylePatternActionRequest(BaseModel):
+    action: Literal["approve", "pin", "disable"]
+
+
+class StyleSettingsRequest(BaseModel):
+    auto_activate_enabled: Optional[StrictBool] = None
+    auto_activate_threshold: Optional[int] = None
+    auto_activate_min_samples: Optional[int] = None
+
+
+class StyleWatchlistRequest(BaseModel):
+    action: Literal["add", "toggle", "remove", "reset_defaults"]
+    identifier: str = ""
+    name: str = ""
+    category_focus: str = "model_release"
+    enabled: Optional[StrictBool] = None
 
 
 SPINE_TEMPLATES = {
@@ -1629,6 +1671,7 @@ def _llm_seo_overrides(
     api_key: str,
     *,
     audience: str = "",
+    style_playbook: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Ask the editorial model for CTR-optimized title/description/tags/thumbnail.
 
@@ -1664,8 +1707,11 @@ def _llm_seo_overrides(
             "technical explainer video.\n"
             + (f"Target audience: {aud_clean}\n" if aud_clean else "")
         )
+    style_seo_block = format_style_playbook_for_prompt(style_playbook, target="seo")
+    style_seo_line = f"{style_seo_block}\n" if style_seo_block else ""
     prompt = (
         seo_role
+        + style_seo_line
         + f"Working title: {title}\n"
         + f"Subtitle: {subtitle}\n"
         + f"Topic: {topic}\n"
@@ -1759,17 +1805,19 @@ def build_seo_metadata(
     use_llm: bool = True,
     *,
     audience: str = "",
+    style_playbook: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Deterministic SEO baseline, optionally enriched by an LLM pass (CTR-optimized)."""
     baseline = _build_seo_metadata(script_data, topic, duration_minutes)
     baseline.setdefault("seo_source", "template")
     if not use_llm:
         return baseline
-    llm_overrides = (
-        _llm_seo_overrides(script_data, topic, duration_minutes, api_key, audience=audience)
-        if audience
-        else _llm_seo_overrides(script_data, topic, duration_minutes, api_key)
-    )
+    seo_call_kwargs: dict[str, Any] = {}
+    if audience:
+        seo_call_kwargs["audience"] = audience
+    if style_playbook:
+        seo_call_kwargs["style_playbook"] = style_playbook
+    llm_overrides = _llm_seo_overrides(script_data, topic, duration_minutes, api_key, **seo_call_kwargs)
     return _merge_seo_metadata(baseline, llm_overrides)
 
 
@@ -1951,6 +1999,7 @@ def generate_thumbnail(
     audience_profile: str = "",
     design_system: str = "",
     recent_thumbnail_layouts: Optional[list[str]] = None,
+    preferred_thumbnail_layouts: Optional[list[str]] = None,
     meta_out: Optional[dict[str, Any]] = None,
     remotion_still_fn: Optional[Callable[[str, Path, Path], bool]] = None,
     art_fn: Optional[Callable[..., tuple[bytes, str, dict[str, Any]]]] = None,
@@ -2009,6 +2058,11 @@ def generate_thumbnail(
             hero_data=hero_data,
             recent_layouts=(
                 recent_thumbnail_layouts
+                if normalized_req_mode in {"", "auto", "remotion_data"}
+                else None
+            ),
+            preferred_layouts=(
+                preferred_thumbnail_layouts
                 if normalized_req_mode in {"", "auto", "remotion_data"}
                 else None
             ),
@@ -4197,6 +4251,7 @@ def build_architect_prompt(
     learned_lessons: Optional[list[dict[str, Any]]] = None,
     aspect_ratio: str = "16:9",
     recent_creative_history: Optional[list[dict[str, Any]]] = None,
+    style_playbook: Optional[dict[str, Any]] = None,
 ) -> str:
     """Storyboard/design pass: a director plans structure and visuals before any narration is written."""
     motion_guidance = ""
@@ -4237,6 +4292,9 @@ def build_architect_prompt(
         topic=topic,
         target="architect",
     )
+    style_playbook_block = format_style_playbook_for_prompt(style_playbook, target="architect")
+    if style_playbook_block:
+        style_playbook_block += " "
     brief = (
         _format_brief(audience, key_points, tone)
         + _format_spine(spine_template)
@@ -4244,6 +4302,7 @@ def build_architect_prompt(
         + _format_three_pilot_guidance(three_pilot_enabled)
         + archetype_guidance
         + creative_history_block
+        + style_playbook_block
         + motion_guidance
         + shorts_guidance
         + format_lessons_for_prompt(learned_lessons)
@@ -4431,6 +4490,7 @@ def generate_video_blueprint(
     learned_lessons: Optional[list[dict[str, Any]]] = None,
     aspect_ratio: str = "16:9",
     recent_creative_history: Optional[list[dict[str, Any]]] = None,
+    style_playbook: Optional[dict[str, Any]] = None,
 ) -> Optional[dict[str, Any]]:
     """Run the architect pass. Returns None (single-pass fallback) on any failure."""
     if not ARCHITECT_ENABLED:
@@ -4441,7 +4501,8 @@ def generate_video_blueprint(
                                     intake_plan=intake_plan, evidence_brief=evidence_brief,
                                     motion_enabled=motion_enabled, diagram_engine=diagram_engine,
                                     learned_lessons=learned_lessons, aspect_ratio=aspect_ratio,
-                                    recent_creative_history=recent_creative_history)
+                                    recent_creative_history=recent_creative_history,
+                                    style_playbook=style_playbook)
     candidates = get_script_candidates(openai_api_key, model_override=model_override) if model_override else get_script_candidates(openai_api_key)
     for client, model, _provider in candidates:
         try:
@@ -4522,6 +4583,7 @@ def build_prompt(
     learned_lessons: Optional[list[dict[str, Any]]] = None,
     aspect_ratio: str = "16:9",
     recent_creative_history: Optional[list[dict[str, Any]]] = None,
+    style_playbook: Optional[dict[str, Any]] = None,
 ) -> str:
     catalog = compact_claim_catalog(claim_catalog)
     is_short = normalize_aspect_ratio(aspect_ratio) == "9:16"
@@ -4563,12 +4625,16 @@ def build_prompt(
             topic=topic,
             target="architect",
         )
+    single_pass_style = format_style_playbook_for_prompt(style_playbook, target="architect")
+    if single_pass_style:
+        single_pass_style += " "
     brief = (
         _format_brief(audience, key_points, tone)
         + _format_spine(spine_template)
         + _format_visual_focus(visual_focus)
         + _format_three_pilot_guidance(three_pilot_enabled)
         + single_pass_history
+        + single_pass_style
         + policy_guidance
         + format_lessons_for_prompt(learned_lessons)
         + intake_brief
@@ -6794,6 +6860,22 @@ def _creative_history_db_path(job_dir: Path) -> Optional[Path]:
     return None
 
 
+def _style_playbook_db_path(job_dir: Optional[Path] = None) -> Optional[Path]:
+    override = os.environ.get("VIDEO_FACTORY_STYLE_PLAYBOOK_PATH", "").strip()
+    if override:
+        return Path(override)
+    if job_dir is None:
+        return DATA_DIR / "_memory" / "style_playbook.sqlite"
+    try:
+        parent = job_dir.parent.resolve()
+        data_root = DATA_DIR.resolve()
+        if parent == data_root or (job_dir.name.startswith("job_") and str(parent) != "/tmp"):
+            return parent / "_memory" / "style_playbook.sqlite"
+    except Exception:
+        return None
+    return None
+
+
 def _run_gate1_verification_loop(
     job_id: str,
     job_dir: Path,
@@ -7118,6 +7200,17 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         )
                     except Exception:
                         recent_creative_history = []
+                active_style_playbook: dict[str, Any] = {}
+                style_db = _style_playbook_db_path(job_dir)
+                if style_db is not None:
+                    try:
+                        active_style_playbook = get_active_style_playbook(
+                            style_db,
+                            request_category="",
+                            format_cohort=requested_aspect_ratio,
+                        )
+                    except Exception:
+                        active_style_playbook = {}
                 llm_triage_caller = _run_decision_llm_triage(
                     topic,
                     audience=str(request_meta.get("audience", "")),
@@ -7127,12 +7220,11 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     api_key=openai_api_key,
                     model_override=requested_script_model,
                 )
-                decision_plan = decide_video_plan(
-                    topic,
-                    audience=str(request_meta.get("audience", "")),
-                    key_points=request_meta.get("key_points"),
-                    tone=str(request_meta.get("tone", "")),
-                    overrides={
+                decision_kwargs: dict[str, Any] = {
+                    "audience": str(request_meta.get("audience", "")),
+                    "key_points": request_meta.get("key_points"),
+                    "tone": str(request_meta.get("tone", "")),
+                    "overrides": {
                         "target_duration_seconds": requested_seconds or None,
                         "spine_template": effective_spine,
                         "visual_focus": effective_visual_focus,
@@ -7145,14 +7237,26 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         "three_pilot_enabled": explicit_three_true,
                         "render_drawio_diagrams": explicit_drawio_true,
                     },
-                    constraints={
+                    "constraints": {
                         "draft": draft,
                         "seed_sources": request_meta.get("seed_sources") or [],
                         "default_research_enabled": bool(RESEARCH_ENABLED or TAVILY_API_KEY),
                     },
-                    llm_caller=llm_triage_caller,
-                    recent_creative_history=recent_creative_history,
-                )
+                    "llm_caller": llm_triage_caller,
+                    "recent_creative_history": recent_creative_history,
+                }
+                if active_style_playbook.get("patterns"):
+                    decision_kwargs["style_playbook"] = active_style_playbook
+                decision_plan = decide_video_plan(topic, **decision_kwargs)
+                if style_db is not None and decision_plan.get("request_category"):
+                    try:
+                        active_style_playbook = get_active_style_playbook(
+                            style_db,
+                            request_category=str(decision_plan.get("request_category") or ""),
+                            format_cohort=requested_aspect_ratio,
+                        )
+                    except Exception:
+                        pass
                 _atomic_write_json(job_dir / "decision_plan.json", decision_plan)
                 effective_design_system = str(
                     decision_plan.get("effective_design_system")
@@ -7326,6 +7430,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     blueprint_kwargs["aspect_ratio"] = "9:16"
                 if recent_creative_history:
                     blueprint_kwargs["recent_creative_history"] = recent_creative_history
+                if active_style_playbook.get("patterns"):
+                    blueprint_kwargs["style_playbook"] = active_style_playbook
                 blueprint = generate_video_blueprint(
                     job_dir,
                     topic,
@@ -7373,6 +7479,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     prompt_kwargs["aspect_ratio"] = "9:16"
                 if not blueprint and recent_creative_history:
                     prompt_kwargs["recent_creative_history"] = recent_creative_history
+                if active_style_playbook.get("patterns"):
+                    prompt_kwargs["style_playbook"] = active_style_playbook
                 prompt = build_prompt(
                     topic,
                     duration_minutes,
@@ -8268,6 +8376,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             }
             if seo_audience:
                 seo_kwargs["audience"] = seo_audience
+            if active_style_playbook.get("patterns"):
+                seo_kwargs["style_playbook"] = active_style_playbook
             seo_metadata = build_seo_metadata(
                 composition_data, topic, duration_minutes, **seo_kwargs,
             )
@@ -8400,6 +8510,14 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 thumb_title, thumb_subtitle = select_thumbnail_copy(seo_metadata, composition_data, topic)
                 thumb_meta_result: dict[str, Any] = {}
                 effective_thumb_mode_arg = "remotion_template" if fixed_showcase else requested_thumbnail_mode
+                pref_thumb_layouts = (
+                    (active_style_playbook.get("merged_bias") or {}).get("preferred_thumbnail_layouts")
+                    if isinstance(active_style_playbook, dict)
+                    else None
+                )
+                thumb_extra_kwargs: dict[str, Any] = {}
+                if pref_thumb_layouts:
+                    thumb_extra_kwargs["preferred_thumbnail_layouts"] = list(pref_thumb_layouts)
                 thumbnail_path = generate_thumbnail(
                     job_dir,
                     selected_output,
@@ -8424,6 +8542,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         if isinstance(j, dict) and j.get("thumbnail_layout")
                     ],
                     meta_out=thumb_meta_result,
+                    **thumb_extra_kwargs,
                 )
 
                 # YouTube-specific export (higher quality, faststart, color grade, inline loudness + metadata)
@@ -9036,6 +9155,7 @@ def _run_topic_scout_sync(
             tavily_fn=effective_tavily_fn,
             llm_fn=effective_llm_fn,
             dry_run=dry_run,
+            style_db_path=_style_playbook_db_path(),
         )
     except TopicScoutError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
@@ -9054,6 +9174,137 @@ async def list_topics_endpoint(status: str = "candidate", limit: int = 50):
     except TopicScoutError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     return {"ok": True, **result}
+
+
+def _run_style_scout_sync(
+    req: StyleScoutRequest,
+    *,
+    api_key: Optional[str] = None,
+    http_get_fn=None,
+    thumb_fetch_fn=None,
+    thumb_analyze_fn=None,
+    llm_fn=None,
+) -> dict[str, Any]:
+    effective_yt_key = (api_key if api_key is not None else os.environ.get("YOUTUBE_API_KEY", "").strip() or YOUTUBE_API_KEY).strip()
+    if not effective_yt_key:
+        raise HTTPException(status_code=503, detail="youtube_api_key_not_configured")
+
+    effective_llm_fn = llm_fn
+    if effective_llm_fn is None and bool(getattr(req, "use_llm", True)) and OPENROUTER_API_KEY:
+        def effective_llm_fn(system_prompt: str, user_prompt: str) -> str:
+            client = make_openrouter_client(OPENROUTER_API_KEY)
+            response = _create_openrouter_completion(
+                client,
+                reasoning_effort=OPENROUTER_POLISH_REASONING_EFFORT,
+                model=OPENROUTER_POLISH_MODEL,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                response_format={"type": "json_object"},
+                max_tokens=1400,
+                temperature=0.2,
+            )
+            msg = response.choices[0].message if getattr(response, "choices", None) else None
+            return str(getattr(msg, "content", "") or "")
+
+    db_path = _style_playbook_db_path()
+    assert db_path is not None
+    try:
+        return run_youtube_style_scout(
+            db_path=db_path,
+            api_key=effective_yt_key,
+            max_quota_units=int(getattr(req, "max_quota_units", STYLE_DEFAULT_MAX_QUOTA_UNITS)),
+            allow_search=bool(getattr(req, "allow_search", False)),
+            use_llm=bool(getattr(req, "use_llm", True)),
+            dry_run=bool(getattr(req, "dry_run", False)),
+            auto_activate=getattr(req, "auto_activate", None),
+            min_views=int(getattr(req, "min_views", 5000)),
+            min_outlier_ratio=float(getattr(req, "min_outlier_ratio", 1.5)),
+            max_outliers=int(getattr(req, "max_outliers", 12)),
+            http_get_fn=http_get_fn,
+            thumb_fetch_fn=thumb_fetch_fn,
+            thumb_analyze_fn=thumb_analyze_fn,
+            llm_fn=effective_llm_fn,
+        )
+    except StyleScoutError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@app.post("/style/scout")
+async def scout_style_endpoint(req: Optional[StyleScoutRequest] = None):
+    payload = req or StyleScoutRequest()
+    return await asyncio.to_thread(_run_style_scout_sync, payload)
+
+
+@app.get("/style/playbook")
+async def list_style_playbook_endpoint(status: str = "all", scope: str = "all", limit: int = 50):
+    db_path = _style_playbook_db_path()
+    assert db_path is not None
+    try:
+        result = list_style_playbook(db_path, status_filter=status, scope_filter=scope, limit=limit)
+    except StyleScoutError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    yt_configured = bool(os.environ.get("YOUTUBE_API_KEY", "").strip() or YOUTUBE_API_KEY)
+    return {"ok": True, "youtube_api_configured": yt_configured, **result}
+
+
+@app.post("/style/patterns/{pattern_id}/action")
+async def style_pattern_action_endpoint(pattern_id: str, req: StylePatternActionRequest):
+    db_path = _style_playbook_db_path()
+    assert db_path is not None
+    try:
+        updated = apply_style_pattern_action(db_path, pattern_id, action=req.action)
+    except StyleScoutError as exc:
+        code = 404 if str(exc) == "pattern_not_found" else 422
+        raise HTTPException(status_code=code, detail=str(exc)) from None
+    return {"ok": True, "pattern": updated}
+
+
+@app.post("/style/settings")
+async def style_settings_endpoint(req: StyleSettingsRequest):
+    db_path = _style_playbook_db_path()
+    assert db_path is not None
+    try:
+        settings = update_style_playbook_settings(
+            db_path,
+            auto_activate_enabled=req.auto_activate_enabled,
+            auto_activate_threshold=req.auto_activate_threshold,
+            auto_activate_min_samples=req.auto_activate_min_samples,
+        )
+    except StyleScoutError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {"ok": True, "settings": settings}
+
+
+@app.get("/style/watchlist")
+async def list_style_watchlist_endpoint():
+    db_path = _style_playbook_db_path()
+    assert db_path is not None
+    try:
+        channels = list_style_watchlist(db_path)
+    except StyleScoutError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {"ok": True, "channels": channels}
+
+
+@app.post("/style/watchlist")
+async def manage_style_watchlist_endpoint(req: StyleWatchlistRequest):
+    db_path = _style_playbook_db_path()
+    assert db_path is not None
+    try:
+        result = manage_watchlist_channel(
+            db_path,
+            action=req.action,
+            identifier=req.identifier,
+            name=req.name,
+            category_focus=req.category_focus,
+            enabled=req.enabled,
+        )
+    except StyleScoutError as exc:
+        code = 404 if str(exc) == "watchlist_channel_not_found" else 422
+        raise HTTPException(status_code=code, detail=str(exc)) from None
+    return result
 
 
 @app.get("/subtitles/{job_id}")

@@ -1,0 +1,273 @@
+{
+  "id": "975a15f8-630f-53aa-9b50-6bf2ee60aa93",
+  "name": "Video Factory - YouTube Style Scout",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * 0"
+            }
+          ]
+        }
+      },
+      "id": "52184100-a166-5763-9bb6-671d62f11b22",
+      "name": "Weekly YouTube Style Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        160,
+        200
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "fa4b8751-6714-5f60-9415-f20e5bda1e38",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        160,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.2.2:50092/style/scout",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ max_quota_units: 300, allow_search: true, use_llm: true }) }}",
+        "options": {
+          "timeout": 180000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "57c18034-e9fe-59b4-a63e-8ed8fabb5e2f",
+      "name": "Scout YouTube Packaging Styles",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        420,
+        280
+      ],
+      "retryOnFail": false,
+      "notes": "Official YouTube Data API v3 packaging & style scout (zero yt-dlp, <=29-day raw observation TTL). Scores watchlist/search outlier videos, runs ephemeral local ffmpeg+tesseract thumbnail geometry analysis, and saves sanitized style patterns in _memory/style_playbook.sqlite for review in Studio.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Array.isArray($json.patterns) && $json.patterns.length > 0 }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "5075c923-4f4e-54fd-a03b-e741fa1ecec0",
+      "name": "Has New Patterns?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        680,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.2.2:50094/internal/notify/telegram",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-Bridge-Token",
+              "value": "__N8N_BRIDGE_TOKEN__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n    event: \"style_digest\",\n    run_id: $node[\"Scout YouTube Packaging Styles\"].json.run_id || \"\",\n    channels_checked: Number($node[\"Scout YouTube Packaging Styles\"].json.channels_checked || 0),\n    videos_analyzed: Number($node[\"Scout YouTube Packaging Styles\"].json.videos_analyzed || 0),\n    outliers_found: Number($node[\"Scout YouTube Packaging Styles\"].json.outliers_found || 0),\n    quota_units_used: Number($node[\"Scout YouTube Packaging Styles\"].json.quota_units_used || 0),\n    patterns: Array.isArray($node[\"Scout YouTube Packaging Styles\"].json.patterns) ? $node[\"Scout YouTube Packaging Styles\"].json.patterns : []\n  }) }}",
+        "options": {
+          "timeout": 20000,
+          "allowUnauthorizedCerts": false,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "0fe631d9-7cdf-573a-8b81-5ba2008b227a",
+      "name": "Send Telegram Style Digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        940,
+        180
+      ],
+      "retryOnFail": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "5271db16-92f3-5c3a-941a-26e1b97b5190",
+              "name": "run_id",
+              "type": "string",
+              "value": "={{ String($node[\"Scout YouTube Packaging Styles\"].json.run_id || \"\") }}"
+            },
+            {
+              "id": "e6d6ea3d-4764-5d0b-9731-b2055c1dc02f",
+              "name": "channels_checked",
+              "type": "number",
+              "value": "={{ Number($node[\"Scout YouTube Packaging Styles\"].json.channels_checked || 0) }}"
+            },
+            {
+              "id": "b9987a10-0061-5aaf-978b-29b27d802182",
+              "name": "videos_analyzed",
+              "type": "number",
+              "value": "={{ Number($node[\"Scout YouTube Packaging Styles\"].json.videos_analyzed || 0) }}"
+            },
+            {
+              "id": "7c2e652b-9e5d-5a04-ab61-312ccf512fe0",
+              "name": "outliers_found",
+              "type": "number",
+              "value": "={{ Number($node[\"Scout YouTube Packaging Styles\"].json.outliers_found || 0) }}"
+            },
+            {
+              "id": "57e5437a-f396-5297-8dfe-1fd612f5290c",
+              "name": "quota_units_used",
+              "type": "number",
+              "value": "={{ Number($node[\"Scout YouTube Packaging Styles\"].json.quota_units_used || 0) }}"
+            },
+            {
+              "id": "d2d919af-566d-5b47-bbc1-53a5ba842f70",
+              "name": "patterns_proposed",
+              "type": "number",
+              "value": "={{ Number($node[\"Scout YouTube Packaging Styles\"].json.patterns_proposed || 0) }}"
+            },
+            {
+              "id": "5adb54d0-0c25-500c-b9c5-b1db8c6a812b",
+              "name": "telegram_sent",
+              "type": "boolean",
+              "value": "={{ $json.sent === true }}"
+            }
+          ]
+        }
+      },
+      "id": "63d5f387-b851-57dc-8fee-4ecc81c79cb1",
+      "name": "Style Scout Summary",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1200,
+        280
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Weekly YouTube Style Schedule": {
+      "main": [
+        [
+          {
+            "node": "Scout YouTube Packaging Styles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Scout YouTube Packaging Styles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scout YouTube Packaging Styles": {
+      "main": [
+        [
+          {
+            "node": "Has New Patterns?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has New Patterns?": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Style Digest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Style Scout Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Telegram Style Digest": {
+      "main": [
+        [
+          {
+            "node": "Style Scout Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionTimeout": 300,
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}

@@ -907,6 +907,39 @@ class Handler(BaseHTTPRequestHandler):
             _proxy_factory_json(self, "GET", target, timeout=30)
             return
 
+        if parsed.path == "/style/playbook":
+            try:
+                qs = parse_qs(parsed.query, keep_blank_values=False)
+                params = {}
+                if "status" in qs and qs["status"]:
+                    raw_status = str(qs["status"][0]).strip().lower()
+                    if raw_status not in {"all", "candidate", "active", "pinned", "disabled", "enabled"}:
+                        raise BridgeRequestError("invalid status filter", 400)
+                    params["status"] = raw_status
+                if "scope" in qs and qs["scope"]:
+                    raw_scope = str(qs["scope"][0]).strip().lower()
+                    if raw_scope not in {"all", "title", "hook", "pacing", "thumbnail", "design_system"}:
+                        raise BridgeRequestError("invalid scope filter", 400)
+                    params["scope"] = raw_scope
+                if "limit" in qs and qs["limit"]:
+                    try:
+                        limit_val = int(str(qs["limit"][0]).strip())
+                    except ValueError:
+                        raise BridgeRequestError("invalid limit", 400) from None
+                    if not 1 <= limit_val <= 200:
+                        raise BridgeRequestError("limit must be between 1 and 200", 400)
+                    params["limit"] = str(limit_val)
+                target = f"/style/playbook?{urlencode(params)}" if params else "/style/playbook"
+            except BridgeRequestError as exc:
+                _json_response(self, HTTPStatus(exc.status_code), {"ok": False, "error": str(exc)})
+                return
+            _proxy_factory_json(self, "GET", target, timeout=30)
+            return
+
+        if parsed.path == "/style/watchlist":
+            _proxy_factory_json(self, "GET", "/style/watchlist", timeout=30)
+            return
+
         if parsed.path.startswith("/videojob/status/"):
             if parsed.query or "?" in self.path:
                 _preview_status(self, parsed.path, parsed.query)
@@ -971,6 +1004,30 @@ class Handler(BaseHTTPRequestHandler):
                 _json_response(self, HTTPStatus(exc.status_code), {"ok": False, "error": str(exc)})
                 return
             _proxy_factory_json(self, "POST", "/topics/scout", scout_body, timeout=180)
+            return
+
+        if parsed.path == "/style/scout":
+            try:
+                style_body: dict[str, Any] = {}
+                for int_key, low, high in (
+                    ("max_quota_units", 1, 600),
+                    ("min_views", 100, 10_000_000),
+                    ("max_outliers", 1, 25),
+                ):
+                    if int_key in body and body[int_key] is not None:
+                        val = body[int_key]
+                        if isinstance(val, bool) or type(val) is not int or not low <= val <= high:
+                            raise BridgeRequestError(f"{int_key} must be an integer between {low} and {high}", 400)
+                        style_body[int_key] = val
+                for bool_key in ("allow_search", "use_llm", "dry_run", "auto_activate"):
+                    if bool_key in body and body[bool_key] is not None:
+                        if type(body[bool_key]) is not bool:
+                            raise BridgeRequestError(f"{bool_key} must be a boolean", 400)
+                        style_body[bool_key] = body[bool_key]
+            except BridgeRequestError as exc:
+                _json_response(self, HTTPStatus(exc.status_code), {"ok": False, "error": str(exc)})
+                return
+            _proxy_factory_json(self, "POST", "/style/scout", style_body, timeout=180)
             return
 
         if parsed.path == "/videojob/requeue":

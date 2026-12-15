@@ -48,6 +48,7 @@ OPENROUTER_API_KEY=""
 OPENAI_API_KEY=""
 VIDEO_FACTORY_OPENAI_TTS_MODEL=""
 TAVILY_API_KEY=""
+YOUTUBE_API_KEY=""
 TELEGRAM_BOT_TOKEN=""
 TELEGRAM_CHAT_ID=""
 ZEROCLAW_TELEGRAM_CHAT_ID=""
@@ -60,6 +61,7 @@ while IFS= read -r line; do
     OPENAI_API_KEY) OPENAI_API_KEY="${value}" ;;
     VIDEO_FACTORY_OPENAI_TTS_MODEL) VIDEO_FACTORY_OPENAI_TTS_MODEL="${value}" ;;
     TAVILY_API_KEY) TAVILY_API_KEY="${value}" ;;
+    YOUTUBE_API_KEY) YOUTUBE_API_KEY="${value}" ;;
     TELEGRAM_BOT_TOKEN) TELEGRAM_BOT_TOKEN="${value}" ;;
     TELEGRAM_CHAT_ID) TELEGRAM_CHAT_ID="${value}" ;;
     ZEROCLAW_TELEGRAM_CHAT_ID) ZEROCLAW_TELEGRAM_CHAT_ID="${value}" ;;
@@ -85,6 +87,10 @@ fi
 if [[ -n "${TAVILY_API_KEY}" ]]; then
   printf 'TAVILY_API_KEY=%s\n' "${TAVILY_API_KEY}" >> "${TMP_ENV}"
   printf 'VIDEO_FACTORY_RESEARCH=true\n' >> "${TMP_ENV}"
+fi
+# Optional read-only YouTube Data API v3 key for Style & Packaging Scout.
+if [[ -n "${YOUTUBE_API_KEY}" ]]; then
+  printf 'YOUTUBE_API_KEY=%s\n' "${YOUTUBE_API_KEY}" >> "${TMP_ENV}"
 fi
 mv "${TMP_ENV}" "${ENV_FILE}"
 chmod 640 "${ENV_FILE}"

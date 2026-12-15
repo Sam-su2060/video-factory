@@ -22,6 +22,7 @@ from .creative_history import (
     format_creative_history_for_prompt,
 )
 from .intake import REQUEST_CATEGORIES, classify_video_request, extract_clean_subject
+from .youtube_style_scout import format_style_playbook_for_prompt
 
 DECISION_SCHEMA_VERSION = 1
 DECISION_ENGINE_VERSION = "decision-v1"
@@ -382,6 +383,7 @@ def build_decision_triage_prompt(
     tone: str = "",
     requested_duration_seconds: int = 0,
     recent_creative_history: Optional[list[dict[str, Any]]] = None,
+    style_playbook: Optional[dict[str, Any]] = None,
 ) -> str:
     """Build a compact JSON-only Stage 0 Director Triage prompt for a fast LLM."""
     kp_list = key_points if isinstance(key_points, list) else ([str(key_points)] if key_points else [])
@@ -408,6 +410,9 @@ def build_decision_triage_prompt(
         formatted = format_creative_history_for_prompt(constraints, target="decision")
         if formatted:
             history_block = "\n" + formatted
+    style_block = format_style_playbook_for_prompt(style_playbook, target="decision")
+    if style_block:
+        history_block += "\n" + style_block
     return (
         "You are the Stage 0 Decision Engine for a technical YouTube video pipeline. "
         "Analyze the user's request and decide the optimal production configuration BEFORE research and scripting.\n"
@@ -469,6 +474,7 @@ def validate_decision_plan(
     overrides: Optional[dict[str, Any]] = None,
     constraints: Optional[dict[str, Any]] = None,
     recent_creative_history: Optional[list[dict[str, Any]]] = None,
+    style_playbook: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Validate optional LLM triage output and enforce deterministic policy & override rules."""
     ovr = dict(overrides or {})
@@ -599,6 +605,30 @@ def validate_decision_plan(
     exp_design = str(ovr.get("design_system") or "").strip().lower()
     eff_design = exp_design if exp_design in VALID_DESIGN_SYSTEMS else rec_design
     overridden["design_system"] = bool(exp_design and exp_design in VALID_DESIGN_SYSTEMS)
+
+    style_bias = (
+        style_playbook.get("merged_bias")
+        if isinstance(style_playbook, dict) and isinstance(style_playbook.get("merged_bias"), dict)
+        else {}
+    )
+    has_active_style = bool(
+        isinstance(style_playbook, dict)
+        and isinstance(style_playbook.get("patterns"), list)
+        and style_playbook["patterns"]
+    )
+    if style_bias and not used_llm:
+        if not overridden["design_system"]:
+            for pref_ds in style_bias.get("preferred_design_systems") or []:
+                if pref_ds in VALID_DESIGN_SYSTEMS:
+                    eff_design = pref_ds
+                    policy_notes.append("style_playbook_design_bias")
+                    break
+        if not overridden["theme_palette"]:
+            for pref_pal in style_bias.get("preferred_palettes") or []:
+                if pref_pal in VALID_THEME_PALETTES and pref_pal:
+                    eff_theme = pref_pal
+                    policy_notes.append("style_playbook_palette_bias")
+                    break
 
     palette_rotated = False
     design_rotated = False
@@ -773,6 +803,8 @@ def validate_decision_plan(
     }
     if recent_creative_history:
         result["creative_variety_applied"] = bool(palette_rotated or design_rotated)
+    if has_active_style:
+        result["style_playbook_applied"] = True
     return result
 
 
@@ -786,6 +818,7 @@ def decide_video_plan(
     constraints: Optional[dict[str, Any]] = None,
     llm_caller: Optional[Callable[[str], Any]] = None,
     recent_creative_history: Optional[list[dict[str, Any]]] = None,
+    style_playbook: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Run Stage 0 deterministic analysis, optional fast LLM triage, and policy validation."""
     signals = analyze_topic_signals(topic, audience=audience, key_points=key_points, tone=tone)
@@ -800,6 +833,7 @@ def decide_video_plan(
             tone=tone,
             requested_duration_seconds=int(req_dur) if isinstance(req_dur, int) else 0,
             recent_creative_history=recent_creative_history,
+            style_playbook=style_playbook,
         )
         try:
             raw_llm = llm_caller(prompt)
@@ -811,4 +845,5 @@ def decide_video_plan(
         overrides=overrides,
         constraints=constraints,
         recent_creative_history=recent_creative_history,
+        style_playbook=style_playbook,
     )

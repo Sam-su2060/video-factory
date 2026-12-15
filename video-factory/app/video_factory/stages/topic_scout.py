@@ -27,6 +27,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 from .intake import classify_video_request, extract_clean_subject
+from .youtube_style_scout import get_youtube_demand_boost
 
 TOPIC_SCOUT_SCHEMA_VERSION = 1
 DEFAULT_COVERED_COOLDOWN_DAYS = 45
@@ -1281,6 +1282,7 @@ def run_topic_scout(
     tavily_fn: Optional[Callable[..., list[dict[str, Any]]]] = None,
     llm_fn: Optional[Callable[[str, str], str]] = None,
     dry_run: bool = False,
+    style_db_path: Optional[Path | str] = None,
 ) -> dict[str, Any]:
     """Fetch trending AI topics, deduplicate against ledger + jobs in 3 layers, and store top candidates."""
     path = _validate_safe_db_path(db_path)
@@ -1346,6 +1348,27 @@ def run_topic_scout(
 
     fetched_count = len(raw_items)
     clusters = _build_clusters(raw_items, active_urls, active_ext_ids, now_dt)
+
+    # Optional read-only YouTube demand validation boost (0 API calls; fresh local observations only)
+    if style_db_path is not None:
+        yt_boosted = 0
+        for c in clusters:
+            try:
+                yt_demand = get_youtube_demand_boost(
+                    style_db_path,
+                    title=c["title"],
+                    canonical_entity=c["canonical_entity"],
+                    now_utc=now_dt,
+                )
+            except Exception:
+                yt_demand = {"boost": 0, "matched_outliers": 0, "top_appeal_score": 0, "top_outlier_ratio": 0.0}
+            if yt_demand.get("boost", 0) > 0:
+                c["heuristic_score"] = min(100, int(c["heuristic_score"]) + int(yt_demand["boost"]))
+                c["youtube_demand"] = yt_demand
+                yt_boosted += 1
+        if yt_boosted > 0:
+            clusters.sort(key=lambda c: (-c["heuristic_score"], -len(c["sources"]), c["title"]))
+            source_stats["youtube_demand_cache"] = {"ok": True, "boosted_clusters": yt_boosted}
 
     # Layer 2: deterministic entity+angle + high-overlap filter against blocking history
     layer2_clusters = [

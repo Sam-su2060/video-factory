@@ -47,6 +47,15 @@ from video_factory.stages.topic_scout import (
     mark_topic_short_queued,
     record_manual_job_topic,
 )
+from video_factory.stages.youtube_style_scout import (
+    PATTERN_ID_RE,
+    StyleScoutError,
+    apply_pattern_action as apply_style_pattern_action,
+    list_style_playbook,
+    list_watchlist as list_style_watchlist,
+    manage_watchlist_channel,
+    update_playbook_settings as update_style_playbook_settings,
+)
 
 
 DEFAULT_HOST = "127.0.0.1"
@@ -1117,6 +1126,13 @@ def _topic_db_path(srv: StudioHTTPServer) -> Path:
     return srv.job_reader.data_root / "_memory" / "topics.sqlite"
 
 
+def _style_db_path(srv: StudioHTTPServer) -> Path:
+    override = os.environ.get("VIDEO_FACTORY_STYLE_PLAYBOOK_PATH", "").strip()
+    if override:
+        return Path(override)
+    return srv.job_reader.data_root / "_memory" / "style_playbook.sqlite"
+
+
 def _format_duration_label(seconds: Any) -> str:
     val = _bounded_number(seconds, max_val=86400)
     if val is None:
@@ -1133,8 +1149,33 @@ def _build_telegram_caption(
     public_url: str,
 ) -> tuple[str, str]:
     event = str(payload.get("event") or "completed").strip().lower()
-    if event not in {"completed", "failed", "topic_digest"}:
+    if event not in {"completed", "failed", "topic_digest", "style_digest"}:
         raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_telegram_event")
+
+    if event == "style_digest":
+        style_url = f"{public_url.rstrip('/')}/#style-playbook"
+        lines = ["<b>YouTube Style Playbook Digest</b>"]
+        ch_n = payload.get("channels_checked")
+        vid_n = payload.get("videos_analyzed")
+        out_n = payload.get("outliers_found")
+        quota_n = payload.get("quota_units_used")
+        if type(vid_n) is int and type(out_n) is int:
+            q_lbl = f" · <b>Quota:</b> {quota_n}u" if type(quota_n) is int else ""
+            c_lbl = f"{ch_n} ch / " if type(ch_n) is int else ""
+            lines.append(f"<b>Analyzed:</b> {c_lbl}{vid_n} videos · <b>Outliers:</b> {out_n}{q_lbl}")
+        patterns = payload.get("patterns")
+        if isinstance(patterns, list):
+            for idx, item in enumerate(patterns[:5], start=1):
+                if not isinstance(item, dict):
+                    continue
+                rule = str(item.get("rule_text") or "").strip()
+                if not rule:
+                    continue
+                scope = str(item.get("scope") or "style").strip()
+                st = str(item.get("status") or "candidate").strip()
+                lines.append(f"{idx}. [{html.escape(scope[:16])}/{html.escape(st[:12])}] {html.escape(rule[:120])}")
+        lines.append(f'<a href="{html.escape(style_url, quote=True)}">Review Style Playbook in Studio</a>')
+        return "\n".join(lines)[:900], style_url
 
     if event == "topic_digest":
         topics_url = f"{public_url.rstrip('/')}/#topics"
@@ -1616,6 +1657,49 @@ STUDIO_HTML = """<!doctype html>
         <div class="subtitle" id="topics-run-meta" style="margin-top:6px;">Scheduled discovery queue deduplicated across feeds and existing jobs.</div>
         <div class="status-msg" id="topics-status" style="margin-top:6px;"></div>
         <div class="topic-list" id="topic-list"></div>
+      </div>
+
+      <div class="card" id="style-playbook">
+        <div class="row" style="justify-content:space-between;">
+          <div class="row">
+            <h2 class="section-title" style="margin:0;">YouTube Style Playbook</h2>
+            <span class="badge" id="style-count-badge">0 active</span>
+          </div>
+          <div class="row">
+            <select id="style-filter" style="width:auto;padding:6px 10px;font-size:12px;">
+              <option value="all">All</option>
+              <option value="candidate">Pending Review</option>
+              <option value="enabled">Active &amp; Pinned</option>
+              <option value="disabled">Disabled</option>
+            </select>
+            <button type="button" class="btn primary sm" id="btn-scout-style">Scout Styles</button>
+            <button type="button" class="btn secondary sm" id="btn-refresh-style">Refresh</button>
+          </div>
+        </div>
+        <div class="subtitle" id="style-run-meta" style="margin-top:6px;">API-only packaging &amp; thumbnail telemetry (zero yt-dlp, 29-day observation TTL).</div>
+        <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center;">
+          <label class="row" style="gap:6px;font-size:12px;cursor:pointer;">
+            <input type="checkbox" id="chk-style-auto-activate" />
+            <span>Auto-activate high-confidence patterns (&ge;</span>
+          </label>
+          <input type="number" id="inp-style-threshold" min="60" max="95" value="80" style="width:62px;padding:4px 6px;font-size:12px;" />
+          <span style="font-size:12px;color:var(--muted);">, min samples</span>
+          <input type="number" id="inp-style-min-samples" min="2" max="20" value="3" style="width:54px;padding:4px 6px;font-size:12px;" />
+          <span style="font-size:12px;color:var(--muted);">)</span>
+          <button type="button" class="btn secondary sm" id="btn-save-style-settings">Save Policy</button>
+        </div>
+        <div class="status-msg" id="style-status" style="margin-top:6px;"></div>
+        <div class="topic-list" id="style-pattern-list" style="margin-top:8px;"></div>
+        <details id="style-watchlist-details" style="margin-top:10px;">
+          <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--accent);">Reference Channel Watchlist (<span id="style-watchlist-count">0</span>)</summary>
+          <div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap;">
+            <input type="text" id="inp-watchlist-id" placeholder="@handle or UC... channel ID" style="flex:1;min-width:170px;padding:6px 8px;font-size:12px;" />
+            <input type="text" id="inp-watchlist-name" placeholder="Label (optional)" style="width:140px;padding:6px 8px;font-size:12px;" />
+            <button type="button" class="btn primary sm" id="btn-watchlist-add">Add</button>
+            <button type="button" class="btn secondary sm" id="btn-watchlist-reset">Reset Defaults</button>
+          </div>
+          <div id="style-watchlist-list" style="display:grid;gap:6px;margin-top:8px;"></div>
+        </details>
       </div>
 
       <div class="card">
@@ -3074,11 +3158,295 @@ document.getElementById("topic-filter").onchange = (ev) => {
 document.getElementById("btn-scout-topics").onclick = () => runTopicScout();
 document.getElementById("btn-refresh-topics").onclick = () => refreshTopics().catch(() => {});
 
+let activeStyleFilter = "all";
+
+function renderStylePlaybook(data) {
+  const listEl = document.getElementById("style-pattern-list");
+  const badgeEl = document.getElementById("style-count-badge");
+  const metaEl = document.getElementById("style-run-meta");
+  const counts = (data && data.counts) || {};
+  const activeCount = Number(counts.active || 0) + Number(counts.pinned || 0);
+  const candCount = Number(counts.candidate || 0);
+  badgeEl.textContent = `${activeCount} active · ${candCount} pending`;
+
+  const settings = (data && data.settings) || {};
+  document.getElementById("chk-style-auto-activate").checked = Boolean(settings.auto_activate_enabled);
+  if (settings.auto_activate_threshold) {
+    document.getElementById("inp-style-threshold").value = String(settings.auto_activate_threshold);
+  }
+  if (settings.auto_activate_min_samples) {
+    document.getElementById("inp-style-min-samples").value = String(settings.auto_activate_min_samples);
+  }
+
+  const lastRun = data && data.last_run;
+  const freshObs = Number((data && data.fresh_observations_count) || 0);
+  const apiReady = data && data.youtube_api_configured !== false;
+  if (lastRun) {
+    metaEl.textContent =
+      `Last scout: ${fmtTime(lastRun.created_at)} · ${lastRun.channels_checked || 0} ch / ${lastRun.videos_analyzed || 0} videos · ` +
+      `${lastRun.outliers_found || 0} outliers · ${lastRun.quota_units_used || 0} quota units · ${freshObs} fresh obs (<=29d TTL)`;
+  } else {
+    metaEl.textContent = apiReady
+      ? `No style scout runs yet · ${Number((data && data.watchlist_count) || 0)} watchlist channels ready (API-only, <=29d TTL).`
+      : "Provision YOUTUBE_API_KEY in BWS to enable live YouTube Style Scout runs (zero yt-dlp).";
+  }
+
+  const patterns = (data && Array.isArray(data.patterns)) ? data.patterns : [];
+  listEl.innerHTML = "";
+  if (!patterns.length) {
+    const empty = document.createElement("div");
+    empty.className = "subtitle";
+    empty.textContent = "No style patterns in this filter yet.";
+    listEl.appendChild(empty);
+    return;
+  }
+  for (const pat of patterns) {
+    const card = document.createElement("div");
+    card.className = "topic-item";
+
+    const top = document.createElement("div");
+    top.className = "row";
+    top.style.justifyContent = "space-between";
+    const metaBadges = document.createElement("div");
+    metaBadges.className = "badges";
+    for (const [label, cls] of [
+      [pat.status || "candidate", pat.status === "pinned" || pat.status === "active" ? "ok" : (pat.status === "disabled" ? "err" : "warn")],
+      [pat.scope || "style", ""],
+      [pat.request_category || "*", ""],
+      [`conf ${pat.confidence || 0}`, ""],
+      [`n=${pat.sample_size || 0}`, ""],
+    ]) {
+      const b = document.createElement("span");
+      b.className = "badge" + (cls ? " " + cls : "");
+      b.textContent = label;
+      metaBadges.appendChild(b);
+    }
+    top.appendChild(metaBadges);
+    card.appendChild(top);
+
+    const ruleEl = document.createElement("div");
+    ruleEl.style.fontSize = "13px";
+    ruleEl.style.marginTop = "6px";
+    ruleEl.textContent = pat.rule_text || "";
+    card.appendChild(ruleEl);
+
+    const actions = document.createElement("div");
+    actions.className = "row";
+    actions.style.marginTop = "8px";
+    actions.style.gap = "6px";
+    for (const [act, lbl, btnCls] of [
+      ["approve", "Approve", "btn primary sm"],
+      ["pin", "Pin", "btn secondary sm"],
+      ["disable", "Disable", "btn secondary sm"],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = btnCls;
+      b.textContent = lbl;
+      if ((act === "approve" && pat.status === "active") || (act === "pin" && pat.status === "pinned") || (act === "disable" && pat.status === "disabled")) {
+        b.disabled = true;
+      }
+      b.onclick = () => stylePatternAction(pat.pattern_id, act);
+      actions.appendChild(b);
+    }
+    card.appendChild(actions);
+    listEl.appendChild(card);
+  }
+}
+
+function renderStyleWatchlist(channels) {
+  const listEl = document.getElementById("style-watchlist-list");
+  const countEl = document.getElementById("style-watchlist-count");
+  const rows = Array.isArray(channels) ? channels : [];
+  countEl.textContent = String(rows.length);
+  listEl.innerHTML = "";
+  if (!rows.length) {
+    const empty = document.createElement("div");
+    empty.className = "subtitle";
+    empty.textContent = "Watchlist is empty. Add a @handle / UC... ID or click Reset Defaults.";
+    listEl.appendChild(empty);
+    return;
+  }
+  for (const ch of rows) {
+    const row = document.createElement("div");
+    row.className = "row";
+    row.style.justifyContent = "space-between";
+    row.style.padding = "6px 8px";
+    row.style.borderRadius = "8px";
+    row.style.background = "rgba(15,23,42,0.45)";
+
+    const left = document.createElement("div");
+    left.style.fontSize = "12px";
+    const idLabel = ch.handle || ch.channel_id || ch.channel_key;
+    left.textContent = `${ch.name || idLabel} (${idLabel})` + (ch.median_views ? ` · med ${ch.median_views.toLocaleString()} views` : "");
+    row.appendChild(left);
+
+    const right = document.createElement("div");
+    right.className = "row";
+    right.style.gap = "6px";
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "btn secondary sm";
+    toggleBtn.textContent = ch.enabled ? "Pause" : "Enable";
+    toggleBtn.onclick = () => watchlistAction("toggle", ch.channel_key);
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn secondary sm";
+    delBtn.textContent = "Remove";
+    delBtn.onclick = () => watchlistAction("remove", ch.channel_key);
+    right.appendChild(toggleBtn);
+    right.appendChild(delBtn);
+    row.appendChild(right);
+    listEl.appendChild(row);
+  }
+}
+
+async function refreshStylePlaybook() {
+  const statusEl = document.getElementById("style-status");
+  try {
+    const [pbResp, wlResp] = await Promise.all([
+      fetch("/api/style/playbook?status=" + encodeURIComponent(activeStyleFilter)),
+      fetch("/api/style/watchlist"),
+    ]);
+    const pbData = await pbResp.json();
+    if (pbResp.ok) {
+      renderStylePlaybook(pbData);
+    } else {
+      statusEl.textContent = "Style playbook unavailable: " + (pbData.error || pbResp.status);
+    }
+    if (wlResp.ok) {
+      const wlData = await wlResp.json();
+      renderStyleWatchlist(wlData.channels || []);
+    }
+  } catch (_err) {
+    statusEl.textContent = "Failed to load style playbook.";
+  }
+}
+
+async function runStyleScout() {
+  const statusEl = document.getElementById("style-status");
+  const btn = document.getElementById("btn-scout-style");
+  btn.disabled = true;
+  statusEl.textContent = "Scouting YouTube watchlist outliers (API-only, local ffmpeg+tesseract)...";
+  try {
+    const resp = await fetch("/api/style/scout", {
+      method: "POST",
+      headers: STUDIO_HEADERS,
+      body: JSON.stringify({ max_quota_units: 300, allow_search: false, use_llm: true })
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      statusEl.textContent = "Style scout failed: " + (data.error || data.detail || resp.status);
+      return;
+    }
+    statusEl.textContent = `Style scout complete: ${data.outliers_found || 0} outliers, ${data.patterns_proposed || 0} patterns (${data.quota_units_used || 0} quota units).`;
+    await refreshStylePlaybook();
+  } catch (_err) {
+    statusEl.textContent = "Style scout request failed.";
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function stylePatternAction(patternId, action) {
+  const statusEl = document.getElementById("style-status");
+  try {
+    const resp = await fetch(`/api/style/patterns/${encodeURIComponent(patternId)}/action`, {
+      method: "POST",
+      headers: STUDIO_HEADERS,
+      body: JSON.stringify({ action })
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      statusEl.textContent = "Pattern update failed: " + (data.error || resp.status);
+      return;
+    }
+    statusEl.textContent = `Pattern ${patternId} updated (${action}).`;
+    await refreshStylePlaybook();
+  } catch (_err) {
+    statusEl.textContent = "Pattern action request failed.";
+  }
+}
+
+async function saveStyleSettings() {
+  const statusEl = document.getElementById("style-status");
+  const enabled = document.getElementById("chk-style-auto-activate").checked;
+  const threshold = parseInt(document.getElementById("inp-style-threshold").value, 10);
+  const minSamples = parseInt(document.getElementById("inp-style-min-samples").value, 10);
+  try {
+    const resp = await fetch("/api/style/settings", {
+      method: "POST",
+      headers: STUDIO_HEADERS,
+      body: JSON.stringify({
+        auto_activate_enabled: enabled,
+        auto_activate_threshold: threshold,
+        auto_activate_min_samples: minSamples,
+      })
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      statusEl.textContent = "Failed to save style policy: " + (data.error || resp.status);
+      return;
+    }
+    statusEl.textContent = enabled
+      ? `Auto-activation enabled (>= ${data.settings.auto_activate_threshold}, n>=${data.settings.auto_activate_min_samples}).`
+      : "Manual review mode enabled (new patterns require Approve).";
+    await refreshStylePlaybook();
+  } catch (_err) {
+    statusEl.textContent = "Failed to save style policy.";
+  }
+}
+
+async function watchlistAction(action, identifier = "") {
+  const statusEl = document.getElementById("style-status");
+  const payload = { action };
+  if (action === "add") {
+    payload.identifier = document.getElementById("inp-watchlist-id").value.trim();
+    payload.name = document.getElementById("inp-watchlist-name").value.trim();
+    if (!payload.identifier) {
+      statusEl.textContent = "Enter a @handle or UC... channel ID first.";
+      return;
+    }
+  } else if (identifier) {
+    payload.identifier = identifier;
+  }
+  try {
+    const resp = await fetch("/api/style/watchlist", {
+      method: "POST",
+      headers: STUDIO_HEADERS,
+      body: JSON.stringify(payload)
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      statusEl.textContent = "Watchlist update failed: " + (data.error || resp.status);
+      return;
+    }
+    if (action === "add") {
+      document.getElementById("inp-watchlist-id").value = "";
+      document.getElementById("inp-watchlist-name").value = "";
+    }
+    statusEl.textContent = `Watchlist updated (${action}).`;
+    await refreshStylePlaybook();
+  } catch (_err) {
+    statusEl.textContent = "Watchlist request failed.";
+  }
+}
+
+document.getElementById("style-filter").onchange = (ev) => {
+  activeStyleFilter = ev.target.value || "all";
+  refreshStylePlaybook().catch(() => {});
+};
+document.getElementById("btn-scout-style").onclick = () => runStyleScout();
+document.getElementById("btn-refresh-style").onclick = () => refreshStylePlaybook().catch(() => {});
+document.getElementById("btn-save-style-settings").onclick = () => saveStyleSettings();
+document.getElementById("btn-watchlist-add").onclick = () => watchlistAction("add");
+document.getElementById("btn-watchlist-reset").onclick = () => watchlistAction("reset_defaults");
+
 (async function boot() {
   await loadDefaults();
   const initialJob = parseJobIdFromPath();
   if (initialJob) selectedJobId = initialJob;
-  await Promise.all([refreshJobs(), refreshTopics().catch(() => {})]);
+  await Promise.all([refreshJobs(), refreshTopics().catch(() => {}), refreshStylePlaybook().catch(() => {})]);
   if (initialJob) await selectJob(initialJob, false);
 })().catch(() => { document.getElementById("studio-meta").textContent = "Failed to load Studio API"; });
 </script>
@@ -3435,6 +3803,44 @@ class StudioHandler(BaseHTTPRequestHandler):
                     item["live_short_job_status"] = short_detail["status"]
                     item["live_short_job_stage"] = short_detail["stage"]
             self._send_json(HTTPStatus.OK, {"ok": True, **result})
+            return
+
+        if path == "/api/style/playbook":
+            qs = parse_qs(parsed.query, keep_blank_values=False)
+            status_filter = (qs.get("status", ["all"])[0] or "all").strip().lower()
+            scope_filter = (qs.get("scope", ["all"])[0] or "all").strip().lower()
+            raw_limit = (qs.get("limit", ["50"])[0] or "50").strip()
+            try:
+                limit_val = int(raw_limit)
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_limit"})
+                return
+            try:
+                result = list_style_playbook(
+                    _style_db_path(srv),
+                    status_filter=status_filter,
+                    scope_filter=scope_filter,
+                    limit=limit_val,
+                )
+            except StyleScoutError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+            except (OSError, sqlite3.Error):
+                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "style_store_unavailable"})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, **result})
+            return
+
+        if path == "/api/style/watchlist":
+            try:
+                channels = list_style_watchlist(_style_db_path(srv))
+            except StyleScoutError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+            except (OSError, sqlite3.Error):
+                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "style_store_unavailable"})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, "channels": channels})
             return
 
         logs_match = re.fullmatch(r"/api/jobs/(job_[0-9a-f]{8})/logs", path)
@@ -4034,9 +4440,92 @@ class StudioHandler(BaseHTTPRequestHandler):
             text_html=text_html,
             preview_url=preview_url,
             thumbnail_path=thumb_path,
-            button_text="Review Topics in Studio" if event_name == "topic_digest" else "Open Tailnet Preview",
+            button_text=(
+                "Review Topics in Studio"
+                if event_name == "topic_digest"
+                else ("Review Style Playbook in Studio" if event_name == "style_digest" else "Open Tailnet Preview")
+            ),
         )
         self._send_json(HTTPStatus.OK, result)
+
+    def _handle_style_scout(self, body: dict[str, Any]) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        scout_payload: dict[str, Any] = {}
+        for int_key, low, high in (
+            ("max_quota_units", 1, 600),
+            ("min_views", 100, 10_000_000),
+            ("max_outliers", 1, 25),
+        ):
+            if int_key in body and body[int_key] is not None:
+                val = body[int_key]
+                if isinstance(val, bool) or type(val) is not int or not low <= val <= high:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"invalid_{int_key}"})
+                    return
+                scout_payload[int_key] = val
+        for key in ("allow_search", "use_llm", "dry_run", "auto_activate"):
+            if key in body and body[key] is not None:
+                if type(body[key]) is not bool:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"invalid_{key}"})
+                    return
+                scout_payload[key] = body[key]
+        status_code, resp_payload = _post_factory_json(
+            f"{srv.video_factory_url}/style/scout",
+            scout_payload,
+            bridge_token=srv.bridge_token,
+            timeout=180.0,
+        )
+        self._send_json(status_code, resp_payload)
+
+    def _handle_style_pattern_action(self, pattern_id: str, body: dict[str, Any]) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        action = str(body.get("action") or "").strip().lower()
+        try:
+            updated = apply_style_pattern_action(_style_db_path(srv), pattern_id, action=action)
+        except StyleScoutError as exc:
+            status = HTTPStatus.NOT_FOUND if str(exc) == "pattern_not_found" else HTTPStatus.BAD_REQUEST
+            self._send_json(status, {"ok": False, "error": str(exc)})
+            return
+        except (OSError, sqlite3.Error):
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "style_store_unavailable"})
+            return
+        self._send_json(HTTPStatus.OK, {"ok": True, "pattern": updated})
+
+    def _handle_style_settings(self, body: dict[str, Any]) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        try:
+            updated = update_style_playbook_settings(
+                _style_db_path(srv),
+                auto_activate_enabled=body.get("auto_activate_enabled"),
+                auto_activate_threshold=body.get("auto_activate_threshold"),
+                auto_activate_min_samples=body.get("auto_activate_min_samples"),
+            )
+        except StyleScoutError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+        except (OSError, sqlite3.Error):
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "style_store_unavailable"})
+            return
+        self._send_json(HTTPStatus.OK, {"ok": True, "settings": updated})
+
+    def _handle_style_watchlist(self, body: dict[str, Any]) -> None:
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        try:
+            res = manage_watchlist_channel(
+                _style_db_path(srv),
+                action=str(body.get("action") or ""),
+                identifier=str(body.get("identifier") or ""),
+                name=str(body.get("name") or ""),
+                category_focus=str(body.get("category_focus") or "model_release"),
+                enabled=body.get("enabled"),
+            )
+        except StyleScoutError as exc:
+            status = HTTPStatus.NOT_FOUND if str(exc) == "watchlist_channel_not_found" else HTTPStatus.BAD_REQUEST
+            self._send_json(status, {"ok": False, "error": str(exc)})
+            return
+        except (OSError, sqlite3.Error):
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "style_store_unavailable"})
+            return
+        self._send_json(HTTPStatus.OK, res)
 
     def _handle_topics_scout(self, body: dict[str, Any]) -> None:
         srv: StudioHTTPServer = self.server  # type: ignore[assignment]
@@ -4283,7 +4772,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         if not self._require_csrf():
             return
 
-        allow_empty = path in {"/api/defaults/reset", "/api/telegram/test", "/api/topics/scout"} or bool(
+        allow_empty = path in {"/api/defaults/reset", "/api/telegram/test", "/api/topics/scout", "/api/style/scout"} or bool(
             re.fullmatch(r"/api/topics/topic_[0-9a-f]{12}/generate", path)
             or re.fullmatch(r"/api/jobs/job_[0-9a-f]{8}/(short|retry)", path)
         )
@@ -4291,6 +4780,23 @@ class StudioHandler(BaseHTTPRequestHandler):
             body = self._read_json_body(allow_empty=allow_empty)
         except RequestValidationError as exc:
             self._send_json(exc.status, {"ok": False, "error": exc.reason})
+            return
+
+        if path == "/api/style/scout":
+            self._handle_style_scout(body)
+            return
+        style_pat_match = re.fullmatch(r"/api/style/patterns/(pat_[0-9a-f]{12})/action", path)
+        if style_pat_match:
+            self._handle_style_pattern_action(style_pat_match.group(1), body)
+            return
+        if path.startswith("/api/style/patterns/") and path.endswith("/action"):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_pattern_id"})
+            return
+        if path == "/api/style/settings":
+            self._handle_style_settings(body)
+            return
+        if path == "/api/style/watchlist":
+            self._handle_style_watchlist(body)
             return
 
         if path == "/api/topics/scout":

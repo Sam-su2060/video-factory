@@ -191,6 +191,7 @@ def resolve_thumbnail_layout(
     audience_profile: str = "",
     hero_data: dict[str, Any] | None = None,
     recent_layouts: list[str] | None = None,
+    preferred_layouts: list[str] | None = None,
 ) -> str:
     """Resolve which TopicThumbnailStill layout archetype to render, rotating via recent_layouts."""
     eff = (effective_mode or "").strip().lower()
@@ -208,8 +209,6 @@ def resolve_thumbnail_layout(
             natural_layout = "split_vs"
         else:
             natural_layout = "data_hero"
-        if not recent_layouts:
-            return natural_layout
         eligible: list[str] = [natural_layout]
         raw_avail = (hero_data or {}).get("available_layouts")
         if isinstance(raw_avail, list):
@@ -220,6 +219,18 @@ def resolve_thumbnail_layout(
         for universal in ("editorial_poster", "bold_banner"):
             if universal not in eligible:
                 eligible.append(universal)
+        clean_prefs = [
+            str(p or "").strip().lower()
+            for p in (preferred_layouts or [])
+            if str(p or "").strip().lower() in eligible
+        ]
+        if clean_prefs:
+            # Reorder eligible candidates so approved style playbook layouts are favored first,
+            # while still honoring creative_history anti-repetition rotation below.
+            eligible = [*dict.fromkeys(clean_prefs), *[x for x in eligible if x not in clean_prefs]]
+            natural_layout = eligible[0]
+        if not recent_layouts:
+            return natural_layout
         chosen, _ = choose_novel_thumbnail_layout(eligible, natural_layout, recent_layouts=recent_layouts)
         return chosen
     req = (requested_mode or "").strip().lower()
