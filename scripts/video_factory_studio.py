@@ -3182,8 +3182,9 @@ function renderStylePlaybook(data) {
   const freshObs = Number((data && data.fresh_observations_count) || 0);
   const apiReady = data && data.youtube_api_configured !== false;
   if (lastRun) {
+    const runTs = String(lastRun.created_at || "").replace("T", " ").replace("Z", " UTC");
     metaEl.textContent =
-      `Last scout: ${fmtTime(lastRun.created_at)} · ${lastRun.channels_checked || 0} ch / ${lastRun.videos_analyzed || 0} videos · ` +
+      `Last scout: ${runTs} · ${lastRun.channels_checked || 0} ch / ${lastRun.videos_analyzed || 0} videos · ` +
       `${lastRun.outliers_found || 0} outliers · ${lastRun.quota_units_used || 0} quota units · ${freshObs} fresh obs (<=29d TTL)`;
   } else {
     metaEl.textContent = apiReady
@@ -3311,6 +3312,9 @@ async function refreshStylePlaybook() {
     const pbData = await pbResp.json();
     if (pbResp.ok) {
       renderStylePlaybook(pbData);
+      if (statusEl.textContent.startsWith("Failed to load") || statusEl.textContent.startsWith("Style playbook unavailable")) {
+        statusEl.textContent = "";
+      }
     } else {
       statusEl.textContent = "Style playbook unavailable: " + (pbData.error || pbResp.status);
     }

@@ -552,15 +552,32 @@ class TestYouTubeStyleScoutWave3Surface(unittest.TestCase):
         studio = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(studio)
 
-        # Verify inline <script> passes node --check
+        # Verify inline <script> passes node --check AND renderStylePlaybook executes cleanly with last_run
         scripts = _re.findall(r"<script>([\s\S]*?)</script>", studio.STUDIO_HTML)
         self.assertTrue(scripts)
+        joined_js = "\n".join(scripts)
         with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
-            tf.write("\n".join(scripts))
+            tf.write(joined_js)
             js_path = Path(tf.name)
         try:
             chk = subprocess.run(["node", "--check", str(js_path)], capture_output=True, text=True, check=False)
             self.assertEqual(chk.returncode, 0, msg=chk.stderr)
+            # Execute renderStylePlaybook + renderStyleWatchlist in vm with a minimal DOM stub
+            smoke_js = (
+                "const vm = require('vm'); const fs = require('fs');\n"
+                "const src = fs.readFileSync(process.argv[1], 'utf8');\n"
+                "const fnMatch = src.match(/function renderStylePlaybook\\([\\s\\S]*?\\nfunction renderStyleWatchlist\\([\\s\\S]*?\\n\\}\\n/);\n"
+                "if (!fnMatch) throw new Error('renderStylePlaybook/renderStyleWatchlist not found');\n"
+                "const els = {};\n"
+                "const mk = () => ({ textContent: '', innerHTML: '', value: '', checked: false, style: {}, className: '', children: [], appendChild(c){ this.children.push(c); } });\n"
+                "const doc = { getElementById(id){ return (els[id] = els[id] || mk()); }, createElement(){ return mk(); } };\n"
+                "const ctx = { document: doc, stylePatternAction(){}, watchlistAction(){} };\n"
+                "vm.runInNewContext(fnMatch[0] + '\\nrenderStylePlaybook({counts:{candidate:1,active:0,pinned:0},settings:{auto_activate_enabled:false,auto_activate_threshold:80,auto_activate_min_samples:3},fresh_observations_count:12,last_run:{created_at:\"2026-12-16T00:00:20Z\",channels_checked:8,videos_analyzed:120,outliers_found:12,quota_units_used:19},patterns:[{pattern_id:\"pat_111111111111\",status:\"candidate\",scope:\"thumbnail\",request_category:\"*\",confidence:90,sample_size:12,rule_text:\"Use 3 bold words.\"}]});\\nrenderStyleWatchlist([{channel_key:\"handle:@fireship\",handle:\"@fireship\",name:\"Fireship\",median_views:250000,enabled:true}]);', ctx);\n"
+                "if (!els['style-run-meta'].textContent.includes('2026-12-16 00:00:20 UTC')) throw new Error('bad meta: ' + els['style-run-meta'].textContent);\n"
+                "if (els['style-pattern-list'].children.length !== 1) throw new Error('expected 1 rendered pattern');\n"
+            )
+            run_smoke = subprocess.run(["node", "-e", smoke_js, str(js_path)], capture_output=True, text=True, check=False)
+            self.assertEqual(run_smoke.returncode, 0, msg=run_smoke.stderr)
         finally:
             js_path.unlink(missing_ok=True)
 
