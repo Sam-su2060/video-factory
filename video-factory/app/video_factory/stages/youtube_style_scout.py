@@ -370,6 +370,7 @@ def init_style_playbook_store(
                     video_id TEXT PRIMARY KEY,
                     channel_key TEXT NOT NULL DEFAULT '',
                     channel_id TEXT NOT NULL DEFAULT '',
+                    video_title TEXT NOT NULL DEFAULT '',
                     format_cohort TEXT NOT NULL,
                     request_category TEXT NOT NULL,
                     published_at TEXT NOT NULL,
@@ -388,6 +389,9 @@ def init_style_playbook_store(
                 )
                 """
             )
+            obs_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(youtube_observations)").fetchall()}
+            if "video_title" not in obs_cols:
+                conn.execute("ALTER TABLE youtube_observations ADD COLUMN video_title TEXT NOT NULL DEFAULT ''")
             conn.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_yt_obs_expires
@@ -1849,6 +1853,7 @@ def run_youtube_style_scout(
             "video_id": vid,
             "channel_key": ckey,
             "channel_id": cid,
+            "video_title": _clean_short_label(snippet.get("title") or "", 140),
             "format_cohort": score["format_cohort"],
             "request_category": title_metrics["request_category"],
             "published_at": _format_utc(pub_dt) if pub_dt else now_iso,
@@ -1959,16 +1964,17 @@ def run_youtube_style_scout(
                     conn.execute(
                         """
                         INSERT OR REPLACE INTO youtube_observations (
-                            video_id, channel_key, channel_id, format_cohort, request_category,
+                            video_id, channel_key, channel_id, video_title, format_cohort, request_category,
                             published_at, fetched_at, expires_at, duration_seconds, view_count,
                             outlier_ratio, views_per_hour, engagement_rate, appeal_score,
                             topic_tokens_json, pacing_metrics_json, title_metrics_json, thumbnail_metrics_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             out["video_id"],
                             out["channel_key"],
                             out["channel_id"],
+                            out.get("video_title", ""),
                             out["format_cohort"],
                             out["request_category"],
                             out["published_at"],
@@ -2177,6 +2183,7 @@ def list_style_playbook(
         return {
             "schema_version": STYLE_SCOUT_SCHEMA_VERSION,
             "patterns": [],
+            "observations": [],
             "counts": empty_counts,
             "settings": get_playbook_settings(path),
             "watchlist_count": len(DEFAULT_WATCHLIST_CHANNELS),
@@ -2219,7 +2226,58 @@ def list_style_playbook(
         obs_cnt = int(
             conn.execute("SELECT COUNT(*) FROM youtube_observations WHERE expires_at > ?", (now_iso,)).fetchone()[0]
         )
+        obs_rows = conn.execute(
+            """
+            SELECT o.*,
+                   COALESCE(w.name, '') AS channel_name,
+                   COALESCE(w.handle, '') AS channel_handle
+            FROM youtube_observations o
+            LEFT JOIN watchlist_channels w
+              ON (o.channel_key <> '' AND o.channel_key = w.channel_key)
+              OR (o.channel_id <> '' AND o.channel_id = w.channel_id)
+            WHERE o.expires_at > ?
+            ORDER BY o.appeal_score DESC, o.outlier_ratio DESC, o.published_at DESC
+            LIMIT 15
+            """,
+            (now_iso,),
+        ).fetchall()
         run_row = conn.execute("SELECT * FROM style_scout_runs ORDER BY created_at DESC LIMIT 1").fetchone()
+
+    observations: list[dict[str, Any]] = []
+    for orow in obs_rows:
+        vid = str(orow["video_id"] or "").strip()
+        if VIDEO_ID_RE.fullmatch(vid) is None:
+            continue
+        row_keys = set(orow.keys())
+        try:
+            t_meta = json.loads(orow["thumbnail_metrics_json"] or "{}")
+        except (TypeError, ValueError):
+            t_meta = {}
+        try:
+            p_meta = json.loads(orow["pacing_metrics_json"] or "{}")
+        except (TypeError, ValueError):
+            p_meta = {}
+        observations.append({
+            "video_id": vid,
+            "watch_url": f"https://www.youtube.com/watch?v={vid}",
+            "video_title": str(orow["video_title"] or "").strip() if "video_title" in row_keys else "",
+            "channel_name": str(orow["channel_name"] or "").strip(),
+            "channel_handle": str(orow["channel_handle"] or "").strip(),
+            "format_cohort": str(orow["format_cohort"] or "16:9"),
+            "request_category": str(orow["request_category"] or ""),
+            "duration_seconds": int(orow["duration_seconds"] or 0),
+            "view_count": int(orow["view_count"] or 0),
+            "outlier_ratio": round(float(orow["outlier_ratio"] or 0.0), 2),
+            "appeal_score": int(orow["appeal_score"] or 0),
+            "inferred_layout": str(t_meta.get("inferred_layout") or ""),
+            "canvas_mode": str(t_meta.get("canvas_mode") or ""),
+            "thumb_word_count": int(t_meta.get("thumb_word_count") or 0),
+            "chapter_count": int(p_meta.get("chapter_count") or 0),
+            "hook_duration_seconds": p_meta.get("hook_duration_seconds"),
+            "avg_chapter_seconds": p_meta.get("avg_chapter_seconds"),
+            "published_at": str(orow["published_at"] or ""),
+            "expires_at": str(orow["expires_at"] or ""),
+        })
 
     last_run = None
     if run_row is not None:
@@ -2243,6 +2301,7 @@ def list_style_playbook(
     return {
         "schema_version": STYLE_SCOUT_SCHEMA_VERSION,
         "patterns": [_row_to_pattern_dict(r) for r in rows],
+        "observations": observations,
         "counts": counts,
         "settings": settings,
         "watchlist_count": wl_cnt,

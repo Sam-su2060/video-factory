@@ -1690,6 +1690,11 @@ STUDIO_HTML = """<!doctype html>
         </div>
         <div class="status-msg" id="style-status" style="margin-top:6px;"></div>
         <div class="topic-list" id="style-pattern-list" style="margin-top:8px;"></div>
+        <details id="style-obs-details" style="margin-top:10px;">
+          <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--accent);">Scouted Outlier Videos &mdash; Preview on YouTube (<span id="style-obs-count">0</span>)</summary>
+          <div class="subtitle" style="margin-top:4px;">Safe official YouTube watch links &amp; local telemetry for the videos behind these patterns (auto-purged within 29 days).</div>
+          <div id="style-obs-list" style="display:grid;gap:6px;margin-top:8px;"></div>
+        </details>
         <details id="style-watchlist-details" style="margin-top:10px;">
           <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--accent);">Reference Channel Watchlist (<span id="style-watchlist-count">0</span>)</summary>
           <div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap;">
@@ -3199,6 +3204,7 @@ function renderStylePlaybook(data) {
     empty.className = "subtitle";
     empty.textContent = "No style patterns in this filter yet.";
     listEl.appendChild(empty);
+    renderStyleObservations((data && data.observations) || []);
     return;
   }
   for (const pat of patterns) {
@@ -3231,6 +3237,34 @@ function renderStylePlaybook(data) {
     ruleEl.textContent = pat.rule_text || "";
     card.appendChild(ruleEl);
 
+    const bias = pat.structured_bias || {};
+    const biasChips = [];
+    if (Array.isArray(bias.preferred_thumbnail_layouts) && bias.preferred_thumbnail_layouts.length) {
+      biasChips.push("thumb layouts: " + bias.preferred_thumbnail_layouts.join(", "));
+    }
+    if (Array.isArray(bias.preferred_design_systems) && bias.preferred_design_systems.length) {
+      biasChips.push("design: " + bias.preferred_design_systems.join(", "));
+    }
+    if (Array.isArray(bias.preferred_palettes) && bias.preferred_palettes.length) {
+      biasChips.push("palette: " + bias.preferred_palettes.join(", "));
+    }
+    if (bias.preferred_canvas_mode) biasChips.push("canvas: " + bias.preferred_canvas_mode);
+    if (bias.max_thumbnail_words) biasChips.push("thumb <= " + bias.max_thumbnail_words + "w");
+    if (bias.target_hook_seconds) biasChips.push("hook <= " + bias.target_hook_seconds + "s");
+    if (bias.target_section_seconds) biasChips.push("section ~" + bias.target_section_seconds + "s");
+    if (biasChips.length) {
+      const biasRow = document.createElement("div");
+      biasRow.className = "badges";
+      biasRow.style.marginTop = "6px";
+      for (const chip of biasChips) {
+        const cb = document.createElement("span");
+        cb.className = "pill";
+        cb.textContent = chip;
+        biasRow.appendChild(cb);
+      }
+      card.appendChild(biasRow);
+    }
+
     const actions = document.createElement("div");
     actions.className = "row";
     actions.style.marginTop = "8px";
@@ -3251,6 +3285,84 @@ function renderStylePlaybook(data) {
       actions.appendChild(b);
     }
     card.appendChild(actions);
+    listEl.appendChild(card);
+  }
+  renderStyleObservations((data && data.observations) || []);
+}
+
+function renderStyleObservations(observations) {
+  const listEl = document.getElementById("style-obs-list");
+  const countEl = document.getElementById("style-obs-count");
+  if (!listEl || !countEl) return;
+  const rows = Array.isArray(observations) ? observations : [];
+  countEl.textContent = String(rows.length);
+  listEl.innerHTML = "";
+  if (!rows.length) {
+    const empty = document.createElement("div");
+    empty.className = "subtitle";
+    empty.textContent = "No fresh outlier observations yet. Click Scout Styles to scan your watchlist.";
+    listEl.appendChild(empty);
+    return;
+  }
+  for (const obs of rows) {
+    const vid = String(obs.video_id || "").trim();
+    const validVid = /^[A-Za-z0-9_-]{11}$/.test(vid);
+    const card = document.createElement("div");
+    card.className = "row";
+    card.style.justifyContent = "space-between";
+    card.style.alignItems = "flex-start";
+    card.style.gap = "8px";
+    card.style.padding = "8px 10px";
+    card.style.borderRadius = "8px";
+    card.style.background = "rgba(15,23,42,0.45)";
+
+    const left = document.createElement("div");
+    left.style.flex = "1";
+    left.style.minWidth = "180px";
+    const titleDiv = document.createElement("div");
+    titleDiv.style.fontSize = "12.5px";
+    titleDiv.style.fontWeight = "600";
+    const chLabel = obs.channel_name || obs.channel_handle || "YouTube";
+    titleDiv.textContent = obs.video_title ? `${obs.video_title}` : `${chLabel} · Video ${vid}`;
+    left.appendChild(titleDiv);
+
+    const subDiv = document.createElement("div");
+    subDiv.className = "subtitle";
+    subDiv.style.fontSize = "11.5px";
+    const durSec = Number(obs.duration_seconds || 0);
+    const durLbl = durSec >= 60 ? `${Math.floor(durSec / 60)}m ${String(durSec % 60).padStart(2, "0")}s` : `${durSec}s`;
+    const viewsLbl = Number(obs.view_count || 0).toLocaleString();
+    subDiv.textContent = `${chLabel} · ${viewsLbl} views · ${obs.outlier_ratio || 0}x median · ${durLbl} · ${obs.format_cohort || "16:9"}`;
+    left.appendChild(subDiv);
+
+    const chips = document.createElement("div");
+    chips.className = "badges";
+    chips.style.marginTop = "4px";
+    const chipItems = [
+      `appeal ${obs.appeal_score || 0}/100`,
+      obs.inferred_layout ? `layout: ${obs.inferred_layout}` : "",
+      obs.canvas_mode ? `canvas: ${obs.canvas_mode}` : "",
+      obs.thumb_word_count ? `thumb ${obs.thumb_word_count}w` : "",
+      obs.chapter_count ? `${obs.chapter_count} ch` + (obs.avg_chapter_seconds ? ` (~${obs.avg_chapter_seconds}s)` : "") : "",
+    ].filter(Boolean);
+    for (const cText of chipItems) {
+      const sp = document.createElement("span");
+      sp.className = "pill";
+      sp.textContent = cText;
+      chips.appendChild(sp);
+    }
+    left.appendChild(chips);
+    card.appendChild(left);
+
+    if (validVid) {
+      const link = document.createElement("a");
+      link.className = "btn secondary sm";
+      link.href = `https://www.youtube.com/watch?v=${vid}`;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = "Watch on YouTube";
+      card.appendChild(link);
+    }
     listEl.appendChild(card);
   }
 }

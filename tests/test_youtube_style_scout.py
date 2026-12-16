@@ -306,6 +306,17 @@ class TestYouTubeStyleScoutWave1(unittest.TestCase):
             active0 = get_active_style_playbook(db, request_category="head_to_head_comparison")
             self.assertEqual(active0["patterns"], [])
 
+            # Playbook list exposes fresh outlier videos with official watch URLs & titles before approval
+            pb_fresh = list_style_playbook(db, now_utc=now + timedelta(days=1))
+            self.assertEqual(len(pb_fresh["observations"]), 3)
+            obs0 = pb_fresh["observations"][0]
+            self.assertEqual(obs0["watch_url"], f"https://www.youtube.com/watch?v={obs0['video_id']}")
+            self.assertIn("DeepSeek V4 vs Claude 5", obs0["video_title"])
+            self.assertEqual(obs0["channel_name"], "Test AI")
+            # Expired observations (>29d) are excluded from preview too
+            pb_expired = list_style_playbook(db, now_utc=now + timedelta(days=OBSERVATION_TTL_DAYS + 1))
+            self.assertEqual(pb_expired["observations"], [])
+
             # Operator pins first pattern and disables second
             p0 = res1["patterns"][0]["pattern_id"]
             p1 = res1["patterns"][1]["pattern_id"]
@@ -562,19 +573,23 @@ class TestYouTubeStyleScoutWave3Surface(unittest.TestCase):
         try:
             chk = subprocess.run(["node", "--check", str(js_path)], capture_output=True, text=True, check=False)
             self.assertEqual(chk.returncode, 0, msg=chk.stderr)
-            # Execute renderStylePlaybook + renderStyleWatchlist in vm with a minimal DOM stub
+            # Execute renderStylePlaybook + renderStyleObservations + renderStyleWatchlist in vm with a minimal DOM stub
             smoke_js = (
                 "const vm = require('vm'); const fs = require('fs');\n"
                 "const src = fs.readFileSync(process.argv[1], 'utf8');\n"
                 "const fnMatch = src.match(/function renderStylePlaybook\\([\\s\\S]*?\\nfunction renderStyleWatchlist\\([\\s\\S]*?\\n\\}\\n/);\n"
                 "if (!fnMatch) throw new Error('renderStylePlaybook/renderStyleWatchlist not found');\n"
                 "const els = {};\n"
-                "const mk = () => ({ textContent: '', innerHTML: '', value: '', checked: false, style: {}, className: '', children: [], appendChild(c){ this.children.push(c); } });\n"
-                "const doc = { getElementById(id){ return (els[id] = els[id] || mk()); }, createElement(){ return mk(); } };\n"
+                "const mk = (tag='') => ({ tagName: tag, textContent: '', innerHTML: '', value: '', checked: false, href: '', target: '', rel: '', style: {}, className: '', children: [], appendChild(c){ this.children.push(c); } });\n"
+                "const doc = { getElementById(id){ return (els[id] = els[id] || mk('div')); }, createElement(t){ return mk(t); } };\n"
                 "const ctx = { document: doc, stylePatternAction(){}, watchlistAction(){} };\n"
-                "vm.runInNewContext(fnMatch[0] + '\\nrenderStylePlaybook({counts:{candidate:1,active:0,pinned:0},settings:{auto_activate_enabled:false,auto_activate_threshold:80,auto_activate_min_samples:3},fresh_observations_count:12,last_run:{created_at:\"2026-12-16T00:00:20Z\",channels_checked:8,videos_analyzed:120,outliers_found:12,quota_units_used:19},patterns:[{pattern_id:\"pat_111111111111\",status:\"candidate\",scope:\"thumbnail\",request_category:\"*\",confidence:90,sample_size:12,rule_text:\"Use 3 bold words.\"}]});\\nrenderStyleWatchlist([{channel_key:\"handle:@fireship\",handle:\"@fireship\",name:\"Fireship\",median_views:250000,enabled:true}]);', ctx);\n"
+                "vm.runInNewContext(fnMatch[0] + '\\nrenderStylePlaybook({counts:{candidate:1,active:0,pinned:0},settings:{auto_activate_enabled:false,auto_activate_threshold:80,auto_activate_min_samples:3},fresh_observations_count:12,last_run:{created_at:\"2026-12-16T00:00:20Z\",channels_checked:8,videos_analyzed:120,outliers_found:12,quota_units_used:19},patterns:[{pattern_id:\"pat_111111111111\",status:\"candidate\",scope:\"thumbnail\",request_category:\"*\",confidence:90,sample_size:12,rule_text:\"Use 3 bold words.\",structured_bias:{preferred_thumbnail_layouts:[\"bold_banner\"],max_thumbnail_words:3}}],observations:[{video_id:\"dQw4w9WgXcQ\",watch_url:\"https://www.youtube.com/watch?v=dQw4w9WgXcQ\",video_title:\"AI Benchmark Test\",channel_name:\"AI Explained\",duration_seconds:250,view_count:150000,outlier_ratio:4.2,appeal_score:85,format_cohort:\"16:9\",inferred_layout:\"bold_banner\",canvas_mode:\"dark\",thumb_word_count:3,chapter_count:5,avg_chapter_seconds:50}]});\\nrenderStyleWatchlist([{channel_key:\"handle:@fireship\",handle:\"@fireship\",name:\"Fireship\",median_views:250000,enabled:true}]);', ctx);\n"
                 "if (!els['style-run-meta'].textContent.includes('2026-12-16 00:00:20 UTC')) throw new Error('bad meta: ' + els['style-run-meta'].textContent);\n"
                 "if (els['style-pattern-list'].children.length !== 1) throw new Error('expected 1 rendered pattern');\n"
+                "if (els['style-obs-list'].children.length !== 1) throw new Error('expected 1 rendered outlier');\n"
+                "const obsCard = els['style-obs-list'].children[0];\n"
+                "const aLink = obsCard.children.find(c => c.tagName === 'a');\n"
+                "if (!aLink || aLink.href !== 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' || aLink.rel !== 'noopener noreferrer') throw new Error('missing safe watch link');\n"
             )
             run_smoke = subprocess.run(["node", "-e", smoke_js, str(js_path)], capture_output=True, text=True, check=False)
             self.assertEqual(run_smoke.returncode, 0, msg=run_smoke.stderr)
