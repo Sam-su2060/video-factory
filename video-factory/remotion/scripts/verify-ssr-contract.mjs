@@ -19,28 +19,25 @@ const require = createRequire(path.join(remotionDir, "package.json"));
 
 function collectSourceDigest() {
   const hash = crypto.createHash("sha256");
-  const roots = [
-    path.join(remotionDir, "src", "compositions", "AgentSkillsVideo.tsx"),
-    path.join(remotionDir, "src", "compositions", "ShortsVideo.tsx"),
-    path.join(remotionDir, "src", "fonts.ts"),
-    path.join(remotionDir, "src", "visualBeats.ts"),
-    path.join(remotionDir, "src", "theme", "tokens.ts"),
-  ];
-  for (const dirName of ["scenes", "components"]) {
-    const dirPath = path.join(remotionDir, "src", dirName);
-    if (fs.existsSync(dirPath)) {
-      for (const entry of fs.readdirSync(dirPath).sort()) {
-        if (entry.endsWith(".ts") || entry.endsWith(".tsx")) {
-          roots.push(path.join(dirPath, entry));
-        }
+  const srcRoot = path.join(remotionDir, "src");
+  const files = [];
+  const walk = (dirPath) => {
+    if (!fs.existsSync(dirPath)) return;
+    for (const entry of fs.readdirSync(dirPath, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      const fullPath = path.join(dirPath, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (entry.isFile() && (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx"))) {
+        files.push({ rel: path.relative(srcRoot, fullPath).split(path.sep).join("/"), fullPath });
       }
     }
-  }
-  for (const filePath of roots) {
-    if (fs.existsSync(filePath)) {
-      hash.update(filePath);
-      hash.update(fs.readFileSync(filePath));
-    }
+  };
+  walk(srcRoot);
+  files.sort((a, b) => a.rel.localeCompare(b.rel));
+  for (const { rel, fullPath } of files) {
+    hash.update(rel);
+    hash.update(fs.readFileSync(fullPath));
   }
   return hash.digest("hex").slice(0, 16);
 }
