@@ -48,6 +48,8 @@ def release_sources(repo):
         sources[f"capture/{name}"] = repo / "video-factory/capture" / name
     for name in ("videojob.py", "youtube-upload", "n8n_bridge.py", "kokoro_tts_service.py", "video_factory_studio.py", "check_preview_readiness.py", "assess_job_qc.py", "prune_video_factory_jobs.py", "drawio_diagram.py", "normalize_video_mix.py", "mix_video_assets.py", "prepare_video_attachments.py", "review_video_job.py", "prepare_review_digest.py", "preflight_video_delivery.py", "scout_topics.py", "select_topic.py"):
         sources[f"helpers/{name}"] = repo / "scripts" / name
+    for name in ("index.html", "studio.css", "studio.js"):
+        sources[f"helpers/studio_assets/{name}"] = repo / "scripts/studio_assets" / name
     for name in ("video-factory.service", "n8n-bridge.service", "kokoro-tts.service", "video-factory-studio.service", "video-factory-prune.service"):
         sources[f"systemd/{name}"] = repo / "systemd" / name
     for name in ("video-factory-start-render.json", "video-factory-run-and-preview.json", "video-factory-feature-preview.json", "video-factory-production.json", "video-factory-upload-approved.json", "video-factory-topic-scout.json", "video-factory-style-scout.json"):

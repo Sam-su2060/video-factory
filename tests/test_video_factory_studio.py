@@ -926,6 +926,21 @@ class VideoFactoryStudioTest(unittest.TestCase):
         self.assertEqual(b"", hbody)
         assert_base_security_headers(hhdrs, "HEAD /health")
 
+    def test_studio_static_assets_exist_and_js_checks_cleanly(self):
+        import shutil
+
+        for name in ("index.html", "studio.css", "studio.js"):
+            self.assertTrue((studio.STUDIO_ASSETS_DIR / name).is_file(), name)
+        node = shutil.which("node") or "/home/user3/.local/bin/node"
+        if Path(node).exists() or shutil.which("node"):
+            chk = subprocess.run(
+                [str(node), "--check", str(studio.STUDIO_ASSETS_DIR / "studio.js")],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(0, chk.returncode, chk.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

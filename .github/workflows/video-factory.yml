@@ -23,7 +23,32 @@ jobs:
       - run: python -m pip install --require-hashes -r video-factory/requirements.lock
       - run: npm ci --prefix video-factory/remotion --no-audit --no-fund
       - run: npm run typecheck --prefix video-factory/remotion
+      - run: node --check scripts/studio_assets/studio.js
+      - run: python scripts/check_memory_setup.py
       - run: PYTHONDONTWRITEBYTECODE=1 python -m unittest discover tests
       - run: VIDEO_FACTORY_REAL_ASGI_TESTS=1 PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -p test_video_factory_asgi.py
       - run: podman build --iidfile /tmp/opencode/video-factory.iid -f video-factory/build/Dockerfile video-factory
       - run: python tests/run_video_factory_container_check.py --image "$(cat /tmp/opencode/video-factory.iid)"
+
+  host-python-matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: video-factory/remotion/.node-version
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: mkdir -p /tmp/opencode
+      - run: npm ci --prefix video-factory/remotion --no-audit --no-fund --ignore-scripts
+      - run: npm run typecheck --prefix video-factory/remotion
+      - run: node --check scripts/studio_assets/studio.js
+      - run: python scripts/check_memory_setup.py
+      - run: TMPDIR=/tmp PYTHONDONTWRITEBYTECODE=1 python -W default -m unittest discover tests

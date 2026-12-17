@@ -47,6 +47,9 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("helpers/assess_job_qc.py", manifest["files"])
         self.assertIn("helpers/kokoro_tts_service.py", manifest["files"])
         self.assertIn("helpers/video_factory_studio.py", manifest["files"])
+        self.assertIn("helpers/studio_assets/index.html", manifest["files"])
+        self.assertIn("helpers/studio_assets/studio.css", manifest["files"])
+        self.assertIn("helpers/studio_assets/studio.js", manifest["files"])
         self.assertIn("systemd/kokoro-tts.service", manifest["files"])
         self.assertIn("systemd/video-factory-studio.service", manifest["files"])
         installed = subprocess.run([sys.executable, "-S", str(release / "helpers/check_preview_readiness.py"),

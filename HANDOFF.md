@@ -4,6 +4,11 @@
 
 - **Standing Authorization (Git Checkpoints, recorded 2026-12-14):** Operator authorized automatic local git commits for completed, verified, coherent tasks/checkpoints (including handoff/memory doc updates) without per-commit confirmation, while announcing scope/message/checks, staging explicit paths, scanning for secrets/unrelated changes, and preserving separate approval gates for `git push`, live deployment, publishing, activating timers, and deleting artifacts (see `PROJECT_MEMORY.md` → Operational Caveats & `AGENTS.md` → Git Checkpoints).
 
+- **2026-12-17 — Tier 3.1: Extracted Studio frontend assets (`scripts/studio_assets/`), migrated FastAPI `on_event` to `lifespan`, expanded CI Python matrix, and pushed `9788428` to `origin` via RAM-only BWS secret.**
+  - **Studio asset extraction (`scripts/studio_assets/{index.html,studio.css,studio.js}`, `scripts/video_factory_studio.py`, `scripts/video_factory_release.py`, `tests/test_video_factory_studio.py`, `tests/test_video_factory_release.py`):** Moved Studio's inline CSS/HTML/JS out of `video_factory_studio.py` (`5,143 -> 3,034` lines) into `scripts/studio_assets/` loaded via `_load_studio_html()` with exact byte-for-byte parity (`STUDIO_SCRIPT_SHA256 = gCmiXDeCVFU6IWigHRAC8oIDQwe0RQQtC/dTHUak86M=`), registered `helpers/studio_assets/*` in `video_factory_release.py`, and added native `node --check scripts/studio_assets/studio.js` test coverage.
+  - **FastAPI `lifespan` & CI matrix (`video-factory/app/video_factory/server.py`, `tests/test_video_style_server.py`, `.github/workflows/video-factory.yml`):** Replaced deprecated `@app.on_event("startup"/"shutdown")` with `@asynccontextmanager _app_lifespan` (verified via unit test) and added a `host-python-matrix` CI job testing Python `3.11`, `3.13`, and `3.14` plus Studio JS & memory checks.
+  - **GitHub push via BWS:** Recreated `Sam-su2060/video-factory` as SHA-1 with `Workflows: Read and write` PAT scope and pushed `professional-youtube-video-pipeline` (`9788428`, `3,289` objects) using `GITHUB_VIDEO_FACTORY_PAT` fetched purely in RAM (`systemd-run` `LoadCredentialEncrypted` → `tmpfs` `/run`).
+
 - **2026-12-17 — Live release `145f36aa6dc7fef180c93abe` (`f3caafe`): Deployed Tier 2 Studio CSP/security headers, `5073b73` 9:16 `CameraFrame` clipping fix, Tier 1 fixes, and cleaned ~777 MB of orphaned workspace artifacts.**
   - **Studio security hardening & workspace cleanup (`scripts/video_factory_studio.py`, `tests/test_video_factory_studio.py`, `docs/archive/*`):** Added `_send_security_headers()` emitting `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Permissions-Policy` across all Studio HTML/JSON/SVG/media/HEAD responses, strict `STUDIO_HTML_CSP` with computed `script-src 'sha256-...'` (no `'unsafe-inline'` in `script-src`), and sandboxed `STUDIO_SVG_CSP` on `/favicon.*` (`52/52` Studio/Scout/Wave3/Release tests pass). Removed untracked legacy directories (`video-factory/build/remotion`, `video-factory/overrides`, `video-factory/preview`, `ai-skills-files-and-their-usage.mp4`) and merged June worktree/branch `.worktrees/professional-youtube-video-pipeline-impl` (`/` free space improved `32G -> 33G`, `55%` used), and moved 9 historical root markdown docs into `docs/archive/`.
   - **Live deployment & checks (`145f36aa6dc7fef180c93abe`):** Staged and activated `/var/lib/video-factory/releases/145f36aa6dc7fef180c93abe` (`previous -> 4fb87b00f3ffb1cb09c795b1`, backup `/var/lib/video-factory/backups/20261217-172921-42727`, image `sha256:81c76ddeb21ecde9ac5ef7655c61a89b6d3ee832e828beb5877c9971f1f4b2be`), which automatically restarted and health-checked `video-factory.service`, `n8n-bridge.service`, and `video-factory-studio.service`. Confirmed all 6 services `active`, `check_preview_readiness.py --expected-release 145f36aa6dc7fef180c93abe --check-health` (`release_match=true`, `preliminary_checks_passed=true`, `active_jobs=0`, `unknown_jobs=0`, `drain=off`, factory/bridge/n8n `healthy`), live Studio `:50094/` headers (`Content-Security-Policy` SHA-256 script hash, `nosniff`, `DENY`, `no-referrer`) + `node --check` pass, and live container 9:16 SSR probe on `/app/data/job_18f2a36a/props.json` (`ok=true`, `ssr_status='pass'`, `sections_checked=4`, `beats_checked=10`, `anomalies=[]`). Rollback: `sudo env ROLLBACK=1 bash /home/user3/n8n_srv/scripts/deploy_video_factory_overrides.sh`.
@@ -142,32 +147,31 @@
   - `kokoro-tts.service` (`openclawsvc`, `:50093`, Tailnet Caddy `:50493`)
   - `n8n.service` (`user3`, Podman `n8nio/n8n:2.11.2`, `:5678`, Tailnet Caddy `:51443`)
   - `caddy.service` + `video-factory-secrets.service` (oneshot BWS loader into `/run/video-factory/*.env`)
-- **Git & Remote:** Branch `professional-youtube-video-pipeline` has `origin` configured (`https://github.com/Sam-su2060/video-factory.git`), audited cleanly (`0` blobs >5 MB, `0` leaked secrets in git history), awaiting PAT delivery for push.
+- **Git & Remote:** Branch `professional-youtube-video-pipeline` tracks `origin/professional-youtube-video-pipeline` (`https://github.com/Sam-su2060/video-factory.git`), pushed up to `9788428` via RAM-only BWS PAT (`GITHUB_VIDEO_FACTORY_PAT`); local Tier 3.1 commits remain unpushed/undeployed until approved.
 - **Host capacity:** `/` root filesystem has `33 GiB` available (`55%` used of `74 GiB`), after reclaiming ~777 MB of orphaned legacy workspace artifacts.
 
 ## Active Files
 
 - `video-factory/app/video_factory/server.py` & `stages/*` (canonical Python pipeline & SQLite `_memory/*` ledgers)
 - `video-factory/remotion/src/` & `video-factory/remotion/scripts/` (16:9 `AgentSkillsVideo`, 9:16 `ShortsVideo`, `TopicThumbnailStill`, SSR contract verifier)
-- `scripts/n8n_bridge.py`, `scripts/video_factory_studio.py`, `scripts/videojob.py`, `scripts/youtube-upload`, `scripts/kokoro_tts_service.py`
+- `scripts/n8n_bridge.py`, `scripts/video_factory_studio.py`, `scripts/studio_assets/*`, `scripts/videojob.py`, `scripts/youtube-upload`, `scripts/kokoro_tts_service.py`
 - `scripts/video_factory_release.py` & `scripts/deploy_video_factory_overrides.sh`
-- `workflows/*.json` & `scripts/build_*_workflow.py`
+- `.github/workflows/video-factory.yml`, `workflows/*.json` & `scripts/build_*_workflow.py`
 - `HANDOFF.md`, `VIDEO_FACTORY_HANDOFF.md`, `PROJECT_MEMORY.md`, `CLAUDE.md`
 - `docs/archive/` (relocated historical root review/progress markdown docs)
 
 ## Open Risks
 
-- **Unpushed remote branch (`origin`):** Local commits on `professional-youtube-video-pipeline` are ready for PAT-authenticated push to `https://github.com/Sam-su2060/video-factory.git`.
 - **Expired YouTube OAuth credential (`uM1kJq7q9N4HB3yG`):** Needs manual browser reconnect in n8n (and optionally publishing the Google Cloud OAuth app beyond 7-day Testing token expiry) before uploading videos such as `job_fd743b9e`.
 - **Automated upload QC & retention:** `QUALIFIED_PROFILES = {}` in `upload_qc.py` intentionally blocks unattended workflow uploads; `video-factory-prune.timer` remains disabled until retention rules are reviewed.
-- **Monolith size & runtime skew:** `server.py` (9.3k LOC), `video_factory_studio.py` (5.1k LOC), and `AgentSkillsVideo.tsx` (3.8k LOC) remain large; host runs Python `3.14.4` / Node `v22.22.3` while container/CI target Python `3.13`/`3.11` and Node `24.22.2`.
+- **Remaining monolith size & host Node skew:** `server.py` (`~9.3k` LOC), `AgentSkillsVideo.tsx` (`~3.8k` LOC), and `TopicThumbnailStill.tsx` (`~1.9k` LOC) await Tier 3.2/3.3 splitting; host `node` is `v22.22.3` vs pinned `.node-version` `24.22.2`.
 - **Studio Tailnet identity gating:** Studio `:50494` relies on Tailscale ACLs + CSRF header/origin checks + strict SHA-256 CSP; optional Tailscale identity header or token auth on UI routes remains a future hardening option if multi-user Tailnet access expands.
 
 ## Next Actions
 
-1. **Tier 2 — Complete `git push` to `origin`:** Push `professional-youtube-video-pipeline` using a short-lived PAT (`request_secret`) and verify remote branch parity.
-2. **Manual operator actions:** Reconnect YouTube OAuth (`uM1kJq7q9N4HB3yG`) in n8n and optionally regenerate `job_18f2a36a` (9:16 Short) under live release `145f36aa6dc7fef180c93abe`.
-3. **Tier 3 — Modular decomposition & runtime alignment:** Break up `server.py`, externalize Studio HTML/CSS/JS assets, extract Remotion scene/thumbnail modules, and align host/CI Python & Node versions.
+1. **Tier 3.2 — Remotion modularization:** Extract per-layout components from `TopicThumbnailStill.tsx` (`1.9k` LOC) and core scene panels from `AgentSkillsVideo.tsx` (`3.8k` LOC).
+2. **Tier 3.3 — `server.py` decomposition & Node alignment:** Split `server.py` (`9.3k` LOC) along clean internal seams while preserving public module exports for tests, and evaluate host Node `24.22.2` alignment.
+3. **Manual operator actions & post-Tier-3 rollout:** Reconnect YouTube OAuth (`uM1kJq7q9N4HB3yG`) in n8n, deploy completed Tier 3 release, and push updated commits to `origin`.
 
 ## Verification Shortcuts
 

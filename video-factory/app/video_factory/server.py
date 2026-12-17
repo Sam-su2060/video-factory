@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 import hashlib
 import hmac
 import json
@@ -176,7 +177,16 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from openai import OpenAI
 from pydantic import BaseModel, StrictBool
 
-app = FastAPI(title="Video Factory API")
+@asynccontextmanager
+async def _app_lifespan(_app: FastAPI):
+    await reconcile_jobs_on_startup()
+    try:
+        yield
+    finally:
+        await stop_worker_on_shutdown()
+
+
+app = FastAPI(title="Video Factory API", lifespan=_app_lifespan)
 
 # --- Rate Limiting ---
 _RATE_LIMIT_WINDOW = 60
@@ -9334,7 +9344,6 @@ async def health() -> dict[str, Any]:
             "draining": (DATA_DIR / ".draining").exists()}
 
 
-@app.on_event("startup")
 async def reconcile_jobs_on_startup() -> None:
     try:
         reconcile_incomplete_jobs()
@@ -9343,7 +9352,6 @@ async def reconcile_jobs_on_startup() -> None:
     ensure_worker_thread()
 
 
-@app.on_event("shutdown")
 async def stop_worker_on_shutdown() -> None:
     stop_worker_thread()
 

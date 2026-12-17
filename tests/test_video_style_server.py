@@ -853,6 +853,40 @@ class VideoStyleServerTest(unittest.TestCase):
         self.assertIn("normalize_audio_loudness(audio_path)", source)
         self.assertIn('"128k"', source)
 
+    def test_app_lifespan_reconciles_on_enter_and_stops_worker_on_exit(self):
+        import asyncio
+        from unittest.mock import patch
+
+        source = SERVER_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("@app.on_event", source)
+        self.assertIn("lifespan=_app_lifespan", source)
+
+        server = load_server_module()
+        events = []
+
+        async def fake_startup():
+            events.append("startup")
+
+        async def fake_shutdown():
+            events.append("shutdown")
+
+        async def exercise():
+            with (
+                patch.object(server, "reconcile_jobs_on_startup", side_effect=fake_startup),
+                patch.object(server, "stop_worker_on_shutdown", side_effect=fake_shutdown),
+            ):
+                async with server._app_lifespan(server.app):
+                    self.assertEqual(["startup"], events)
+                self.assertEqual(["startup", "shutdown"], events)
+
+                events.clear()
+                with self.assertRaises(RuntimeError):
+                    async with server._app_lifespan(server.app):
+                        raise RuntimeError("boom")
+                self.assertEqual(["startup", "shutdown"], events)
+
+        asyncio.run(exercise())
+
 
 if __name__ == "__main__":
     unittest.main()
