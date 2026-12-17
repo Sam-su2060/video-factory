@@ -135,6 +135,218 @@ process.stdout.write('OK\n');
         self.assertEqual(0, res.returncode, res.stderr or res.stdout)
         self.assertIn("OK", res.stdout)
 
+    def test_shorts_camera_frame_bounds_caption_gaps_and_9_16_ssr_contract(self) -> None:
+        from video_factory.stages.verifier import _build_ssr_probe_props
+
+        node = shutil.which("node") or "/home/user3/.local/bin/node"
+        if not Path(node).exists() and not shutil.which("node"):
+            self.skipTest("Node binary unavailable")
+
+        # 1. Verify _build_ssr_probe_props preserves aspect_ratio="9:16" only for Shorts.
+        prep = {"sections": [{"id": "s1", "words": [{"word": "hello"}]}]}
+        beat_sheet = {"sections": [{"id": "s1", "beats": [{"beat_id": "b0", "beat_type": "concept-focus", "scene": "concept-focus", "focal_target": {}}]}]}
+        probe_16_9 = _build_ssr_probe_props({"title": "Wide", "sections": [{"id": "s1", "section_title": "Intro", "text": "hello", "duration_seconds": 6}]}, prep, beat_sheet)
+        self.assertNotIn("aspect_ratio", probe_16_9)
+        probe_9_16 = _build_ssr_probe_props({"title": "Tall", "aspect_ratio": "9:16", "sections": [{"id": "s1", "section_title": "Intro", "text": "hello", "duration_seconds": 6}]}, prep, beat_sheet)
+        self.assertEqual("9:16", probe_9_16.get("aspect_ratio"))
+
+        # 2. Verify Shorts CameraFrame uses 9:16 bounds across all scenes and captions stay silent between explicit cues.
+        node_script = r"""
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+const assert = require('node:assert/strict');
+const localRequire = Module.createRequire(path.resolve('package.json'));
+const ts = localRequire('typescript');
+const React = localRequire('react');
+const { renderToStaticMarkup } = localRequire('react-dom/server');
+const realRemotion = localRequire('remotion');
+let frame = 95;
+const Div = ({ children, ...props }) => React.createElement('div', props, children);
+const remotion = {
+  ...realRemotion,
+  useCurrentFrame: () => frame,
+  useVideoConfig: () => ({ fps: 30, width: 1080, height: 1920, durationInFrames: 1800 }),
+  AbsoluteFill: Div,
+  Sequence: Div,
+  Audio: () => null,
+  Img: (props) => React.createElement('img', props),
+  staticFile: (value) => value,
+};
+const origLoad = Module._load;
+Module._load = function (id, parent, main) {
+  return id === 'remotion' ? remotion : origLoad.call(this, id, parent, main);
+};
+for (const ext of ['.ts', '.tsx']) {
+  Module._extensions[ext] = (m, filename) => {
+    const out = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true },
+    }).outputText;
+    m._compile(out, filename);
+  };
+}
+Module._extensions['.woff2'] = (m, filename) => { m.exports = filename; };
+
+const shorts = localRequire(path.resolve('src', 'compositions/ShortsVideo.tsx'));
+const camera = localRequire(path.resolve('src', 'components/CameraFrame.tsx'));
+
+assert.equal(shorts.SHORTS_SAFE_FRAME.width, 888);
+assert.equal(shorts.SHORTS_PRIMARY_VISUAL.width, 852);
+assert.ok(shorts.SHORTS_PRIMARY_VISUAL.width * 1.04 <= shorts.SHORTS_SAFE_FRAME.width);
+
+for (let f = 0; f <= 150; f += 15) {
+  const pose = camera.cameraAtFrame(
+    { mode: 'pan-focus', start_scale: 1, end_scale: 1.04, focus_box: { x: 0, y: 0, width: 0.1, height: 0.1 } },
+    f,
+    150,
+    undefined,
+    shorts.SHORTS_SAFE_FRAME,
+    shorts.SHORTS_PRIMARY_VISUAL,
+  );
+  assert.ok(Math.abs(pose.x) + (shorts.SHORTS_PRIMARY_VISUAL.width * pose.scale) / 2 <= shorts.SHORTS_SAFE_FRAME.width / 2 + 0.001);
+  assert.ok(Math.abs(pose.y) + (shorts.SHORTS_PRIMARY_VISUAL.height * pose.scale) / 2 <= shorts.SHORTS_SAFE_FRAME.height / 2 + 0.001);
+}
+
+const theme = shorts.getTheme('HDCP Breach', 'rose-pulse');
+const testSections = [
+  { id: 's_concept', text: 'First words start the pipeline and final words end it.', audio_path: '', duration_seconds: 10, section_title: 'Decompilation ==Pipeline==', visual_hint: 'workflow', visual_icon: 'git-branch', key_points: ['Firmware image ingestion', 'Headless binary analysis', 'Protocol fuzzing loops'] },
+  { id: 's_comp', text: 'Revocation vs enclaves.', audio_path: '', duration_seconds: 10, section_title: 'Revocation ==Dilemma==', visual_hint: 'comparison', visual_icon: 'lock', comparison_items: [{ label: 'Software CRL', value: 'Blackout', detail: 'Breaks valid displays.' }, { label: 'Hardware Enclave', value: 'Root-of-Trust', detail: 'On-die key storage.' }] },
+  { id: 's_table', text: 'Compare modes.', audio_path: '', duration_seconds: 10, section_title: 'Mode ==Table==', visual_hint: 'table', visual_icon: 'table', table_headers: ['Mode', 'Risk'], table_rows: [['Plaintext SPI', 'High'], ['Enclave', 'Low']] },
+  { id: 's_metrics', text: 'Key metrics.', audio_path: '', duration_seconds: 10, section_title: 'Key ==Metrics==', visual_hint: 'metrics', visual_icon: 'bar-chart', metric_cards: [{ label: 'Monitors', value: '303', tone: 'risk' }, { label: 'Patchable', value: '0%', tone: 'neutral' }] },
+];
+
+for (const sec of testSections) {
+  const html = renderToStaticMarkup(React.createElement(shorts.ShortsSectionVisual, {
+    section: sec,
+    theme,
+    sectionStartFrame: 15,
+    sectionIndex: 0,
+    totalSections: testSections.length,
+    presenter: 'TechHub',
+  }));
+  assert.ok(html.includes('data-camera-frame="true" style="width:888px;height:960px'), `Expected 888px CameraFrame for ${sec.id}`);
+  assert.ok(html.includes('style="width:852px;height:920px'), `Expected 852px inner visual frame for ${sec.id}`);
+  assert.ok(!html.includes('width:1728px'), `16:9 SAFE_FRAME leaked into ${sec.id}`);
+  assert.ok(!html.includes('width:1600px'), `16:9 PRIMARY_VISUAL leaked into ${sec.id}`);
+}
+
+const renderTiming = {
+  version: 'timeline-v1',
+  fps: 30,
+  total_duration_frames: 780,
+  intro: { start_frame: 0, end_frame: 15 },
+  outro: { start_frame: 630, end_frame: 780 },
+  sections: [
+    { id: 's_concept', start_frame: 15, end_frame: 338, audio_start_frame: 22, audio_end_frame: 328 },
+    { id: 's_comp', start_frame: 338, end_frame: 630, audio_start_frame: 345, audio_end_frame: 620 },
+  ],
+};
+const twoSecs = [
+  { ...testSections[0], text: 'Opening section ends here.' },
+  { ...testSections[1], text: 'Alpha beta gamma delta epsilon zeta eta theta finalword.' },
+];
+
+// Explicit cues present: inter-section silence gap at frame 338 (11.267s) must NOT flash "finalword."
+frame = 338;
+const gapHtml = renderToStaticMarkup(React.createElement(shorts.ShortsVideo, {
+  title: 'Short',
+  theme_palette: 'rose-pulse',
+  captions_enabled: true,
+  caption_cues: [
+    { text: 'Opening section ends here.', start_seconds: 0.73, end_seconds: 10.93, timing: 'estimated' },
+    { text: 'Alpha beta gamma delta epsilon.', start_seconds: 11.50, end_seconds: 16.00, timing: 'estimated' },
+  ],
+  render_timing: renderTiming,
+  sections: twoSecs,
+}));
+assert.ok(!gapHtml.includes('data-shorts-captions="true"'), 'Silent gap between explicit cues should not render spoiler caption');
+assert.ok(!gapHtml.includes('finalword'), 'Silent gap must not flash trailing section text');
+
+// No explicit cues: fallback at start of s2 (frame 340) uses section-relative time and shows opening words, not "finalword."
+frame = 340;
+const fallbackHtml = renderToStaticMarkup(React.createElement(shorts.ShortsVideo, {
+  title: 'Short',
+  theme_palette: 'rose-pulse',
+  captions_enabled: true,
+  caption_cues: [],
+  render_timing: renderTiming,
+  sections: twoSecs,
+}));
+assert.ok(fallbackHtml.includes('Alpha'), 'Section-relative fallback should start at opening words of s2');
+assert.ok(!fallbackHtml.includes('finalword'), 'Section-relative fallback must not clamp global seconds to final chunk');
+
+process.stdout.write('OK\n');
+"""
+        res = subprocess.run([str(node), "-e", node_script], cwd=REMOTION, capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, res.returncode, res.stderr or res.stdout)
+        self.assertIn("OK", res.stdout)
+
+        # 3. Verify verify-ssr-contract.mjs validates 9:16 ShortsSectionVisual and enforces camera_frame_overflow.
+        ssr_payload = {
+            "aspect_ratio": "9:16",
+            "title": "Breaching HDCP 2.x DRM",
+            "presenter": "TechHub",
+            "theme_palette": "rose-pulse",
+            "total_duration_frames": 900,
+            "render_timing": {
+                "version": "timeline-v1",
+                "fps": 30,
+                "total_duration_frames": 900,
+                "intro": {"start_frame": 0, "end_frame": 15},
+                "outro": {"start_frame": 750, "end_frame": 900},
+                "sections": [
+                    {"id": "s1", "start_frame": 15, "end_frame": 375, "audio_start_frame": 22, "audio_end_frame": 365},
+                    {"id": "s2", "start_frame": 375, "end_frame": 750, "audio_start_frame": 382, "audio_end_frame": 740},
+                ],
+            },
+            "sections": [
+                {
+                    "id": "s1",
+                    "section_title": "Autonomous ==Pipeline==",
+                    "text": "Firmware image ingestion and analysis.",
+                    "duration_seconds": 12,
+                    "visual_hint": "workflow",
+                    "visual_icon": "git-branch",
+                    "content_kind": "explanatory",
+                    "key_points": ["Firmware image ingestion", "Headless binary analysis"],
+                    "beats": [
+                        {"anchor_id": "b0", "start_frame": 15, "end_frame": 200, "scene": "concept-focus", "focal_target": {"key_point_index": 0}},
+                        {"anchor_id": "b1", "start_frame": 200, "end_frame": 375, "scene": "concept-focus", "focal_target": {"key_point_index": 1}},
+                    ],
+                },
+                {
+                    "id": "s2",
+                    "section_title": "Revocation ==Dilemma==",
+                    "text": "Software CRL vs hardware enclaves.",
+                    "duration_seconds": 12,
+                    "visual_hint": "comparison",
+                    "visual_icon": "lock",
+                    "content_kind": "explanatory",
+                    "comparison_items": [
+                        {"label": "Software CRL", "value": "Blackout", "detail": "Breaks valid screens."},
+                        {"label": "Hardware Enclave", "value": "Root-of-Trust", "detail": "On-die key storage."},
+                    ],
+                    "beats": [
+                        {"anchor_id": "b2", "start_frame": 375, "end_frame": 560, "scene": "compare-row", "focal_target": {"focus_index": 0}},
+                        {"anchor_id": "b3", "start_frame": 560, "end_frame": 750, "scene": "compare-row", "focal_target": {"focus_index": 1}},
+                    ],
+                },
+            ],
+        }
+        ssr_res = subprocess.run(
+            [str(node), str(REMOTION / "scripts" / "verify-ssr-contract.mjs")],
+            input=json.dumps(ssr_payload),
+            cwd=REMOTION,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(0, ssr_res.returncode, ssr_res.stderr or ssr_res.stdout)
+        parsed_ssr = json.loads(ssr_res.stdout)
+        self.assertTrue(parsed_ssr["ok"], parsed_ssr)
+        self.assertEqual("pass", parsed_ssr["ssr_status"])
+        self.assertEqual([], parsed_ssr["anomalies"])
+
     def test_server_shorts_validation_hash_parity_commands_and_pipeline(self) -> None:
         server = load_server_module()
 

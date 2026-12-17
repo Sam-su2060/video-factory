@@ -6894,6 +6894,7 @@ def _run_gate1_verification_loop(
     request_category: str,
     telemetry: Any,
     run_ssr: bool,
+    aspect_ratio: str = "16:9",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run Gate 1 pre-TTS verification with bounded deterministic/LLM repair and lesson recording."""
     current_sections = list(script_sections)
@@ -6915,8 +6916,15 @@ def _run_gate1_verification_loop(
             three_pilot_enabled=effective_three_pilot_enabled,
             motion_enabled=effective_motion_enabled,
         )
+        verify_script = {
+            "title": script_data.get("title", topic),
+            "subtitle": script_data.get("subtitle", ""),
+            "sections": secs,
+        }
+        if str(aspect_ratio or "").strip() == "9:16":
+            verify_script["aspect_ratio"] = "9:16"
         rep = verify_pre_tts_plan(
-            {"title": script_data.get("title", topic), "subtitle": script_data.get("subtitle", ""), "sections": secs},
+            verify_script,
             prep,
             sheet,
             target_duration_seconds=target_seconds,
@@ -7598,6 +7606,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         request_category=str((decision_plan or {}).get("request_category") or ""),
                         telemetry=telemetry,
                         run_ssr=VERIFIER_SSR_ENABLED and not _is_mock_callable(run_command),
+                        aspect_ratio=requested_aspect_ratio,
                     )
                     script_data["sections"] = script_sections
                     verification_artifact["lessons_applied_count"] = len(script_lessons)

@@ -59,7 +59,7 @@ export const MetricScorecard: React.FC<{
         data-scene="metric-scorecard"
         data-scorecard-layout="stacked"
         data-card-surface={lightCard ? "light" : "dark"}
-        style={{ display: "flex", flexDirection: "column", gap: 14, width: "100%" }}
+        style={{ display: "flex", flexDirection: "column", gap: 14, width: "100%", boxSizing: "border-box" }}
       >
         {visible.map((item, index) => {
           const firstFrame = revealState.progressive ? (revealState.firstFrameByIndex.get(index) ?? 0) : 0;
@@ -88,9 +88,10 @@ export const MetricScorecard: React.FC<{
                 justifyContent: "space-between",
                 alignItems: "center",
                 gap: 16,
+                boxSizing: "border-box",
               }}
             >
-              <div style={{ minWidth: 0 }}>
+              <div style={{ minWidth: 0, overflowWrap: "break-word" }}>
                 <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: lightCard ? "#1e293b" : "#e2e8f0" }}>
                   {item.label}
                 </div>

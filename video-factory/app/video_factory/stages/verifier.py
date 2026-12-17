@@ -465,7 +465,7 @@ def _build_ssr_probe_props(
         comp_sections.append(sec_copy)
 
     total_frames = cursor + 150
-    return {
+    payload: dict[str, Any] = {
         "title": str(script.get("title") or "Verification Probe"),
         "subtitle": str(script.get("subtitle") or ""),
         "sections": comp_sections,
@@ -481,6 +481,9 @@ def _build_ssr_probe_props(
         "visual_evidence": visual_evidence[:64],
         "evidence_shots": [],
     }
+    if str(script.get("aspect_ratio") or "").strip() == "9:16":
+        payload["aspect_ratio"] = "9:16"
+    return payload
 
 
 def _run_ssr_contract_check(

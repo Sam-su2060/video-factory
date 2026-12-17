@@ -41,14 +41,26 @@ import {
   useVideoConfig,
 } from "remotion";
 
+export { getTheme };
+
 export type ShortsVideoProps = AgentSkillsVideoProps & {
   aspect_ratio?: "9:16";
 };
 
+const SHORTS_CANVAS_WIDTH = 1080;
 const SHORTS_SAFE_LEFT = 56;
 const SHORTS_SAFE_RIGHT = 136;
 const SHORTS_SAFE_TOP = 112;
 const SHORTS_SAFE_BOTTOM = 350;
+export const SHORTS_SAFE_FRAME = {
+  width: SHORTS_CANVAS_WIDTH - SHORTS_SAFE_LEFT - SHORTS_SAFE_RIGHT,
+  height: 960,
+} as const;
+// Sized so even at max CameraFrame scale (1.04x), 852 * 1.04 = 886.1 <= 888 and 920 * 1.04 = 956.8 <= 960.
+export const SHORTS_PRIMARY_VISUAL = {
+  width: 852,
+  height: 920,
+} as const;
 
 const serifFontFamilyFallback = editorialSerifFontFamily || "Instrument Serif, Georgia, serif";
 
@@ -89,6 +101,7 @@ const ShortsKaraokeCaptions: React.FC<{
   timingMode?: string;
   accent: string;
   sectionText?: string;
+  sectionStartSeconds?: number;
   sectionDurationSeconds?: number;
 }> = ({
   enabled = true,
@@ -96,6 +109,7 @@ const ShortsKaraokeCaptions: React.FC<{
   timingMode = "estimated",
   accent,
   sectionText = "",
+  sectionStartSeconds = 0,
   sectionDurationSeconds = 10,
 }) => {
   const frame = useCurrentFrame();
@@ -105,6 +119,7 @@ const ShortsKaraokeCaptions: React.FC<{
   }
 
   const currentSeconds = frame / Math.max(1, fps);
+  const hasExplicitCues = Array.isArray(cues) && cues.length > 0;
   const activeCue = activeCaptionCue(cues, currentSeconds);
 
   let phraseText = activeCue?.text?.trim() || "";
@@ -112,7 +127,7 @@ const ShortsKaraokeCaptions: React.FC<{
   let cueEnd = activeCue?.end_seconds ?? Math.max(1, sectionDurationSeconds);
   let resolvedMode = (activeCue?.timing || timingMode || "estimated").trim().toLowerCase();
 
-  if (!phraseText && sectionText.trim()) {
+  if (!phraseText && !hasExplicitCues && sectionText.trim()) {
     const words = sectionText.trim().split(/\s+/).filter(Boolean);
     const chunkSize = 5;
     const chunks: string[] = [];
@@ -120,13 +135,14 @@ const ShortsKaraokeCaptions: React.FC<{
       chunks.push(words.slice(i, i + chunkSize).join(" "));
     }
     const totalSec = Math.max(1, sectionDurationSeconds);
+    const localSec = Math.max(0, currentSeconds - sectionStartSeconds);
     const chunkIdx = Math.min(
       chunks.length - 1,
-      Math.max(0, Math.floor((currentSeconds / totalSec) * chunks.length)),
+      Math.max(0, Math.floor((localSec / totalSec) * chunks.length)),
     );
     phraseText = chunks[chunkIdx] || "";
-    cueStart = (chunkIdx / Math.max(1, chunks.length)) * totalSec;
-    cueEnd = ((chunkIdx + 1) / Math.max(1, chunks.length)) * totalSec;
+    cueStart = sectionStartSeconds + (chunkIdx / Math.max(1, chunks.length)) * totalSec;
+    cueEnd = sectionStartSeconds + ((chunkIdx + 1) / Math.max(1, chunks.length)) * totalSec;
     resolvedMode = "estimated";
   }
 
@@ -349,7 +365,14 @@ export const ShortsSectionVisual: React.FC<{
           justifyContent: "center",
         }}
       >
-        <CameraFrame motion={beat?.camera_motion} prevMotion={prevBeat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
+        <CameraFrame
+          motion={beat?.camera_motion}
+          prevMotion={prevBeat?.camera_motion}
+          beatStart={beatStart}
+          duration={beatDuration}
+          safeFrame={SHORTS_SAFE_FRAME}
+          visualFrame={SHORTS_PRIMARY_VISUAL}
+        >
           {stingerMode && section.stinger_data ? (
             <ChapterStinger
               stinger={section.stinger_data}
@@ -450,7 +473,7 @@ export const ShortsSectionVisual: React.FC<{
             <div
               data-scene="shorts-stacked-comparison"
               data-card-surface={lightCard ? "light" : "dark"}
-              style={{ width: "100%", display: "flex", flexDirection: "column", gap: 14 }}
+              style={{ width: "100%", display: "flex", flexDirection: "column", gap: 14, boxSizing: "border-box" }}
             >
               {section.comparison_items.slice(0, 3).map((item, idx) => {
                 const isFocused = beat?.focal_target?.focus_index === idx;
@@ -465,6 +488,8 @@ export const ShortsSectionVisual: React.FC<{
                       background: cardBg,
                       border: `2px solid ${isFocused ? theme.accent : (lightCard ? "#cbd5e1" : "rgba(148,163,184,0.22)")}`,
                       boxShadow: "0 18px 40px rgba(0, 0, 0, 0.25)",
+                      boxSizing: "border-box",
+                      overflowWrap: "break-word",
                     }}
                   >
                     <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, color: theme.accent, textTransform: "uppercase" }}>
@@ -495,6 +520,7 @@ export const ShortsSectionVisual: React.FC<{
                 display: "flex",
                 flexDirection: "column",
                 gap: 12,
+                boxSizing: "border-box",
               }}
             >
               {section.table_rows.slice(0, 4).map((row, rIdx) => {
@@ -513,10 +539,11 @@ export const ShortsSectionVisual: React.FC<{
                       justifyContent: "space-between",
                       alignItems: "center",
                       gap: 12,
+                      boxSizing: "border-box",
                     }}
                   >
-                    <span style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, color: ink }}>{row[0] || ""}</span>
-                    <span style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: theme.accent }}>{row.slice(1).join(" · ")}</span>
+                    <span style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, color: ink, minWidth: 0, overflowWrap: "break-word" }}>{row[0] || ""}</span>
+                    <span style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: theme.accent, minWidth: 0, textAlign: "right", overflowWrap: "break-word" }}>{row.slice(1).join(" · ")}</span>
                   </div>
                 );
               })}
@@ -525,7 +552,7 @@ export const ShortsSectionVisual: React.FC<{
             <div
               data-scene="shorts-concept-cards"
               data-card-surface={lightCard ? "light" : "dark"}
-              style={{ width: "100%", display: "flex", flexDirection: "column", gap: 14 }}
+              style={{ width: "100%", display: "flex", flexDirection: "column", gap: 14, boxSizing: "border-box" }}
             >
               {(section.key_points?.length ? section.key_points.slice(0, 3) : [stripEditorialMarkup(section.section_title)]).map((point, idx) => {
                 const isFocused = beat?.focal_target?.key_point_index === idx || beat?.focal_target?.focus_index === idx;
@@ -543,6 +570,7 @@ export const ShortsSectionVisual: React.FC<{
                       display: "flex",
                       alignItems: "center",
                       gap: 16,
+                      boxSizing: "border-box",
                     }}
                   >
                     <div
@@ -563,7 +591,7 @@ export const ShortsSectionVisual: React.FC<{
                     >
                       0{idx + 1}
                     </div>
-                    <div style={{ fontSize: FONT_SIZE_BODY, fontWeight: 700, color: ink, lineHeight: 1.25 }}>
+                    <div style={{ fontSize: FONT_SIZE_BODY, fontWeight: 700, color: ink, lineHeight: 1.25, minWidth: 0, overflowWrap: "break-word" }}>
                       {point}
                     </div>
                   </div>
@@ -592,6 +620,7 @@ export const ShortsVideo: React.FC<ShortsVideoProps> = ({
   caption_timing_mode = "estimated",
 }) => {
   const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
   const normalized = normalizeSections(sections, claim_catalog, claim_schema_version);
   validateVisualEvidence(visual_evidence, claim_catalog);
   const effective =
@@ -616,6 +645,7 @@ export const ShortsVideo: React.FC<ShortsVideoProps> = ({
 
   const activeSecIdx = timing.sections.findIndex((r) => frame >= r.start_frame && frame < r.end_frame);
   const currentSec = activeSecIdx >= 0 ? effective[activeSecIdx] : undefined;
+  const currentSecRange = activeSecIdx >= 0 ? timing.sections[activeSecIdx] : undefined;
   const progress = interpolate(frame, [0, Math.max(1, timing.total_duration_frames)], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
@@ -730,6 +760,7 @@ export const ShortsVideo: React.FC<ShortsVideoProps> = ({
         timingMode={caption_timing_mode}
         accent={theme.accent}
         sectionText={currentSec?.text || ""}
+        sectionStartSeconds={currentSecRange ? currentSecRange.start_frame / Math.max(1, fps) : 0}
         sectionDurationSeconds={currentSec?.duration_seconds || 10}
       />
 

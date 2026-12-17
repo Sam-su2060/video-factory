@@ -21,6 +21,7 @@ function collectSourceDigest() {
   const hash = crypto.createHash("sha256");
   const roots = [
     path.join(remotionDir, "src", "compositions", "AgentSkillsVideo.tsx"),
+    path.join(remotionDir, "src", "compositions", "ShortsVideo.tsx"),
     path.join(remotionDir, "src", "fonts.ts"),
     path.join(remotionDir, "src", "visualBeats.ts"),
     path.join(remotionDir, "src", "theme", "tokens.ts"),
@@ -44,14 +45,16 @@ function collectSourceDigest() {
   return hash.digest("hex").slice(0, 16);
 }
 
-function loadBundle() {
+function loadBundle(isShort = false) {
   const esbuild = require("esbuild");
   const sourceHash = collectSourceDigest();
-  const bundlePath = path.join("/tmp", `vf-ssr-cache-${sourceHash}.cjs`);
+  const prefix = isShort ? "vf-ssr-shorts-cache" : "vf-ssr-cache";
+  const entryFile = isShort ? "ShortsVideo.tsx" : "AgentSkillsVideo.tsx";
+  const bundlePath = path.join("/tmp", `${prefix}-${sourceHash}.cjs`);
   if (!fs.existsSync(bundlePath)) {
     const tmpOut = `${bundlePath}.${process.pid}.tmp`;
     esbuild.buildSync({
-      entryPoints: [path.join(remotionDir, "src", "compositions", "AgentSkillsVideo.tsx")],
+      entryPoints: [path.join(remotionDir, "src", "compositions", entryFile)],
       outfile: tmpOut,
       bundle: true,
       platform: "node",
@@ -97,7 +100,10 @@ function extractAttrValues(html, attrName) {
 
 function main() {
   const props = parseProps();
-  const bundlePath = loadBundle();
+  const isShort = String(props.aspect_ratio || "").trim() === "9:16";
+  const canvasWidth = isShort ? 1080 : 1920;
+  const canvasHeight = isShort ? 1920 : 1080;
+  const bundlePath = loadBundle(isShort);
 
   let currentFrame = 0;
   let totalDurationFrames = Number(props.total_duration_frames || props.render_timing?.total_duration_frames || 300);
@@ -133,7 +139,7 @@ function main() {
     interpolate: interp,
     spring: () => 1,
     useCurrentFrame: () => currentFrame,
-    useVideoConfig: () => ({ fps: 30, width: 1920, height: 1080, durationInFrames: totalDurationFrames }),
+    useVideoConfig: () => ({ fps: 30, width: canvasWidth, height: canvasHeight, durationInFrames: totalDurationFrames }),
     staticFile: (p) => p,
     continueRender: () => {},
     delayRender: () => 0,
@@ -149,7 +155,8 @@ function main() {
     return origLoad.apply(this, arguments);
   };
 
-  const { SectionVisual, getTheme } = require(bundlePath);
+  const bundleMod = require(bundlePath);
+  const { SectionVisual, ShortsSectionVisual, getTheme } = bundleMod;
   const sections = Array.isArray(props.sections) ? props.sections : [];
   const timingSections = Array.isArray(props.render_timing?.sections) ? props.render_timing.sections : [];
   const evidence = Array.isArray(props.visual_evidence) ? props.visual_evidence : [];
@@ -191,19 +198,28 @@ function main() {
       beatsChecked += 1;
       try {
         const html = renderToStaticMarkup(
-          React.createElement(SectionVisual, {
-            section,
-            theme,
-            topic: String(props.title || "Video"),
-            sectionStartFrame: secStart,
-            sectionDurationFrames: secDur,
-            sectionIndex: secIdx,
-            totalSections: sections.length,
-            evidence,
-            receipts,
-            editorialStyle,
-            designSystem,
-          }),
+          isShort
+            ? React.createElement(ShortsSectionVisual, {
+                section,
+                theme,
+                sectionStartFrame: secStart,
+                sectionIndex: secIdx,
+                totalSections: sections.length,
+                presenter: String(props.presenter || "Video Factory"),
+              })
+            : React.createElement(SectionVisual, {
+                section,
+                theme,
+                topic: String(props.title || "Video"),
+                sectionStartFrame: secStart,
+                sectionDurationFrames: secDur,
+                sectionIndex: secIdx,
+                totalSections: sections.length,
+                evidence,
+                receipts,
+                editorialStyle,
+                designSystem,
+              }),
         );
         renderedByBeat.push({ beat, html });
       } catch (err) {
@@ -271,6 +287,25 @@ function main() {
           message: "InsightList data-active-insight did not change across distinct key_point_index beats",
         });
       }
+    }
+
+    // CameraFrame bounds hygiene: neither outer nor inner CameraFrame may exceed the composition canvas width.
+    const camOverflow = renderedByBeat.some((r) => {
+      const outerMatch = r.html.match(/data-camera-frame(?:="[^"]*")?[^>]*style="[^"]*width:(\d+(?:\.\d+)?)px/);
+      const innerMatch = r.html.match(/data-camera-frame(?:="[^"]*")?[^>]*><div style="[^"]*width:(\d+(?:\.\d+)?)px/);
+      const outerW = outerMatch ? Number(outerMatch[1]) : 0;
+      const innerW = innerMatch ? Number(innerMatch[1]) : 0;
+      return outerW > canvasWidth || innerW > canvasWidth;
+    });
+    if (camOverflow) {
+      anomalies.push({
+        code: "camera_frame_overflow",
+        owner: "code_defect",
+        severity: "error",
+        section_index: secIdx,
+        section_id: String(section.id || `section_${secIdx}`),
+        message: `CameraFrame width exceeds ${canvasWidth}px canvas width`,
+      });
     }
 
     // Visual-hint badge hygiene: non-illustrative sections must never render raw data-visual-hint labels.
