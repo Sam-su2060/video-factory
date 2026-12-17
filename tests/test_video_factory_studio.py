@@ -875,6 +875,57 @@ class VideoFactoryStudioTest(unittest.TestCase):
         self.assertEqual("on_all", captured_payloads[0]["research_mode"])
         self.assertEqual(["Real costs", "Where it stumbles"], captured_payloads[0]["key_points"])
 
+    def test_security_headers_and_strict_script_hash_csp(self):
+        import base64
+        import hashlib
+        import re
+
+        self._create_sample_job("job_778899aa")
+        expected_hash = base64.b64encode(
+            hashlib.sha256(
+                re.search(r"<script>(.*?)</script>", studio.STUDIO_HTML, re.DOTALL).group(1).encode("utf-8")
+            ).digest()
+        ).decode("ascii")
+
+        def lower_headers(hdrs: dict[str, str]) -> dict[str, str]:
+            return {k.lower(): v for k, v in hdrs.items()}
+
+        def assert_base_security_headers(hdrs: dict[str, str], label: str):
+            lh = lower_headers(hdrs)
+            self.assertEqual("nosniff", lh.get("x-content-type-options"), label)
+            self.assertEqual("DENY", lh.get("x-frame-options"), label)
+            self.assertEqual("no-referrer", lh.get("referrer-policy"), label)
+            self.assertEqual("camera=(), microphone=(), geolocation=()", lh.get("permissions-policy"), label)
+            return lh
+
+        for method, path in (("GET", "/"), ("HEAD", "/")):
+            code, hdrs, body = _http_request(f"{self.base_url}{path}", method=method)
+            self.assertEqual(200, code)
+            lh = assert_base_security_headers(hdrs, f"{method} {path}")
+            csp = lh.get("content-security-policy", "")
+            self.assertIn(f"script-src 'sha256-{expected_hash}'", csp)
+            script_dir = next(d for d in csp.split(";") if d.strip().startswith("script-src"))
+            self.assertNotIn("'unsafe-inline'", script_dir)
+            self.assertIn("object-src 'none'", csp)
+            self.assertIn("frame-ancestors 'none'", csp)
+            if method == "HEAD":
+                self.assertEqual(b"", body)
+
+        code, hdrs, _ = _http_request(f"{self.base_url}/favicon.svg")
+        self.assertEqual(200, code)
+        lh = assert_base_security_headers(hdrs, "GET /favicon.svg")
+        self.assertEqual("default-src 'none'; style-src 'unsafe-inline'; sandbox", lh.get("content-security-policy"))
+
+        for path in ("/health", "/api/defaults", "/media/job_778899aa/video.mp4", "/media/job_778899aa/subtitles.vtt"):
+            code, hdrs, _ = _http_request(f"{self.base_url}{path}")
+            self.assertEqual(200, code, path)
+            assert_base_security_headers(hdrs, f"GET {path}")
+
+        hcode, hhdrs, hbody = _http_request(f"{self.base_url}/health", method="HEAD")
+        self.assertEqual(200, hcode)
+        self.assertEqual(b"", hbody)
+        assert_base_security_headers(hhdrs, "HEAD /health")
+
 
 if __name__ == "__main__":
     unittest.main()

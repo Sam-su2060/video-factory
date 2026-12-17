@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
@@ -3571,6 +3573,30 @@ document.getElementById("btn-watchlist-reset").onclick = () => watchlistAction("
 """
 
 
+def _studio_script_sha256(html_doc: str) -> str:
+    match = re.search(r"<script>(.*?)</script>", html_doc, re.DOTALL)
+    if match is None:
+        raise RuntimeError("STUDIO_HTML missing inline <script> block")
+    digest = hashlib.sha256(match.group(1).encode("utf-8")).digest()
+    return base64.b64encode(digest).decode("ascii")
+
+
+STUDIO_SCRIPT_SHA256 = _studio_script_sha256(STUDIO_HTML)
+STUDIO_HTML_CSP = (
+    "default-src 'self'; "
+    f"script-src 'sha256-{STUDIO_SCRIPT_SHA256}'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self'; "
+    "media-src 'self'; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'none'; "
+    "frame-ancestors 'none'; "
+    "form-action 'self'"
+)
+STUDIO_SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+
+
 class StudioHTTPServer(ThreadingHTTPServer):
     """Threaded HTTP server carrying Video Factory Studio configuration and state."""
 
@@ -3622,12 +3648,21 @@ class StudioHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return
 
+    def _send_security_headers(self, *, csp: str | None = None) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        if csp:
+            self.send_header("Content-Security-Policy", csp)
+
     def _send_json(self, status: int | HTTPStatus, payload: dict[str, Any]) -> None:
         body = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
         self.send_response(int(status))
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
         self.end_headers()
         self.wfile.write(body)
 
@@ -3637,6 +3672,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers(csp=STUDIO_HTML_CSP)
         self.end_headers()
         self.wfile.write(body)
 
@@ -3732,6 +3768,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(vtt_bytes)))
             self.send_header("Cache-Control", "no-store")
+            self._send_security_headers()
             self.end_headers()
             if not head_only:
                 self.wfile.write(vtt_bytes)
@@ -3745,6 +3782,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Range", f"bytes */{total_size}")
             self.send_header("Content-Length", "0")
             self.send_header("Cache-Control", "no-store")
+            self._send_security_headers()
             self.end_headers()
             return
 
@@ -3761,6 +3799,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
         self.end_headers()
         if head_only or length == 0:
             return
@@ -3799,6 +3838,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self._send_security_headers()
                 self.end_headers()
                 return
             self._send_json(HTTPStatus.OK, payload)
@@ -3810,6 +3851,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "public, max-age=86400")
+            self._send_security_headers(csp=STUDIO_SVG_CSP)
             self.end_headers()
             if not head_only:
                 self.wfile.write(body)
@@ -3824,6 +3866,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self._send_security_headers(csp=STUDIO_HTML_CSP)
                 self.end_headers()
                 return
             self._send_html(STUDIO_HTML)
