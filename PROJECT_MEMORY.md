@@ -12,6 +12,8 @@ This workspace is the only active source of truth for the n8n workflow templates
 - n8n external GUI through Caddy: `https://clawsrv.tail6629b1.ts.net:51443`
 - n8n bridge local endpoint: `http://127.0.0.1:50092`
 - video-factory local endpoint: `http://127.0.0.1:50090`
+- kokoro-tts local endpoint: `http://127.0.0.1:50093` (Caddy gallery: `https://clawsrv.tail6629b1.ts.net:50493/`)
+- video-factory-studio local endpoint: `http://127.0.0.1:50094` (Caddy UI: `https://clawsrv.tail6629b1.ts.net:50494`)
 - Tailscale host identity: `clawsrv.tail6629b1.ts.net`, Tailscale IPv4 currently `100.103.3.101`
 - Host access from n8n HTTP Request nodes: `http://10.0.2.2:50092`
 
@@ -76,7 +78,7 @@ Stable bridge routes used by workflows:
 ## Runtime Model
 
 - `video-factory.service` runs rootless podman as `openclawsvc` and publishes the API on host loopback `127.0.0.1:50090`.
-- All three services (`n8n`, `n8n-bridge`, `video-factory`) are system units under `/etc/systemd/system/` running as `openclawsvc`; the live bridge executes a deployed copy of `scripts/n8n_bridge.py` at `/usr/local/bin/n8n-bridge`, so bridge changes require copying there and restarting `n8n-bridge.service` (sudo).
+- `n8n.service` runs rootless podman (`docker.io/n8nio/n8n:2.11.2`) as `user3`; `n8n-bridge`, `video-factory`, `video-factory-studio`, and `kokoro-tts` run as `openclawsvc` under `/etc/systemd/system/`. Live host helpers run from `/var/lib/video-factory/current/helpers/` (with `/usr/local/bin/{n8n-bridge,videojob,youtube-upload}` symlinked to `current/helpers/`), so changes require staging/selecting an immutable release via `scripts/deploy_video_factory_overrides.sh` (sudo).
 - Auth fails closed: when `N8N_BRIDGE_TOKEN` is unset, the bridge and the video-factory API reject all non-`/health` requests. Development-only escape hatches: `N8N_BRIDGE_ALLOW_INSECURE=1` (bridge) and `VIDEO_FACTORY_ALLOW_INSECURE=1` (video-factory). `/health` is auth-exempt on both services.
 - All pipeline subprocesses (ffmpeg/ffprobe/Remotion) run through `run_subprocess()`, which starts a new session and SIGKILLs the process group on timeout (rc 124): `VIDEO_FACTORY_FFPROBE_TIMEOUT` 120s, `VIDEO_FACTORY_FFMPEG_TIMEOUT` 3600s, `VIDEO_FACTORY_RENDER_TIMEOUT` 7200s. The worker loop body is exception-guarded, `/generate` and requeue call `ensure_worker_thread()`, and `/health` exposes `worker_alive`.
 - `/download/{job_id}` and `/youtube/{job_id}` require job status `completed` (409 otherwise, 404 with no status.json) so failed or in-flight jobs never serve partial outputs. Bridge download proxying, videojob downloads (`.part` + atomic rename), and the YouTube upload PUT body are all streamed, never whole-file buffered.
@@ -84,8 +86,8 @@ Stable bridge routes used by workflows:
 - The image and repo unit consume the same canonical Python package and complete Remotion source directory. Tests enforce this wiring instead of duplicate-file parity. Never mount over all `/app` or `/app/remotion`: doing so hides installed dependencies and runtime/public assets.
 - Repository deploy tooling verifies an immutable release manifest and service-account image, enters owner-scoped drain, checks active/locked/unreadable jobs (`FORCE=1` overrides), and typechecks Remotion (`SKIP_TYPECHECK=1` to skip). It selects whole app/source/image/helper releases, preserves private unit/helper snapshots, and supports managed rollback via `ROLLBACK=1`. First canonical migration needs paused clients and separately preserved legacy units/helpers; see `docs/operations/video-factory-b1-b2-rollout.md`.
 - `video-factory.service` hard-requires `video-factory-secrets.service`, both ordered after `network-online.target`, with an ExecStartPre readability check on `/run/video-factory/video-factory.env`.
-- The legacy live layout mounts individual files under `/var/lib/video-factory/overrides/`; canonical repo units instead consume immutable directory releases. Migration is explicit and coordinated; see rolling handoffs for whether it has actually happened.
-- Legacy repo server/TSX mirrors are retired. Current deployed-layout facts belong in rolling handoffs; do not treat canonical repo units as evidence of live migration.
+- Canonical immutable directory releases under `/var/lib/video-factory/current/` are live (with `video-factory.service` mounting read-only `/app/video_factory`, `/app/remotion/src`, and `/app/remotion/scripts`); the legacy `/var/lib/video-factory/overrides/` single-file layout is retired.
+- Legacy repo server/TSX mirrors are retired. Current deployed release IDs and operational state belong in rolling handoffs (`HANDOFF.md`, `VIDEO_FACTORY_HANDOFF.md`).
 - Script generation uses OpenRouter (`VIDEO_FACTORY_OPENROUTER_MODEL`, default `google/gemini-3.8-flash`) via `OPENROUTER_API_KEY` from `/run/video-factory/video-factory.env`.
 - Local Kokoro-82M (`kokoro-tts.service`) is the default TTS provider; OpenAI TTS activates when BWS/runtime env supplies a valid `OPENAI_API_KEY` (selectable via `tts_provider="openai"`), non-OpenAI script keys passed through job requests must not suppress the env TTS key, and `edge-tts` remains the fallback on provider failure.
 - Current video-factory output guardrails include duration budgeting, command cleanup, quoted-command TTS summarization, structured table/comparison prop preservation, diagram auto-enable, per-section loudnorm audio normalization, SVG-first diagrams, font-aware fallback SVG diagram label wrapping, 40% shorter section padding, generated SEO metadata, and 128k AAC delivery compression.

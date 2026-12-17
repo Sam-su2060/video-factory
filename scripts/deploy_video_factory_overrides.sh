@@ -10,6 +10,8 @@ SERVICE_USER="openclawsvc"
 SERVICE="video-factory.service"
 HEALTH_URL="http://127.0.0.1:50090/health"
 BRIDGE_HEALTH="http://127.0.0.1:50092/health"
+STUDIO_HEALTH="http://127.0.0.1:50094/health"
+KOKORO_HEALTH="http://127.0.0.1:50093/health"
 TOOL="${REPO_ROOT}/scripts/video_factory_release.py"
 APP="${REPO_ROOT}/video-factory/app"
 STATE_HELPER="${APP}/video_factory/state.py"
@@ -73,7 +75,7 @@ fi
 backup="${RELEASE_ROOT}/backups/$(date +%Y%m%d-%H%M%S)-$$"
 install -d -m 0700 "${backup}/helpers" "${backup}/units"
 for name in videojob youtube-upload n8n-bridge; do cp -a "/usr/local/bin/${name}" "${backup}/helpers/${name}" 2>/dev/null || true; done
-for name in video-factory n8n-bridge video-factory-prune; do
+for name in video-factory n8n-bridge video-factory-studio kokoro-tts video-factory-prune; do
   cp -a "/etc/systemd/system/${name}.service" "${backup}/units/" 2>/dev/null || true
   cp -a "/etc/systemd/system/${name}.service.d" "${backup}/units/" 2>/dev/null || true
 done
@@ -84,15 +86,31 @@ python3 "${TOOL}" select --root "${RELEASE_ROOT}" "${RELEASE}"
 for pair in 'videojob:videojob.py' 'youtube-upload:youtube-upload' 'n8n-bridge:n8n_bridge.py'; do
   ln -sfn "${RELEASE_ROOT}/current/helpers/${pair#*:}" "/usr/local/bin/${pair%%:*}"
 done
+restart_units=("${SERVICE}" "n8n-bridge.service")
+check_studio=0
+check_kokoro=0
+if [[ -f /etc/systemd/system/video-factory-studio.service ]] || systemctl is-active --quiet video-factory-studio.service 2>/dev/null; then
+  restart_units+=("video-factory-studio.service")
+  check_studio=1
+fi
+if { [[ -f /etc/systemd/system/kokoro-tts.service ]] || systemctl is-active --quiet kokoro-tts.service 2>/dev/null; } && { [[ -z "${old}" ]] || ! cmp -s "${old}/helpers/kokoro_tts_service.py" "${RELEASE}/helpers/kokoro_tts_service.py" 2>/dev/null; }; then
+  restart_units+=("kokoro-tts.service")
+  check_kokoro=1
+fi
 healthy() {
   local attempt
   for attempt in $(seq 1 30); do
-    if curl --max-time 5 -fsS "${HEALTH_URL}" >/dev/null && curl --max-time 5 -fsS "${BRIDGE_HEALTH}" >/dev/null; then return 0; fi
+    if curl --max-time 5 -fsS "${HEALTH_URL}" >/dev/null \
+        && curl --max-time 5 -fsS "${BRIDGE_HEALTH}" >/dev/null \
+        && { [[ "${check_studio}" != "1" ]] || curl --max-time 5 -fsS "${STUDIO_HEALTH}" >/dev/null; } \
+        && { [[ "${check_kokoro}" != "1" ]] || curl --max-time 5 -fsS "${KOKORO_HEALTH}" >/dev/null; }; then
+      return 0
+    fi
     sleep 1
   done
   return 1
 }
-if systemctl restart "${SERVICE}" n8n-bridge.service && healthy; then
+if systemctl restart "${restart_units[@]}" && healthy; then
   allow_clear=1
   echo "Release activated: ${RELEASE}; prior helper/unit snapshot: ${backup}"
   echo "Managed rollback: ROLLBACK=1 sudo -E bash $0"
@@ -100,7 +118,7 @@ else
   echo "ERROR: release failed; attempting prior managed release." >&2
   if [[ -n "${old}" && -f "${old}/manifest.json" ]]; then
     python3 "${TOOL}" select --root "${RELEASE_ROOT}" "${old}"
-    if systemctl restart "${SERVICE}" n8n-bridge.service && healthy; then allow_clear=1; fi
+    if systemctl restart "${restart_units[@]}" && healthy; then allow_clear=1; fi
   fi
   echo "First legacy-layout migration requires restoring its saved units/helpers manually; clients stay paused." >&2
   exit 1

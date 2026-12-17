@@ -1,6 +1,7 @@
 """Tests for Wave 3 native 9:16 vertical Shorts pipeline and Studio workflow."""
 from __future__ import annotations
 
+from contextlib import closing
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -539,48 +540,49 @@ process.stdout.write('OK\n');
             (data_root / "_memory").mkdir(parents=True)
 
             # Simulate legacy SQLite DB missing short_job_id column.
-            with sqlite3.connect(db_path) as conn:
-                conn.execute(
-                    """
-                    CREATE TABLE topics (
-                        topic_id TEXT PRIMARY KEY,
-                        canonical_entity TEXT NOT NULL,
-                        angle TEXT NOT NULL,
-                        request_category TEXT NOT NULL,
-                        title TEXT NOT NULL,
-                        suggested_topic TEXT NOT NULL,
-                        why_trending TEXT NOT NULL,
-                        key_points_json TEXT NOT NULL,
-                        source_urls_json TEXT NOT NULL,
-                        source_count INTEGER NOT NULL,
-                        video_fit_score INTEGER NOT NULL,
-                        status TEXT NOT NULL,
-                        origin TEXT NOT NULL,
-                        job_id TEXT NOT NULL DEFAULT '',
-                        first_seen_at TEXT NOT NULL,
-                        last_seen_at TEXT NOT NULL,
-                        covered_at TEXT NOT NULL DEFAULT '',
-                        cooldown_until TEXT NOT NULL DEFAULT '',
-                        updated_at TEXT NOT NULL
+            with closing(sqlite3.connect(db_path)) as conn:
+                with conn:
+                    conn.execute(
+                        """
+                        CREATE TABLE topics (
+                            topic_id TEXT PRIMARY KEY,
+                            canonical_entity TEXT NOT NULL,
+                            angle TEXT NOT NULL,
+                            request_category TEXT NOT NULL,
+                            title TEXT NOT NULL,
+                            suggested_topic TEXT NOT NULL,
+                            why_trending TEXT NOT NULL,
+                            key_points_json TEXT NOT NULL,
+                            source_urls_json TEXT NOT NULL,
+                            source_count INTEGER NOT NULL,
+                            video_fit_score INTEGER NOT NULL,
+                            status TEXT NOT NULL,
+                            origin TEXT NOT NULL,
+                            job_id TEXT NOT NULL DEFAULT '',
+                            first_seen_at TEXT NOT NULL,
+                            last_seen_at TEXT NOT NULL,
+                            covered_at TEXT NOT NULL DEFAULT '',
+                            cooldown_until TEXT NOT NULL DEFAULT '',
+                            updated_at TEXT NOT NULL
+                        )
+                        """
                     )
-                    """
-                )
-                conn.execute(
-                    """
-                    INSERT INTO topics VALUES (
-                        'topic_aabbccddeeff', 'agent_sdk', 'release', 'model_release',
-                        'Agent SDK v2', 'Explain Agent SDK v2', 'Trending on HN',
-                        '["Fast tools", "Built-in tracing"]', '[]', 2, 88,
-                        'rendered', 'scout', 'job_11112222',
-                        '2026-12-13T00:00:00+00:00', '2026-12-13T00:00:00+00:00',
-                        '2026-12-13T00:00:00+00:00', '2027-01-27T00:00:00+00:00',
-                        '2026-12-13T00:00:00+00:00'
+                    conn.execute(
+                        """
+                        INSERT INTO topics VALUES (
+                            'topic_aabbccddeeff', 'agent_sdk', 'release', 'model_release',
+                            'Agent SDK v2', 'Explain Agent SDK v2', 'Trending on HN',
+                            '["Fast tools", "Built-in tracing"]', '[]', 2, 88,
+                            'rendered', 'scout', 'job_11112222',
+                            '2026-12-13T00:00:00+00:00', '2026-12-13T00:00:00+00:00',
+                            '2026-12-13T00:00:00+00:00', '2027-01-27T00:00:00+00:00',
+                            '2026-12-13T00:00:00+00:00'
+                        )
+                        """
                     )
-                    """
-                )
 
             topic_scout.init_topic_store(db_path)
-            with sqlite3.connect(db_path) as conn:
+            with closing(sqlite3.connect(db_path)) as conn:
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(topics)").fetchall()}
             self.assertIn("short_job_id", cols)
 

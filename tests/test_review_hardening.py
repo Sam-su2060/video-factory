@@ -212,6 +212,181 @@ class DeployScriptGuardTest(unittest.TestCase):
         self.assertIn('"${TOOL}" verify', source)
         self.assertIn("typecheck", source)
 
+    def test_script_covers_studio_and_kokoro_services(self):
+        source = self.SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("video-factory-studio", source)
+        self.assertIn("kokoro-tts", source)
+        self.assertIn("STUDIO_HEALTH", source)
+        self.assertIn("KOKORO_HEALTH", source)
+        self.assertIn('"${restart_units[@]}"', source)
+
+    def _prepare_isolated_env(self, root: Path, *, studio_fail_when_current_is: str = ""):
+        data = root / "data"
+        data.mkdir()
+        systemd_dir = root / "systemd"
+        systemd_dir.mkdir()
+        for unit in ("video-factory.service", "n8n-bridge.service", "video-factory-studio.service", "kokoro-tts.service"):
+            (systemd_dir / unit).write_text(f"[Unit]\nDescription={unit}\n", encoding="utf-8")
+        bin_links = root / "usr_local_bin"
+        bin_links.mkdir()
+        commands = root / "bin"
+        commands.mkdir()
+        calls_log = root / "calls.log"
+        scripts = {
+            "id": "#!/bin/sh\necho 0\n",
+            "sleep": "#!/bin/sh\nexit 0\n",
+            "podman": "#!/bin/sh\n[ \"$1 $2\" = 'image exists' ] || exit 99\nexit 0\n",
+            "runuser": '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n',
+            "systemctl": f"""#!/bin/sh
+if [ "$1" = "show" ]; then
+  echo '/app/video_factory:ro'
+  exit 0
+fi
+if [ "$1" = "is-active" ]; then
+  exit 0
+fi
+printf 'systemctl %s\\n' "$*" >> "{calls_log}"
+exit 0
+""",
+            "curl": f"""#!/bin/sh
+url=""
+for arg in "$@"; do url="$arg"; done
+printf 'curl %s\\n' "$url" >> "{calls_log}"
+if [ "$url" = "http://127.0.0.1:50090/health" ]; then
+  printf '%s\\n' '{{"status":"ok","drain_supported":true}}'
+  exit 0
+fi
+if [ -n "{studio_fail_when_current_is}" ] && [ "$url" = "http://127.0.0.1:50094/health" ]; then
+  cur="$(readlink -f "{root}/current" || true)"
+  if [ "$cur" = "{studio_fail_when_current_is}" ]; then
+    exit 22
+  fi
+fi
+printf '%s\\n' '{{"ok":true}}'
+exit 0
+""",
+        }
+        for name, body in scripts.items():
+            path = commands / name
+            path.write_text(body, encoding="utf-8")
+            path.chmod(0o700)
+        source = self.SCRIPT.read_text(encoding="utf-8")
+        source = source.replace('REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"', f'REPO_ROOT="{ROOT}"')
+        source = source.replace('DATA_DIR="/home/user3/n8n_srv/video-factory/data"', f'DATA_DIR="{data}"')
+        source = source.replace("/etc/systemd/system", str(systemd_dir))
+        source = source.replace("/usr/local/bin", str(bin_links))
+        deploy_copy = root / "deploy.sh"
+        deploy_copy.write_text(source, encoding="utf-8")
+        return deploy_copy, data, calls_log
+
+    @staticmethod
+    def _chmod_writable_tree(path: Path):
+        if not path.exists():
+            return
+        for item in sorted(path.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+            if item.is_dir():
+                item.chmod(0o755)
+            elif item.is_file() and not item.is_symlink():
+                item.chmod(0o644)
+        if path.is_dir():
+            path.chmod(0o755)
+
+    def test_isolated_activation_restarts_studio_and_skips_unchanged_kokoro(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from video_factory_release import select_release, stage_release
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            try:
+                rel_a = stage_release(ROOT, root / "releases", "sha256:" + "a" * 64)
+                rel_b = stage_release(ROOT, root / "releases", "sha256:" + "b" * 64)
+                select_release(root, rel_a)
+                deploy_copy, data, calls_log = self._prepare_isolated_env(root)
+                env = {
+                    **os.environ,
+                    "PATH": str(root / "bin") + ":" + os.environ["PATH"],
+                    "RELEASE": str(rel_b),
+                    "RELEASE_ROOT": str(root),
+                    "ROLLBACK": "0",
+                    "SKIP_TYPECHECK": "1",
+                    "FORCE": "0",
+                    "BOOTSTRAP_DRAIN": "0",
+                }
+                result = subprocess.run(["bash", str(deploy_copy)], capture_output=True, text=True, env=env, timeout=20)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(rel_b.resolve(), (root / "current").resolve())
+                self.assertEqual(rel_a.resolve(), (root / "previous").resolve())
+                self.assertFalse((data / ".draining").exists())
+                calls = calls_log.read_text(encoding="utf-8")
+                self.assertIn("systemctl restart video-factory.service n8n-bridge.service video-factory-studio.service", calls)
+                self.assertNotIn("kokoro-tts.service", calls)
+                self.assertIn("curl http://127.0.0.1:50094/health", calls)
+                self.assertNotIn("curl http://127.0.0.1:50093/health", calls)
+                backups = list((root / "backups").iterdir())
+                self.assertEqual(1, len(backups))
+                self.assertTrue((backups[0] / "units" / "video-factory-studio.service").is_file())
+                self.assertTrue((backups[0] / "units" / "kokoro-tts.service").is_file())
+            finally:
+                self._chmod_writable_tree(root / "releases")
+
+    def test_isolated_kokoro_change_restarts_kokoro_and_rolls_back_studio(self):
+        import shutil
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from video_factory_release import digest, select_release, sha256, stage_release, verify_release
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            try:
+                rel_a = stage_release(ROOT, root / "releases", "sha256:" + "a" * 64)
+                staged_copy = root / "staged_b"
+                shutil.copytree(rel_a, staged_copy)
+                self._chmod_writable_tree(staged_copy)
+                kokoro_helper = staged_copy / "helpers" / "kokoro_tts_service.py"
+                kokoro_helper.write_text(kokoro_helper.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
+                (staged_copy / "manifest.json").unlink()
+                files = {str(p.relative_to(staged_copy)): sha256(p) for p in staged_copy.rglob("*") if p.is_file()}
+                source_hash = digest(files)
+                manifest = {
+                    "schema_version": 1,
+                    "source_hash": source_hash,
+                    "image": "sha256:" + "a" * 64,
+                    "files": files,
+                    "dependency_hashes": {name: files[name] for name in ("requirements.lock", "remotion/package-lock.json")},
+                }
+                (staged_copy / "manifest.json").write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
+                rel_b = root / "releases" / source_hash[:24]
+                staged_copy.rename(rel_b)
+                verify_release(rel_b)
+
+                select_release(root, rel_a)
+                deploy_copy, data, calls_log = self._prepare_isolated_env(root, studio_fail_when_current_is=str(rel_b.resolve()))
+                env = {
+                    **os.environ,
+                    "PATH": str(root / "bin") + ":" + os.environ["PATH"],
+                    "RELEASE": str(rel_b),
+                    "RELEASE_ROOT": str(root),
+                    "ROLLBACK": "0",
+                    "SKIP_TYPECHECK": "1",
+                    "FORCE": "0",
+                    "BOOTSTRAP_DRAIN": "0",
+                }
+                result = subprocess.run(["bash", str(deploy_copy)], capture_output=True, text=True, env=env, timeout=20)
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual(rel_a.resolve(), (root / "current").resolve())
+                self.assertFalse((data / ".draining").exists())
+                calls = calls_log.read_text(encoding="utf-8").splitlines()
+                restart_lines = [line for line in calls if line.startswith("systemctl restart ")]
+                self.assertEqual(2, len(restart_lines), calls)
+                for line in restart_lines:
+                    self.assertEqual(
+                        "systemctl restart video-factory.service n8n-bridge.service video-factory-studio.service kokoro-tts.service",
+                        line,
+                    )
+                self.assertIn("curl http://127.0.0.1:50093/health", calls)
+                self.assertIn("curl http://127.0.0.1:50094/health", calls)
+            finally:
+                self._chmod_writable_tree(root / "releases")
+
 
 class SystemdOrderingTest(unittest.TestCase):
     def test_video_factory_requires_secrets_and_network_online(self):

@@ -25,10 +25,10 @@ async function test(rejectFonts) {
   assert.equal(handles.length,0,'Import must not register handles before renderer bootstrap');
   handles=[]; // Exact destructive initialization found in the pinned bundle.
   for(const callback of microtasks) callback();
-  assert.equal(handles.length,2);assert.equal(timers.size,2);assert.equal(added.length,0);
+  assert.equal(handles.length,4);assert.equal(timers.size,4);assert.equal(added.length,0);
   for(const settle of pending) settle();
   await Promise.resolve();await Promise.resolve();
-  if(rejectFonts) {assert.equal(cancelled.length,2);assert.equal(added.length,0);}
-  else {assert.deepEqual(added,['DM Sans','JetBrains Mono']);assert.equal(handles.length,0);assert.equal(timers.size,0);assert.equal(cancelled.length,0);}
+  if(rejectFonts) {assert.equal(cancelled.length,4);assert.equal(added.length,0);}
+  else {assert.deepEqual(added,['DM Sans','JetBrains Mono','Instrument Serif','Instrument Serif']);assert.equal(handles.length,0);assert.equal(timers.size,0);assert.equal(cancelled.length,0);}
 }
 (async()=>{await test(false);await test(true);console.log('PASS: post-bootstrap local fonts wait, clear every timer, and fail closed on font errors');})().catch(error=>{console.error(error);process.exitCode=1;});
