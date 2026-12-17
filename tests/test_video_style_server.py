@@ -561,9 +561,12 @@ class VideoStyleServerTest(unittest.TestCase):
 
     def test_build_server_contains_tts_inline_command_summarizer(self):
         source = BUILD_SERVER_PATH.read_text(encoding="utf-8")
+        sanitizers_source = (SERVER_PATH.parent / "sanitizers.py").read_text(encoding="utf-8")
 
+        # server.py re-exports the helper; its implementation lives in sanitizers.py.
         self.assertIn("_summarize_inline_shell_commands_for_tts", source)
-        self.assertIn("Kubernetes events command", source)
+        self.assertIn("def _summarize_inline_shell_commands_for_tts", sanitizers_source)
+        self.assertIn("Kubernetes events command", sanitizers_source)
 
     def test_prompt_requires_professional_visual_variety(self):
         server = load_server_module()
@@ -886,6 +889,25 @@ class VideoStyleServerTest(unittest.TestCase):
                 self.assertEqual(["startup", "shutdown"], events)
 
         asyncio.run(exercise())
+
+    def test_extracted_stdlib_modules_import_without_third_party_stubs(self):
+        import importlib
+
+        for name in (
+            "video_factory.constants",
+            "video_factory.seo",
+            "video_factory.sanitizers",
+            "video_factory.section_normalization",
+            "video_factory.prompts",
+        ):
+            mod = importlib.import_module(name)
+            for forbidden in ("fastapi", "starlette", "pydantic", "openai"):
+                self.assertNotIn(forbidden, mod.__dict__)
+
+        server = load_server_module()
+        self.assertIs(server.DEFAULT_AUTO_DURATION_MINUTES, importlib.import_module("video_factory.constants").DEFAULT_AUTO_DURATION_MINUTES)
+        self.assertIs(server.build_prompt, importlib.import_module("video_factory.prompts").build_prompt)
+        self.assertIs(server.normalize_sections, importlib.import_module("video_factory.section_normalization").normalize_sections)
 
 
 if __name__ == "__main__":
