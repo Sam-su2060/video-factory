@@ -207,7 +207,7 @@ VISUAL_FOCUS_GUIDANCE = {
         "walkthroughs whenever grounded in the topic. "
     ),
     "motion": (
-        "VISUAL FOCUS (motion): Include at least two animated system-flow sections using visual_hint 'motion' "
+        "VISUAL FOCUS (motion): Show changes in a system flow using visual_hint 'motion' "
         "or 'concept' with 3-4 sequential flow key_points (and NO code, config_snippet, command_list, or "
         "diagram_nodes on those sections) so kinetic 2D/3D motion architecture scenes trigger cleanly alongside "
         "crisp supporting visuals. "

@@ -149,6 +149,35 @@ class DecisionEngineTests(unittest.TestCase):
         self.assertEqual("deterministic", plan_bad["source"])
         self.assertEqual("head_to_head_comparison", plan_bad["request_category"])
 
+    def test_topic_scope_changes_budget_and_invalid_triage_is_visible(self):
+        short = {"aspect_ratio": "9:16"}
+        quick = decide_video_plan("Quick overview of queues", constraints=short)
+        deep = decide_video_plan("Queue internals", constraints=short, llm_caller=lambda _: {"request_category": "technical_explainer", "recommended_duration_seconds": 240})
+        self.assertEqual((45, 75), (quick["effective_duration_seconds"], deep["effective_duration_seconds"]))
+        self.assertEqual("brief", deep["duration_source"])
+        self.assertLess(decide_video_plan("Quick overview of queues")["effective_duration_seconds"],
+                        decide_video_plan("Queue internals")["effective_duration_seconds"])
+        manual = decide_video_plan("Queue internals", constraints=short, overrides={"target_duration_seconds": 47})
+        self.assertEqual((47, "requested"), (manual["effective_duration_seconds"], manual["duration_source"]))
+        self.assertEqual("invalid_response", decide_video_plan("Queues", llm_caller=lambda _: {})["triage_status"])
+
+        def fail(_):
+            raise RuntimeError("private diagnostic")
+
+        fallback = decide_video_plan("Queues", llm_caller=fail)
+        self.assertEqual("provider_failed", fallback["triage_status"])
+        self.assertNotIn("private diagnostic", str(fallback))
+
+    def test_director_guidance_reaches_prompts_without_imposing_automatic_spine(self):
+        intake = {"request_category": "technical_explainer", "spine_explicit": False,
+                  "visual_demonstration": "Show a packet reaching the router."}
+        for build in (server.build_prompt, server.build_architect_prompt):
+            prompt = build("Routing", 2, intake_plan=intake, spine_template="how_it_works")
+            self.assertIn(intake["visual_demonstration"], prompt)
+            self.assertNotIn("NARRATIVE SPINE (how_it_works)", prompt)
+            requested = build("Routing", 2, intake_plan=dict(intake, spine_explicit=True), spine_template="walkthrough")
+            self.assertIn("NARRATIVE SPINE (walkthrough)", requested)
+
     def test_user_overrides_and_request_conflicts(self):
         plan_ovr = decide_video_plan(
             "herdr vs orca vs rex",

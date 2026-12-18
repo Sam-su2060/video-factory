@@ -946,7 +946,7 @@ class TopicScoutRoutesAndWorkflowTest(unittest.TestCase):
             "Kubernetes API architecture",
             audience="",
         )
-        self.assertTrue(any(s["visual_hint"] == "terminal" for s in tech_balanced))
+        self.assertEqual(_sample_concept_sections(), tech_balanced)
 
         # Decision engine avoids code focus and 3D architecture for general public audience.
         pub_signals = decision_engine.analyze_topic_signals(

@@ -117,6 +117,37 @@ class StructuredTargetsTest(unittest.TestCase):
             self.assertEqual(181 / 60, script.call_args.args[1])
             self.assertEqual("walkthrough", script.call_args.kwargs["spine_template"])
 
+    def test_auto_director_budget_and_demonstration_reach_both_passes_and_requeue(self):
+        for aspect, seconds in (("16:9", 210), ("16:9", 360), ("9:16", 45), ("9:16", 74)):
+            direction = "Follow a single event as the worker takes it from the queue."
+            triage = Mock(return_value={"request_category": "technical_explainer",
+                                       "recommended_duration_seconds": seconds,
+                                       "visual_demonstration": direction})
+            with self.subTest(aspect=aspect, seconds=seconds), tempfile.TemporaryDirectory() as tmp, \
+                 patch.object(self.server, "_run_decision_llm_triage", return_value=triage), \
+                 patch.object(self.server, "_style_playbook_db_path", return_value=Path(tmp) / "style"), \
+                 patch.object(self.server, "get_active_style_playbook", return_value={"patterns": [{"scope": "title"}]}) as lookup, \
+                 patch.object(self.server, "script_artifact_is_valid", return_value=False), \
+                 patch.object(self.server, "generate_video_blueprint", return_value=None) as architect, \
+                 patch.object(self.server, "build_prompt", wraps=self.server.build_prompt) as script, \
+                 patch.object(self.server, "get_script_candidates", side_effect=RuntimeError("fixture stop")):
+                job = Path(tmp)
+                topic = "How event queues work"
+                (job / "request.json").write_text(json.dumps({"topic": topic, "aspect_ratio": aspect, "research_enabled": False}))
+                self.server._run_pipeline_locked("job_12345678", job, topic, None, "")
+                self.assertIn(aspect, triage.call_args.args[0])
+                self.assertEqual(seconds / 60, architect.call_args.args[2])
+                self.assertEqual(seconds / 60, script.call_args.args[1])
+                for call in (architect.call_args, script.call_args):
+                    self.assertEqual(direction, call.kwargs["intake_plan"]["visual_demonstration"])
+                self.assertEqual((topic, seconds / 60), self.server.load_queued_job_request(job))
+                self.assertTrue(lookup.call_args_list[0].kwargs["request_category"])
+                saved = json.loads((job / "decision_plan.json").read_text())
+                self.assertEqual(["title"], saved["matched_style_scopes"])
+                self.assertFalse(saved.get("style_playbook_applied"))
+                self.assertEqual("ai", saved["duration_source"])
+                self.assertEqual("ai", json.loads((job / "request.json").read_text())["duration_source"])
+
     def test_helper_transports_second_targets_and_spines_and_does_not_reuse_different_briefs(self):
         bridge, cli = load_bridge_module_without_drawio_env(), load_videojob_module()
         brief = {"spine_template": "comparison", "target_duration_seconds": 181}

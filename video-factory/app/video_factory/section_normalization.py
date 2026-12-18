@@ -1,6 +1,5 @@
 """Pure stdlib section normalization, visual balancing, and duration budget helpers."""
 
-import re
 from typing import Optional
 
 from .claims import (
@@ -14,10 +13,8 @@ from .claims import (
 from .constants import (
     VALID_VISUAL_HINTS,
     VISUAL_HINT_ALIASES,
-    _audience_profile,
     _visual_family,
     effective_narration_wps,
-    parse_visual_focus,
 )
 from .sanitizers import (
     _extract_inline_commands,
@@ -40,131 +37,12 @@ from .sanitizers import (
     _sanitize_table_headers,
     _sanitize_table_rows,
     _sanitize_tts_text,
-    _truncate_on_word_boundary,
 )
-from .seo import _slugify_fragment
 from .stages.beats import (
-    NON_SYSTEM_DIAGRAM_TOPIC_RE,
     validate_diagram_topology,
     validate_logo_badges,
 )
 from .stages.narration import fit_narration, sentence_prefix
-
-
-TECHNICAL_TOPIC_RE = re.compile(
-    r"\b(ai|infra|infrastructure|ops|devops|sre|cloud|kubernetes|docker|api|database|security|"
-    r"terraform|ansible|server|network|linux|python|javascript|typescript|ci/cd|pipeline)\b",
-    re.IGNORECASE,
-)
-
-OPS_SRE_TOPIC_RE = re.compile(
-    r"\b(sre|devops|ops|incident|alert|alerts|monitoring|telemetry|kubernetes|docker|infrastructure|terraform|ansible|outage|rollback)\b",
-    re.IGNORECASE,
-)
-
-BUSINESS_TOPIC_RE = re.compile(
-    r"\b(benefit|benefits|roi|cost|saving|savings|metric|metrics|business|leadership|impact|efficiency)\b",
-    re.IGNORECASE,
-)
-
-REQUESTS_DIAGRAM_RE = re.compile(
-    r"\b(diagram|flowchart|(?:architecture|workflow|system|network)\s+diagram|"
-    r"(?:include|add|show|with)\s+(?:a|an|one)\s+(?:architecture|workflow|system|flow))\b",
-    re.IGNORECASE,
-)
-REQUESTS_CONFIG_RE = re.compile(r"\b(config|configuration|policy|yaml|manifest|code snippet|code scene)\b", re.IGNORECASE)
-REQUESTS_COMPARISON_RE = re.compile(r"\b(before\s*/\s*after|before and after|comparison|compare)\b", re.IGNORECASE)
-
-WAVE2_AND_EDITORIAL_PROTECTED = {
-    "motion", "config", "code", "comparison", "table", "benchmark", "leaderboard", "scorecard",
-    "editorial", "stat_contrast", "quote_wall", "scoreboard", "metaphor", "stinger",
-}
-
-
-def _is_technical_topic(topic: str) -> bool:
-    return bool(TECHNICAL_TOPIC_RE.search(topic or ""))
-
-
-def _is_ops_sre_topic(topic: str) -> bool:
-    return bool(OPS_SRE_TOPIC_RE.search(topic or ""))
-
-
-def _is_business_topic(topic: str) -> bool:
-    return bool(BUSINESS_TOPIC_RE.search(topic or ""))
-
-
-def _fallback_diagram_from_section(section: dict, topic: str) -> tuple[list[dict], list[dict]]:
-    """Derive domain-relevant diagram nodes/edges from a section's key_points or topic."""
-    points = [str(p).strip() for p in (section.get("key_points") or []) if str(p).strip()]
-    if len(points) >= 3:
-        tones = ("infra", "control", "workload")
-        edge_labels = ("feeds", "drives", "outputs")
-        nodes: list[dict] = []
-        used_ids: set[str] = set()
-        for idx, pt in enumerate(points[:4]):
-            label = _truncate_on_word_boundary(pt, 22) or f"Stage {idx + 1}"
-            nid = _slugify_fragment(label)[:24]
-            if not nid or nid in used_ids:
-                nid = f"stage_{idx + 1}"
-            used_ids.add(nid)
-            nodes.append({"id": nid, "label": label, "tone": tones[idx % len(tones)]})
-        edges = [
-            {"from": nodes[i]["id"], "to": nodes[i + 1]["id"], "label": edge_labels[i % len(edge_labels)]}
-            for i in range(len(nodes) - 1)
-        ]
-        return nodes, edges
-    if _is_ops_sre_topic(topic):
-        return (
-            [
-                {"id": "signals", "label": "Signals", "tone": "infra"},
-                {"id": "ai", "label": "AI Correlation", "tone": "control"},
-                {"id": "action", "label": "Operator Action", "tone": "workload"},
-            ],
-            [
-                {"from": "signals", "to": "ai", "label": "ranked"},
-                {"from": "ai", "to": "action", "label": "guided"},
-            ],
-        )
-    return (
-        [
-            {"id": "input", "label": "User Input", "tone": "infra"},
-            {"id": "process", "label": "Core Engine", "tone": "control"},
-            {"id": "outcome", "label": "Verified Output", "tone": "workload"},
-        ],
-        [
-            {"from": "input", "to": "process", "label": "flows"},
-            {"from": "process", "to": "outcome", "label": "produces"},
-        ],
-    )
-
-
-def _next_concept_section(sections: list[dict], used: set[int]) -> tuple[Optional[int], Optional[dict]]:
-    for prefer_unclaimed in (True, False):
-        for index, section in enumerate(sections):
-            if index not in used and section.get("visual_hint") == "concept":
-                if prefer_unclaimed and section.get("claim_ids"):
-                    continue
-                used.add(index)
-                return index, section
-    return None, None
-
-
-def _next_visual_replacement(sections: list[dict], used: set[int], protected_hints: set[str]) -> tuple[Optional[int], Optional[dict]]:
-    index, section = _next_concept_section(sections, used)
-    if section:
-        return index, section
-    for prefer_unclaimed in (True, False):
-        for index, section in enumerate(sections):
-            if index not in used and str(section.get("visual_hint", "concept")) not in protected_hints:
-                if prefer_unclaimed and section.get("claim_ids"):
-                    continue
-                used.add(index)
-                return index, section
-    for index, section in enumerate(sections):
-        if index not in used:
-            used.add(index)
-            return index, section
-    return None, None
 
 
 def _clear_visual_payload(section: dict) -> None:
@@ -260,9 +138,6 @@ def _apply_professional_visual_balance(
     diagram_engine: str = "",
     audience: str = "",
 ) -> list[dict]:
-    if len(sections) < 3:
-        return sections
-
     for section in sections:
         hint = str(section.get("visual_hint", "concept"))
         if hint == "motion":
@@ -288,6 +163,10 @@ def _apply_professional_visual_balance(
             # nodes on a non-diagram section would override the planned visual.
             section.pop("diagram_nodes", None)
             section.pop("diagram_edges", None)
+        if hint == "config" and not section.get("config_snippet") and not section.get("code"):
+            section["visual_hint"] = "concept"
+        if hint == "code" and not section.get("code"):
+            section["visual_hint"] = "concept"
         if hint == "table" and (not section.get("table_headers") or not section.get("table_rows")):
             section["visual_hint"] = "concept"
         if hint == "comparison" and len(section.get("comparison_items", [])) < 2:
@@ -311,149 +190,9 @@ def _apply_professional_visual_balance(
         if hint == "stinger" and not section.get("stinger_data"):
             section["visual_hint"] = "concept"
 
-    preserve_motion = motion_enabled is not False and (
-        parse_visual_focus(visual_focus) == "motion"
-        or three_pilot_enabled is True
-        or any(str(s.get("visual_hint", "")).strip().lower() == "motion" for s in sections)
-    )
-    technical = _is_technical_topic(topic)
-    business = _is_business_topic(topic)
-    used_replacements: set[int] = set()
-    for index, section in enumerate(sections):
-        if str(section.get("visual_hint", "")).strip().lower() == "motion":
-            used_replacements.add(index)
-    preserve_editorial = parse_visual_focus(visual_focus) == "editorial"
-    preserve_tables = parse_visual_focus(visual_focus) in {"tables", "comparison"}
-    concrete_hints = {
-        "terminal", "config", "code", "benchmark", "leaderboard", "scorecard", "editorial",
-        "stat_contrast", "quote_wall", "scoreboard", "metaphor", "stinger",
-    }
-    existing_concrete = [s for s in sections if s.get("visual_hint") in concrete_hints]
-    aud_profile = _audience_profile(audience)
-    allow_technical_injection = technical and aud_profile == "technical"
-    if allow_technical_injection and not preserve_motion and not preserve_editorial and not preserve_tables and len(existing_concrete) < 2:
-        replacements = [s for index, s in enumerate(sections) if index not in used_replacements and s.get("visual_hint") == "concept"]
-        if replacements:
-            used_replacements.add(sections.index(replacements[0]))
-            replacements[0]["visual_hint"] = "terminal"
-            replacements[0]["visual_icon"] = "terminal"
-            replacements[0]["command_list"] = ["journalctl -u app.service --no-pager", "kubectl get events --sort-by=.lastTimestamp"]
-        if len(replacements) > 1:
-            used_replacements.add(sections.index(replacements[1]))
-            replacements[1]["visual_hint"] = "config"
-            replacements[1]["visual_icon"] = "settings"
-            replacements[1]["config_snippet"] = "policy:\n  review_required: true\n  auto_rollback: enabled"
-
-    if (
-        business
-        and aud_profile == "technical"
-        and len(existing_concrete) < 2
-        and not any(s.get("visual_hint") == "table" for s in sections)
-    ):
-        _, target = _next_concept_section(sections, used_replacements)
-        if target:
-            target["visual_hint"] = "table"
-            target["visual_icon"] = "table"
-            target["table_headers"] = ["Area", "Before", "After"]
-            if _is_ops_sre_topic(topic):
-                target["table_rows"] = [
-                    ["Triage", "Manual", "Ranked signals"],
-                    ["Capacity", "Static", "Predictive"],
-                    ["Review", "Reactive", "Proactive"],
-                ]
-            else:
-                target["table_rows"] = [
-                    ["Cost", "High", "Lower"],
-                    ["Effort", "Manual", "Guided"],
-                    ["Speed", "Slow", "Faster"],
-                ]
-
-    if (
-        diagram_engine != "off"
-        and aud_profile == "technical"
-        and REQUESTS_DIAGRAM_RE.search(topic or "")
-        and not NON_SYSTEM_DIAGRAM_TOPIC_RE.search(topic or "")
-        and not any(s.get("visual_hint") in {"diagram", "architecture", "workflow"} for s in sections)
-    ):
-        _, target = _next_visual_replacement(sections, used_replacements, WAVE2_AND_EDITORIAL_PROTECTED)
-        if target:
-            nodes, edges = _fallback_diagram_from_section(target, topic)
-            _clear_visual_payload(target)
-            target["visual_hint"] = "architecture"
-            target["visual_icon"] = "network"
-            target["diagram_nodes"] = nodes
-            target["diagram_edges"] = edges
-
-    if aud_profile == "technical" and REQUESTS_CONFIG_RE.search(topic or "") and not any(s.get("visual_hint") in {"config", "code"} for s in sections):
-        _, target = _next_visual_replacement(
-            sections, used_replacements, WAVE2_AND_EDITORIAL_PROTECTED | {"diagram", "architecture", "workflow"}
-        )
-        if target:
-            _clear_visual_payload(target)
-            target["visual_hint"] = "config"
-            target["visual_icon"] = "settings"
-            target["config_snippet"] = "policy:\n  signal_correlation: enabled\n  auto_rollback: enabled\n  human_approval: required"
-
-    if REQUESTS_COMPARISON_RE.search(topic or "") and not any(s.get("visual_hint") == "comparison" for s in sections):
-        _, target = _next_visual_replacement(
-            sections, used_replacements, WAVE2_AND_EDITORIAL_PROTECTED | {"diagram", "architecture", "workflow"}
-        )
-        if target:
-            kps = [str(p).strip() for p in (target.get("key_points") or []) if str(p).strip()]
-            _clear_visual_payload(target)
-            target["visual_hint"] = "comparison"
-            target["visual_icon"] = "git-compare"
-            if len(kps) >= 2:
-                target["comparison_items"] = [
-                    {"label": _truncate_on_word_boundary(kps[0], 28), "value": "Baseline", "detail": _truncate_on_word_boundary(kps[0], 80)},
-                    {"label": _truncate_on_word_boundary(kps[1], 28), "value": "Updated", "detail": _truncate_on_word_boundary(kps[1], 80)},
-                ]
-            elif _is_ops_sre_topic(topic):
-                target["comparison_items"] = [
-                    {"label": "Before", "value": "Manual", "detail": "Engineers inspect raw alerts and logs"},
-                    {"label": "After", "value": "AI-assisted", "detail": "Signals are clustered and ranked"},
-                ]
-            else:
-                target["comparison_items"] = [
-                    {"label": "Baseline", "value": "Standard", "detail": "Conventional step-by-step workflow"},
-                    {"label": "Updated", "value": "Automated", "detail": "Streamlined execution with clear trade-offs"},
-                ]
-
-    sections = _enforce_visual_family_diversity(sections)
-
-    target_unique_count = min(3, len(sections))
-    if len({str(s.get("visual_hint", "concept")) for s in sections}) < target_unique_count:
-        fallback_cycle = (
-            ["concept", "comparison", "terminal", "config"]
-            if aud_profile == "technical"
-            else ["concept", "comparison", "table", "concept"]
-        )
-        protected_cycle_hints = WAVE2_AND_EDITORIAL_PROTECTED | {"diagram", "architecture", "workflow"}
-        for index, section in enumerate(sections):
-            cur_hint = str(section.get("visual_hint", "")).strip().lower()
-            if cur_hint in protected_cycle_hints or section.get("claim_ids"):
-                continue
-            if index < len(fallback_cycle):
-                section["visual_hint"] = fallback_cycle[index]
-                if section["visual_hint"] == "comparison":
-                    if _is_ops_sre_topic(topic):
-                        section["comparison_items"] = [
-                            {"label": "Before", "value": "Manual", "detail": "Humans inspect raw signals"},
-                            {"label": "After", "value": "Assisted", "detail": "AI ranks likely causes"},
-                        ]
-                    else:
-                        section["comparison_items"] = [
-                            {"label": "Baseline", "value": "Manual", "detail": "Traditional step-by-step workflow"},
-                            {"label": "Updated", "value": "Assisted", "detail": "Guided execution with checkpoints"},
-                        ]
-                elif section["visual_hint"] == "table" and not (section.get("table_headers") and section.get("table_rows")):
-                    section["table_headers"] = ["Area", "Before", "After"]
-                    section["table_rows"] = [
-                        ["Speed", "Slow", "Fast"],
-                        ["Effort", "Manual", "Guided"],
-                    ]
-
-    return sections
+    # Keep the authored example intact. A missing payload cannot be repaired
+    # by inventing a generic command, a comparison or a set of numbers.
+    return _enforce_visual_family_diversity(sections)
 
 
 def _target_section_count(target_minutes: float) -> int:
@@ -470,7 +209,7 @@ def _editorial_section_range(target_minutes: float) -> tuple[int, int]:
 
 
 def _target_narration_seconds(target_minutes: float) -> int:
-    return max(45, int(round(float(target_minutes) * 60)) - 10)
+    return max(35, int(round(float(target_minutes) * 60)) - 10)
 
 
 def _max_words_for_section(section_seconds: float) -> int:
@@ -558,6 +297,8 @@ def normalize_sections(
             "visual_hint": visual_hint,
             "visual_icon": str(section.get("visual_icon", "zap")).strip(),
         }
+        if section.get("layout_variant") in ("split-signals", "spotlight-grid", "step-timeline"):
+            sec_data["layout_variant"] = section["layout_variant"]
         if "claim_ids" in section or catalog is not None:
             sec_data["claim_ids"] = references
         sec_data["content_kind"] = content_kind(section)

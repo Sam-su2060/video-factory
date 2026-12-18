@@ -1336,7 +1336,7 @@ def _resolve_motion_scene_for_section(
     kp_text = " ".join(str(k) for k in (section.get("key_points") or []) if isinstance(k, str))
     cue_text = f"{section.get('section_title', '')} {hint} {section.get('text', '')}"
     if hint in {"architecture", "motion"}:
-        if three_enabled and section_index % 2 == 1 and beat_index == 0:
+        if three_enabled and beat_index == 0:
             return THREE_PILOT_SCENE
         return _infer_2d_motion_variant(cue_text)
 
@@ -1348,7 +1348,7 @@ def _resolve_motion_scene_for_section(
         # Only upgrade a planned 'concept' section into a 2D motion architecture scene when
         # the title itself names a flow/failover/scaling mechanism or >=2 strong flow cues align.
         if len(key_points) >= 2 and (title_hit or cue_hits >= 2):
-            if three_enabled and section_index % 2 == 1 and beat_index == 0:
+            if three_enabled and beat_index == 0:
                 return THREE_PILOT_SCENE
             return _infer_2d_motion_variant(cue_text)
     return None
@@ -2183,15 +2183,14 @@ def plan_beat_sheet(
             else ("animated_graph" if has_diagram_beats and topology_report["status"] == "pass" else None)
         )
         layout_variants = ("split-signals", "spotlight-grid", "step-timeline")
-        prev_layout = section_plans[-1].get("layout_variant") if section_plans else None
-        title_cue = str(section.get("section_title") or "").lower()
-        preferred_layout = (
-            "step-timeline"
-            if any(k in title_cue or k in section_hint for k in ("recover", "failure", "sequence", "timeline", "conclu", "workflow"))
-            else layout_variants[sec_idx % len(layout_variants)]
-        )
-        if preferred_layout == prev_layout:
-            preferred_layout = layout_variants[(layout_variants.index(preferred_layout) + 1) % len(layout_variants)]
+        cue = f"{section_hint} {section.get('section_title') or ''}".lower()
+        if re.search(r"\b(recover\w*|sequence|timeline|workflow|stages?|steps?|process|phases?|rollout)\b", cue):
+            preferred_layout = "step-timeline"
+        elif (section.get("comparison_items") or len(section.get("key_points") or []) >= 4
+              or re.search(r"\b(compar\w*|versus|vs|trade.offs?|architecture|options|alternatives|layers)\b", cue)):
+            preferred_layout = "spotlight-grid"
+        else:
+            preferred_layout = "split-signals"
         explicit_layout = str(section.get("layout_variant", "")).strip().lower()
         layout_variant = explicit_layout if explicit_layout in layout_variants else preferred_layout
         planned_motion_scene = next(
@@ -2229,7 +2228,10 @@ def plan_beat_sheet(
                 plan_sec,
             )
             for plan_sec in section_plans
-            if any(
+            if (plan_sec.get("visual_hint") in {"architecture", "motion"}
+                or re.search(r"\b(architecture|lifecycle|pipeline|network|routing|cluster|queue|queues|workers|nodes)\b",
+                             " ".join([plan_sec.get("section_title", ""), *map(str, script["sections"][plan_sec["section_index"]].get("key_points") or [])]), re.I))
+            and any(
                 b.get("beat_type") in eligible_scenes
                 and float(b.get("target_duration_seconds", 0.0)) + 0.35 <= MAX_AUTO_THREE_PILOT_SECONDS
                 for b in plan_sec.get("beats", [])

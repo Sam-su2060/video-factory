@@ -372,10 +372,11 @@ process.stdout.write('OK\n');
 
         req_short = make_request(topic="Short Test", duration_minutes=None, aspect_ratio="9:16", source_job_id="job_11223344")
         t_short, d_short = server.validate_request(req_short)
-        self.assertEqual(1, d_short)
+        self.assertIsNone(d_short)
         with self.assertRaises(server.HTTPException):
             server.validate_request(make_request(topic="Too Long Short", duration_minutes=2, aspect_ratio="9:16"))
         meta_short = server.normalized_request_metadata(req_short, t_short, d_short)
+        self.assertEqual(0, meta_short["target_duration_seconds"])
         self.assertEqual("9:16", meta_short["aspect_ratio"])
         self.assertEqual("job_11223344", meta_short["source_job_id"])
 

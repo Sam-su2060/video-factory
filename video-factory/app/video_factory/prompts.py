@@ -108,50 +108,29 @@ def _creative_history_prompt_block(
         return ""
 
 
-_STORYBOARD_ARCHETYPE_GUIDANCE: dict[str, str] = {
-    "incident_analysis": (
-        "TOPIC ARCHITECTURE (Incident / Failure Investigation): Structure this like a crisp forensic postmortem — "
-        "(1) cold-open failure trigger or symptom (prefer 'terminal', 'editorial', 'code', or 'quote_wall'), "
-        "(2) verified timeline or evidence context ('editorial', 'metaphor', or 'concept'), "
-        "(3) internal root-cause mechanism ('diagram' or 'code'), "
-        "(4) concrete mitigation / architectural fix ('config', 'code', or 'diagram'), and "
-        "(5) operational trade-offs & hardening checklist ('table' or 'comparison'). "
-        "Do NOT force generic benchmark charts, scoreboards, or 'motion' walkthrough cards when forensic evidence, diagrams, or code explain the root cause better. "
-    ),
-    "head_to_head_comparison": (
-        "TOPIC ARCHITECTURE (Head-to-Head Showdown): Structure this like an investigative buyer's guide — "
-        "(1) concrete decision stakes or cost/performance gap ('stat_contrast' or 'metaphor'), "
-        "(2) quantitative benchmark arena ('benchmark' or 'leaderboard'), "
-        "(3) head-to-head category rounds or criteria matrix ('scoreboard' or 'table'), "
-        "(4) where the apparent winner does NOT win ('comparison' or 'editorial'), and "
-        "(5) clear scenario-based verdict ('scorecard' or 'table'). "
-        "Do NOT insert generic 'motion' flow cards or SRE failover diagrams unless an architectural loop genuinely explains a measured performance gap. "
-    ),
-    "model_release": (
-        "TOPIC ARCHITECTURE (Editorial Release Briefing): Structure this like data journalism — "
-        "(1) headline shift or real-world contrast ('stat_contrast' or 'editorial'), "
-        "(2) official doc/model-card proof paired with data ('editorial' or 'quote_wall'), "
-        "(3) benchmark & pricing reality check ('benchmark', 'leaderboard', or 'scorecard'), "
-        "(4) where it doesn't win / real limits ('comparison' or 'metaphor'), and "
-        "(5) practical adoption takeaway ('concept' or 'code'). "
-    ),
-    "tool_or_framework": (
-        "TOPIC ARCHITECTURE (Practitioner Walkthrough): Structure this around real hands-on adoption — "
-        "(1) concrete end-state payoff ('terminal', 'stat_contrast', or 'metaphor'), "
-        "(2) clean component mental model ('diagram'), "
-        "(3) real configuration or code implementation ('config' or 'code'), "
-        "(4) command execution & verification ('terminal' or 'table'), and "
-        "(5) real-world limits & when NOT to use it ('comparison' or 'concept'). "
-    ),
-    "technical_explainer": (
-        "TOPIC ARCHITECTURE (Mechanism Deep-Dive): Structure this to illuminate how the system actually works — "
-        "(1) intuitive hook or mental-model contrast ('metaphor' or 'stat_contrast'), "
-        "(2) spatial system topology ('diagram'), "
-        "(3) concrete mechanics walkthrough ('code', 'diagram', or 'motion' ONLY when dynamic multi-step flow is the lesson), "
-        "(4) failure modes & trade-offs ('comparison' or 'table'), and "
-        "(5) practical takeaway ('concept' or 'scorecard'). "
-    ),
+_STORYBOARD_ARCHETYPE_GUIDANCE = {
+    "incident_analysis": "Incident / Failure Investigation — Which observation changes our understanding of the failure? Separate the verified timeline from open questions.",
+    "head_to_head_comparison": "Head-to-Head Showdown — Which decision would change for this audience? Use the same task and criteria across contenders. Only compare measurements on a common basis.",
+    "model_release": "Editorial Release Briefing — Which documented change matters in a real task, and what remains unproven?",
+    "tool_or_framework": "Practitioner Walkthrough — What does the viewer need to accomplish? Follow that task and show how to recognize success.",
+    "technical_explainer": "Mechanism Deep-Dive — What changes inside the example, and what can the viewer now predict?",
 }
+
+
+def _direction(intake_plan: Optional[dict[str, Any]], spine_template: str) -> str:
+    plan = intake_plan or {}
+    spine = _format_spine(spine_template)
+    if spine and plan.get("spine_explicit") is False:
+        spine = f"Suggested narrative approach ({spine_template}). Choose the order and emphasis from the evidence. "
+    demonstration = plan.get("visual_demonstration")
+    if demonstration:
+        spine += f"Proposed demonstration, subject to the evidence and visual settings: {demonstration} "
+    return spine
+
+
+def _short_section_range(minutes: Optional[float]) -> tuple[int, int]:
+    seconds = (minutes or 1) * 60
+    return (4, 4) if seconds < 55 else (5, 6) if seconds > 75 else (4, 5)
 
 
 def build_architect_prompt(
@@ -179,15 +158,15 @@ def build_architect_prompt(
             "MOTION POLICY: Motion scenes are OFF for this video — never choose visual_hint='motion'; "
             "use clear comparison, table, benchmark, terminal, config, code, diagram, editorial, metaphor, or concept visuals. "
         )
-    elif diagram_engine == "off":
-        motion_guidance = (
+    if diagram_engine == "off":
+        motion_guidance += (
             "DIAGRAM POLICY: Diagrams are OFF for this non-system topic — never choose diagram/architecture/workflow. "
         )
     shorts_guidance = ""
     is_short = parse_aspect_ratio(aspect_ratio) == "9:16"
     if is_short:
         shorts_guidance = (
-            "VERTICAL SHORTS FORMAT (9:16, 45-75s): Plan 4-6 brisk, high-contrast beats (8-14 seconds each). "
+            "VERTICAL SHORTS FORMAT (9:16, 45-90s): Plan brisk, high-contrast beats within the target duration. "
             "Open with the strongest contrast or hook in the first 2 seconds. Favor 'stat_contrast', 'metaphor', "
             "'scoreboard', 'quote_wall', 'scorecard', 'benchmark', and 'comparison' — avoid wide multi-column tables "
             "or dense multi-node architecture diagrams. "
@@ -216,10 +195,10 @@ def build_architect_prompt(
         style_playbook_block += " "
     brief = (
         _format_brief(audience, key_points, tone)
-        + _format_spine(spine_template)
+        + _direction(intake_plan, spine_template)
         + _format_visual_focus(visual_focus)
         + _format_three_pilot_guidance(three_pilot_enabled)
-        + archetype_guidance
+        + archetype_guidance + " "
         + creative_history_block
         + style_playbook_block
         + motion_guidance
@@ -234,7 +213,7 @@ def build_architect_prompt(
             f"EDITORIAL ANGLE: {intake_plan.get('editorial_angle', '')} "
         )
     if is_short:
-        min_sections, max_sections = 4, 6
+        min_sections, max_sections = _short_section_range(duration_minutes)
     else:
         min_sections, max_sections = _editorial_section_range(duration_minutes or DEFAULT_AUTO_DURATION_MINUTES)
     max_diagrams = 0 if diagram_engine == "off" else max(1, int(max_sections * 0.4 + 0.5))
@@ -283,7 +262,7 @@ def build_architect_prompt(
         + "Think like a bespoke editorial studio — NOT a fixed template factory. Every video's section count, narrative rhythm, "
         + "and visual sequence MUST emerge organically from THIS topic's material so two different topics never share a cookie-cutter section pattern. "
         + "EVIDENCE FIRST: This storyboard is a plan, not factual evidence. Do not invent incidents, measurements "
-        + "or observed command output. Plan one concrete problem, implementation, failure mode and remedy; "
+        + "or observed command output. Select a concrete example that answers this audience’s question and "
         + "use an explicitly hypothetical scenario when no documented incident is supplied. "
         + "COLD OPEN (FIRST 15 SECONDS): Start with concrete human tension, recent backstory/conflict, or direct viewer stakes — "
         + "NEVER textbook or whitepaper openers like 'Production engineering teams often assume...' or 'Rigorous evaluation across standardized benchmarks...'. "
@@ -298,7 +277,7 @@ def build_architect_prompt(
         + "\"visual_hint\":\"diagram|architecture|workflow|terminal|config|code|table|comparison|benchmark|leaderboard|scorecard|editorial|stat_contrast|quote_wall|scoreboard|metaphor|stinger|motion|concept\","
         + "\"visual_reason\":\"why this visual teaches this section best\","
         + "\"diagram_archetype\":\"layered-architecture|request-flow|pipeline|feedback-loop|hub-and-spoke\"}]}. "
-        + f"Plan {min_sections}-{max_sections} crisp sections (target ~20-28 seconds per section so visuals stay brisk and engaging — pick the natural count for the story rather than padding to the maximum). "
+        + f"Plan {min_sections}-{max_sections} crisp sections (let the time required to illustrate each idea determine its length within the total budget). "
         + "VISUAL SELECTION RULES (MANDATORY): "
         + "'diagram', 'architecture', and 'workflow' all render as a diagram on screen — treat them as ONE visual family. "
         + f"At most {max_diagrams} sections may be diagram-family, and no two consecutive sections may both be diagram-family. "
@@ -316,11 +295,11 @@ def build_architect_prompt(
         + visual_pref
         + "evidence and disclosure take priority over visual quotas. "
         + "Include 'diagram_archetype' only for diagram-family sections, and vary archetypes across the video. "
-        + "Avoid repeating the same visual_hint twice unless genuinely distinct; vary section architecture so each topic has its own unmistakable visual signature."
+        + "Keep a useful visual across related sections when the same example evolves. Switch treatments when the viewer needs a different kind of evidence."
     )
 
 
-def _sanitize_blueprint(data: Any, duration_minutes: Optional[float]) -> Optional[dict[str, Any]]:
+def _sanitize_blueprint(data: Any, duration_minutes: Optional[float], *, aspect_ratio: str = "16:9") -> Optional[dict[str, Any]]:
     if not isinstance(data, dict):
         return None
     raw_sections = data.get("sections")
@@ -335,6 +314,8 @@ def _sanitize_blueprint(data: Any, duration_minutes: Optional[float]) -> Optiona
         if 1 <= raw_minutes <= 10:
             architect_minutes = raw_minutes
     _, max_sections = _editorial_section_range(duration_minutes or architect_minutes or DEFAULT_AUTO_DURATION_MINUTES)
+    if aspect_ratio == "9:16":
+        _, max_sections = _short_section_range(duration_minutes)
     plan: list[dict[str, str]] = []
     for idx, sec in enumerate(raw_sections[:max_sections]):
         if not isinstance(sec, dict):
@@ -366,15 +347,6 @@ def _sanitize_blueprint(data: Any, duration_minutes: Optional[float]) -> Optiona
     return blueprint
 
 
-def _preferred_alternate_hint(plan: list[dict[str, str]]) -> str:
-    counts = {hint: 0 for hint in ("comparison", "config", "terminal", "table", "concept")}
-    for entry in plan:
-        hint = entry.get("visual_hint", "")
-        if hint in counts:
-            counts[hint] += 1
-    return min(counts, key=lambda h: (counts[h], ("comparison", "config", "terminal", "table", "concept").index(h)))
-
-
 def _enforce_plan_visual_diversity(plan: list[dict[str, str]]) -> None:
     """Cap diagram-family sections at 40% and forbid adjacent diagram-family pairs."""
     cap = max(1, int(len(plan) * 0.4 + 0.5))
@@ -384,7 +356,7 @@ def _enforce_plan_visual_diversity(plan: list[dict[str, str]]) -> None:
         family = _visual_family(entry.get("visual_hint", "concept"))
         if family == "diagram":
             if kept >= cap or prev_family == "diagram":
-                entry["visual_hint"] = _preferred_alternate_hint(plan)
+                entry["visual_hint"] = "concept"
                 entry.pop("diagram_archetype", None)
                 family = _visual_family(entry["visual_hint"])
             else:
@@ -445,13 +417,15 @@ def build_prompt(
     catalog = compact_claim_catalog(claim_catalog)
     is_short = parse_aspect_ratio(aspect_ratio) == "9:16"
     planned_sections = len(blueprint["sections"]) if blueprint and blueprint.get("sections") else 0
-    section_count = planned_sections or (5 if is_short else _target_section_count(duration_minutes))
+    section_count = planned_sections or (_short_section_range(duration_minutes)[1] if is_short else _target_section_count(duration_minutes))
     target_seconds = _target_narration_seconds(duration_minutes)
     target_words = int(target_seconds * effective_narration_wps())
     words_per_section = max(18 if is_short else 24, target_words // max(1, section_count))
     min_section_words, max_section_words = _section_word_range(words_per_section)
+    if is_short and words_per_section < max_section_words:
+        min_section_words, max_section_words = int(words_per_section * 0.86), words_per_section
     section_seconds = max(8, target_seconds // max(1, section_count))
-    section_range = f"exactly {section_count} sections" if planned_sections else ("4-6 sections" if is_short else f"{max(4, section_count - 1)}-{section_count} sections")
+    section_range = f"exactly {section_count} sections" if planned_sections or is_short else f"{max(4, section_count - 1)}-{section_count} sections"
     intake_brief = ""
     if isinstance(intake_plan, dict) and intake_plan.get("request_category"):
         intake_brief = (
@@ -487,7 +461,7 @@ def build_prompt(
         single_pass_style += " "
     brief = (
         _format_brief(audience, key_points, tone)
-        + _format_spine(spine_template)
+        + _direction(intake_plan, spine_template)
         + _format_visual_focus(visual_focus)
         + _format_three_pilot_guidance(three_pilot_enabled)
         + single_pass_history
@@ -543,7 +517,7 @@ def build_prompt(
             "Write like a senior engineer briefing an informed audience: confident, precise, and high-signal. "
         )
         visual_depth_rule = (
-            "For technical topics, prefer at least 2 'terminal', 'config', or 'code' sections when supported; otherwise disclose pseudocode or use conceptual visuals. "
+            "For technical topics, use 'terminal', 'config', or 'code' only when the viewer needs to inspect a supported example. "
         )
         concrete_example_rule = (
             "For technical topics, include at least one genuinely concrete section using real examples: commands, config, code, or architecture details that practitioners would recognize. "
@@ -559,7 +533,7 @@ def build_prompt(
         + "Begin with a direct observation, action, or specific question grounded in the current visual. "
         + "SECTION OPENER VARIETY (MANDATORY): No two sections may start with the same word or phrase. Vary your openers across the entire script. Do NOT start multiple sections with the topic keyword (e.g. if the topic is 'AI', do NOT start sections with 'AI' repeatedly). Use diverse entry points: action, observation, contrast, question, statistic, scenario, mechanism, consequence. "
         + "TRANSITIONS: Each section should flow naturally into the next. Use subtle connective tissue (adversatives like 'but', 'however', 'yet'; additions like 'beyond that', 'additionally'; progressions like 'once X is in place', 'with that handled') — but NEVER start with banned filler words. "
-        + "WHOLE-SCRIPT COHERENCE: Follow one concrete thesis or problem through verified evidence, trade-offs, failure modes, and remedy — never a shallow list of hype benefits. Explain 'number + so what?' whenever citing metrics or pricing, and steelman both strengths and caveats. "
+        + "WHOLE-SCRIPT COHERENCE: Follow one question through the evidence and show how the answer changes what the viewer would do. Explain 'number + so what?' whenever citing metrics or pricing, and steelman both strengths and caveats. "
         + "ANTI-WHITEPAPER STORYTELLING (MANDATORY): Sound like a crisp, human editorial storyteller — NEVER like a corporate whitepaper or academic abstract. "
         + "Banned whitepaper openers include: 'Production engineering teams often assume...', 'Rigorous evaluation across...', 'Architectural decisions inevitably involve...', 'Modern software organizations increasingly...', 'In today\\'s rapidly evolving landscape...'. "
         + "EVERYDAY METRIC TRANSLATION: Whenever you cite raw API rates, token counts, or abstract benchmark scores, immediately translate what they mean in everyday life (e.g. cost per real task or video, subscription tier impact, or minutes saved). "
@@ -590,9 +564,9 @@ def build_prompt(
         + "VISUAL FIELDS (REQUIRED for every section): "
         + "- 'section_title': A short 2-5 word title for this section (optional: wrap 1-2 emphasis words in ==phrase== for serif italic contrast). "
         + "- 'visual_hint': One of: 'code', 'diagram', 'architecture', 'terminal', 'concept', 'motion', 'comparison', 'benchmark', 'leaderboard', 'scorecard', 'editorial', 'stat_contrast', 'quote_wall', 'scoreboard', 'metaphor', 'stinger', 'list', 'demo', 'workflow', 'config', 'timeline', 'table'. "
-        + "  Choose the most fitting hint for each section and vary hints across sections instead of repeating one style. "
+        + "  For conceptual scenes you can specify layout_variant as step-timeline for a sequence, spotlight-grid for distinct alternatives, or split-signals for a focused explanation. "
         + "  Use 'benchmark' for quantitative score bars, 'leaderboard' for ranked results, 'scorecard' for metric/pricing cards, 'editorial' for official clipping + data split-screen, 'stat_contrast' for before/after hero metric leaps, 'quote_wall' for sourced reaction quotes, 'scoreboard' for round-by-round head-to-head comparisons, 'metaphor' for ratio strips / timers / replaces crossing cards, 'stinger' for chapter dividers, 'architecture' or 'diagram' when explaining systems/components, 'workflow' for step-by-step flows, 'terminal' for commands, 'config' for YAML/JSON/TOML snippets. "
-        + "PROFESSIONAL VISUAL MIX (MANDATORY): Use at least 3 different visual_hint values across the video. "
+        + "Choose each visual for the spoken explanation. Never invent data or commands to meet a visual quota. "
         + "'diagram', 'architecture', and 'workflow' ALL render as a diagram on screen — they count as ONE visual family. "
         + "No more than 40% of sections may be diagram-family in total, and no two consecutive sections may both be diagram-family. "
         + "Reserve diagrams for sections where spatial structure (components, data flow, feedback) is itself the lesson; "
@@ -642,7 +616,7 @@ def build_prompt(
         + "never five identical generic boxes. "
         + "Each diagram edge must include from, to, and optional label. Node ids in edges must exist in diagram_nodes. "
         + "DIAGRAM LABELS: Write diagram node labels and edge labels using normal acronyms (HTTP, API, DNS, etc.), not spaced-out letters. Node labels max 2-3 words (<= 22 chars); edge labels max 1-2 short words (<= 18 chars). "
-        + "SHOT STRUCTURE: Vary visual treatments across consecutive sections so no three repeat the same card layout; prefer a concrete cold open, code-to-result comparison, failure/recovery sequence, and focused conclusion. "
+        + "SHOT STRUCTURE: Keep the same object in view while explaining a change. Reveal each detail on its spoken cue. Change the layout only when the explanation needs it. "
         + concrete_example_rule
         + "Sections should be 10-45 seconds, and shorter videos must prefer fewer, denser sections over long lists."
     )

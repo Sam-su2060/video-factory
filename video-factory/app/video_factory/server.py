@@ -44,6 +44,8 @@ from .stages.intake import (
     format_architect_evidence_brief,
 )
 from .stages.decision_engine import (
+    _TOPIC_DURATION_RE,
+    _duration_from_topic,
     DIAGRAM_ENGINES,
     MOTION_MODES,
     THREE_D_MODES,
@@ -267,19 +269,6 @@ from .sanitizers import (
     _sanitize_source_citation,
 )
 from .section_normalization import (
-    TECHNICAL_TOPIC_RE,
-    OPS_SRE_TOPIC_RE,
-    BUSINESS_TOPIC_RE,
-    REQUESTS_DIAGRAM_RE,
-    REQUESTS_CONFIG_RE,
-    REQUESTS_COMPARISON_RE,
-    WAVE2_AND_EDITORIAL_PROTECTED,
-    _is_technical_topic,
-    _is_ops_sre_topic,
-    _is_business_topic,
-    _fallback_diagram_from_section,
-    _next_concept_section,
-    _next_visual_replacement,
     _clear_visual_payload,
     _convert_diagram_section,
     _enforce_visual_family_diversity,
@@ -301,7 +290,6 @@ from .prompts import (
     _STORYBOARD_ARCHETYPE_GUIDANCE,
     build_architect_prompt,
     _sanitize_blueprint,
-    _preferred_alternate_hint,
     _enforce_plan_visual_diversity,
     _format_blueprint_plan,
     build_prompt,
@@ -1413,7 +1401,7 @@ def load_queued_job_request(job_dir: Path) -> tuple[str, Optional[float]]:
     if not topic:
         raise RuntimeError("queued job is missing topic metadata")
     try:
-        seconds = normalize_target_seconds(request.get("target_duration_seconds"))
+        seconds = normalize_target_seconds(request.get("target_duration_seconds"), aspect_ratio=request.get("aspect_ratio"))
     except HTTPException:
         raise RuntimeError("queued job has invalid second target") from None
     if seconds:
@@ -1425,7 +1413,7 @@ def load_queued_job_request(job_dir: Path) -> tuple[str, Optional[float]]:
     if not math.isfinite(duration):
         raise RuntimeError("queued job has invalid duration metadata")
     if duration <= 0:
-        # 0 = auto: resolved by the architect stage in run_pipeline.
+        # 0 = auto: resolved by the decision stage in run_pipeline.
         return topic, None
     if not 1 <= duration <= 10:
         raise RuntimeError("queued job duration is out of range")
@@ -2873,27 +2861,6 @@ def synthesize_speech(
     return validate_speech_result(_call_edge(), text, output_path)
 
 
-# Decimals are captured (e.g. "2.5 minutes") so "2.5" is not misread as "5"; the value
-# is rounded to the nearest supported integer minute.
-_TOPIC_DURATION_RE = re.compile(
-    r"\b(\d{1,2}(?:\.\d+)?)(?:\s*(?:-|–|—|\bto\b)\s*(\d{1,2}(?:\.\d+)?))?\s*(?:minutes?|mins?|min)\b",
-    re.IGNORECASE,
-)
-
-
-def _duration_from_topic(topic: str) -> Optional[int]:
-    """Parse an explicit duration request out of the topic prompt ("6 minute", "2.5 min", "4-8 min")."""
-    match = _TOPIC_DURATION_RE.search(topic or "")
-    if not match:
-        return None
-    low = float(match.group(1))
-    high = float(match.group(2)) if match.group(2) else low
-    if high < low:
-        low, high = high, low
-    minutes = int((low + high) / 2 + 0.5)  # round half up to the nearest minute
-    return max(1, min(10, minutes))
-
-
 def validate_request(req: VideoRequest) -> tuple[str, Optional[float]]:
     topic = req.topic.strip()
     if not topic:
@@ -2932,7 +2899,7 @@ def validate_request(req: VideoRequest) -> tuple[str, Optional[float]]:
         return topic, _minutes_from_seconds(seconds)
 
     if aspect_ratio == "9:16" and (req.duration_minutes is None or int(req.duration_minutes) <= 0):
-        return topic, _minutes_from_seconds(60)
+        return topic, None
 
     duration: Optional[int] = req.duration_minutes
     if duration is not None and int(duration) <= 0:
@@ -2949,7 +2916,7 @@ def validate_request(req: VideoRequest) -> tuple[str, Optional[float]]:
     else:
         # No explicit duration: honour one written into the topic prompt
         # ("a 6 minute explainer", "4-8 minute video"); otherwise leave it to
-        # the architect pass to size the video for the material.
+        # the director to size the video for the material.
         duration = _duration_from_topic(topic)
 
     return topic, duration
@@ -3685,7 +3652,7 @@ def _run_decision_llm_triage(
             model=selected_model,
             response_format={"type": "json_object"},
             messages=[{"role": "user", "content": prompt}],
-            max_tokens=700,
+            max_tokens=950,
             reasoning_effort="minimal",
         )
         _record_active_llm_call(
@@ -3755,7 +3722,7 @@ def generate_video_blueprint(
                 prompt_text=prompt,
             )
             data = json.loads((response.choices[0].message.content or "").strip())
-            blueprint = _sanitize_blueprint(data, duration_minutes)
+            blueprint = _sanitize_blueprint(data, duration_minutes, aspect_ratio=aspect_ratio)
             if blueprint:
                 if spine_template:
                     blueprint["spine_template"] = normalize_spine_template(spine_template)
@@ -3973,29 +3940,35 @@ def _build_composition_section_payload(
     return sec_data
 
 
-def _resolve_auto_duration(job_dir: Path, blueprint: Optional[dict[str, Any]], request_meta: dict[str, Any]) -> int:
-    """Pick the video duration when the request left it to the pipeline."""
-    minutes = 0
-    if blueprint:
+def _resolve_auto_duration(
+    job_dir: Path, blueprint: Optional[dict[str, Any]], request_meta: dict[str, Any],
+    *, decision_plan: Optional[dict[str, Any]] = None,
+) -> float:
+    """Use the director's exact budget before storyboarding. Keep legacy blueprint recovery."""
+    if decision_plan:
+        seconds = normalize_target_seconds(
+            decision_plan["effective_duration_seconds"], aspect_ratio=request_meta.get("aspect_ratio")
+        )
+        source = decision_plan.get("duration_source") or "brief"
+    else:
         try:
-            minutes = int(blueprint.get("target_duration_minutes", 0))
-        except Exception:
+            minutes = int((blueprint or {}).get("target_duration_minutes", 0))
+        except (ValueError, TypeError):
             minutes = 0
-    source = "architect" if 1 <= minutes <= 10 else "default"
-    if source == "default":
-        minutes = DEFAULT_AUTO_DURATION_MINUTES
-    # Persist the decision so requeues reuse it and status reports it.
-    request_meta["duration_minutes"] = minutes
-    request_meta["target_duration_seconds"] = minutes * 60
+        source = "architect" if 1 <= minutes <= 10 else "default"
+        seconds = (minutes if source == "architect" else DEFAULT_AUTO_DURATION_MINUTES) * 60
+    minutes = _minutes_from_seconds(seconds)
+    fields = {"duration_minutes": minutes, "target_duration_seconds": seconds, "duration_source": source}
+    request_meta.update(fields)
     request_file = job_dir / "request.json"
     stored = _read_json(request_file, default={})
-    stored.update(duration_minutes=minutes, target_duration_seconds=minutes * 60)
+    stored.update(fields)
     _atomic_write_json(request_file, stored)
     update_status(
         job_dir,
         status="running",
         stage="architect",
-        extra={"duration_minutes": minutes, "target_duration_seconds": minutes * 60, "duration_source": source},
+        extra=fields,
     )
     return minutes
 
@@ -4538,8 +4511,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
         requested_source_job_id = normalize_source_job_id(request_meta.get("source_job_id"))
         shorts_mode = requested_aspect_ratio == "9:16"
         requested_seconds = normalize_target_seconds(request_meta.get("target_duration_seconds"), aspect_ratio=requested_aspect_ratio)
-        if shorts_mode and not requested_seconds and not duration_minutes:
-            requested_seconds = 60
+        if not requested_seconds and duration_minutes:
+            requested_seconds = int(round(duration_minutes * 60))
         if requested_seconds:
             duration_minutes = _minutes_from_seconds(requested_seconds)
         requested_presenter = normalize_presenter(request_meta.get("presenter"))
@@ -4595,6 +4568,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             )
             effective_three_pilot_enabled = False if shorts_mode and not explicit_three_true else bool(explicit_three_true or requested_three_d_mode == "on")
             effective_diagram_engine = ("off" if (shorts_mode and not explicit_drawio_true and requested_diagram_engine != "drawio") else requested_diagram_engine) or ("drawio" if explicit_drawio_true else "auto")
+            active_style_playbook: dict[str, Any] = {}
             if not fixed_showcase:
                 stage = _enter_stage("decision")
                 update_status(job_dir, status="running", stage=stage, extra={"topic": topic})
@@ -4610,13 +4584,15 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         )
                     except Exception:
                         recent_creative_history = []
-                active_style_playbook: dict[str, Any] = {}
                 style_db = _style_playbook_db_path(job_dir)
                 if style_db is not None:
                     try:
                         active_style_playbook = get_active_style_playbook(
                             style_db,
-                            request_category="",
+                            request_category=classify_video_request(
+                                topic, audience=str(request_meta.get("audience", "")),
+                                key_points=request_meta.get("key_points"), tone=str(request_meta.get("tone", "")),
+                            )["request_category"],
                             format_cohort=requested_aspect_ratio,
                         )
                     except Exception:
@@ -4648,6 +4624,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         "render_drawio_diagrams": explicit_drawio_true,
                     },
                     "constraints": {
+                        "aspect_ratio": requested_aspect_ratio,
                         "draft": draft,
                         "seed_sources": request_meta.get("seed_sources") or [],
                         "default_research_enabled": bool(RESEARCH_ENABLED or TAVILY_API_KEY),
@@ -4666,7 +4643,14 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                             format_cohort=requested_aspect_ratio,
                         )
                     except Exception:
-                        pass
+                        active_style_playbook = {}
+                decision_plan["matched_style_scopes"] = sorted({
+                    pattern["scope"] for pattern in active_style_playbook.get("patterns", [])
+                    if isinstance(pattern, dict) and isinstance(pattern.get("scope"), str)
+                })
+                if request_meta.get("duration_source") in {"ai", "brief"} and requested_seconds:
+                    decision_plan["duration_source"] = request_meta["duration_source"]
+                    decision_plan["overridden_by_user"]["target_duration_seconds"] = False
                 _atomic_write_json(job_dir / "decision_plan.json", decision_plan)
                 effective_design_system = str(
                     decision_plan.get("effective_design_system")
@@ -4682,6 +4666,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "subject": decision_plan["subject"],
                     "entities": decision_plan.get("entities", []),
                     "editorial_angle": decision_plan["editorial_angle"],
+                    "visual_demonstration": decision_plan.get("visual_demonstration", ""),
+                    "spine_explicit": bool(effective_spine),
                     "research_queries": decision_plan["research_queries"],
                     "effective_spine": decision_plan["effective_spine"],
                     "effective_visual_focus": decision_plan["effective_visual_focus"],
@@ -4703,6 +4689,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     job_dir,
                     extra={
                         "decision_source": decision_plan.get("source"),
+                        "duration_source": decision_plan.get("duration_source"),
                         "request_category": decision_plan.get("request_category"),
                         "intake_spine": effective_spine,
                         "intake_visual_focus": effective_visual_focus,
@@ -4842,6 +4829,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     blueprint_kwargs["recent_creative_history"] = recent_creative_history
                 if active_style_playbook.get("patterns"):
                     blueprint_kwargs["style_playbook"] = active_style_playbook
+                if duration_minutes is None and decision_plan and decision_plan.get("effective_duration_seconds"):
+                    duration_minutes = _resolve_auto_duration(job_dir, None, request_meta, decision_plan=decision_plan)
                 blueprint = generate_video_blueprint(
                     job_dir,
                     topic,

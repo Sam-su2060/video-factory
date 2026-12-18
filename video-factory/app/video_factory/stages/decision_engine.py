@@ -105,6 +105,27 @@ _STOP_ENTITY_WORDS = frozenset({
 })
 
 
+# Decimals are captured (e.g. "2.5 minutes") so "2.5" is not misread as "5"; the value
+# is rounded to the nearest supported integer minute.
+_TOPIC_DURATION_RE = re.compile(
+    r"\b(\d{1,2}(?:\.\d+)?)(?:\s*(?:-|–|—|\bto\b)\s*(\d{1,2}(?:\.\d+)?))?\s*(?:minutes?|mins?|min)\b",
+    re.IGNORECASE,
+)
+
+
+def _duration_from_topic(topic: str) -> Optional[int]:
+    """Parse an explicit duration request out of the topic prompt ("6 minute", "2.5 min", "4-8 min")."""
+    match = _TOPIC_DURATION_RE.search(topic or "")
+    if not match:
+        return None
+    low = float(match.group(1))
+    high = float(match.group(2)) if match.group(2) else low
+    if high < low:
+        low, high = high, low
+    minutes = int((low + high) / 2 + 0.5)  # round half up to the nearest minute
+    return max(1, min(10, minutes))
+
+
 def _repair_query_typos(text: str) -> str:
     cleaned = " ".join(str(text or "").split())
     for pattern, repl in _TYPO_REPAIRS:
@@ -287,7 +308,7 @@ def analyze_topic_signals(
     rec_focus = str(intake.get("recommended_visual_focus") or "")
     if general_public_audience and rec_focus == "code":
         rec_focus = "editorial"
-    if not rec_focus:
+    if category in {"technical_explainer", "tool_or_framework"} or not rec_focus:
         if code_cli_score >= 0.5 and spatial_arch_score < 0.6 and not general_public_audience:
             rec_focus = "code"
         elif spatial_arch_score >= 0.65 and not general_public_audience:
@@ -328,6 +349,17 @@ def analyze_topic_signals(
     else:
         rec_duration = 120
 
+    # Scope comes from the actual brief. A single idea and a multi-part walkthrough
+    # should have different budgets even when the classifier gives them the same label.
+    point_count = len({str(x).strip().lower() for x in key_points if str(x).strip()}) if isinstance(key_points, list) else 0
+    in_depth = bool(re.search(r"\b(deep dive|in depth|in-depth|step.by.step|internals|comprehensive)\b", topic, re.I))
+    concise = bool(re.search(r"\b(quick|briefly|in a nutshell|quickly|concise)\b", topic, re.I))
+    if concise:
+        rec_duration = 90
+    else:
+        rec_duration += min(4, max(0, point_count - 2)) * 30 + (90 if in_depth else 0)
+    short_duration = 45 if concise else 75 if in_depth or point_count >= 3 or len(entities) >= 3 else 60
+
     # Theme palette recommendation: pick a distinct, topic-coherent dark palette per archetype
     # so unrelated topics do not reuse an identical fixed visual template.
     if category == "incident_analysis":
@@ -363,6 +395,7 @@ def analyze_topic_signals(
         "spatial_architecture_score": spatial_arch_score,
         "code_cli_score": code_cli_score,
         "non_system_topic": non_system,
+        "general_public_audience": general_public_audience,
         "recommended_visual_focus": rec_focus,
         "recommended_theme_palette": rec_theme,
         "recommended_design_system": rec_design_system,
@@ -370,6 +403,7 @@ def analyze_topic_signals(
         "recommended_three_d_enabled": rec_three_d,
         "recommended_diagram_engine": rec_diagram_engine,
         "recommended_duration_seconds": rec_duration,
+        "short_duration_seconds": short_duration,
         "research_queries": queries,
     }
 
@@ -382,6 +416,8 @@ def build_decision_triage_prompt(
     key_points: Any = None,
     tone: str = "",
     requested_duration_seconds: int = 0,
+    aspect_ratio: str = "16:9",
+    overrides: Optional[dict[str, Any]] = None,
     recent_creative_history: Optional[list[dict[str, Any]]] = None,
     style_playbook: Optional[dict[str, Any]] = None,
 ) -> str:
@@ -392,7 +428,13 @@ def build_decision_triage_prompt(
         "audience": str(audience or "").strip()[:240],
         "tone": str(tone or "").strip()[:240],
         "key_points": [str(x).strip()[:160] for x in kp_list[:8] if str(x).strip()],
+        "aspect_ratio": aspect_ratio,
         "requested_duration_seconds": int(requested_duration_seconds or 0),
+        "fixed_settings": {
+            key: value for key, value in (overrides or {}).items()
+            if key in {"spine_template", "visual_focus", "motion_mode", "three_d_mode", "diagram_engine", "theme_palette", "research_enabled"}
+            and value not in ("", "auto", None)
+        },
         "baseline_signals": {
             "category": signals.get("request_category"),
             "subject": signals.get("subject"),
@@ -436,10 +478,11 @@ def build_decision_triage_prompt(
         "\"spatial_architecture_score\":0.0,"
         "\"dynamic_flow_score\":0.0,"
         "\"recommended_diagram_engine\":\"remotion_elk|drawio|off\","
-        "\"recommended_duration_seconds\":180,"
+        "\"visual_demonstration\":\"Name the specific subject, spoken cue, visible change and what the viewer learns. No invented claims.\","
+        "\"recommended_duration_seconds\":0,"
         "\"rationale\":{\"research\":\"...\",\"visual_focus\":\"...\",\"motion\":\"...\",\"three_d\":\"...\",\"diagram_engine\":\"...\"}"
         "}\n"
-        "RULES:\n"
+        "RULES:\nDesign the demonstration around the audience and fixed_settings. Only recommend choices compatible with them.\n"
         "1. Enable needs_web_research=true whenever named tools/products/models/releases/incidents/comparisons appear so facts are grounded (false ONLY for timeless abstract concepts or explicitly hypothetical prompts).\n"
         "2. Classify accurately by intent: stories about refusals, guardrails, shutdowns, outages, CVEs, bugs, or safety failures are 'incident_analysis' with spine='incident_analysis' (NEVER 'model_release' just because an AI model like Claude or GPT is named!).\n"
         "3. For multi-way comparisons (e.g. 'GPT-6.3 Astra vs Claude Fable 5.2 vs Gemini 4 Neon' or 'herdr vs orca vs rex'), extract full intact contender names into entities, emit 3-4 clean queries covering the comparison AND each individual contender, choose spine='comparison' and visual_focus='tables' (or 'editorial'), and keep recommended_three_d_enabled=false.\n"
@@ -449,7 +492,7 @@ def build_decision_triage_prompt(
         "Choose recommended_design_system from 'editorial_magazine' (journalism/model cards), 'systems_blueprint' (engineering grid & architecture schematics), 'benchmark_lab' (high-contrast benchmark & score comparisons), 'incident_dossier' (investigative incident timelines), or 'clean_keynote' (minimal uncluttered explainer).\n"
         "5. Set recommended_motion_enabled=true ONLY when animated system flows/queues/pipelines truly teach the mechanism; never force motion onto pure feature matrices, benchmark showdowns, or news recaps.\n"
         "6. Set recommended_three_d_enabled=true (with spatial_architecture_score >= 0.75) ONLY when the topic genuinely centers on spatial multi-node distributed/network architecture; keep false for comparisons, tables, code walkthroughs, general-public briefs, or abstract topics.\n"
-        "7. Provide 2-4 concise, typo-free research_queries and choose recommended_duration_seconds in 60..480 matched to the genuine depth of the topic.\n"
+        f"7. Provide 2-4 concise, typo-free research_queries and choose recommended_duration_seconds in {'45..90' if aspect_ratio == '9:16' else '60..600'} matched to the depth, audience and number of distinct ideas. Honor any explicit target.\n"
         "8. If audience targets general public, everyday users, beginners, or non-technical viewers, avoid visual_focus='code' and frame editorial_angle around clear, plain-English real-world impact rather than niche engineering internals."
     )
 
@@ -501,7 +544,11 @@ def validate_decision_plan(
     spatial_score = float(base.get("spatial_architecture_score", 0.0))
     dynamic_score = float(base.get("dynamic_flow_score", 0.0))
     rec_diagram = str(base.get("recommended_diagram_engine") or "remotion_elk")
-    rec_duration = int(base.get("recommended_duration_seconds") or 120)
+    short = con.get("aspect_ratio") == "9:16"
+    minimum, maximum = (45, 90) if short else (60, 600)
+    rec_duration = int(base.get("short_duration_seconds") or 60) if short else int(base.get("recommended_duration_seconds") or 120)
+    duration_source = "brief"
+    demonstration = ""
     queries = list(base.get("research_queries") or [])
     llm_rationale: dict[str, str] = {}
 
@@ -551,8 +598,11 @@ def validate_decision_plan(
         if diag_cand in {"remotion_elk", "drawio", "off"}:
             rec_diagram = diag_cand
         dur_cand = raw_llm.get("recommended_duration_seconds")
-        if type(dur_cand) is int and 60 <= dur_cand <= 600:
+        if type(dur_cand) is int and minimum <= dur_cand <= maximum:
             rec_duration = dur_cand
+            duration_source = "ai"
+        if isinstance(raw_llm.get("visual_demonstration"), str):
+            demonstration = " ".join(raw_llm["visual_demonstration"].split())[:320]
         raw_queries = raw_llm.get("research_queries")
         if isinstance(raw_queries, list):
             parsed_queries: list[dict[str, str]] = []
@@ -586,9 +636,11 @@ def validate_decision_plan(
     default_research_enabled = bool(con.get("default_research_enabled", True))
 
     req_duration = ovr.get("target_duration_seconds")
-    has_req_duration = type(req_duration) is int and 60 <= req_duration <= 600
+    has_req_duration = type(req_duration) is int and minimum <= req_duration <= maximum
     eff_duration = int(req_duration) if has_req_duration else rec_duration
     overridden["target_duration_seconds"] = has_req_duration
+    if has_req_duration:
+        duration_source = "requested"
 
     exp_spine = str(ovr.get("spine_template") or "").strip().lower()
     eff_spine = exp_spine if exp_spine in VALID_SPINES else rec_spine
@@ -720,13 +772,13 @@ def validate_decision_plan(
         if draft:
             eff_three_d = False
             policy_notes.append("auto_3d_disabled_in_draft")
-        elif eff_duration < AUTO_THREE_D_MIN_SECONDS:
+        elif short or eff_duration < AUTO_THREE_D_MIN_SECONDS:
             eff_three_d = False
             policy_notes.append("auto_3d_disabled_short_duration")
         elif not eff_motion:
             eff_three_d = False
             policy_notes.append("auto_3d_disabled_motion_off")
-        elif non_system or category in {"head_to_head_comparison", "model_release"}:
+        elif non_system or base.get("general_public_audience") or category in {"head_to_head_comparison", "model_release"}:
             eff_three_d = False
             policy_notes.append("auto_3d_disabled_for_category")
         else:
@@ -753,12 +805,28 @@ def validate_decision_plan(
         else:
             eff_diagram_engine = rec_diagram if rec_diagram in {"remotion_elk", "drawio", "off"} else "remotion_elk"
 
+    if not overridden["visual_focus"] and (
+        (eff_focus == "diagrams" and eff_diagram_engine == "off")
+        or (eff_focus == "motion" and not eff_motion)
+        or (eff_focus == "code" and base.get("general_public_audience"))
+    ):
+        eff_focus = "editorial"
+        demonstration = ""
+        policy_notes.append("focus_adjusted_for_constraints")
+    if not demonstration:
+        demonstration = {
+            "tables": "Keep the options side by side. Highlight only the criterion being discussed and explain when it matters.",
+            "code": "Follow one example. Focus on the line being explained and show only a supported result.",
+            "diagrams": "Keep the same components visible. Trace each connection as the narrator names it.",
+            "motion": "Track one object through its state changes. Pause on the consequence.",
+            "editorial": "Reveal the relevant phrase or detail as it is spoken, then explain its practical impact.",
+        }.get(eff_focus, "Introduce one concrete example and update it as each new idea is explained.")
     rationale = {
         "research": llm_rationale.get("research") or (
             f"Web research {'enabled' if eff_research else 'skipped'} for {category}"
             + (f" covering {', '.join(entities)}" if entities else "")
         ),
-        "visual_focus": llm_rationale.get("visual_focus") or (
+        "visual_focus": (llm_rationale.get("visual_focus") if eff_focus == rec_focus else None) or (
             f"Selected visual_focus='{eff_focus or 'balanced'}' with spine='{eff_spine}'"
         ),
         "motion": llm_rationale.get("motion") or (
@@ -806,13 +874,15 @@ def validate_decision_plan(
         "effective_three_pilot_enabled": eff_three_d,
         "effective_diagram_engine": eff_diagram_engine,
         "effective_duration_seconds": eff_duration,
+        "duration_source": duration_source,
+        "visual_demonstration": demonstration,
         "overridden_by_user": overridden,
         "policy_notes": policy_notes,
         "rationale": rationale,
     }
     if recent_creative_history:
         result["creative_variety_applied"] = bool(palette_rotated or design_rotated)
-    if has_active_style:
+    if any(note.startswith("style_playbook_") for note in policy_notes):
         result["style_playbook_applied"] = True
     return result
 
@@ -832,6 +902,7 @@ def decide_video_plan(
     """Run Stage 0 deterministic analysis, optional fast LLM triage, and policy validation."""
     signals = analyze_topic_signals(topic, audience=audience, key_points=key_points, tone=tone)
     raw_llm: Any = None
+    triage_status = "unavailable"
     if llm_caller is not None:
         req_dur = (overrides or {}).get("target_duration_seconds") or 0
         prompt = build_decision_triage_prompt(
@@ -840,15 +911,18 @@ def decide_video_plan(
             audience=audience,
             key_points=key_points,
             tone=tone,
+            aspect_ratio=(constraints or {}).get("aspect_ratio", "16:9"),
+            overrides=overrides,
             requested_duration_seconds=int(req_dur) if isinstance(req_dur, int) else 0,
             recent_creative_history=recent_creative_history,
             style_playbook=style_playbook,
         )
         try:
             raw_llm = llm_caller(prompt)
+            triage_status = "invalid_response"
         except Exception:
-            raw_llm = None
-    return validate_decision_plan(
+            triage_status = "provider_failed"
+    result = validate_decision_plan(
         raw_llm,
         signals,
         overrides=overrides,
@@ -856,3 +930,5 @@ def decide_video_plan(
         recent_creative_history=recent_creative_history,
         style_playbook=style_playbook,
     )
+    result["triage_status"] = "validated" if result["source"] == "llm_validated" else triage_status
+    return result

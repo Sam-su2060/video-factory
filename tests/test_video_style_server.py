@@ -582,7 +582,8 @@ class VideoStyleServerTest(unittest.TestCase):
         self.assertIn("table_headers", prompt)
         self.assertIn("table_rows", prompt)
         self.assertIn("comparison_items", prompt)
-        self.assertIn("at least 3 different visual_hint values", prompt)
+        self.assertNotIn("at least 3 different visual_hint values", prompt)
+        self.assertIn("Never invent data or commands", prompt)
         self.assertIn("No more than 40%", prompt)
         self.assertIn("Never use only 2 nodes", prompt)
 
@@ -650,9 +651,8 @@ class VideoStyleServerTest(unittest.TestCase):
             )
         sections = server.normalize_sections(raw_sections, 2, topic="AI use in infrastructure ops")
         hints = [section["visual_hint"] for section in sections]
-        self.assertGreaterEqual(len(set(hints)), 3)
-        self.assertLessEqual(hints.count("diagram"), 2)
-        self.assertTrue(any(hint in {"terminal", "config", "code"} for hint in hints))
+        self.assertEqual({"concept"}, set(hints))
+        self.assertFalse(any({"diagram_nodes", "command_list", "config_snippet", "table_rows", "comparison_items"} & sec.keys() for sec in sections))
 
     def test_prompt_requested_visual_modes_are_enforced(self):
         server = load_server_module()
@@ -674,6 +674,18 @@ class VideoStyleServerTest(unittest.TestCase):
             "diagram, one config/code scene, and one before/after comparison."
         )
 
+        # A request can guide the author, but normalization needs real payloads.
+        raw_sections[0].update(
+            visual_hint="diagram",
+            diagram_nodes=[{"id": name, "label": label} for name, label in
+                           (("app", "API server"), ("queue", "Event queue"), ("worker", "Alert worker"))],
+            diagram_edges=[{"from": "app", "to": "queue"}, {"from": "queue", "to": "worker"}],
+        )
+        raw_sections[1].update(visual_hint="config", config_snippet="alerts: enabled")
+        raw_sections[2].update(visual_hint="comparison", comparison_items=[
+            {"label": "Before", "value": "Manual", "detail": "Read each event"},
+            {"label": "After", "value": "Ranked", "detail": "Review priority alerts"},
+        ])
         sections = server.normalize_sections(raw_sections, 2, topic=topic)
         hints = [section["visual_hint"] for section in sections]
 
@@ -685,7 +697,7 @@ class VideoStyleServerTest(unittest.TestCase):
         comparison_section = next(section for section in sections if section["visual_hint"] == "comparison")
         self.assertGreaterEqual(len(comparison_section.get("comparison_items", [])), 2)
 
-    def test_requested_visual_modes_replace_non_concept_sections_when_needed(self):
+    def test_requested_visual_modes_never_replace_valid_authored_payloads(self):
         server = load_server_module()
         topic = "Include an architecture diagram, one config/code scene, and one before/after comparison."
 
@@ -715,9 +727,8 @@ class VideoStyleServerTest(unittest.TestCase):
             sections = server.normalize_sections(raw_sections, 2, topic=topic)
             hints = [section["visual_hint"] for section in sections]
 
-            self.assertTrue(any(hint in {"diagram", "architecture", "workflow"} for hint in hints), visual_hint)
-            self.assertTrue(any(hint in {"config", "code"} for hint in hints), visual_hint)
-            self.assertIn("comparison", hints, visual_hint)
+            self.assertEqual([visual_hint] * 4, hints)
+            self.assertFalse(any(sec.get("diagram_nodes") for sec in sections))
 
     def test_comparison_items_are_sanitized_and_preserved(self):
         server = load_server_module()
