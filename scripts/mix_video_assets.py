@@ -13,12 +13,16 @@ for _app in (_source_root / "video-factory/app", _source_root / "app"):
 from normalize_video_mix import run_tool
 from video_factory.state import StateError, job_lock, read_json
 from video_factory.stages.sound import SoundMixError, mix_sound_assets, validated_sound_artifact
+from video_factory.stages.accents import prepare_accents
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--job-dir", required=True, type=Path, help="Inactive offline/copied job; never default delivery selection")
-    parser.add_argument("--manifest", required=True, help="Job-local declared asset manifest basename")
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--manifest", help="Job-local declared asset manifest basename")
+    inputs.add_argument("--accents-for-narration", metavar="MASTER.mp4",
+                        help="Generate quiet accents for this job-local narration-only master using timeline.json and props.json")
     args = parser.parse_args()
     root = args.job_dir
     try:
@@ -28,7 +32,9 @@ def main():
             status = read_json(root / "status.json")
             if status and status.get("status") not in {"completed", "failed"}:
                 raise SoundMixError("offline_sound_mix_requires_inactive_job")
-            report = mix_sound_assets(root, root / args.manifest, run_subprocess_fn=run_tool)
+            manifest = (prepare_accents(root, args.accents_for_narration, run_tool)
+                        if args.accents_for_narration else root / args.manifest)
+            report = mix_sound_assets(root, manifest, run_subprocess_fn=run_tool)
             candidate = validated_sound_artifact(root, report) if report["candidate_usable"] else None
         print(json.dumps({"rendering_status": report["rendering_status"], "encoded_target_status": report["encoded_target_status"],
             "status": report["status"], "candidate_usable": candidate is not None, "candidate": str(candidate) if candidate else None,

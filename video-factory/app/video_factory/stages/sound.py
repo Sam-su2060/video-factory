@@ -17,6 +17,7 @@ from .timeline import TimelineContractError, verify_rendered_media
 
 VERSION = "offline-sound-mix-v1"
 MANIFEST_VERSION = "sound-assets-v1"
+ACCENT_VERSION = "sound-accents-v1"
 MAX_MANIFEST = 64 * 1024
 POLICY = {"scope": "offline_declared_assets_only", "sample_rate_hz": 48000, "channels": 2,
           "max_assets": 5, "max_sfx_cues": 8, "max_sfx_samples": 96000, "implicit_looping": False,
@@ -81,7 +82,7 @@ def read_asset_manifest(job_dir, manifest_path):
         raise SoundMixError("sound_manifest_size_limit")
     manifest = json.loads(raw, object_pairs_hook=_object, parse_constant=_invalid_number)
     if (not isinstance(manifest, dict) or set(manifest) != {"schema_version", "manifest_version", "mode", "narration", "assets", "music", "sfx"} or
-            type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1 or manifest["manifest_version"] != MANIFEST_VERSION or
+            type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1 or manifest["manifest_version"] not in (MANIFEST_VERSION, ACCENT_VERSION) or
             manifest["mode"] not in {"offline_fixture", "operator_supplied"}):
         raise SoundMixError("invalid_sound_manifest")
     narration = manifest["narration"]
@@ -127,12 +128,18 @@ def read_asset_manifest(job_dir, manifest_path):
             raise SoundMixError("empty_license_snapshot")
         ids[asset["id"]] = asset
     music, cues = manifest["music"], manifest["sfx"]
-    if (not isinstance(music, dict) or set(music) != {"asset_id", "gain_db"} or music["asset_id"] not in ids or
-            ids[music["asset_id"]]["role"] != "music" or sum(asset["role"] == "music" for asset in assets) != 1 or
-            not isinstance(cues, list) or len(cues) > POLICY["max_sfx_cues"]):
+    if not isinstance(cues, list) or len(cues) > POLICY["max_sfx_cues"]:
         raise SoundMixError("explicit_music_and_sfx_required")
-    _gain(music["gain_db"], *POLICY["music_gain_db_range"])
-    used, windows = {music["asset_id"]}, []
+    used, windows = set(), []
+    if manifest["manifest_version"] == ACCENT_VERSION:
+        if music is not None or not cues or manifest["mode"] != "offline_fixture":
+            raise SoundMixError("invalid_synthetic_accents")
+    else:
+        if (not isinstance(music, dict) or set(music) != {"asset_id", "gain_db"} or music["asset_id"] not in ids or
+                ids[music["asset_id"]]["role"] != "music" or sum(asset["role"] == "music" for asset in assets) != 1):
+            raise SoundMixError("explicit_music_and_sfx_required")
+        _gain(music["gain_db"], *POLICY["music_gain_db_range"])
+        used.add(music["asset_id"])
     total_samples = narration["total_frames"] * 1600
     for cue in cues:
         if (not isinstance(cue, dict) or set(cue) != {"asset_id", "start_frame", "source_start_sample", "duration_samples", "gain_db"} or
@@ -185,19 +192,23 @@ def build_audio_filter(plan, asset_info):
     """Only validated integer/finite gain values, never paths or declarations."""
     manifest = plan["manifest"]
     total = manifest["narration"]["total_frames"] * 1600
-    if asset_info[manifest["music"]["asset_id"]]["samples"] < total:
+    if manifest["music"] and asset_info[manifest["music"]["asset_id"]]["samples"] < total:
         raise SoundMixError("music_bed_short_no_implicit_loop")
     # Equal fixed blocks avoid framesync/EOF dependence on different AAC/WAV
     # packet sizes. Only padding beyond the final programme sample is discarded.
-    graph = [f"[0:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,apad=whole_len={total},atrim=end_sample={total},asetpts=PTS-STARTPTS,asetnsamples=n=1024:p=1,asplit=2[narr][sc]",
-        f"[1:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,atrim=end_sample={total},asetpts=PTS-STARTPTS,asetnsamples=n=1024:p=1,volume={manifest['music']['gain_db']:.6f}dB[bed]",
-        "[bed][sc]sidechaincompress=threshold=0.03:ratio=8:attack=15:release=250:makeup=1:link=maximum:detection=rms:mix=1[ducked]"]
-    labels = ["[narr]", "[ducked]"]
+    dry = f"[0:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,apad=whole_len={total},atrim=end_sample={total},asetpts=PTS-STARTPTS,asetnsamples=n=1024:p=1"
+    graph, labels = [dry + "[narr]"], ["[narr]"]
+    if manifest["music"]:
+        graph = [dry + ",asplit=2[narr][sc]",
+            f"[1:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,atrim=end_sample={total},asetpts=PTS-STARTPTS,asetnsamples=n=1024:p=1,volume={manifest['music']['gain_db']:.6f}dB[bed]",
+            "[bed][sc]sidechaincompress=threshold=0.03:ratio=8:attack=15:release=250:makeup=1:link=maximum:detection=rms:mix=1[ducked]"]
+        labels.append("[ducked]")
+    first_fx = len(labels)
     for index, cue in enumerate(manifest["sfx"]):
         end = cue["source_start_sample"] + cue["duration_samples"]
         if end > asset_info[cue["asset_id"]]["samples"]:
             raise SoundMixError("sfx_source_window_outside_asset")
-        graph.append(f"[{index + 2}:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,atrim=start_sample={cue['source_start_sample']}:end_sample={end},asetpts=PTS-STARTPTS,volume={cue['gain_db']:.6f}dB,adelay=delays={cue['start_frame'] * 1600}S:all=1[fx{index}]")
+        graph.append(f"[{index + first_fx}:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,atrim=start_sample={cue['source_start_sample']}:end_sample={end},asetpts=PTS-STARTPTS,volume={cue['gain_db']:.6f}dB,adelay=delays={cue['start_frame'] * 1600}S:all=1[fx{index}]")
         labels.append(f"[fx{index}]")
     graph.append("".join(labels) + f"amix=inputs={len(labels)}:duration=first:normalize=0:dropout_transition=0,atrim=end_sample={total}[out]")
     return ";".join(graph)
@@ -257,6 +268,8 @@ def mix_sound_assets(job_dir, manifest_path, *, run_subprocess_fn, probe_timeout
         by_id = {asset["id"]: asset for asset in manifest["assets"]}
         command = ["ffmpeg", "-v", "error", "-nostdin", "-nostats", "-xerror", "-err_detect", "explode", "-protocol_whitelist", "file,pipe", "-f", "mov", "-i", str(source)]
         for item in [manifest["music"], *manifest["sfx"]]:
+            if item is None:
+                continue
             command += ["-protocol_whitelist", "file,pipe", "-f", "wav", "-i", str(root / by_id[item["asset_id"]]["path"])]
         output_limit = bindings[manifest["narration"]["path"]]["size_bytes"] + 32 * 1024**2
         command += ["-filter_complex_threads", "1", "-filter_complex", audio_filter, "-map", "0:v:0", "-map", "[out]", "-c:v", "copy", "-c:a", "aac", "-threads", "1", "-b:a", "192k", "-ar", "48000",

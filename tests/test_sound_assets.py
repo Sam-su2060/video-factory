@@ -13,7 +13,9 @@ import unittest
 from unittest.mock import patch
 
 from test_mix_diagnostics import ROOT, runner, synthetic_media
-from video_factory.stages import sound, normalize
+from video_factory.stages import accents, sound, normalize
+from video_factory.stages.timeline import build_timeline
+from video_factory.providers.tts import aggregate_character_alignment, build_prepared_tts
 from video_factory.stages.timeline import STAGE_DOWNSTREAM_ARTIFACTS, invalidate_downstream_for_change
 from video_factory.state import atomic_write_json, digest, job_lock
 
@@ -86,6 +88,8 @@ def filter_pcm(root, plan, info):
     ids = {asset["id"]: asset for asset in manifest["assets"]}
     command = ["ffmpeg", "-v", "error", "-i", str(Path(root) / manifest["narration"]["path"])]
     for item in [manifest["music"], *manifest["sfx"]]:
+        if item is None:
+            continue
         command += ["-f", "wav", "-i", str(Path(root) / ids[item["asset_id"]]["path"])]
     command += ["-filter_complex_threads", "1", "-filter_complex", sound.build_audio_filter(plan, info), "-map", "[out]", "-vn", "-f", "f32le", "-acodec", "pcm_f32le", "-"]
     values = array("f", subprocess.check_output(command, timeout=30))
@@ -113,6 +117,47 @@ class SoundAssetsTest(unittest.TestCase):
 
     def apply(self, **kwargs):
         return sound.mix_sound_assets(self.root, self.path, run_subprocess_fn=kwargs.pop("run_subprocess_fn", runner), **kwargs)
+
+    def test_aligned_gestures_generate_quiet_music_free_comparison(self):
+        section = dict(id="example", text="Browser checks data. Server sends data.",
+                       key_points=["Browser", "Server"], duration_seconds=9.43)
+        prep = build_prepared_tts([section])
+        text = prep["sections"][0]["text"]
+        section["normalized_alignment"] = aggregate_character_alignment(prep["sections"][0], {
+            "characters": list(text), "character_start_times_seconds": [i*.17 for i in range(len(text))],
+            "character_end_times_seconds": [(i+1)*.17 for i in range(len(text))]}, max_duration_seconds=9.43)
+        timeline = build_timeline([section], prepared_tts=prep, cold_open=True)
+        entry = timeline["sections"][0]
+        timing = {k: timeline.get(k) for k in ("fps", "intro", "outro", "stinger", "total_duration_frames")}
+        timing["sections"] = [entry]
+        section.update(beats=entry["beat_anchors"], narration_cues=entry["narration_cues"])
+        atomic_write_json(self.root / "props.json", dict(render_timing=timing, sections=[section]))
+        atomic_write_json(self.root / "timeline.json", timeline)
+        self.assertEqual(300, timeline["outro"]["start_frame"])
+        self.path = accents.prepare_accents(self.root, "narration.mp4", runner)
+        report = self.apply()
+        self.assertEqual("pass", report["rendering_status"])
+        plan = report["asset_plan"]
+        self.assertIsNone(plan["manifest"]["music"])
+        self.assertFalse(report["upload_eligible"])
+        mixed = filter_pcm(self.root, plan, report["asset_info"])
+        dry = decoded_pcm(self.root / "narration.mp4")
+        self.assertEqual(2*480000, len(mixed))
+        first = plan["manifest"]["sfx"][0]["start_frame"] * 1600 * 2
+        self.assertLess(max(abs(x-y) for x,y in zip(mixed[:first], dry[:first])), 2e-6)
+        peak = max(abs(mixed[i]-dry[i]) for i in range(first, first + 2*accents.SAMPLES))
+        self.assertTrue(.01 < peak < .025)
+        self.assertLess(abs(mixed[first+9600]-dry[first+9600]), 2e-6)
+
+    def test_accents_skip_estimates_enforce_spacing_and_cover_later_chapters(self):
+        section = {"timing_mode": "estimated", "end_frame": 5000, "narration_cues": [
+            {"action": {"kind": "transfer", "frame": n}} for n in range(0, 4950, 10)]}
+        self.assertFalse(accents.accent_cues({"sections": [section]}))
+        section["timing_mode"] = "word_aligned"
+        cues = accents.accent_cues({"sections": [section]})
+        self.assertEqual(8, len(cues))
+        self.assertGreater(cues[-1]["start_frame"], 4800)
+        self.assertTrue(all(b["start_frame"] - a["start_frame"] >= 60 for a,b in zip(cues, cues[1:])))
 
     def test_valid_declarations_bind_bytes_but_do_not_clear_rights(self):
         plan = sound.read_asset_manifest(self.root, self.path)
