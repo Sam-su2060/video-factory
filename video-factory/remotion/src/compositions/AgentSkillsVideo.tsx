@@ -939,11 +939,14 @@ const DiagramBoard: React.FC<{
     const markerId = edgeIncident ? "diag-arrow-active" : fromStyle.marker;
 
     let pulsePoint: { x: number; y: number } | null = null;
-    if (edgeProgress > 0.85 && edgeRevealed) {
+    const action = beat?.action;
+    const travel = action ? (frame + sectionStartFrame - action.frame) / 10 : 0;
+    if (edgeRevealed && (action ? action.kind === "transfer" && action.from_id === edge.from &&
+        activeId === edge.to && travel >= 0 && travel <= 1 : edgeProgress > 0.85)) {
       try {
         const totalLen = getLength(basePath);
         if (Number.isFinite(totalLen) && totalLen > 4) {
-          const pulseT = (frame * 0.022 + index * 0.27) % 1;
+          const pulseT = action ? travel : (frame * 0.022 + index * 0.27) % 1;
           const pt = getPointAtLength(basePath, pulseT * totalLen);
           if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
             pulsePoint = { x: pt.x, y: pt.y };

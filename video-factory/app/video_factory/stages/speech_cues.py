@@ -89,7 +89,43 @@ def _labels(section: dict) -> tuple[str, list]:
     return "key_point_index", section.get("key_points") or []
 
 
-def narration_cues(section: dict, words: list[dict]) -> list[dict]:
+_VERBS = {"asks": "request", "requests": "request", "sends": "send", "returns": "send",
+          "checks": "inspect", "scans": "inspect", "saves": "store", "stores": "store"}
+
+
+def _action(section, previous, field, index, label, words, first, last):
+    # Only animate a direct subject + verb. Never infer a destination from prose.
+    kind = "focus"
+    at = first
+    if field == "key_point_index" and len(section.get("key_points", [])) <= 4:
+        known = {str(x).casefold().strip() for x in (previous or {}).get("key_points") or []}
+        kind = "revisit" if label.casefold().strip() in known else "introduce"
+        if last + 1 < len(words) and not _SENTENCE.search(words[last]["text"]):
+            verb = words[last + 1]["text"].casefold()
+            if verb in _VERBS:
+                kind, at = _VERBS[verb], last + 1
+    elif field == "node_index" and index:
+        nodes = section["diagram_nodes"]
+        src, dest = nodes[index - 1]["id"], nodes[index]["id"]
+        links = [e for e in section["diagram_edges"] if isinstance(e, dict)
+                 and e.get("from") == src and e.get("to") == dest]
+        if len(links) == 1 and len({n["id"] for n in nodes}) == len(nodes):
+            kind = "transfer"
+    elif field == "focus_index" and section.get("stat_contrast") and index == 1:
+        stat = section["stat_contrast"]
+        a, b = [str(stat.get(k, "")) for k in ("before_value", "after_value")]
+        if (all(re.fullmatch(r"(?:[1-9][0-9]?|100)", v) for v in (a, b)) and int(a) > int(b)
+                and all(len(str(stat.get(k, ""))) <= 20 for k in ("before_label", "after_label"))
+                and len(str(stat.get("kicker", ""))) <= 42 and len(str(stat.get("delta_badge") or "")) <= 12):
+            kind = "reduce"
+    result = {"kind": kind, "word_index": at,
+              "frame": math.floor(words[at]["timeline_start_seconds"] * FPS + 0.5)}
+    if kind == "transfer":
+        result["from_id"] = src
+    return result
+
+
+def narration_cues(section: dict, words: list[dict], previous: dict | None = None) -> list[dict]:
     """Only supersede the semantic beat fallback for a complete, ordered spoken series."""
     field, labels = _labels(section)
     if not 2 <= len(labels) <= 6:
@@ -119,5 +155,9 @@ def narration_cues(section: dict, words: list[dict]) -> list[dict]:
         frame = math.floor(words[word_index]["timeline_start_seconds"] * FPS + 0.5)
         if cues and frame - cues[-1]["frame"] < 10:
             return []
-        cues.append({"field": field, "index": index, "word_index": word_index, "frame": frame})
+        action = _action(section, previous, field, index, str(label), words, word_index, tokens[cursor - 1][1])
+        cues.append({"field": field, "index": index, "word_index": word_index, "frame": frame, "action": action})
+    for cue, following in zip(cues, cues[1:]):
+        if cue["action"]["frame"] >= following["frame"]:
+            cue.pop("action")
     return cues

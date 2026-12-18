@@ -216,6 +216,12 @@ if(data.check === 'explainer') {
     const revealed = html => (html.match(/data-revealed="true"/g)||[]).length;
     assert.equal(revealed(at(base,4)),0);
     assert.equal(revealed(at(base,5)),1);
+    const directed = {...base,narration_cues:cueSeries('key_point_index')};
+    directed.narration_cues[0].action = {kind:'inspect',frame:114,word_index:1};
+    assert(!at(directed,13).includes('data-gesture'));
+    assert(at(directed,14).includes('data-gesture="inspect"'));
+    assert.equal(at(directed,20),at(directed,20));
+    assert(!at(directed,30).includes('data-gesture'));
     assert(!at(base,29).includes('Server'));
     assert.equal(revealed(at(base,30)),2);
     assert.equal(revealed(at(base,60)),3);

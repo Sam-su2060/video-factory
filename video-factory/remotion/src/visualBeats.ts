@@ -21,6 +21,7 @@ export type VisualBeat = {
     claim_id?: string; source_id?: string; evidence_id?: string; quote_text?: string; stat_value?: string };
   camera_motion?: CameraMotion;
   spoken_focus?: boolean;
+  action?: NarrationCue["action"];
 };
 export type FrameInterval = { start_frame: number; end_frame: number };
 export type RenderTiming = {
@@ -207,6 +208,10 @@ export const validateVisualEvidence = (evidence: VisualEvidence[], claims: Array
 };
 
 export type NarrationCue = {
+  action?: {
+    kind: "focus" | "introduce" | "revisit" | "send" | "request" | "store" | "inspect" | "transfer" | "reduce";
+    frame: number; word_index: number; from_id?: string;
+  };
   field: "key_point_index" | "focus_index" | "node_index";
   index: number;
   frame: number;
@@ -235,6 +240,7 @@ export function narratedFocus(
       return {
         ...beat, start_frame: start, end_frame: starts[i + 1] ?? beat.end_frame,
         spoken_focus: true,
+        action: current?.action,
         focal_target: field === "node_index" ? {
           ...beat.focal_target,
           active_node_id: current && nodes?.[current.index]?.id,

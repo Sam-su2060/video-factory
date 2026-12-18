@@ -45,7 +45,8 @@ export const PortraitFlow: React.FC<{
           visibility: visible && shown(incoming.from) ? "visible" : "hidden"}}>
           <svg width="120" height="100%" viewBox="0 0 120 80" fill="none" stroke={accent} strokeWidth="3">
             <path d="M60 0V74 M48 61L60 75L72 61" strokeLinecap="round" strokeLinejoin="round" />
-            <circle cx="60" cy={4 + phase * 65} r="6" fill={accent} opacity={1 - phase}/>
+            {(!beat?.action || (active && beat.action.kind === "transfer" && beat.action.from_id === incoming.from)) &&
+              <circle cx="60" cy={4 + phase * 65} r="6" fill={accent} opacity={1 - phase}/>}
           </svg>
           <span style={{fontFamily: mono, fontSize: 28, color: "#d1e6f6", overflowWrap: "anywhere"}}>{incoming.label}</span>
         </div>}

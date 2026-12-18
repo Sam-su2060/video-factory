@@ -61,6 +61,26 @@ const symbols: [RegExp, LucideIcon][] = [
 const colors = ["#68eee3", "#c4a1ff", "#b1ef86", "#ffc374"];
 const ease = (age: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, age / 10)), 3);
 
+// The noun brings the object into focus. A separate, frame-seekable gesture
+// starts on its verb even when a camera beat intervenes.
+const Gesture: React.FC<{action: VisualBeat["action"]; now: number}> = ({action, now}) => {
+  if (!action || now < action.frame || now >= action.frame + 18) return null;
+  const p = (now - action.frame) / 18;
+  const {kind} = action;
+  if (!["inspect", "send", "request", "store", "revisit"].includes(kind)) return null;
+  return <g data-gesture={kind} opacity={Math.min(1, (1 - p) * 4)} strokeWidth="4" strokeLinecap="round">
+    {kind === "inspect" ? <path d={`M 112 ${133 + p * 134} h 176`} strokeWidth="6"/> :
+      kind === "revisit" ? <circle cx="200" cy="200" r={90 + p * 48} opacity={1 - p}/> :
+      kind === "store" ? <g transform={`translate(200 ${74 + ease(p * 12) * 46})`}>
+        <path d="M-9 0 V-12 H5 L10 -7 V8 H-9 Z M5 -12 V-7 H10" fill="#071421"/>
+        <path d="M-18 11 V18 H18 V11"/></g> :
+      <g transform={`translate(${277 + 51 * p} 200)`}>
+        <path d="M-14 0 H8 M0 -8 L8 0 L0 8"/>
+        {kind === "request" ? <circle cx="-20" r="4"/> : <rect x="-29" y="-6" width="12" height="12" fill="currentColor"/>}
+      </g>}
+  </g>;
+};
+
 export const NarratedConcept: React.FC<{
   points: string[]; iconName: string; mono: string; accent: string; compact?: boolean;
   beat?: VisualBeat; beats?: VisualBeat[]; sectionStartFrame: number;
@@ -109,6 +129,8 @@ export const NarratedConcept: React.FC<{
         </svg>
         <Icon size={diameter * .35} strokeWidth={1.3} style={{filter: `drop-shadow(0 0 18px ${hue}70)`,
           transform: `scale(${.86 + .14 * pop})`, opacity: .66 + .34 * pop}}/>
+        {active && <svg viewBox="0 0 400 400" width="100%" height="100%" style={{position: "absolute", inset: 0}}
+          fill="none" stroke="currentColor"><Gesture action={beat?.action} now={sectionStartFrame + frame}/></svg>}
       </div>
       <div style={{display: "flex", flexDirection: "column", width: compact ? 804 : 800, gap: compact ? 14 : 22}}>
         {objects.map(({i, slot, label, shown, start, Icon: Symbol, color}) => {

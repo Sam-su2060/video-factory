@@ -58,8 +58,27 @@ class SpeechCueTest(unittest.TestCase):
                    "diagram_edges": [{"from": "a", "to": "b"}]}
         cues = build_timeline([section])["sections"][0]["narration_cues"]
         self.assertEqual([("node_index", 1), ("node_index", 6)], [(c["field"], c["word_index"]) for c in cues])
+        self.assertEqual("transfer", cues[1]["action"]["kind"])
+        section["diagram_edges"] = [{"from": "b", "to": "a"}]
+        self.assertEqual("focus", build_timeline([section])["sections"][0]["narration_cues"][1]["action"]["kind"])
         section["diagram_mode"] = "static_asset"
         self.assertEqual("key_point_index", build_timeline([section])["sections"][0]["narration_cues"][0]["field"])
+
+    def test_actions_bind_direct_verbs_and_reject_early_or_negative_motion(self):
+        section = {**self.section, "text": "Your browser checks files. The server never sends a reply."}
+        timeline = build_timeline([section])
+        cues = timeline["sections"][0]["narration_cues"]
+        self.assertEqual(["inspect", "introduce"], [c["action"]["kind"] for c in cues])
+        self.assertGreater(cues[0]["action"]["frame"], cues[0]["frame"])
+        cues[0]["action"]["frame"] -= 1
+        with self.assertRaisesRegex(TimelineContractError, "invalid_visual_action"):
+            validate_timeline(timeline)
+
+    def test_reduction_requires_exact_whole_counts(self):
+        for a, expected in (("24", "reduce"), ("24%", "focus"), ("0", "focus")):
+            section = {"id": "n", "text": f"From {a} pages to 1 download.", "duration_seconds": 3,
+                       "stat_contrast": {"before_value": a, "after_value": "1"}}
+            self.assertEqual(expected, build_timeline([section])["sections"][0]["narration_cues"][1]["action"]["kind"])
 
     def test_processed_word_alignment_wins_over_conflicting_pauses(self):
         prepared = build_prepared_tts([self.section])

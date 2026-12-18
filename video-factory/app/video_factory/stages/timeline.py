@@ -1074,7 +1074,7 @@ def build_timeline(
             "normalized_alignment": resolved_alignment,
             "words": words,
             "beat_anchors": beat_anchors,
-            "narration_cues": narration_cues(section, words),
+            "narration_cues": narration_cues(section, words, visible[idx - 1] if idx else None),
         })
 
         if cold_open and idx == 0 and stinger_frames > 0:
@@ -1288,6 +1288,16 @@ def validate_timeline(timeline: Any) -> dict[str, Any]:
                     or cue["frame"] != boundary_seconds_to_frame(words[cue["word_index"]]["timeline_start_seconds"])
                     or (cue_index and cue["frame"] <= cues[cue_index - 1]["frame"])):
                 raise TimelineContractError("invalid_narration_cues")
+            action = cue.get("action")
+            if action is not None:
+                stop = cues[cue_index + 1].get("frame") if cue_index + 1 < len(cues) and isinstance(cues[cue_index + 1], dict) else end_f
+                if (not isinstance(action, dict) or action.get("kind") not in (
+                        "focus", "introduce", "revisit", "send", "store", "inspect", "request", "transfer", "reduce")
+                        or type(action.get("word_index")) is not int or type(stop) is not int
+                        or not cue["word_index"] <= action["word_index"] < len(words)
+                        or type(action.get("frame")) is not int or not cue["frame"] <= action["frame"] < stop
+                        or action["frame"] != boundary_seconds_to_frame(words[action["word_index"]]["timeline_start_seconds"])):
+                    raise TimelineContractError("invalid_visual_action")
 
         anchors = entry.get("beat_anchors")
         if (
