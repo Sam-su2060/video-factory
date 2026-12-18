@@ -117,6 +117,7 @@ export type AgentVideoSection = {
   diagram_mode?: "animated_graph" | "static_asset";
   diagram_layout?: PrecomputedElkLayout;
   layout_variant?: "split-signals" | "step-timeline" | "spotlight-grid";
+  layout_automatic?: boolean;
   motion_scene?: MotionSceneName;
   three_pilot_enabled?: boolean;
   table_headers?: string[];
@@ -246,6 +247,7 @@ export const normalizeSections = (sections: AgentVideoSection[], claimCatalog: C
       diagram_mode: s.diagram_mode,
       diagram_layout: s.diagram_layout,
       layout_variant: s.layout_variant,
+      layout_automatic: s.layout_automatic,
       motion_scene: s.motion_scene,
       three_pilot_enabled: Boolean(s.three_pilot_enabled),
       table_headers: Array.isArray(s.table_headers)

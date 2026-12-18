@@ -6,7 +6,8 @@ import { toPascalCase } from "../sectionHelpers";
 import { FONT_SIZE_BODY, requireTextDensity } from "../theme/tokens";
 import { computeProgressiveReveal, type VisualBeat } from "../visualBeats";
 
-type Continuity = { slots: string[]; variant?: AgentVideoSection["layout_variant"]; held: number };
+type Continuity = { slots: string[]; retained: string[]; variant?: AgentVideoSection["layout_variant"]; held: number;
+  iconsBySlot: string[] };
 const normalize = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
 
 // Keep objects in their original slots even when the explanation revisits them
@@ -14,6 +15,7 @@ const normalize = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
 export function conceptContinuity(sections: AgentVideoSection[]): (Continuity | undefined)[] {
   const result: (Continuity | undefined)[] = [];
   let slots: string[] = [];
+  let iconsBySlot: string[] = [];
   let variant: Continuity["variant"];
   let last = "";
   sections.forEach((s, i) => {
@@ -23,16 +25,26 @@ export function conceptContinuity(sections: AgentVideoSection[]): (Continuity | 
       !s.scoreboard && !s.quote_wall?.length && !s.metaphor && !s.editorial_clipping && !s.benchmark_chart &&
       !s.leaderboard_items?.length && !s.metric_cards?.length && !s.comparison_items?.length && !s.table_rows?.length &&
       !s.logo_row?.length && !s.beats?.some(b => !["concept-focus", "cold-open-hook"].includes(b.scene ?? b.beat_type ?? ""));
-    if (!plain || !labels.length || new Set(labels).size !== labels.length) {
+    if (!plain || labels.length < 2 || labels.includes("") || new Set(labels).size !== labels.length) {
       slots = [];
       result.push(undefined);
       return;
     }
-    if (labels.length === slots.length && labels.every(label => slots.includes(label))) {
-      result.push({slots, variant, held: labels.indexOf(last)});
+    const retained = labels.filter(label => slots.includes(label));
+    const reset = s.layout_variant && !s.layout_automatic && s.layout_variant !== variant;
+    if (retained.length && !reset) {
+      slots = slots.map(label => retained.includes(label) ? label : "");
+      for (const label of labels) {
+        if (retained.includes(label)) continue;
+        const free = slots.indexOf("");
+        slots[free < 0 ? slots.length : free] = label;
+      }
+      iconsBySlot = slots.map((label, slot) => retained.includes(label) ? iconsBySlot[slot] : s.visual_icon);
+      result.push({slots, retained, variant, held: labels.indexOf(last), iconsBySlot});
     } else {
       result.push(undefined);
       slots = labels;
+      iconsBySlot = labels.map(() => s.visual_icon);
       variant = s.layout_variant ?? (["split-signals", "spotlight-grid", "step-timeline"] as const)[i % 3];
     }
     const cue = s.narration_cues?.[s.narration_cues.length - 1];
@@ -95,11 +107,13 @@ export const NarratedConcept: React.FC<{
   const objects = labels.map((label, i) => {
     requireTextDensity(label, 560, FONT_SIZE_BODY, 2);
     const slot = continuity?.slots.indexOf(normalize(label)) ?? i;
+    const retained = !!continuity?.retained.includes(normalize(label));
     const start = reveal.firstFrameByIndex.get(i) ?? 0;
     return {
       label, i, slot, start, color: colors[slot],
-      Icon: symbols.find(([pattern]) => pattern.test(label))?.[1] ?? fallback,
-      shown: !!continuity || frame >= start,
+      Icon: symbols.find(([pattern]) => pattern.test(label))?.[1] ??
+        (icons as Record<string, LucideIcon>)[toPascalCase(continuity?.iconsBySlot[slot] || iconName)] ?? fallback,
+      retained, shown: retained || frame >= start,
     };
   }).sort((a, b) => a.slot - b.slot);
   const active = objects.find(o => o.i === focus && o.shown);
@@ -107,7 +121,7 @@ export const NarratedConcept: React.FC<{
   const Icon = active?.Icon ?? fallback;
   const age = active && (!continuity || beat?.focal_target?.key_point_index !== undefined) ? frame - active.start : 20;
   const pop = ease(age);
-  const diameter = compact ? (labels.length === 4 ? 360 : 430) : 540;
+  const diameter = compact ? 380 : 540;
   const timeline = layout === "step-timeline";
   return (
     <div data-scene="narrated-concept" data-concept-layout={layout} data-card-surface="dark"
@@ -132,12 +146,13 @@ export const NarratedConcept: React.FC<{
         {active && <svg viewBox="0 0 400 400" width="100%" height="100%" style={{position: "absolute", inset: 0}}
           fill="none" stroke="currentColor"><Gesture action={beat?.action} now={sectionStartFrame + frame}/></svg>}
       </div>
-      <div style={{display: "flex", flexDirection: "column", width: compact ? 804 : 800, gap: compact ? 14 : 22}}>
-        {objects.map(({i, slot, label, shown, start, Icon: Symbol, color}) => {
+      <div style={{display: "grid", gridTemplateRows: compact ? "repeat(4, 122px)" : "repeat(4, 132px)",
+        width: compact ? 804 : 800, alignItems: "center"}}>
+        {objects.map(({i, slot, label, shown, start, retained, Icon: Symbol, color}) => {
           const selected = active?.i === i;
-          const progress = continuity ? 1 : ease(frame - start);
-          return <div key={slot} data-focused={selected ? "true" : "false"} data-revealed={shown ? "true" : "false"}
-            style={{display: "flex", alignItems: "center", gap: 24, minHeight: compact ? 98 : 112,
+          const progress = retained ? 1 : ease(frame - start);
+          return <div key={slot} data-focused={selected ? "true" : "false"} data-revealed={shown ? "true" : "false"} data-slot={slot}
+            style={{display: "flex", gridRow: slot + 1, alignItems: "center", gap: 24, minHeight: compact ? 98 : 112,
               borderBottom: `1px solid ${selected ? color + "80" : "#ffffff1f"}`, padding: "8px 20px", boxSizing: "border-box",
               background: selected ? `linear-gradient(90deg, ${color}1e, transparent)` : undefined}}>
             <div style={{width: 74, height: 74, flexShrink: 0, borderRadius: timeline ? "50%" : 18,

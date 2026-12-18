@@ -5681,6 +5681,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     plan_sec = beat_sheet["sections"][sec_idx]
                     if plan_sec.get("layout_variant"):
                         sec_payload["layout_variant"] = plan_sec["layout_variant"]
+                        sec_payload["layout_automatic"] = not bool(script_sections[sec_idx].get("layout_variant"))
                     if plan_sec.get("diagram_mode") and not sec_payload.get("diagram_mode"):
                         sec_payload["diagram_mode"] = plan_sec["diagram_mode"]
                     # The renderer can fall back to a section's motion_scene on

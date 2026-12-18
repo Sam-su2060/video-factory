@@ -196,6 +196,15 @@ if(data.check === 'explainer') {
   const continuity = conceptContinuity([base,revisit])[1];
   assert.deepEqual(continuity.slots,['browser','server','cache']);
   assert.equal(continuity.held,1);
+  const added = {...base,key_points:['Cache','Proxy','Server'],layout_variant:'spotlight-grid',layout_automatic:true};
+  const removed = {...base,key_points:['Server','Cache'],narration_cues:cueSeries('key_point_index').slice(0,2)};
+  const extended = {...base,key_points:['Disk','Cache','Server','Proxy']};
+  const sequence = conceptContinuity([base,added,removed,extended]);
+  assert.deepEqual(sequence[1].slots,['proxy','server','cache']);
+  assert.deepEqual(sequence[2].slots,['','server','cache']);
+  assert.deepEqual(sequence[3].slots,['disk','server','cache','proxy']);
+  assert(!conceptContinuity([base,{...added,layout_automatic:false}])[1]);
+  assert(!conceptContinuity([base,{...base,key_points:['New','Names']}])[1]);
   assert(!conceptContinuity([base,{...revisit,code:'echo hi'}])[1]);
   assert(!conceptContinuity([base,{...revisit,key_points:['Browser','Server','Server']}])[1]);
   const graph = {...base,visual_hint:'diagram',diagram_nodes:base.key_points.map((label,i)=>({label,id:String(i)})),
@@ -229,6 +238,12 @@ if(data.check === 'explainer') {
     assert(held.includes('data-continuity="held"'));
     assert.equal(revealed(held),3);
     assert(held.indexOf('Server') < held.indexOf('Cache'));
+    const cut = at(added,0,{continuity:sequence[1]});
+    assert.equal(revealed(cut),2);
+    assert(cut.includes('Cache') && cut.includes('Server') && !cut.includes('Proxy'));
+    assert(!at(added,29,{continuity:sequence[1]}).includes('Proxy'));
+    assert(at(added,30,{continuity:sequence[1]}).includes('Proxy'));
+    assert(!at(removed,0,{continuity:sequence[2]}).includes('data-slot="0"'));
     assert(at(graph,29).includes('data-node-id="1" data-focused="false" data-revealed="false"'));
     assert(at(graph,30).includes('data-node-id="1" data-focused="true" data-revealed="true"'));
     const before = at(count,29), after = at(count,30);
