@@ -2,6 +2,8 @@
 
 ## Current Focus
 
+- **2026-12-18 — Shorts visual study.** Reviewed public preview stills from the requested Kernel Cast Short and seven other uploads. The standalone [20-second git bisect example](/home/user3/Videos/git-bisect-study/git-bisect.mp4) passed typecheck, full decode and sampled frame review. Production and Style Scout settings are unchanged. If adopted, start with an opt-in Shorts scene that preserves individual objects across narration beats. See [VIDEO_FACTORY_HANDOFF.md](VIDEO_FACTORY_HANDOFF.md).
+
 - **Standing Authorization (Git Checkpoints, recorded 2026-12-14):** Operator authorized automatic local git commits for completed, verified, coherent tasks/checkpoints (including handoff/memory doc updates) without per-commit confirmation, while announcing scope/message/checks, staging explicit paths, scanning for secrets/unrelated changes, and preserving separate approval gates for `git push`, live deployment, publishing, activating timers, and deleting artifacts (see `PROJECT_MEMORY.md` → Operational Caveats & `AGENTS.md` → Git Checkpoints).
 
 - **2026-12-18 — Dependency audit and upgrade plan.** Verified `ad88c03` on the GitHub default branch. `npm audit --package-lock-only` found 40 distinct advisories in the deployed Remotion lockfile (1 critical, 24 high, 11 moderate, 4 low), matching the reported GitHub breakdown. The Git credential returned HTTP 403 for the Dependabot alerts API. The critical finding is Windows-specific `cross-spawn` ([advisory](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)). A lock-only refresh on `4.0.424` covers the four open Dependabot PRs and leaves seven advisories, including five high. The coordinated `4.0.550` candidate cleared the npm audit.
