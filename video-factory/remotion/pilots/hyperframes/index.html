@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Twenty-four views, one download</title>
+<script src="./gsap.min.js"></script>
+<style>
+  * {box-sizing:border-box}
+  body {margin:0;background:#080f18}
+  #pages {position:relative;width:672px;height:448px;overflow:hidden;
+    background:radial-gradient(ellipse,#11303d,#080f18 73%)}
+  .page {position:absolute;width:86px;height:90px;top:0;left:0;border-radius:12px;
+    color:#70e6f0;border:2px solid currentColor;background:#0b202b;opacity:.12}
+  .page::before {content:"";position:absolute;top:15px;left:12px;width:8px;height:8px;
+    border-radius:50%;background:currentColor;box-shadow:14px 0,28px 0}
+  .page::after {content:"";position:absolute;left:12px;top:36px;width:57px;height:32px;
+    background:linear-gradient(135deg,transparent 33%,currentColor 34% 62%,transparent 63%),
+    linear-gradient(45deg,transparent 40%,currentColor 41% 71%,transparent 72%);opacity:.75}
+  #copy {position:absolute;top:147px;left:259px;width:154px;height:154px;border-radius:36px;
+    color:#0b2016;background:#b2fa99;box-shadow:0 0 55px #9de67c55;opacity:0;display:grid;place-items:center}
+</style>
+</head>
+<body>
+<div id="pages" data-composition-id="pages" data-start="0" data-width="672" data-height="448" data-duration="@DURATION@">
+  <div id="copy"><svg width="112" height="112" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"><path d="M50 10V63 M30 43L50 64L70 43 M17 67V82H83V67"/></svg></div>
+</div>
+<script>
+  const tl = gsap.timeline({paused:true});
+  const count = @FIRST@, result = @SECOND@;
+  const stage = document.getElementById("pages");
+  for (let i = 0; i < 24; i++) {
+    const page = document.createElement("div");
+    page.className = "page";
+    stage.prepend(page);
+    gsap.set(page, {x:13 + 112 * (i % 6), y:11 + 112 * Math.floor(i / 6)});
+    tl.set(page, {opacity:.4}, count + i * .007);
+    tl.to(page, {opacity:1, duration:.16, ease:"power2.out"}, count + i * .007);
+    tl.to(page, {x:293, y:179, scale:.4, opacity:0, duration:.42, ease:"power3.inOut"}, result + i * .004);
+  }
+  tl.set("#copy", {opacity:1, scale:.55}, result);
+  tl.to("#copy", {scale:1, duration:.52, ease:"back.out(1.35)"}, result);
+  tl.set(stage, {opacity:1}, @DURATION@);
+  window.__timelines = {pages:tl};
+</script>
+</body>
+</html>

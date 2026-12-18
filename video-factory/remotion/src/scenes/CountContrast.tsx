@@ -1,6 +1,9 @@
 import React from "react";
 import type { StatContrastData } from "./KineticStatContrast";
 
+// Only a trusted composition can supply an insert. Job props cannot select a file.
+export const CountInsert = React.createContext<React.ReactNode>(null);
+
 // Each cell is one unit. Never strip units, round values, or represent a
 // fractional change as a set of whole objects.
 export function canShowCountGrid(data: StatContrastData) {
@@ -16,6 +19,7 @@ export const CountContrast: React.FC<{
 }> = ({data, compact, mono, accent, frame, first, second, focus}) => {
   const total = Number(data.before_value);
   const remaining = Number(data.after_value);
+  const insert = React.useContext(CountInsert);
   const ideal = Math.ceil(Math.sqrt(total * (compact ? 1.35 : 1.55)));
   // Prefer a complete rectangle when a nearby divisor exists.
   const columns = [ideal, ideal - 1, ideal + 1].find(n => n >= 2 && total % n === 0) ?? ideal;
@@ -29,7 +33,7 @@ export const CountContrast: React.FC<{
   return <div data-scene="kinetic-stat-contrast" data-card-surface="dark" data-count-grid={total}
     style={{width: "100%", display: "flex", flexDirection: compact ? "column" : "row",
       justifyContent: "center", alignItems: "center", gap: compact ? 46 : 108}}>
-    <div style={{display: "grid", gridTemplateColumns: `repeat(${columns}, ${cell - gap}px)`, gap, fontFamily: mono}}>
+    {insert ?? <div style={{display: "grid", gridTemplateColumns: `repeat(${columns}, ${cell - gap}px)`, gap, fontFamily: mono}}>
       {Array.from({length: total}, (_, i) => {
         const lit = after && i < remaining;
         const faded = after && !lit;
@@ -45,7 +49,7 @@ export const CountContrast: React.FC<{
             <span style={{height: cell * .25, width: cell * .25, borderRadius: "50%", background: lit ? "#071218" : shade}} />)}
         </div>;
       })}
-    </div>
+    </div>}
     <div style={{display: "flex", flexDirection: "column", gap: 24, width: compact ? 810 : 600}}>
       {[data.before_value, data.after_value].map((value, i) => {
         const visible = i ? after : before;
@@ -53,7 +57,7 @@ export const CountContrast: React.FC<{
           data-revealed={visible ? "true" : "false"}
           style={{display: "flex", alignItems: "center", gap: 24, paddingBottom: 20, borderBottom: "2px solid #ffffff22",
             opacity: visible ? fade(frame - (i ? second : first)) * (after && !i ? .65 : 1) : 0}}>
-          <span style={{fontSize: compact ? 94 : 108, minWidth: 154, lineHeight: 1.05, fontWeight: 900, letterSpacing: -5,
+          <span style={{fontSize: compact ? 94 : 108, minWidth: 154, minHeight: "1.05em", lineHeight: 1.05, fontWeight: 900, letterSpacing: -5,
             color: i ? accent : original, textShadow: `0 0 36px ${i ? accent : original}38`}}>{visible ? value : null}</span>
           <span style={{fontSize: 40, lineHeight: 1.1, fontWeight: 700, overflowWrap: "anywhere"}}>
             {visible ? i ? data.after_label : data.before_label : null}
