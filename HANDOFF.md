@@ -2,6 +2,10 @@
 
 ## Current Focus
 
+- Final local checks for `td-27d401` passed with 1,612 tests passing and 13 skipped, both aspect ratios decoded, and no uncommitted implementation. Remaining gates are listening review and separate approval for live rollout.
+
+- **2026-12-18 — Seven Video Factory improvements, local only.** [Plan and measured results](docs/superpowers/plans/2026-12-18-narration-motion-quality.md) · `7d87022` plan, `3adce89` alignment, `a5c95f4` actions, `3ae581e` pacing, `9c93a88` continuity, `230bffc` audiovisual checks, `9b7d77e` HyperFrames insert, `b4f50c8` sound, `f00e6ef` resume and layout fixes. The optional alignment worker needs separate provisioning. HyperFrames and accents stay offline. See `VIDEO_FACTORY_HANDOFF.md` for preview links, validation and remaining listening checks. No push, deployment, publication or live job.
+
 - **2026-12-18 — Shared video style, verified locally.** `493ced1` aligns scene focus and captions to speech. `3896626` makes the dark explainer design the automatic choice for landscape and Shorts while preserving explicit themes. Both narrated previews, TypeScript, SSR, fonts, thumbnails and the full suite passed (1,598 passed, 13 skipped). See [video handoff](VIDEO_FACTORY_HANDOFF.md) for sample files and timing limits. No outstanding code edits. Push, deployment and publishing remain separate approval gates.
 
 - **Standing Authorization (Git Checkpoints, recorded 2026-12-14):** Operator authorized automatic local git commits for completed, verified, coherent tasks/checkpoints (including handoff/memory doc updates) without per-commit confirmation, while announcing scope/message/checks, staging explicit paths, scanning for secrets/unrelated changes, and preserving separate approval gates for `git push`, live deployment, publishing, activating timers, and deleting artifacts (see `PROJECT_MEMORY.md` → Operational Caveats & `AGENTS.md` → Git Checkpoints).
