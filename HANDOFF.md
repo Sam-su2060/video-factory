@@ -2,7 +2,7 @@
 
 ## Current Focus
 
-- **2026-12-18 — Shorts visual study.** Reviewed public preview stills from the requested Kernel Cast Short and seven other uploads. The standalone [20-second git bisect example](/home/user3/Videos/git-bisect-study/git-bisect.mp4) passed typecheck, full decode and sampled frame review. Production and Style Scout settings are unchanged. If adopted, start with an opt-in Shorts scene that preserves individual objects across narration beats. See [VIDEO_FACTORY_HANDOFF.md](VIDEO_FACTORY_HANDOFF.md).
+- **2026-12-18 — Shared video style, verified locally.** `493ced1` aligns scene focus and captions to speech. `3896626` makes the dark explainer design the automatic choice for landscape and Shorts while preserving explicit themes. Both narrated previews, TypeScript, SSR, fonts, thumbnails and the full suite passed (1,598 passed, 13 skipped). See [video handoff](VIDEO_FACTORY_HANDOFF.md) for sample files and timing limits. No outstanding code edits. Push, deployment and publishing remain separate approval gates.
 
 - **Standing Authorization (Git Checkpoints, recorded 2026-12-14):** Operator authorized automatic local git commits for completed, verified, coherent tasks/checkpoints (including handoff/memory doc updates) without per-commit confirmation, while announcing scope/message/checks, staging explicit paths, scanning for secrets/unrelated changes, and preserving separate approval gates for `git push`, live deployment, publishing, activating timers, and deleting artifacts (see `PROJECT_MEMORY.md` → Operational Caveats & `AGENTS.md` → Git Checkpoints).
 
