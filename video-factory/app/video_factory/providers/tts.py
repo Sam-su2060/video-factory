@@ -901,7 +901,8 @@ def build_aligned_subtitle_cues(
         candidate = [*current_words, word]
         lines = _wrap_words(candidate)
         duration = candidate[-1]["end_seconds"] - candidate[0]["start_seconds"]
-        if current_words and (len(lines) > max_lines or duration > max_cue_seconds):
+        if current_words and (len(lines) > max_lines or duration > max_cue_seconds
+                              or start - current_words[-1]["end_seconds"] >= 0.18):
             _flush(current_words)
             current_words = [word]
         else:

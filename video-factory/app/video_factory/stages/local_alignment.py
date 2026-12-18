@@ -1,0 +1,141 @@
+"""Optional English forced alignment on final section audio. Heavy imports stay in the worker."""
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import sys
+
+MODEL = "wav2vec2_fairseq_base_ls960_asr_ls960.pth"
+SHA256 = "488fd4f16de84438ffc945334278c1b9fb9b7159a806c1080b16111a958c945d"
+
+
+def _validated(prep, result, duration):
+    from ..providers.tts import ALIGNMENT_SCHEMA_VERSION, validate_normalized_alignment
+
+    records = result["words"]
+    if not isinstance(records, list) or len(records) != len(prep["words"]) or not records:
+        raise ValueError("word_count")
+    words = []
+    scores = []
+    for expected, record in zip(prep["words"], records):
+        if not isinstance(record, dict) or record["word"] != expected["text"]:
+            raise ValueError("word_text")
+        start, end, score = (record[k] for k in ("start", "end", "score"))
+        if (not all(type(x) in (int, float) and math.isfinite(x) for x in (start, end, score))
+                or not 0 <= score <= 1 or not 0 <= start < end <= duration):
+            raise ValueError("word_timing")
+        scores.append(score)
+        word = {k: expected[k] for k in ("word_id", "index", "text", "spoken_span",
+                                         "display_span", "display_text", "mapping_id")}
+        words.append(dict(word, start_seconds=start, end_seconds=end))
+    # Conservative section guard. A high score alone cannot certify pronunciation.
+    if sum(scores) / len(scores) < 0.5:
+        raise ValueError("low_confidence")
+    alignment = {k: prep[k] for k in ("display_text_sha256", "spoken_text_sha256",
+                                      "glossary_version", "glossary_sha256")}
+    alignment.update(schema_version=ALIGNMENT_SCHEMA_VERSION, section_id=prep["id"], words=words,
+                     word_count=len(words), start_seconds=words[0]["start_seconds"],
+                     end_seconds=words[-1]["end_seconds"])
+    return validate_normalized_alignment(alignment, prep, max_duration_seconds=duration)
+
+
+def align_sections(sections, prepared, audio_dir, *, home, runner, language):
+    """Apply accepted sections independently. Provider timing and speech receipts stay intact."""
+    from ..providers.tts import file_artifact, SpeechContractError
+
+    report = {"engine": "whisperx-en", "model_sha256": SHA256, "sections": []}
+    tasks = []
+    for index, section in enumerate(sections):
+        entry = {"id": section["id"], "status": "estimated"}
+        report["sections"].append(entry)
+        prep = prepared[index]
+        if section.get("normalized_alignment") or prep.get("normalized_alignment"):
+            entry["status"] = "provider"
+            continue
+        if language.split("-")[0].lower() != "en":
+            entry["reason"] = "unsupported_language"
+            continue
+        duration = section.get("audio_duration_seconds", 0)
+        if (prep["id"] != section["id"] or not 0 < duration <= 90 or len(prep["text"]) > 4000):
+            entry["reason"] = "ineligible"
+            continue
+        try:
+            info = file_artifact(audio_dir / f"section_{index}.mp3")
+        except SpeechContractError:
+            entry["reason"] = "audio_unavailable"
+            continue
+        tasks.append(dict(index=index, text=prep["text"], **info))
+        entry.update(audio_sha256=info["sha256"], spoken_text_sha256=prep["spoken_text_sha256"],
+                     reason="worker_unavailable")
+    if not tasks:
+        return report
+    root = Path(home)
+    python = root / "align-env/bin/python"
+    if not root.is_absolute() or not python.is_file():
+        return report
+    try:
+        process = runner([str(python), "-I", str(Path(__file__).resolve()), str(root / "models")],
+                         min(300, 45 + len(tasks) * 8), input_text=json.dumps(tasks))
+        if process.returncode or len(process.stdout) > 4_000_000:
+            return report
+        results = json.loads(process.stdout)
+        if not isinstance(results, list) or len(results) != len(tasks):
+            return report
+    except (OSError, ValueError):
+        return report
+    for task, result in zip(tasks, results):
+        i = task["index"]
+        entry = report["sections"][i]
+        try:
+            if (not isinstance(result, dict) or result["index"] != i or result["sha256"] != task["sha256"]
+                    or file_artifact(audio_dir / f"section_{i}.mp3")["sha256"] != task["sha256"]):
+                raise ValueError("changed_input")
+            section = sections[i]
+            aligned = _validated(prepared[i], result, section["audio_duration_seconds"])
+        except (KeyError, TypeError, ValueError, SpeechContractError):
+            entry["reason"] = "rejected_alignment"
+            continue
+        section.update(normalized_alignment=aligned, alignment_source="processed_audio")
+        entry.pop("reason")
+        entry.update(status="aligned", words=len(aligned["words"]))
+    return report
+
+
+def _worker(root):
+    # This path uses provisioned, hash-checked weights only. No model downloads in a job.
+    weights = root / "torch/hub/checkpoints" / MODEL
+    with weights.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != SHA256:
+            raise ValueError("model_hash")
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["NLTK_DATA"] = str(root / "nltk")
+    import nltk
+    import torch
+    from whisperx.alignment import align, load_align_model, load_audio
+
+    nltk.data.path[:] = [os.environ["NLTK_DATA"]]
+    nltk.data.load("tokenizers/punkt_tab/english.pickle")
+    torch.set_num_threads(min(3, os.cpu_count() or 1))
+    model, metadata = load_align_model("en", "cpu", model_name="WAV2VEC2_ASR_BASE_960H",
+                                       model_dir=str(weights.parent), model_cache_only=True)
+    results = []
+    for task in json.load(sys.stdin):
+        try:
+            path = Path(task["path"])
+            with path.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if digest != task["sha256"]:
+                raise ValueError("audio_hash")
+            pcm = load_audio(str(path))
+            segment = {"text": task["text"], "start": 0, "end": len(pcm) / 16000}
+            with torch.inference_mode():
+                words = align([segment], model, metadata, pcm, "cpu")["word_segments"]
+            results.append(dict(index=task["index"], sha256=digest, words=words))
+        except (OSError, ValueError, RuntimeError, KeyError, IndexError):
+            results.append(None)
+    json.dump(results, sys.stdout, allow_nan=False)
+
+
+if __name__ == "__main__":
+    _worker(Path(sys.argv[1]))

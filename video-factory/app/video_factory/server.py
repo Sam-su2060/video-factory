@@ -145,6 +145,7 @@ from .stages.thumbnail import (
     stage_background_for_remotion,
 )
 from .stages.speech_cues import speech_pauses
+from .stages.local_alignment import align_sections
 from .stages.timeline import (
     TIMELINE_SCHEMA_VERSION, TIMELINE_VERSION,
     CHECKPOINT_SCHEMA_VERSION, CHECKPOINT_CONTRACT_VERSION,
@@ -5556,6 +5557,16 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         except OSError:
                             pass
             _atomic_write_json(job_dir / "beats.json", beat_sheet)
+
+            aligner_home = os.environ.get("VIDEO_FACTORY_ALIGNER_HOME", "").strip()
+            if aligner_home and not legacy_preview_only:
+                language = (_kokoro_lang_for_voice(speech_provenance["voice"])
+                            if speech_provenance["provider"] == "kokoro" else "unknown")
+                alignment_report = align_sections(
+                    composition_data["sections"], prepared_tts["sections"], audio_dir,
+                    home=aligner_home, runner=run_subprocess, language=language,
+                )
+                _atomic_write_json(job_dir / "local_alignment.json", alignment_report)
 
             timeline = build_timeline(
                 composition_data["sections"],
