@@ -20,6 +20,7 @@ export type VisualBeat = {
     motion_variant?: MotionSceneName; three_pilot_enabled?: boolean; headline?: string;
     claim_id?: string; source_id?: string; evidence_id?: string; quote_text?: string; stat_value?: string };
   camera_motion?: CameraMotion;
+  spoken_focus?: boolean;
 };
 export type FrameInterval = { start_frame: number; end_frame: number };
 export type RenderTiming = {
@@ -206,7 +207,7 @@ export const validateVisualEvidence = (evidence: VisualEvidence[], claims: Array
 };
 
 export type NarrationCue = {
-  field: "key_point_index" | "focus_index";
+  field: "key_point_index" | "focus_index" | "node_index";
   index: number;
   frame: number;
   word_index: number;
@@ -214,10 +215,13 @@ export type NarrationCue = {
 
 // A sentence can name several things in a single camera beat. Split only the
 // focus track, keeping the original scene, evidence and camera on their clock.
-export function narratedFocus(beats: VisualBeat[] | undefined, cues: NarrationCue[] | undefined) {
+export function narratedFocus(
+  beats: VisualBeat[] | undefined, cues: NarrationCue[] | undefined, nodes?: {id: string}[],
+) {
   if (!beats?.length || !cues?.length) return beats;
   const field = cues[0]?.field;
-  if (!["key_point_index", "focus_index"].includes(field) || cues.length < 2 || cues.length > 6 ||
+  if (field === "node_index" && (nodes?.length !== cues.length || !nodes.every(n => n.id))) return beats;
+  if (!["key_point_index", "focus_index", "node_index"].includes(field) || cues.length < 2 || cues.length > 6 ||
       cues.some((cue, i) => !cue || cue.field !== field || cue.index !== i ||
         !integer(cue.frame) || !integer(cue.word_index) ||
         cue.frame < beats[0].start_frame || cue.frame >= beats[beats.length - 1].end_frame ||
@@ -230,7 +234,12 @@ export function narratedFocus(beats: VisualBeat[] | undefined, cues: NarrationCu
       const current = cues.filter(c => c.frame <= start).pop();
       return {
         ...beat, start_frame: start, end_frame: starts[i + 1] ?? beat.end_frame,
-        focal_target: { ...beat.focal_target, [field]: current?.index },
+        spoken_focus: true,
+        focal_target: field === "node_index" ? {
+          ...beat.focal_target,
+          active_node_id: current && nodes?.[current.index]?.id,
+          revealed_node_ids: nodes?.slice(0, current ? current.index + 1 : 0).map(n => n.id),
+        } : { ...beat.focal_target, [field]: current?.index },
       };
     });
   });

@@ -1281,7 +1281,7 @@ def validate_timeline(timeline: Any) -> dict[str, Any]:
         if not isinstance(cues, list) or len(cues) > 6:
             raise TimelineContractError("invalid_narration_cues")
         for cue_index, cue in enumerate(cues):
-            if (not isinstance(cue, dict) or cue.get("field") not in ("focus_index", "key_point_index")
+            if (not isinstance(cue, dict) or cue.get("field") not in ("focus_index", "key_point_index", "node_index")
                     or cue["field"] != cues[0]["field"] or type(cue.get("index")) is not int or cue["index"] != cue_index
                     or type(cue.get("frame")) is not int or type(cue.get("word_index")) is not int
                     or not 0 <= cue["word_index"] < len(words) or not audio_start_f <= cue["frame"] < end_f

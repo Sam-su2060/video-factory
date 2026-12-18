@@ -1,7 +1,10 @@
+import { ExplainerBackdrop } from "../components/ExplainerBackdrop";
+import { conceptContinuity, NarratedConcept } from "../scenes/NarratedConcept";
 import { dmSansFontFamily, jetBrainsFontFamily, editorialSerifFontFamily } from "../fonts";
 import { EditorialHeadline, stripEditorialMarkup } from "../components/EditorialHeadline";
 import { activeCaptionCue, type CaptionCue } from "../components/CaptionBar";
 import { CameraFrame } from "../components/CameraFrame";
+import { PortraitFlow, portraitFlow } from "../scenes/PortraitFlow";
 import { BenchmarkChart } from "../scenes/BenchmarkChart";
 import { LeaderboardPanel } from "../scenes/LeaderboardPanel";
 import { MetricScorecard } from "../scenes/MetricScorecard";
@@ -16,7 +19,7 @@ import {
   requireTextDensity,
 } from "../theme/tokens";
 import {
-  activeVisualBeat, narratedFocus,
+  activeVisualBeat, narratedFocus, computeProgressiveReveal,
   resolveRenderTiming,
   validateVisualBeats,
   validateVisualEvidence,
@@ -41,7 +44,7 @@ import {
   useVideoConfig,
 } from "remotion";
 
-export { getTheme };
+export { getTheme, conceptContinuity, narratedFocus };
 
 export type ShortsVideoProps = AgentSkillsVideoProps & {
   aspect_ratio?: "9:16";
@@ -82,6 +85,7 @@ export const getShortsDurationInFrames = (
 ): number => getAgentSkillsDurationInFrames(sections, claimCatalog, claimSchemaVersion, timing);
 
 const ShortsBackground: React.FC<{ theme: VideoTheme }> = ({ theme }) => {
+  if (!isLightCardTheme(theme)) return <ExplainerBackdrop theme={theme} />;
   const mode = theme.surfaceMode || "dark";
   const background =
     mode === "cobalt_studio"
@@ -202,10 +206,8 @@ const ShortsKaraokeCaptions: React.FC<{
                 style={
                   isActive
                     ? {
-                        color: "#090d16",
-                        background: accent === "#2563eb" ? "#fde047" : accent,
-                        padding: "2px 8px",
-                        borderRadius: 8,
+                        color: accent === "#2563eb" ? "#fde047" : accent,
+                        textShadow: `0 0 20px ${accent}55`,
                       }
                     : undefined
                 }
@@ -236,6 +238,7 @@ const ShortsKaraokeCaptions: React.FC<{
 
 export const ShortsSectionVisual: React.FC<{
   section: AgentVideoSection;
+  continuity?: ReturnType<typeof conceptContinuity>[number];
   theme: VideoTheme;
   sectionStartFrame: number;
   sectionIndex?: number;
@@ -243,6 +246,7 @@ export const ShortsSectionVisual: React.FC<{
   presenter?: string;
 }> = ({
   section,
+  continuity,
   theme,
   sectionStartFrame,
   sectionIndex = 0,
@@ -255,8 +259,14 @@ export const ShortsSectionVisual: React.FC<{
   const prevBeat = beatIndex > 0 && section.beats ? section.beats[beatIndex - 1] : undefined;
   const beatStart = cameraBeat ? cameraBeat.start_frame - sectionStartFrame : 0;
   const beatDuration = cameraBeat ? cameraBeat.end_frame - cameraBeat.start_frame : 1;
-  const focusBeats = narratedFocus(section.beats, section.narration_cues);
-  const beat = activeVisualBeat(focusBeats, sectionStartFrame + frame);
+  const focusBeats = narratedFocus(section.beats, section.narration_cues, section.diagram_nodes);
+  const focused = activeVisualBeat(focusBeats, sectionStartFrame + frame);
+  // A long-form payload can contain more labels than a portrait panel holds.
+  // Once speech reaches an off-panel item, stop highlighting the previous one.
+  const limit = section.quote_wall?.length ? 2 : section.leaderboard_items?.length ? 5
+    : section.scoreboard || section.benchmark_chart ? 4 : Infinity;
+  const beat = focused?.spoken_focus && (focused.focal_target?.focus_index ?? -1) >= limit
+    ? {...focused, focal_target: {...focused.focal_target, focus_index: undefined}} : focused;
 
   requireTextDensity(stripEditorialMarkup(section.section_title), 840, 54, 2);
 
@@ -279,6 +289,13 @@ export const ShortsSectionVisual: React.FC<{
   const scorecardMode = Boolean(section.metric_cards && section.metric_cards.length >= 2);
   const comparisonMode = Boolean(section.comparison_items && section.comparison_items.length >= 1);
   const tableMode = Boolean(section.table_headers?.length && section.table_rows?.length);
+  const flow = !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode &&
+    !benchmarkMode && !leaderboardMode && !scorecardMode && !comparisonMode && !tableMode &&
+    section.diagram_mode !== "static_asset" && section.diagram_edges?.length ? portraitFlow(section) : undefined;
+  const count = comparisonMode ? section.comparison_items!.length : tableMode ? section.table_rows!.length : section.key_points?.length ?? 0;
+  const reveal = computeProgressiveReveal(focusBeats, sectionStartFrame,
+    comparisonMode || tableMode ? "focus_index" : "key_point_index", count);
+  const visible = (i: number) => frame >= (reveal.firstFrameByIndex.get(i) ?? 0);
 
   return (
     <AbsoluteFill
@@ -297,6 +314,7 @@ export const ShortsSectionVisual: React.FC<{
       <div
         data-shorts-header="true"
         style={{
+          minHeight: lightCard ? undefined : 246,
           display: "flex",
           flexDirection: "column",
           gap: 12,
@@ -307,19 +325,19 @@ export const ShortsSectionVisual: React.FC<{
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <div
             style={{
-              padding: "6px 14px",
-              borderRadius: 999,
-              background: "rgba(9, 13, 22, 0.65)",
-              border: `1px solid ${theme.accent}77`,
-              color: theme.accent,
-              fontFamily: dmSansFontFamily,
-              fontSize: 20,
+              color: lightCard ? "#ffffff" : theme.accent,
+              fontFamily: jetBrainsFontFamily,
+              fontSize: 28,
               fontWeight: 800,
               letterSpacing: 1.4,
               textTransform: "uppercase",
             }}
           >
             {presenter || "AI Brief"}
+          </div>
+          <div style={{flex: 1, height: 2, background: `linear-gradient(90deg, ${theme.accent}88, #ffffff14)`}} />
+          <div style={{color: "#d3ddea", fontFamily: jetBrainsFontFamily, fontSize: 26, letterSpacing: 3}}>
+            {String(sectionIndex + 1).padStart(2, "0")} / {String(totalSections).padStart(2, "0")}
           </div>
           {section.content_kind === "illustrative" ? (
             <div
@@ -341,7 +359,9 @@ export const ShortsSectionVisual: React.FC<{
         <h1
           style={{
             margin: 0,
-            fontSize: 56,
+            overflowWrap: "anywhere",
+            fontSize: !lightCard && stripEditorialMarkup(section.section_title).length <= 28 ? 86 : 56,
+            textWrap: "balance",
             lineHeight: 1.08,
             letterSpacing: -1.2,
             fontWeight: 800,
@@ -351,6 +371,7 @@ export const ShortsSectionVisual: React.FC<{
           }}
         >
           <EditorialHeadline
+            motionAccent={isLightCardTheme(theme) ? undefined : theme.accent}
             text={section.section_title}
             sansFontFamily={dmSansFontFamily}
             serifFontFamily={serifFontFamilyFallback}
@@ -480,14 +501,15 @@ export const ShortsSectionVisual: React.FC<{
               data-card-surface={lightCard ? "light" : "dark"}
               style={{ width: "100%", display: "flex", flexDirection: "column", gap: 14, boxSizing: "border-box" }}
             >
-              {section.comparison_items.slice(0, 3).map((item, idx) => {
+              {section.comparison_items.slice(0, 4).map((item, idx) => {
                 const isFocused = beat?.focal_target?.focus_index === idx;
                 return (
                   <div
                     key={`${item.label}-${idx}`}
                     data-focused={isFocused ? "true" : "false"}
-                    data-revealed="true"
+                    data-revealed={visible(idx) ? "true" : "false"}
                     style={{
+                      visibility: visible(idx) ? "visible" : "hidden",
                       borderRadius: 20,
                       padding: "20px 24px",
                       background: cardBg,
@@ -528,14 +550,15 @@ export const ShortsSectionVisual: React.FC<{
                 boxSizing: "border-box",
               }}
             >
-              {section.table_rows.slice(0, 4).map((row, rIdx) => {
+              {section.table_rows.slice(0, 5).map((row, rIdx) => {
                 const isFocused = beat?.focal_target?.focus_index === rIdx;
                 return (
                   <div
                     key={rIdx}
                     data-focused={isFocused ? "true" : "false"}
-                    data-revealed="true"
+                    data-revealed={visible(rIdx) ? "true" : "false"}
                     style={{
+                      visibility: visible(rIdx) ? "visible" : "hidden",
                       borderRadius: 14,
                       padding: "14px 16px",
                       background: lightCard ? "#f8fafc" : "rgba(15, 23, 42, 0.72)",
@@ -553,20 +576,28 @@ export const ShortsSectionVisual: React.FC<{
                 );
               })}
             </div>
+          ) : flow ? (
+            <PortraitFlow steps={flow} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame}
+              accent={lightCard ? "#6de8df" : theme.accent} mono={jetBrainsFontFamily} />
+          ) : !lightCard ? (
+            <NarratedConcept compact points={section.key_points?.length ? section.key_points : [stripEditorialMarkup(section.section_title)]}
+              iconName={section.visual_icon} variant={section.layout_variant} beat={beat} beats={focusBeats}
+              sectionStartFrame={sectionStartFrame} accent={theme.accent} mono={jetBrainsFontFamily} continuity={continuity} />
           ) : (
             <div
               data-scene="shorts-concept-cards"
               data-card-surface={lightCard ? "light" : "dark"}
               style={{ width: "100%", display: "flex", flexDirection: "column", gap: 14, boxSizing: "border-box" }}
             >
-              {(section.key_points?.length ? section.key_points.slice(0, 3) : [stripEditorialMarkup(section.section_title)]).map((point, idx) => {
+              {(section.key_points?.length ? section.key_points.slice(0, 4) : [stripEditorialMarkup(section.section_title)]).map((point, idx) => {
                 const isFocused = beat?.focal_target?.key_point_index === idx || beat?.focal_target?.focus_index === idx;
                 return (
                   <div
                     key={`${point}-${idx}`}
                     data-focused={isFocused ? "true" : "false"}
-                    data-revealed="true"
+                    data-revealed={visible(idx) ? "true" : "false"}
                     style={{
+                      visibility: visible(idx) ? "visible" : "hidden",
                       borderRadius: 20,
                       padding: "20px 24px",
                       background: cardBg,
@@ -645,6 +676,7 @@ export const ShortsVideo: React.FC<ShortsVideoProps> = ({
         ];
 
   const timing = resolveRenderTiming(effective, render_timing);
+  const continuity = conceptContinuity(effective);
   effective.forEach((section, index) => validateVisualBeats(section.beats, section, timing.sections[index]));
   const theme = getTheme(title, theme_palette || "editorial-obsidian");
 
@@ -695,6 +727,7 @@ export const ShortsVideo: React.FC<ShortsVideoProps> = ({
             </div>
             <h1 style={{ margin: 0, fontSize: 72, lineHeight: 1.05, fontWeight: 900, color: "#ffffff" }}>
               <EditorialHeadline
+                motionAccent={isLightCardTheme(theme) ? undefined : theme.accent}
                 text={title}
                 sansFontFamily={dmSansFontFamily}
                 serifFontFamily={serifFontFamilyFallback}
@@ -719,6 +752,7 @@ export const ShortsVideo: React.FC<ShortsVideoProps> = ({
               </Sequence>
             ) : null}
             <ShortsSectionVisual
+              continuity={continuity[index]}
               section={section}
               theme={theme}
               sectionStartFrame={range.start_frame}

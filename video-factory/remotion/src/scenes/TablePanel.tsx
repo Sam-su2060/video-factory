@@ -85,7 +85,7 @@ export const TablePanel: React.FC<{
                     : "rgba(15,23,42,0.68)",
               borderLeft: `4px solid ${lightCard ? (isFocused ? theme.accent : "#cbd5e1") : (isFocused ? pal.border : `${pal.border}88`)}`,
               boxShadow: isFocused && !lightCard ? `inset 0 0 24px ${pal.glow}` : undefined,
-              opacity: isRevealed ? reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66) : isTableOverview ? 0.58 : 0,
+              opacity: isRevealed ? reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66) : isTableOverview && !beat?.spoken_focus ? 0.58 : 0,
               transform: revealState.progressive ? `translateY(${interpolate(reveal, [0, 1], [12, 0])}px)` : undefined,
             }}
           >

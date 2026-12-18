@@ -630,6 +630,14 @@ def validate_decision_plan(
                     policy_notes.append("style_playbook_palette_bias")
                     break
 
+    # Keep automatic rotations in the dark explainer family. Explicit palettes
+    # and approved style-playbook selections continue to take precedence.
+    dark_variants = {"studio-cobalt": "indigo-violet", "editorial-contrast": "editorial-obsidian"}
+    if (not overridden["theme_palette"] and eff_theme in dark_variants
+            and not (has_active_style and eff_theme in (style_bias.get("preferred_palettes") or []))):
+        eff_theme = dark_variants[eff_theme]
+        policy_notes.append("dark_explainer_palette")
+
     palette_rotated = False
     design_rotated = False
     if recent_creative_history:
@@ -638,6 +646,7 @@ def validate_decision_plan(
             category,
             recent_creative_history,
             explicit_override=overridden["theme_palette"],
+            exclude=tuple(dark_variants),
         )
         eff_design, design_rotated = choose_novel_design_system(
             eff_design,

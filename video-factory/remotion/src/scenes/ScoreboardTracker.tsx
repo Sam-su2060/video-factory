@@ -214,6 +214,7 @@ export const ScoreboardTracker: React.FC<{
       {board.verdict ? (
         <div
           style={{
+            visibility: allRevealed ? "visible" : "hidden",
             paddingTop: 8,
             fontSize: FONT_SIZE_SECONDARY,
             fontWeight: 700,

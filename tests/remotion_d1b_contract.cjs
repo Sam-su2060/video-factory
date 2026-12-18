@@ -183,6 +183,61 @@ if(data.check === 'receipts') {
   assert.equal(scene.evidenceShotLayout({...item,rects_pixels:[{x:0,y:0,width:10,height:2}]}),undefined);
   names.push('strict local receipt paths/linkage','shared image/highlight pixel transform','native matched quote fallback','explicit offline/OCR/rights status');
 }
+if(data.check === 'explainer') {
+  const shorts = source('compositions/ShortsVideo.tsx');
+  const {conceptContinuity} = source('scenes/NarratedConcept.tsx');
+  const {canShowCountGrid} = source('scenes/CountContrast.tsx');
+  const {portraitFlow} = source('scenes/PortraitFlow.tsx');
+  const cueSeries = field => [105,130,160].map((at,index)=>({field,index,frame:at,word_index:index*4}));
+  const base = {id:'network', section_title:'First ==visit==', text:'Browser server cache', visual_hint:'concept',
+    visual_icon:'globe', key_points:['Browser','Server','Cache'], narration_cues:cueSeries('key_point_index'),
+    beats:[{anchor_id:'one',section_id:'network',start_frame:100,end_frame:200,scene:'concept-focus',focal_target:{key_point_index:0}}]};
+  const revisit = {...base,key_points:['Browser','Cache','Server']};
+  const continuity = conceptContinuity([base,revisit])[1];
+  assert.deepEqual(continuity.slots,['browser','server','cache']);
+  assert.equal(continuity.held,1);
+  assert(!conceptContinuity([base,{...revisit,code:'echo hi'}])[1]);
+  assert(!conceptContinuity([base,{...revisit,key_points:['Browser','Server','Server']}])[1]);
+  const graph = {...base,visual_hint:'diagram',diagram_nodes:base.key_points.map((label,i)=>({label,id:String(i)})),
+    diagram_edges:[{from:'0',to:'1',label:'request'},{from:'1',to:'2',label:'store'}],
+    narration_cues:cueSeries('node_index')};
+  assert.equal(portraitFlow(graph).length,3);
+  assert(!portraitFlow({...graph,diagram_edges:[{from:'0',to:'1'},{from:'0',to:'2'}]}));
+  assert(!portraitFlow({...graph,diagram_edges:[{from:'0',to:'1'},{from:'1',to:'0'}]}));
+  const stat = {before_value:'24',after_value:'1',before_label:'Page views',after_label:'Downloads',kicker:'Save the copy'};
+  assert(canShowCountGrid(stat));
+  for(const v of ['24%','24 ms','11.2','1000','0']) assert(!canShowCountGrid({...stat,before_value:v}));
+  const count = {...base,stat_contrast:stat,narration_cues:cueSeries('focus_index').slice(0,2)};
+  for(const Component of [composition.SectionVisual,shorts.ShortsSectionVisual]) {
+    const at = (section,local,extra={}) => {
+      frame=local;
+      return render(Component,{section,theme,topic:'Networks',sectionStartFrame:100,evidence:[],...extra});
+    };
+    const revealed = html => (html.match(/data-revealed="true"/g)||[]).length;
+    assert.equal(revealed(at(base,4)),0);
+    assert.equal(revealed(at(base,5)),1);
+    assert(!at(base,29).includes('Server'));
+    assert.equal(revealed(at(base,30)),2);
+    assert.equal(revealed(at(base,60)),3);
+    const held = at(revisit,1,{continuity});
+    assert(held.includes('data-continuity="held"'));
+    assert.equal(revealed(held),3);
+    assert(held.indexOf('Server') < held.indexOf('Cache'));
+    assert(at(graph,29).includes('data-node-id="1" data-focused="false" data-revealed="false"'));
+    assert(at(graph,30).includes('data-node-id="1" data-focused="true" data-revealed="true"'));
+    const before = at(count,29), after = at(count,30);
+    assert(!before.includes('Downloads') && !before.includes('Save the copy'));
+    assert.equal((before.match(/data-count-active="true"/g)||[]).length,24);
+    assert.equal((after.match(/data-count-active="true"/g)||[]).length,1);
+    assert(after.includes('Downloads') && after.includes('Save the copy'));
+    assert.equal(after,at(count,30));
+    const comparison = {...base,visual_hint:'comparison',comparison_items:base.key_points.map(label=>({label,value:label})),
+      narration_cues:cueSeries('focus_index')};
+    assert.equal(revealed(at(comparison,29).split('data-insight-index')[0]),1);
+  }
+  names.push('spoken reveal boundaries in both formats','held objects across reorder','faithful directed flow','whole-count grid');
+}
+
 if(data.check === 'b1_b2') {
   const chainSection = {
     id: 'diag_1',

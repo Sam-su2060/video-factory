@@ -156,8 +156,9 @@ function main() {
   };
 
   const bundleMod = require(bundlePath);
-  const { SectionVisual, ShortsSectionVisual, getTheme } = bundleMod;
+  const { SectionVisual, ShortsSectionVisual, getTheme, narratedFocus, conceptContinuity } = bundleMod;
   const sections = Array.isArray(props.sections) ? props.sections : [];
+  const continuity = conceptContinuity(sections);
   const timingSections = Array.isArray(props.render_timing?.sections) ? props.render_timing.sections : [];
   const evidence = Array.isArray(props.visual_evidence) ? props.visual_evidence : [];
   const receipts = Array.isArray(props.evidence_shots) ? props.evidence_shots : [];
@@ -178,10 +179,20 @@ function main() {
     const tSec = timingSections[secIdx] || { start_frame: 0, end_frame: Math.max(30, Math.round((section.duration_seconds || 6) * 30)) };
     const secStart = Number(tSec.start_frame || 0);
     const secDur = Math.max(1, Number(tSec.end_frame || secStart + 30) - secStart);
-    const beats = Array.isArray(section.beats) && section.beats.length > 0
+    const original = Array.isArray(section.beats) && section.beats.length > 0
       ? section.beats
       : [{ anchor_id: "default", start_frame: secStart, end_frame: secStart + secDur }];
 
+    // Use the same speech-driven focus changes as the player. A single
+    // camera beat may now contain several separate reveals.
+    let beats;
+    try {
+      beats = narratedFocus(original, section.narration_cues, section.diagram_nodes);
+    } catch {
+      anomalies.push({code: "ssr_invalid_narration_cues", owner: "code_defect", severity: "error",
+        section_index: secIdx, section_id: section.id, message: "Invalid narration cues"});
+      return;
+    }
     // Sample up to 6 distinct beats evenly so SSR stays fast on long videos.
     const step = beats.length > 6 ? (beats.length - 1) / 5 : 1;
     const sampledIndices = [];
@@ -201,6 +212,7 @@ function main() {
           isShort
             ? React.createElement(ShortsSectionVisual, {
                 section,
+                continuity: continuity[secIdx],
                 theme,
                 sectionStartFrame: secStart,
                 sectionIndex: secIdx,
@@ -209,6 +221,7 @@ function main() {
               })
             : React.createElement(SectionVisual, {
                 section,
+                continuity: continuity[secIdx],
                 theme,
                 topic: String(props.title || "Video"),
                 sectionStartFrame: secStart,

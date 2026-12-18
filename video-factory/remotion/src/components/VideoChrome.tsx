@@ -149,7 +149,8 @@ export const VideoFrameOverlay: React.FC<{
         }
       : VIDEO_FRAME_COLORS[resolvedName] || VIDEO_FRAME_COLORS.purple;
   const tag = resolvedName === "theme" || VIDEO_FRAME_COLORS[resolvedName] ? resolvedName : "purple";
-  const isHairlineBlueprint = resolvedName === "theme" && designSystem === "systems_blueprint";
+  const automatic = !raw || raw === "default" || raw === "auto";
+  const isHairlineBlueprint = automatic || (resolvedName === "theme" && designSystem === "systems_blueprint");
 
   return (
     <div
@@ -159,6 +160,7 @@ export const VideoFrameOverlay: React.FC<{
         inset: 0,
         pointerEvents: "none",
         zIndex: 115,
+        opacity: automatic ? 0.16 : 1,
       }}
     >
       <div

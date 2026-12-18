@@ -1,4 +1,5 @@
 import React from "react";
+import { CountContrast, canShowCountGrid } from "./CountContrast";
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, requireTextDensity } from "../theme/tokens";
 import { computeProgressiveReveal, type VisualBeat } from "../visualBeats";
@@ -102,6 +103,10 @@ export const KineticStatContrast: React.FC<{
   const isWarning = resolvedTone === "warning";
   const isNeutral = resolvedTone === "neutral";
   const afterAccent = isWarning ? secondaryAccent : isNeutral ? "#2563eb" : accent;
+  if (!lightCard && canShowCountGrid(data)) {
+    return <CountContrast data={data} compact={compact} mono={monoFontFamily} frame={frame}
+      first={f0} second={f1} focus={focusedIdx} accent={isWarning ? "#ff9080" : isNeutral ? "#b9a8ff" : "#b2fa99"} />;
+  }
   const cardBg = lightCard ? "#ffffff" : "#131b2a";
   const innerBeforeBg = lightCard ? "#f8fafc" : "rgba(22, 32, 50, 0.85)";
   const innerAfterBg = lightCard
@@ -317,6 +322,7 @@ export const KineticStatContrast: React.FC<{
       {/* Bottom "so what?" kicker */}
       <div
         style={{
+          visibility: rev1 ? "visible" : "hidden",
           paddingTop: compact ? 12 : 16,
           borderTop: `1px solid ${lightCard ? "#e2e8f0" : "rgba(148, 163, 184, 0.22)"}`,
           display: "flex",

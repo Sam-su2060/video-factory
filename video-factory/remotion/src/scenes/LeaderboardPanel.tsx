@@ -91,7 +91,7 @@ export const LeaderboardPanel: React.FC<{
                 background: rowBg,
                 border: rowBorder,
                 boxShadow: isHero && !lightCard ? `0 0 24px ${accent}30` : "none",
-                opacity: isRevealed ? reveal * (dimmed ? 0.58 : 1) : 0.22,
+                opacity: isRevealed ? reveal * (dimmed ? 0.58 : 1) : beat?.spoken_focus ? 0 : 0.22,
                 transform: `translateY(${isRevealed ? interpolate(reveal, [0, 1], [12, 0]) : 4}px)`,
               }}
             >

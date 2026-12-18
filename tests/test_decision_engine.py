@@ -132,6 +132,12 @@ class DecisionEngineTests(unittest.TestCase):
         self.assertEqual("llm_validated", plan_llm["source"])
         self.assertEqual("teal-frost", plan_llm["effective_theme_palette"])
         self.assertIs(False, plan_llm["effective_motion_enabled"])
+        for light, dark in (("studio-cobalt", "indigo-violet"), ("editorial-contrast", "editorial-obsidian")):
+            def triage(_prompt):
+                return dict(llm_payload, recommended_theme_palette=light)
+            self.assertEqual(dark, decide_video_plan(topic, llm_caller=triage)["effective_theme_palette"])
+            explicit = decide_video_plan(topic, overrides={"theme_palette": light}, llm_caller=triage)
+            self.assertEqual(light, explicit["effective_theme_palette"])
 
         # Malformed or failing LLM falls back safely without raising
         plan_bad = decide_video_plan(

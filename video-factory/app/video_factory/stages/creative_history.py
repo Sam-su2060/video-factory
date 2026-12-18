@@ -653,6 +653,7 @@ def choose_novel_palette(
     recent_jobs: Optional[list[dict[str, Any]]],
     *,
     explicit_override: bool = False,
+    exclude: tuple[str, ...] = (),
 ) -> tuple[str, bool]:
     """Rotate away from recently used palettes unless explicitly pinned by the user."""
     cand = str(candidate_palette or "").strip().lower()
@@ -663,7 +664,7 @@ def choose_novel_palette(
         return cand, False
     constraints = build_creative_constraints(recent_jobs, request_category=request_category)
     for opt in constraints["preferred_palettes"]:
-        if opt and opt != cand:
+        if opt and opt != cand and opt not in exclude:
             return opt, True
     return cand, False
 

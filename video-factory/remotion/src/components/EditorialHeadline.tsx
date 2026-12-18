@@ -52,6 +52,7 @@ export type EditorialHeadlineProps = {
   serifFontFamily?: string;
   accentColor?: string;
   italicColor?: string;
+  motionAccent?: string;
   italicWeight?: number;
   style?: React.CSSProperties;
 };
@@ -67,9 +68,29 @@ export const EditorialHeadline: React.FC<EditorialHeadlineProps> = ({
   accentColor,
   italicColor,
   italicWeight = 400,
+  motionAccent,
   style,
 }) => {
   const segments = parseEditorialSegments(text);
+  if (motionAccent) {
+    // Preserve explicit emphasis. For plain titles, pick a short trailing phrase.
+    if (segments.length === 1 && !segments[0].italic) {
+      const end = text.trimEnd().match(/(?:^|\s)(\S+)$/)?.[1];
+      if (end) {
+        const split = text.lastIndexOf(end);
+        segments.splice(0, 1, {text: text.slice(0, split), italic: false}, {text: text.slice(split), italic: true});
+      }
+    }
+    const start = ["#f472b6", "#f59e0b"].includes(motionAccent) ? "#ffd784" : "#a2ffac";
+    return <span data-editorial-headline="true" style={{fontFamily: sansFontFamily, fontWeight: 900, letterSpacing: "-0.045em", ...style}}>
+      {segments.map((seg, i) => seg.italic ? (
+        <span key={i} data-editorial-emphasis="true" style={{
+          background: `linear-gradient(104deg, ${start}, ${motionAccent})`, backgroundClip: "text",
+          WebkitBackgroundClip: "text", color: "transparent", textShadow: "none",
+        }}>{seg.text}</span>
+      ) : <React.Fragment key={i}>{seg.text}</React.Fragment>)}
+    </span>;
+  }
   const resolvedItalicColor = italicColor || accentColor || style?.color || "inherit";
 
   return (

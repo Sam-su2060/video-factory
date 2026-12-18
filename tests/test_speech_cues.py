@@ -5,6 +5,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "video-factory/app"))
 from video_factory.stages.speech_cues import speech_pauses
+from video_factory.providers.tts import aggregate_character_alignment, build_prepared_tts
 from video_factory.stages.timeline import (
     TimelineContractError, build_timeline, timeline_subtitles, validate_timeline,
 )
@@ -51,6 +52,39 @@ class SpeechCueTest(unittest.TestCase):
         self.assertEqual("focus_index", b["narration_cues"][1]["field"])
         self.assertEqual(b["start_frame"] - a["start_frame"],
                          b["narration_cues"][0]["frame"] - a["narration_cues"][0]["frame"])
+
+    def test_ordered_diagram_labels_follow_the_spoken_nodes(self):
+        section = {**self.section, "diagram_nodes": [{"id": "a", "label": "Browser"}, {"id": "b", "label": "Server"}],
+                   "diagram_edges": [{"from": "a", "to": "b"}]}
+        cues = build_timeline([section])["sections"][0]["narration_cues"]
+        self.assertEqual([("node_index", 1), ("node_index", 6)], [(c["field"], c["word_index"]) for c in cues])
+        section["diagram_mode"] = "static_asset"
+        self.assertEqual("key_point_index", build_timeline([section])["sections"][0]["narration_cues"][0]["field"])
+
+    def test_processed_word_alignment_wins_over_conflicting_pauses(self):
+        prepared = build_prepared_tts([self.section])
+        speech = prepared["sections"][0]
+        chars = list(speech["text"])
+        alignment = aggregate_character_alignment(speech, {
+            "characters": chars,
+            "character_start_times_seconds": [i * .06 for i in range(len(chars))],
+            "character_end_times_seconds": [(i + 1) * .06 for i in range(len(chars))],
+        }, max_duration_seconds=6)
+        aligned = {**self.section, "normalized_alignment": alignment}
+        timeline = build_timeline([aligned], prepared_tts=prepared)
+        entry = timeline["sections"][0]
+        self.assertEqual("word_aligned", entry["timing_mode"])
+        self.assertAlmostEqual(speech["text"].index("server") * .06, entry["words"][6]["start_seconds"])
+        _, captions = timeline_subtitles(timeline)
+        onsets = [t for cue in captions["cues"] for t in cue["word_starts"]]
+        self.assertEqual(entry["words"][6]["timeline_start_seconds"], onsets[6])
+        self.assertEqual(round(onsets[6] * 30), entry["narration_cues"][1]["frame"])
+
+    def test_similar_units_and_languages_are_not_interchangeable(self):
+        for phrase, points in (("The cost fell by 10%. Then it rose to 20%.", ["10", "20"]),
+                               ("C++ compiles quickly. Rust takes longer.", ["C", "Rust"])):
+            section = {"id": "terms", "text": phrase, "key_points": points, "duration_seconds": 6}
+            self.assertEqual([], build_timeline([section])["sections"][0]["narration_cues"])
 
     def test_only_plausible_processed_pauses_change_timing(self):
         self.assertEqual([(2.5, 3)], speech_pauses(

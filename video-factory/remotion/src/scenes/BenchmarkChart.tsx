@@ -119,7 +119,7 @@ export const BenchmarkChart: React.FC<{
                   flexDirection: "column",
                   alignItems: "center",
                   gap: 10,
-                  opacity: isRevealed ? (dimmed ? 0.58 : 1) : 0.22,
+                  opacity: isRevealed ? (dimmed ? 0.58 : 1) : beat?.spoken_focus ? 0 : 0.22,
                 }}
               >
                 {item.delta ? (
@@ -187,7 +187,7 @@ export const BenchmarkChart: React.FC<{
               <div
                 key={`${item.label}-${index}`}
                 data-revealed={isRevealed ? "true" : "false"}
-                style={{ display: "flex", flexDirection: "column", gap: 8, opacity: isRevealed ? (dimmed ? 0.56 : 1) : 0.22 }}
+                style={{ display: "flex", flexDirection: "column", gap: 8, opacity: isRevealed ? (dimmed ? 0.56 : 1) : beat?.spoken_focus ? 0 : 0.22 }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12 }}>
                   <div style={{ display: "flex", alignItems: "baseline", gap: 12, minWidth: 0 }}>

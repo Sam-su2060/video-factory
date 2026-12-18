@@ -8,7 +8,9 @@ from ..timing import FPS
 
 _SILENCE = re.compile(r"silence_end:\s*([0-9.]+)\s*\|\s*silence_duration:\s*([0-9.]+)")
 _SENTENCE = re.compile(r"""[.!?;:]["'”’)]*$""")
-_TOKEN = re.compile(r"[^\W_]+(?:\.\d+)?", re.UNICODE)
+# Keep signs, attached units and language suffixes significant. A bare "10"
+# cannot cue a "-10%" result, and "C" cannot cue "C++".
+_TOKEN = re.compile(r"(?<!\w)[+-]?(?:[$€£])?[^\W_]+(?:\.\d+)?(?:%|\+\+|#)?", re.UNICODE)
 
 
 def speech_pauses(log: str) -> list[tuple[float, float]]:
@@ -68,17 +70,22 @@ def _labels(section: dict) -> tuple[str, list]:
     if stat:
         return "focus_index", [stat.get("before_value"), stat.get("after_value")]
     for items, key in (
+        (section.get("quote_wall"), "author"),
+        ((section.get("scoreboard") or {}).get("rounds"), "category"),
         ((section.get("benchmark_chart") or {}).get("items"), "label"),
         (section.get("leaderboard_items"), "name"),
         (section.get("metric_cards"), "label"),
         (section.get("comparison_items"), "label"),
-        ((section.get("scoreboard") or {}).get("rounds"), "category"),
-        (section.get("quote_wall"), "author"),
     ):
         if items:
             return "focus_index", [item.get(key) for item in items if isinstance(item, dict)]
     if section.get("table_rows"):
         return "focus_index", [row[0] for row in section["table_rows"] if row]
+    nodes = section.get("diagram_nodes") or []
+    if (2 <= len(nodes) <= 5 and section.get("diagram_edges")
+            and section.get("diagram_mode") != "static_asset"
+            and all(isinstance(node, dict) and node.get("id") for node in nodes)):
+        return "node_index", [node.get("label") for node in nodes]
     return "key_point_index", section.get("key_points") or []
 
 

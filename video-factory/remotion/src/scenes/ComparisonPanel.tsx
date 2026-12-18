@@ -71,7 +71,7 @@ export const ComparisonPanel: React.FC<{
                 boxShadow: lightCard
                   ? (isFocused ? "0 14px 28px rgba(37, 99, 235, 0.14)" : "0 8px 18px rgba(15, 23, 42, 0.06)")
                   : isFocused ? `0 0 30px ${pal.glow}` : "0 14px 28px rgba(0,0,0,0.35)",
-                opacity: isRevealed ? reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66) : 0.22,
+                opacity: isRevealed ? reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66) : beat?.spoken_focus ? 0 : 0.22,
                 transform: `translateY(${isRevealed ? interpolate(reveal, [0, 1], [18, 0]) : 4}px)`,
                 display: "flex",
                 flexDirection: "column",

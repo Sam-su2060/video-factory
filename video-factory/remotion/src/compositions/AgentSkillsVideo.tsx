@@ -1,3 +1,5 @@
+import { ExplainerBackdrop } from "../components/ExplainerBackdrop";
+import { conceptContinuity, NarratedConcept } from "../scenes/NarratedConcept";
 import { dmSansFontFamily, jetBrainsFontFamily, editorialSerifFontFamily } from "../fonts";
 import { EditorialHeadline, stripEditorialMarkup } from "../components/EditorialHeadline";
 import { validatePrecomputedCodeTokens, type PrecomputedCodeTokens } from "../codeTokens";
@@ -79,6 +81,8 @@ import {
 } from "remotion";
 
 export {
+  conceptContinuity,
+  narratedFocus,
   THEME_PALETTES,
   isLightCardTheme,
   getTheme,
@@ -165,8 +169,8 @@ const SECTION_VISUAL_TAIL_FRAMES = 10;
 const OUTRO_SECONDS = 5;
 // Section content dissolves in during the silent lead-in and out during the silent
 // tail, so transitions are smooth but never overlap narration. Sections do not
-// cross-fade against each other (each scene briefly dips to the page background),
-// which keeps audio sample-accurate and avoids muddy full-screen crossfades.
+// cross-fade against each other. Adjacent views of the same objects hold
+// the stage across the cut while the new heading enters.
 const SECTION_FADE_IN_FRAMES = SECTION_AUDIO_LEAD_IN_FRAMES;
 const SECTION_FADE_OUT_FRAMES = 10;
 
@@ -295,20 +299,13 @@ export const getAgentSkillsDurationInFrames = (sections: AgentVideoSection[] = [
   return resolved.total_duration_frames;
 };
 
-const AnimatedBackground: React.FC<{ theme: VideoTheme; editorial?: boolean; designSystem?: DesignSystemName }> = ({ theme, editorial = false, designSystem }) => {
+const AnimatedBackground: React.FC<{ theme: VideoTheme; designSystem?: DesignSystemName }> = ({ theme, designSystem }) => {
   const surfaceMode = theme.surfaceMode || "dark";
+  if (!isLightCardTheme(theme)) return <ExplainerBackdrop theme={theme} design={designSystem} />;
   const backdrop =
     surfaceMode === "cobalt_studio"
       ? "radial-gradient(circle at 75% 20%, rgba(147, 197, 253, 0.28) 0%, transparent 52%), linear-gradient(135deg, #1640b8 0%, #2563eb 52%, #1d4ed8 100%)"
-      : surfaceMode === "light_cards"
-        ? `radial-gradient(circle at 50% 18%, ${theme.bg2} 0%, transparent 64%)`
-        : designSystem === "clean_keynote"
-          ? `linear-gradient(180deg, ${theme.bg1} 0%, ${theme.bg2} 100%)`
-          : designSystem === "benchmark_lab"
-            ? `radial-gradient(circle at 22% 18%, ${theme.accent}24 0%, transparent 48%), radial-gradient(circle at 82% 24%, rgba(56, 189, 248, 0.16) 0%, transparent 50%), linear-gradient(135deg, ${theme.bg1} 0%, ${theme.bg2} 100%)`
-            : editorial
-              ? `radial-gradient(circle at 50% 18%, ${theme.bg2} 0%, transparent 64%)`
-              : `radial-gradient(circle at 28% 24%, ${theme.bg2} 0%, transparent 60%), radial-gradient(circle at 74% 68%, ${theme.accent}1f 0%, transparent 52%)`;
+      : `radial-gradient(circle at 50% 18%, ${theme.bg2} 0%, transparent 64%)`;
 
   return (
     <AbsoluteFill data-palette-surface={surfaceMode} data-bg-design={designSystem || undefined} style={{ backgroundColor: theme.bg1 }}>
@@ -361,7 +358,7 @@ const AnimatedBackground: React.FC<{ theme: VideoTheme; editorial?: boolean; des
           style={{
             position: "absolute",
             inset: 0,
-            opacity: surfaceMode === "dark" ? 0.04 : 0.025,
+            opacity: 0.025,
             backgroundImage: `url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E")`,
           }}
         />
@@ -1487,6 +1484,7 @@ const visualHintPillStyle = (accent: string): React.CSSProperties => ({
 
 export const SectionVisual: React.FC<{
   section: AgentVideoSection;
+  continuity?: ReturnType<typeof conceptContinuity>[number];
   theme: VideoTheme;
   topic: string;
   sectionStartFrame: number;
@@ -1499,6 +1497,7 @@ export const SectionVisual: React.FC<{
   designSystem?: DesignSystemName;
 }> = ({
   section,
+  continuity,
   theme,
   topic,
   sectionStartFrame,
@@ -1517,7 +1516,7 @@ export const SectionVisual: React.FC<{
   const prevBeat = beatIndex > 0 && section.beats ? section.beats[beatIndex - 1] : undefined;
   const beatStart = cameraBeat ? cameraBeat.start_frame - sectionStartFrame : 0;
   const beatDuration = cameraBeat ? cameraBeat.end_frame - cameraBeat.start_frame : 1;
-  const focusBeats = narratedFocus(section.beats, section.narration_cues);
+  const focusBeats = narratedFocus(section.beats, section.narration_cues, section.diagram_nodes);
   const beat = activeVisualBeat(focusBeats, sectionStartFrame + frame);
   requireTextDensity(stripEditorialMarkup(section.section_title), 1280, FONT_SIZE_HEADING, 2);
 
@@ -1597,6 +1596,7 @@ export const SectionVisual: React.FC<{
     return <AbsoluteFill style={{ padding: "48px 96px 24px", display: "flex", flexDirection: "column", gap: 12 }}>
       <h1 style={{ margin: 0, fontSize: FONT_SIZE_HEADING }}>
         <EditorialHeadline
+          motionAccent={isLightCardTheme(theme) ? undefined : theme.accent}
           text={section.section_title}
           sansFontFamily={dmSansFontFamily}
           serifFontFamily={serifFontFamilyFallback}
@@ -1662,6 +1662,7 @@ export const SectionVisual: React.FC<{
               }}
             >
               <EditorialHeadline
+                motionAccent={isLightCardTheme(theme) ? undefined : theme.accent}
                 text={section.section_title}
                 sansFontFamily={dmSansFontFamily}
                 serifFontFamily={serifFontFamilyFallback}
@@ -1730,7 +1731,7 @@ export const SectionVisual: React.FC<{
         <h1
           style={{
             margin: 0,
-            fontSize: FONT_SIZE_HEADING,
+            fontSize: !lightCard && stripEditorialMarkup(section.section_title).length <= 32 ? 76 : FONT_SIZE_HEADING,
             flex: 1,
             lineHeight: 1.1,
             letterSpacing: -1,
@@ -1743,6 +1744,7 @@ export const SectionVisual: React.FC<{
           }}
         >
           <EditorialHeadline
+            motionAccent={isLightCardTheme(theme) ? undefined : theme.accent}
             text={section.section_title}
             sansFontFamily={dmSansFontFamily}
             serifFontFamily={serifFontFamilyFallback}
@@ -1921,7 +1923,12 @@ export const SectionVisual: React.FC<{
         ) : null}
         {!activeMotionScene && conceptMode ? <div style={{ width: "100%" }}>
           {["diagram", "architecture", "workflow"].includes(visualHint) && !hasDiagramAsset ? <div style={{ fontSize: FONT_SIZE_SECONDARY, marginBottom: 16 }}>No vetted topology · concept preview</div> : null}
-          <ConceptPanel points={keyPoints} theme={theme} iconName={section.visual_icon} variant={conceptVariant} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} />
+          {lightCard ? (
+            <ConceptPanel points={keyPoints} theme={theme} iconName={section.visual_icon} variant={conceptVariant} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} />
+          ) : (
+            <NarratedConcept points={keyPoints} iconName={section.visual_icon} variant={conceptVariant} beat={beat}
+              beats={focusBeats} sectionStartFrame={sectionStartFrame} accent={theme.accent} mono={jetBrainsFontFamily} continuity={continuity} />
+          )}
           {section.logo_row?.length ? <LogoRow items={section.logo_row} accent={theme.accent} /> : null}</div> : null}
       </CameraFrame>
       {section.source_citation ? (
@@ -1988,6 +1995,7 @@ const IntroSequence: React.FC<{ title: string; subtitle?: string; presenter?: st
         <div style={{ width: interpolate(accentBar, [0, 1], [0, 120]), height: 5, background: `linear-gradient(90deg, transparent, ${theme.accent})`, borderRadius: 3, boxShadow: `0 0 20px ${theme.accent}` }} />
         <h1 style={{ margin: 0, fontSize: 76, lineHeight: 1.08, letterSpacing: -1.5, fontWeight: 700, color: "#ffffff", fontFamily: dmSansFontFamily, transform: `translateY(${interpolate(titleEnter, [0, 1], [titleTravel, 0])}px)`, opacity: titleEnter, textShadow: "0 12px 40px rgba(0,0,0,0.6)", textAlign: "center", maxWidth: 1400 }}>
           <EditorialHeadline
+            motionAccent={isLightCardTheme(theme) ? undefined : theme.accent}
             text={title}
             sansFontFamily={dmSansFontFamily}
             serifFontFamily={serifFontFamilyFallback}
@@ -2012,7 +2020,7 @@ const EndScreenWithSubscribe: React.FC<{ callToAction: string; theme: VideoTheme
     : "studio";
   return (
     <AbsoluteFill data-outro-style={outroStyle} style={{ justifyContent: "center", alignItems: "center" }}>
-      <AnimatedBackground theme={theme} editorial={editorial} designSystem={designSystem} />
+      <AnimatedBackground theme={theme} designSystem={designSystem} />
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 32, zIndex: 10, transform: `scale(${interpolate(titlePop, [0, 1], [0.85, 1])})`, opacity: titlePop }}>
         {!editorial ? (
           <h2 style={{ margin: 0, fontSize: 68, lineHeight: 1.1, letterSpacing: -1, fontWeight: 700, color: "#ffffff", fontFamily: dmSansFontFamily, textShadow: "0 10px 30px rgba(0,0,0,0.5)", textAlign: "center" }}>{callToAction}</h2>
@@ -2034,8 +2042,9 @@ const EndScreenWithSubscribe: React.FC<{ callToAction: string; theme: VideoTheme
 // Fades a section's content in during its silent lead-in and out during its silent
 // tail. Because sequences are laid out back-to-back with no overlapping transition,
 // only one section is ever on screen, so narration stays sample-accurate.
-const SectionDissolve: React.FC<{ durationInFrames: number; children: React.ReactNode }> = ({
+const SectionDissolve: React.FC<{ holdIn?: boolean; holdOut?: boolean; durationInFrames: number; children: React.ReactNode }> = ({
   durationInFrames,
+  holdIn, holdOut,
   children,
 }) => {
   const frame = useCurrentFrame();
@@ -2049,7 +2058,7 @@ const SectionDissolve: React.FC<{ durationInFrames: number; children: React.Reac
     [1, 0],
     { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
   );
-  return <AbsoluteFill style={{ opacity: Math.min(fadeIn, fadeOut) }}>{children}</AbsoluteFill>;
+  return <AbsoluteFill style={{ opacity: Math.min(holdIn ? 1 : fadeIn, holdOut ? 1 : fadeOut) }}>{children}</AbsoluteFill>;
 };
 
 export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
@@ -2090,6 +2099,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
         ];
 
   const timing = resolveRenderTiming(effective, render_timing);
+  const continuity = conceptContinuity(effective);
   effective.forEach((section, index) => validateVisualBeats(section.beats, section, timing.sections[index]));
   const theme = getTheme(title, theme_palette);
   const paletteKey = (theme_palette || "").trim().toLowerCase();
@@ -2104,7 +2114,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
 
   return (
     <AbsoluteFill data-design-system={effectiveDesignSystem || undefined} style={pageStyle}>
-      <AnimatedBackground theme={theme} editorial={editorialStyle} designSystem={effectiveDesignSystem} />
+      <AnimatedBackground theme={theme} designSystem={effectiveDesignSystem} />
         {timing.intro.end_frame > timing.intro.start_frame ? <Sequence from={timing.intro.start_frame} durationInFrames={timing.intro.end_frame - timing.intro.start_frame}>
           <IntroSequence title={title} subtitle={subtitle} presenter={presenter} theme={theme} duration={timing.intro.end_frame - timing.intro.start_frame} designSystem={effectiveDesignSystem} />
         </Sequence> : null}
@@ -2124,8 +2134,10 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
                   <Audio src={toAudioSrc(section.audio_path)} volume={1.0} />
                 </Sequence>
               ) : null}
-              <SectionDissolve durationInFrames={dur}>
+              <SectionDissolve durationInFrames={dur} holdIn={!isLightCardTheme(theme) && !!continuity[index]}
+                holdOut={!isLightCardTheme(theme) && !!continuity[index + 1]}>
                 <SectionVisual
+                  continuity={continuity[index]}
                   section={section}
                   theme={theme}
                    topic={title}
