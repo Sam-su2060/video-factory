@@ -146,6 +146,7 @@ from .stages.thumbnail import (
 )
 from .stages.speech_cues import speech_pauses
 from .stages.local_alignment import align_sections
+from .stages.av_review import review_picture, review_master
 from .stages.timeline import (
     TIMELINE_SCHEMA_VERSION, TIMELINE_VERSION,
     CHECKPOINT_SCHEMA_VERSION, CHECKPOINT_CONTRACT_VERSION,
@@ -5786,6 +5787,10 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 if not all(planned.values()):
                     raise RuntimeError("Incomplete showcase inputs: " + ", ".join(k for k,v in planned.items() if not v))
 
+            av_review = review_picture(timeline, composition_data)
+            _atomic_write_json(job_dir / "av_review.json", av_review)
+            if av_review["status"] == "fail":
+                raise RuntimeError("Audiovisual review failed: " + ", ".join(av_review["errors"][:4]))
             props_file = job_dir / "props.json"
             _atomic_write_json(props_file, composition_data)
 
@@ -6046,6 +6051,9 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 allow_synthetic_fixture=allow_synthetic_media,
             )
             _atomic_write_json(job_dir / "media_verification.json", media_verification)
+            review_master(av_review, timeline, output_mp4, audio_dir, run_subprocess,
+                          synthetic=media_verification.get("reason") == "synthetic_fixture_media")
+            _atomic_write_json(job_dir / "av_review.json", av_review)
 
             final_media_paths = list(dict.fromkeys(
                 [output_mp4, selected_output] + ([compressed_mp4] if compressed_mp4.exists() else []) +
@@ -6127,6 +6135,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "quality_report_path": "quality.json",
                     "mix_diagnostic_status": mix_report["diagnostic_status"],
                     "mix_diagnostics_path": "mix_diagnostics.json",
+                    "av_review_status": av_review["status"],
                     "upload_qc_status": qc_record["status"],
                     "upload_eligible": qc_record["upload_eligible"],
                     "upload_qc_reason": qc_record["reason"],
