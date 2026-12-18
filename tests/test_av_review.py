@@ -5,7 +5,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "video-factory/app"))
 from video_factory.stages.av_review import compare_envelopes, review_master, review_picture
-from video_factory.stages.timeline import build_timeline, timeline_subtitles
+from video_factory.stages.timeline import build_timeline, timeline_subtitles, STAGE_DOWNSTREAM_ARTIFACTS
 
 
 class ReviewTest(unittest.TestCase):
@@ -20,6 +20,11 @@ class ReviewTest(unittest.TestCase):
                                    caption_cues=timeline_subtitles(self.timeline)[1]["cues"],
                                    sections=[dict(section, beats=entry["beat_anchors"],
                                                   narration_cues=entry["narration_cues"])]))
+
+    def test_resume_invalidates_only_affected_diagnostics(self):
+        for stage, paths in STAGE_DOWNSTREAM_ARTIFACTS.items():
+            self.assertIn("av_review.json", paths)
+            self.assertEqual(stage in ("script", "audio", "alignment"), "local_alignment.json" in paths)
 
     def test_projection_corruption(self):
         report = review_picture(self.timeline, self.props)

@@ -516,6 +516,14 @@ class VideoStyleServerTest(unittest.TestCase):
 
     def test_composition_section_payload_preserves_structured_visual_data(self):
         server = load_server_module()
+        def prepare(**kwargs):
+            section = dict(id="s1", text="First the browser, then the cache.", **kwargs)
+            return server._build_composition_section_payload(
+                section, job_id="job_test", section_index=0, duration=6, cursor=0)
+        explicit = prepare(layout_variant="step-timeline", diagram_mode="static_asset")
+        self.assertEqual("step-timeline", explicit["layout_variant"])
+        self.assertEqual("static_asset", explicit["diagram_mode"])
+        self.assertNotIn("layout_variant", prepare(layout_variant="unsupported"))
         comparison_items = [
             {"label": "Before", "value": "Manual", "detail": "Slow triage"},
             {"label": "After", "value": "AI-assisted", "detail": "Ranked hypotheses"},

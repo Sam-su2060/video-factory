@@ -569,6 +569,8 @@ class C3bTransitiveInvalidationAndLegacyContractTest(unittest.TestCase):
                     "output_youtube.mp4",
                     "thumbnail.png",
                     "media_verification.json",
+                    "av_review.json",
+                    "local_alignment.json",
                     "upload_qc.json",
                 }
                 for fname in all_files:

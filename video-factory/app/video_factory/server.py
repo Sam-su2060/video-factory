@@ -3963,6 +3963,11 @@ def _build_composition_section_payload(
     ):
         if key in section:
             sec_data[key] = section[key]
+    for key, choices in (("layout_variant", ("split-signals", "spotlight-grid", "step-timeline")),
+                         ("diagram_mode", ("animated_graph", "static_asset"))):
+        value = str(section.get(key, "")).strip().lower()
+        if value in choices:
+            sec_data[key] = value
     if "claim_ids" in section or claim_catalog is not None:
         sec_data["claim_ids"] = validate_claim_ids(section.get("claim_ids", []), claim_catalog)
     return sec_data
@@ -5570,6 +5575,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             _atomic_write_json(job_dir / "beats.json", beat_sheet)
 
             aligner_home = os.environ.get("VIDEO_FACTORY_ALIGNER_HOME", "").strip()
+            alignment_report = None
             if aligner_home and not legacy_preview_only:
                 language = (_kokoro_lang_for_voice(speech_provenance["voice"])
                             if speech_provenance["provider"] == "kokoro" else "unknown")
@@ -5577,7 +5583,6 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     composition_data["sections"], prepared_tts["sections"], audio_dir,
                     home=aligner_home, runner=run_subprocess, language=language,
                 )
-                _atomic_write_json(job_dir / "local_alignment.json", alignment_report)
 
             timeline = build_timeline(
                 composition_data["sections"],
@@ -5681,8 +5686,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 if sec_idx < len(beat_sheet["sections"]):
                     plan_sec = beat_sheet["sections"][sec_idx]
                     if plan_sec.get("layout_variant"):
+                        sec_payload["layout_automatic"] = "layout_variant" not in sec_payload
                         sec_payload["layout_variant"] = plan_sec["layout_variant"]
-                        sec_payload["layout_automatic"] = not bool(script_sections[sec_idx].get("layout_variant"))
                     if plan_sec.get("diagram_mode") and not sec_payload.get("diagram_mode"):
                         sec_payload["diagram_mode"] = plan_sec["diagram_mode"]
                     # The renderer can fall back to a section's motion_scene on
@@ -5734,6 +5739,9 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     )
                 )
 
+            alignment_path = job_dir / "local_alignment.json"
+            if alignment_report is not None or alignment_path.exists():
+                _atomic_write_json(alignment_path, alignment_report or {"engine": "disabled", "sections": []})
             diagram_assets: dict[str, str] = {}
             diagram_warnings: list[str] = []
             cached_diagram_data = _read_json(job_dir / "diagram_assets.json", default=None)
