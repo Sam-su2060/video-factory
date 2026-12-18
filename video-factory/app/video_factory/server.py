@@ -2586,6 +2586,16 @@ def tts_speed_for_section(section: dict, speed_multiplier: Optional[float] = Non
         speed = 0.98
     else:
         speed = 1.0
+    # Direct one uninterrupted take. Only the script author supplies punctuation.
+    # Technical literals, including query strings, must never trigger question pacing.
+    text = str(section.get("text") or "").strip()
+    if text and hint not in ("terminal", "config", "code", "table", "comparison", "list"):
+        if re.search(r"\?(?:\s|$)", text):
+            speed *= 0.97
+        elif hint == "summary" or section.get("stat_contrast"):
+            speed *= 0.98
+        elif re.match(r"^(?:Hit|Click|Open|Try|Start|Watch)\s+\S+(?:\s+\S+){0,3}[.!](?:\s|$)", text):
+            speed *= 1.02
     if speed_multiplier is None:
         speed = max(0.85, min(1.15, speed)) * tts_speed_multiplier()
         return max(0.8, min(1.35, speed))

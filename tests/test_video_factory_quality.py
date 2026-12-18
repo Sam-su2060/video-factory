@@ -714,6 +714,22 @@ class RateLimitTest(unittest.TestCase):
 
 
 class TtsPacingTest(unittest.TestCase):
+    def test_in_take_direction_respects_literals_and_requested_multiplier(self):
+        server = load_server_module()
+        def pace(text, hint="concept", factor=1.0):
+            return server.tts_speed_for_section({"text": text, "visual_hint": hint}, factor)
+
+        neutral = pace("The client reads the cache.")
+        self.assertEqual(.96, neutral)
+        self.assertLess(pace("Why? A fresh copy is local."), neutral)
+        self.assertGreater(pace("Hit refresh. The copy is local."), neutral)
+        self.assertLess(pace("One download.", "summary"), neutral)
+        self.assertEqual(neutral, pace("Fetch /logo?v=1 next."))
+        self.assertEqual(.98, pace("Run sudo now?", "terminal"))
+        self.assertEqual(round(.96 * .97 * .9, 4), pace("How?", factor=.9))
+        self.assertGreaterEqual(pace("Why?", factor=.75), .7)
+        self.assertLessEqual(pace("Click now!", "diagram", 1.35), 1.4)
+
     def test_speed_varies_by_content_type_within_safe_band(self):
         server = load_server_module()
         os.environ.pop("VIDEO_FACTORY_TTS_SPEED_MULTIPLIER", None)
