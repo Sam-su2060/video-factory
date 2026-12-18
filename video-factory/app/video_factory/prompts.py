@@ -275,6 +275,9 @@ def build_architect_prompt(
     return (
         director_role
         + "Design the storyboard ONLY — no narration text. "
+        + "Follow one concrete example through the whole explanation. Carry the same named objects from a problem "
+        + "into its mechanism and outcome. Choose one readable visual action per spoken idea. State what changes "
+        + "and why in each objective. Keep labels and units stable when an object returns. "
         + f"{brief}"
         + f"{duration_field}"
         + "Think like a bespoke editorial studio — NOT a fixed template factory. Every video's section count, narrative rhythm, "
@@ -548,10 +551,12 @@ def build_prompt(
     return (
         script_opener
         + "Sound natural and engaging, but never hyped, salesy, or theatrical. Avoid rhetorical padding, exaggerated reactions, and empty enthusiasm. "
-        + "Do NOT sound academic, robotic, or dry. Keep the narration smooth, grounded, and professional so the 'onyx' TTS voice sounds clear and credible. "
+        + "Explain it to one person beside you. Ask a concrete question, show the step that answers it, and explain the consequence. "
+        + "Use contractions and vary sentence length. Give a new number or surprising result a brief sentence of its own. "
+        + "Keep one example alive across sections and use the same names for the same things. Avoid reading bullets verbatim. "
         + "TONE (ZERO TOLERANCE): NEVER start any section with conversational filler or affirmation words. "
         + "Banned openers include: 'Exactly', 'Absolutely', 'Sure', 'Alright', 'Well', 'Great', 'Right', 'So', 'Now', 'Next', 'Then', 'Finally', 'Furthermore', 'Moreover', 'Ultimately', 'OK', 'Okay', 'Indeed', 'Certainly', 'Of course', 'Definitely'. "
-        + "Every section MUST begin with a direct, declarative statement about the topic. Imagine you are a narrator describing what is happening on screen — go straight into the substance. "
+        + "Begin with a direct observation, action, or specific question grounded in the current visual. "
         + "SECTION OPENER VARIETY (MANDATORY): No two sections may start with the same word or phrase. Vary your openers across the entire script. Do NOT start multiple sections with the topic keyword (e.g. if the topic is 'AI', do NOT start sections with 'AI' repeatedly). Use diverse entry points: action, observation, contrast, question, statistic, scenario, mechanism, consequence. "
         + "TRANSITIONS: Each section should flow naturally into the next. Use subtle connective tissue (adversatives like 'but', 'however', 'yet'; additions like 'beyond that', 'additionally'; progressions like 'once X is in place', 'with that handled') — but NEVER start with banned filler words. "
         + "WHOLE-SCRIPT COHERENCE: Follow one concrete thesis or problem through verified evidence, trade-offs, failure modes, and remedy — never a shallow list of hype benefits. Explain 'number + so what?' whenever citing metrics or pricing, and steelman both strengths and caveats. "
@@ -607,6 +612,9 @@ def build_prompt(
         + "- 'visual_icon': A single keyword for the section's icon (e.g. 'server', 'database', 'lock', 'code', 'terminal', 'cloud', 'cpu', 'network', 'file', 'shield', 'rocket', 'settings', 'layers', 'zap', 'globe', 'git-branch'). Must be a valid lucide icon name. "
         + "- 'key_points': 2-4 short on-screen bullets (2-6 words each) that make the scene clearer and more concrete. "
         + "TOPIC ALIGNMENT (MANDATORY): every section's visuals must match that exact section's topic and narrative. "
+        + "SPOKEN CUES: Give each visual item a short, distinctive noun phrase. Say that exact phrase once, naturally, "
+        + "where the item should appear. Use a fresh sentence for each step. Explain what changed and why before moving on. "
+        + "Avoid announcing slide titles, colors, camera moves or a list of upcoming points. "
         + "VISUAL-NARRATION SYNC (MANDATORY): for EVERY section, walk through key_points, comparison_items, table_rows, "
         + "benchmark_chart.items, leaderboard_items, metric_cards, stat_contrast before/after figures, and command_list in the exact same order as they are "
         + "spoken in 'text'. EVERY specific dollar figure, percentage, multiplier, or named contender shown in stat_contrast, metric_cards, benchmark_chart, or table_rows "

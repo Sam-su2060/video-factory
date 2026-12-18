@@ -19,6 +19,8 @@ const require = createRequire(path.join(remotionDir, "package.json"));
 
 function collectSourceDigest() {
   const hash = crypto.createHash("sha256");
+  hash.update(fs.readFileSync(__filename));
+  hash.update(fs.readFileSync(path.join(remotionDir, "package-lock.json")));
   const srcRoot = path.join(remotionDir, "src");
   const files = [];
   const walk = (dirPath) => {
@@ -110,6 +112,7 @@ function main() {
   const { renderToStaticMarkup } = require("react-dom/server");
   const preloadedLibs = new Map([
     ["react", React],
+    ["remotion/no-react", require("remotion/no-react")],
     ["react/jsx-runtime", require("react/jsx-runtime")],
     ["react-dom", require("react-dom")],
     ["lucide-react", require("lucide-react")],

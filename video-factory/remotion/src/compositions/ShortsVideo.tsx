@@ -16,7 +16,7 @@ import {
   requireTextDensity,
 } from "../theme/tokens";
 import {
-  activeVisualBeat,
+  activeVisualBeat, narratedFocus,
   resolveRenderTiming,
   validateVisualBeats,
   validateVisualEvidence,
@@ -153,7 +153,10 @@ const ShortsKaraokeCaptions: React.FC<{
   const cueWords = phraseText.split(/\s+/).filter(Boolean);
   const span = Math.max(0.1, cueEnd - cueStart);
   const progress = Math.max(0, Math.min(0.9999, (currentSeconds - cueStart) / span));
-  const activeWordIdx = Math.min(cueWords.length - 1, Math.floor(progress * cueWords.length));
+  const onsets = activeCue?.word_starts;
+  const activeWordIdx = onsets && onsets.length === cueWords.length
+    ? Math.max(0, onsets.filter(t => t <= currentSeconds).length - 1)
+    : Math.min(cueWords.length - 1, Math.floor(progress * cueWords.length));
   const modeLabel = resolvedMode === "word_aligned" ? "Word-aligned captions" : "Estimated captions";
 
   return (
@@ -247,11 +250,13 @@ export const ShortsSectionVisual: React.FC<{
   presenter = "Video Factory",
 }) => {
   const frame = useCurrentFrame();
-  const beat = activeVisualBeat(section.beats, sectionStartFrame + frame);
-  const beatIndex = beat && section.beats ? section.beats.indexOf(beat) : -1;
+  const cameraBeat = activeVisualBeat(section.beats, sectionStartFrame + frame);
+  const beatIndex = cameraBeat && section.beats ? section.beats.indexOf(cameraBeat) : -1;
   const prevBeat = beatIndex > 0 && section.beats ? section.beats[beatIndex - 1] : undefined;
-  const beatStart = beat ? beat.start_frame - sectionStartFrame : 0;
-  const beatDuration = beat ? beat.end_frame - beat.start_frame : 1;
+  const beatStart = cameraBeat ? cameraBeat.start_frame - sectionStartFrame : 0;
+  const beatDuration = cameraBeat ? cameraBeat.end_frame - cameraBeat.start_frame : 1;
+  const focusBeats = narratedFocus(section.beats, section.narration_cues);
+  const beat = activeVisualBeat(focusBeats, sectionStartFrame + frame);
 
   requireTextDensity(stripEditorialMarkup(section.section_title), 840, 54, 2);
 
@@ -392,7 +397,7 @@ export const ShortsSectionVisual: React.FC<{
               accent={theme.accent}
               secondaryAccent={theme.secondaryAccent}
               beat={beat}
-              beats={section.beats}
+              beats={focusBeats}
               sectionStartFrame={sectionStartFrame}
               compact
               monoFontFamily={jetBrainsFontFamily}
@@ -405,7 +410,7 @@ export const ShortsSectionVisual: React.FC<{
               accent={theme.accent}
               secondaryAccent={theme.secondaryAccent}
               beat={beat}
-              beats={section.beats}
+              beats={focusBeats}
               sectionStartFrame={sectionStartFrame}
               compact
               monoFontFamily={jetBrainsFontFamily}
@@ -418,7 +423,7 @@ export const ShortsSectionVisual: React.FC<{
               accent={theme.accent}
               secondaryAccent={theme.secondaryAccent}
               beat={beat}
-              beats={section.beats}
+              beats={focusBeats}
               sectionStartFrame={sectionStartFrame}
               compact
               monoFontFamily={jetBrainsFontFamily}
@@ -429,7 +434,7 @@ export const ShortsSectionVisual: React.FC<{
               quotes={section.quote_wall}
               accent={theme.accent}
               beat={beat}
-              beats={section.beats}
+              beats={focusBeats}
               sectionStartFrame={sectionStartFrame}
               compact
               serifFontFamily={serifFontFamilyFallback}
@@ -440,7 +445,7 @@ export const ShortsSectionVisual: React.FC<{
               chart={section.benchmark_chart}
               accent={theme.accent}
               beat={beat}
-              beats={section.beats}
+              beats={focusBeats}
               sectionStartFrame={sectionStartFrame}
               compact
               monoFontFamily={jetBrainsFontFamily}
@@ -452,7 +457,7 @@ export const ShortsSectionVisual: React.FC<{
               title={stripEditorialMarkup(section.section_title)}
               accent={theme.accent}
               beat={beat}
-              beats={section.beats}
+              beats={focusBeats}
               sectionStartFrame={sectionStartFrame}
               compact
               monoFontFamily={jetBrainsFontFamily}
@@ -463,7 +468,7 @@ export const ShortsSectionVisual: React.FC<{
               items={section.metric_cards}
               accent={theme.accent}
               beat={beat}
-              beats={section.beats}
+              beats={focusBeats}
               sectionStartFrame={sectionStartFrame}
               layout="stacked"
               monoFontFamily={jetBrainsFontFamily}

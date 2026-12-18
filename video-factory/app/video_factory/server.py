@@ -144,6 +144,7 @@ from .stages.thumbnail import (
     sanitize_visual_prompt,
     stage_background_for_remotion,
 )
+from .stages.speech_cues import speech_pauses
 from .stages.timeline import (
     TIMELINE_SCHEMA_VERSION, TIMELINE_VERSION,
     CHECKPOINT_SCHEMA_VERSION, CHECKPOINT_CONTRACT_VERSION,
@@ -3040,8 +3041,9 @@ def normalize_audio_loudness(path: Path) -> str:
 _VOLUMEDETECT_MEAN_RE = re.compile(r"mean_volume:\s*([+-]?\d+(?:\.\d+)?)\s*dB")
 
 
-def _measure_audio_mean_volume_db(path: Path) -> Optional[float]:
-    """Measure mean_volume (dB) of an audio file via ffmpeg volumedetect, returning None when unmeasurable."""
+def _measure_audio_mean_volume_db(path: Path, section: dict) -> Optional[float]:
+    """Measure volume and pauses in one pass over the final, processed speech."""
+    section.pop("speech_pauses", None)
     if not path.exists() or path.stat().st_size < 64:
         return None
     res = run_subprocess(
@@ -3051,7 +3053,7 @@ def _measure_audio_mean_volume_db(path: Path) -> Optional[float]:
             "-i",
             str(path),
             "-af",
-            "volumedetect",
+            "silencedetect=noise=-38dB:d=0.14,volumedetect",
             "-f",
             "null",
             "-",
@@ -3060,6 +3062,9 @@ def _measure_audio_mean_volume_db(path: Path) -> Optional[float]:
     )
     if res.returncode != 0:
         return None
+    pauses = speech_pauses(res.stderr or "")
+    if pauses and not section.get("normalized_alignment"):
+        section["speech_pauses"] = pauses
     m = _VOLUMEDETECT_MEAN_RE.search(res.stderr or "")
     if not m:
         return None
@@ -3087,7 +3092,7 @@ def _verify_and_repair_section_audio_loudness(
     measured_before: dict[int, float] = {}
     for idx in range(len(comp_sections)):
         audio_path = audio_dir / f"section_{idx}.mp3"
-        val_db = _measure_audio_mean_volume_db(audio_path)
+        val_db = _measure_audio_mean_volume_db(audio_path, comp_sections[idx])
         if val_db is not None:
             measured_before[idx] = val_db
 
@@ -3124,7 +3129,7 @@ def _verify_and_repair_section_audio_loudness(
 
         public_audio_path = public_audio_dir / f"section_{idx}.mp3"
         shutil.copy2(audio_path, public_audio_path)
-        new_db = _measure_audio_mean_volume_db(audio_path)
+        new_db = _measure_audio_mean_volume_db(audio_path, comp_sections[idx])
         comp_sections[idx]["normalization_outcome"] = "applied_unmeasured"
 
         # Update duration and section audio speech receipt + processed hash so provenance stays byte-bound.
@@ -3139,6 +3144,7 @@ def _verify_and_repair_section_audio_loudness(
             new_measured = float(proc_probe["duration_seconds"])
             sec_obj = script_sections[idx] if idx < len(script_sections) else {}
             comp_sections[idx]["measured_duration"] = round(new_measured, 6)
+            comp_sections[idx]["audio_duration_seconds"] = new_measured
             comp_sections[idx]["duration_seconds"] = composition_section_duration(sec_obj, new_measured)
 
         receipt_path = audio_dir / f"section_{idx}.speech.json"
@@ -3169,7 +3175,7 @@ def _verify_and_repair_section_audio_loudness(
             cur += float(sec.get("duration_seconds") or 0.0)
 
     measured_after = [
-        _measure_audio_mean_volume_db(audio_dir / f"section_{i}.mp3")
+        _measure_audio_mean_volume_db(audio_dir / f"section_{i}.mp3", comp_sections[i])
         for i in range(len(comp_sections))
     ]
     valid_after = [v for v in measured_after if v is not None]
@@ -5645,7 +5651,11 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                                 sec_payload["source_citation"] = citation
                             break
                 if sec_idx < len(timeline["sections"]):
+                    sec_payload.pop("speech_pauses", None)
                     sec_payload["beats"] = timeline["sections"][sec_idx]["beat_anchors"]
+                    cues = timeline["sections"][sec_idx].get("narration_cues")
+                    if cues:
+                        sec_payload["narration_cues"] = cues
                 if sec_idx < len(beat_sheet["sections"]):
                     plan_sec = beat_sheet["sections"][sec_idx]
                     if plan_sec.get("layout_variant"):

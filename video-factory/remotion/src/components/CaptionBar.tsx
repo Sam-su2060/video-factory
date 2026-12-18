@@ -8,6 +8,7 @@ export type CaptionCue = {
   end_seconds: number;
   chars_per_second?: number;
   timing?: string;
+  word_starts?: number[];
 };
 
 export function activeCaptionCue(

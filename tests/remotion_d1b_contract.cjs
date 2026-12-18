@@ -73,6 +73,16 @@ if (data.check === 'timing') {
   const element=composition.AgentSkillsVideo(props);
   const sequences=element.props.children.flat(Infinity).filter(c=>c?.type===remotion.Sequence);
   for(const interval of data.timing.sections) assert(sequences.some(c=>c.props.from===interval.start_frame && c.props.durationInFrames===interval.end_frame-interval.start_frame));
+  const track=[{start_frame:90,end_frame:290,scene:'metric-card',focal_target:{focus_index:0}}];
+  const cues=[{frame:104,word_index:1,index:0,field:'focus_index'},{frame:189,word_index:8,index:1,field:'focus_index'}];
+  const focus=beats.narratedFocus(track,cues);
+  assert.equal(beats.activeVisualBeat(focus,103).focal_target.focus_index,undefined);
+  assert.equal(beats.activeVisualBeat(focus,188).focal_target.focus_index,0);
+  assert.equal(beats.activeVisualBeat(focus,189).focal_target.focus_index,1);
+  assert.equal(beats.computeProgressiveReveal(focus,90,'focus_index',2).firstFrameByIndex.get(1),99);
+  assert.equal(track.length,1);
+  assert.equal(beats.narratedFocus(track,undefined),track);
+  assert.throws(()=>beats.narratedFocus(track,[cues[0],{...cues[1],frame:295}]));
   const damaged=JSON.parse(JSON.stringify(data.timing)); damaged.sections[0].end_frame++;
   assert.throws(()=>beats.resolveRenderTiming(data.sections,damaged));
   names.push('actual Root metadata','absolute section sequences','cold-open/stinger frame parity');

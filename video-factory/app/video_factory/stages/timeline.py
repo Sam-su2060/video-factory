@@ -18,6 +18,7 @@ import textwrap
 import time
 from typing import Any, Optional
 
+from .speech_cues import narration_cues, refine_estimates
 from ..providers.tts import (
     COMMAND_PRONUNCIATIONS,
     PREPARATION_VERSION,
@@ -576,8 +577,9 @@ def _build_section_beat_anchors(
             else:
                 remaining_beats = beat_count - b_idx - 1
                 max_end = max(b_start + 1, end_frame - remaining_beats)
-                word_end_sec = float(words[w_end]["timeline_end_seconds"])
-                candidate_end = _frame_from_seconds(word_end_sec)
+                # Hold the current visual through the pause before the next phrase.
+                onset = words[w_end + 1]["timeline_start_seconds"] if w_end + 1 < word_count else words[w_end]["timeline_end_seconds"]
+                candidate_end = _frame_from_seconds(onset)
                 if candidate_end <= b_start:
                     candidate_end = start_frame + (total_frames * (b_idx + 1)) // beat_count
                 b_end = max(b_start + 1, min(max_end, candidate_end))
@@ -772,8 +774,10 @@ def timeline_subtitles(
                 audio_start_seconds=start,
             )
             timing_modes.append("word_aligned")
+            word_starts = {w["word_id"]: w["timeline_start_seconds"] for w in entry["words"]}
             for cue in section_cues:
-                cues.append({**cue, "timing": "word_aligned"})
+                cues.append({**cue, "timing": "word_aligned",
+                             "word_starts": [word_starts[key] for key in cue["word_ids"]]})
                 srt_lines.extend([
                     str(len(cues)),
                     f"{format_srt_timestamp(cue['start_seconds'])} --> {format_srt_timestamp(cue['end_seconds'])}",
@@ -784,7 +788,18 @@ def timeline_subtitles(
 
         timing_modes.append("estimated")
         spoken_text = entry["spoken_text"]
-        chunks = _subtitle_chunks(spoken_text, duration)
+        words = entry["words"]
+        # Do not show the next sentence during a measured pause.
+        chunks = []
+        first = 0
+        for i in range(1, len(words) + 1):
+            if i == len(words) or words[i]["start_seconds"] - words[i-1]["end_seconds"] >= 0.14:
+                phrase = " ".join(w["text"] for w in words[first:i])
+                chunks.extend(_subtitle_chunks(phrase, words[i-1]["end_seconds"] - words[first]["start_seconds"]))
+                first = i
+        # Wrapping very long tokens can split a word. Keep the previous estimate in that case.
+        exact_tokens = " ".join(chunks).split() == spoken_text.split()
+        token_index = 0
         weights = [len(chunk.replace("\n", " ")) for chunk in chunks]
         total_weight = sum(weights)
         cursor = 0
@@ -792,10 +807,20 @@ def timeline_subtitles(
             cue_start = start + duration * cursor / total_weight
             cursor += weight
             cue_end = min(start + duration * cursor / total_weight, cue_start + 6)
+            starts = []
+            if exact_tokens:
+                stop = token_index + len(chunk.split())
+                span = words[token_index:stop]
+                token_index = stop
+                cue_start = span[0]["timeline_start_seconds"]
+                cue_end = min(span[-1]["timeline_end_seconds"], cue_start + 6)
+                if span[-1]["timeline_start_seconds"] < cue_end:
+                    starts = [w["timeline_start_seconds"] for w in span]
             cps = weight / (cue_end - cue_start)
             cues.append({
                 "text": chunk,
                 "timing": "estimated",
+                **({"word_starts": starts} if starts else {}),
                 "start_seconds": cue_start,
                 "end_seconds": cue_end,
                 "chars_per_second": cps,
@@ -983,6 +1008,7 @@ def build_timeline(
         else:
             resolved_alignment = None
             words = _estimate_word_timings(validated_prep, audio_duration_sec, audio_start_sec)
+            refine_estimates(words, section.get("speech_pauses") or [], audio_duration_sec, audio_start_sec)
             timing_mode = "estimated"
 
         timing_modes.append(timing_mode)
@@ -1048,6 +1074,7 @@ def build_timeline(
             "normalized_alignment": resolved_alignment,
             "words": words,
             "beat_anchors": beat_anchors,
+            "narration_cues": narration_cues(section, words),
         })
 
         if cold_open and idx == 0 and stinger_frames > 0:
@@ -1249,6 +1276,18 @@ def validate_timeline(timeline: Any) -> dict[str, Any]:
             ):
                 raise TimelineContractError("invalid_timeline_word_timing")
             prev_rel_end = rel_e
+
+        cues = entry.get("narration_cues", [])
+        if not isinstance(cues, list) or len(cues) > 6:
+            raise TimelineContractError("invalid_narration_cues")
+        for cue_index, cue in enumerate(cues):
+            if (not isinstance(cue, dict) or cue.get("field") not in ("focus_index", "key_point_index")
+                    or cue["field"] != cues[0]["field"] or type(cue.get("index")) is not int or cue["index"] != cue_index
+                    or type(cue.get("frame")) is not int or type(cue.get("word_index")) is not int
+                    or not 0 <= cue["word_index"] < len(words) or not audio_start_f <= cue["frame"] < end_f
+                    or cue["frame"] != boundary_seconds_to_frame(words[cue["word_index"]]["timeline_start_seconds"])
+                    or (cue_index and cue["frame"] <= cues[cue_index - 1]["frame"])):
+                raise TimelineContractError("invalid_narration_cues")
 
         anchors = entry.get("beat_anchors")
         if (
@@ -1798,6 +1837,7 @@ def compute_beats_fingerprint(timeline: Optional[dict[str, Any]], *, beats_versi
                 anchors.append({
                     "section_id": sec.get("id"),
                     "beat_anchors": sec.get("beat_anchors", []),
+                    "narration_cues": sec.get("narration_cues", []),
                 })
     return _canonical_sha256({"beats_version": str(version), "sections": anchors})
 

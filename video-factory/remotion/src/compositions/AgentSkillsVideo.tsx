@@ -5,8 +5,8 @@ import { type PrecomputedElkLayout } from "../elkLayout";
 import { type PrecomputedTerminalRecording } from "../terminalRecording";
 import { validateClaimReferences, type ClaimCatalogEntry, type ContentKind } from "../claimReferences";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, FONT_SIZE_HEADING, SAFE_FRAME, requireTextDensity, lineWindow } from "../theme/tokens";
-import { MOTION_SCENES, activeVisualBeat, computeProgressiveReveal, resolveRenderTiming, validateVisualBeats, validateVisualEvidence, findPreviewReceipt,
-  type MotionSceneName, type VisualBeat, type RenderTiming, type VisualEvidence, type LogoBadge, type EvidenceShotReceipt } from "../visualBeats";
+import { MOTION_SCENES, activeVisualBeat, narratedFocus, computeProgressiveReveal, resolveRenderTiming, validateVisualBeats, validateVisualEvidence, findPreviewReceipt,
+  type MotionSceneName, type NarrationCue, type VisualBeat, type RenderTiming, type VisualEvidence, type LogoBadge, type EvidenceShotReceipt } from "../visualBeats";
 import { CameraFrame } from "../components/CameraFrame";
 import { CaptionBar, type CaptionCue } from "../components/CaptionBar";
 import { InsightList } from "../components/InsightList";
@@ -94,6 +94,7 @@ export type AgentVideoSection = {
   claim_ids?: string[];
   content_kind?: ContentKind;
   beats?: VisualBeat[];
+  narration_cues?: NarrationCue[];
   logo_row?: LogoBadge[];
   audio_path: string;
   duration_seconds: number;
@@ -200,6 +201,7 @@ export const normalizeSections = (sections: AgentVideoSection[], claimCatalog: C
       claim_ids: s.claim_ids === undefined ? undefined : [...s.claim_ids],
       content_kind: s.content_kind ?? "unknown",
       beats: s.beats,
+      narration_cues: s.narration_cues,
       logo_row: s.logo_row,
       audio_path: s.audio_path,
       duration_seconds: Number.isFinite(s.duration_seconds)
@@ -1510,11 +1512,13 @@ export const SectionVisual: React.FC<{
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const beat = activeVisualBeat(section.beats, sectionStartFrame + frame);
-  const beatIndex = beat && section.beats ? section.beats.indexOf(beat) : -1;
+  const cameraBeat = activeVisualBeat(section.beats, sectionStartFrame + frame);
+  const beatIndex = cameraBeat && section.beats ? section.beats.indexOf(cameraBeat) : -1;
   const prevBeat = beatIndex > 0 && section.beats ? section.beats[beatIndex - 1] : undefined;
-  const beatStart = beat ? beat.start_frame - sectionStartFrame : 0;
-  const beatDuration = beat ? beat.end_frame - beat.start_frame : 1;
+  const beatStart = cameraBeat ? cameraBeat.start_frame - sectionStartFrame : 0;
+  const beatDuration = cameraBeat ? cameraBeat.end_frame - cameraBeat.start_frame : 1;
+  const focusBeats = narratedFocus(section.beats, section.narration_cues);
+  const beat = activeVisualBeat(focusBeats, sectionStartFrame + frame);
   requireTextDensity(stripEditorialMarkup(section.section_title), 1280, FONT_SIZE_HEADING, 2);
 
   const enter = spring({
@@ -1678,7 +1682,7 @@ export const SectionVisual: React.FC<{
             {hasDiagramAsset ? (
               <DrawioDiagramPanel assetPath={section.diagram_asset_path || ""} theme={theme} />
             ) : (
-              <DiagramBoard nodes={diagramPlan.nodes} edges={diagramPlan.edges} theme={theme} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} />
+              <DiagramBoard nodes={diagramPlan.nodes} edges={diagramPlan.edges} theme={theme} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} />
             )}
           </CameraFrame>
         </div>
@@ -1814,7 +1818,7 @@ export const SectionVisual: React.FC<{
             accent={theme.accent}
             secondaryAccent={theme.secondaryAccent}
             beat={beat}
-            beats={section.beats}
+            beats={focusBeats}
             sectionStartFrame={sectionStartFrame}
             monoFontFamily={jetBrainsFontFamily}
             serifFontFamily={serifFontFamilyFallback}
@@ -1826,7 +1830,7 @@ export const SectionVisual: React.FC<{
             quotes={section.quote_wall}
             accent={theme.accent}
             beat={beat}
-            beats={section.beats}
+            beats={focusBeats}
             sectionStartFrame={sectionStartFrame}
             serifFontFamily={serifFontFamilyFallback}
             lightCard={lightCard}
@@ -1838,7 +1842,7 @@ export const SectionVisual: React.FC<{
             accent={theme.accent}
             secondaryAccent={theme.secondaryAccent}
             beat={beat}
-            beats={section.beats}
+            beats={focusBeats}
             sectionStartFrame={sectionStartFrame}
             monoFontFamily={jetBrainsFontFamily}
             lightCard={lightCard}
@@ -1850,7 +1854,7 @@ export const SectionVisual: React.FC<{
             accent={theme.accent}
             secondaryAccent={theme.secondaryAccent}
             beat={beat}
-            beats={section.beats}
+            beats={focusBeats}
             sectionStartFrame={sectionStartFrame}
             monoFontFamily={jetBrainsFontFamily}
             serifFontFamily={serifFontFamilyFallback}
@@ -1862,7 +1866,7 @@ export const SectionVisual: React.FC<{
             clipping={section.editorial_clipping}
             accent={theme.accent}
             beat={beat}
-            beats={section.beats}
+            beats={focusBeats}
             sectionStartFrame={sectionStartFrame}
             beatStart={beatStart}
             keyPoints={keyPoints}
@@ -1875,16 +1879,16 @@ export const SectionVisual: React.FC<{
           />
         ) : null}
         {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && benchmarkMode && section.benchmark_chart ? (
-          <BenchmarkChart chart={section.benchmark_chart} accent={theme.accent} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} lightCard={lightCard} />
+          <BenchmarkChart chart={section.benchmark_chart} accent={theme.accent} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} lightCard={lightCard} />
         ) : null}
         {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && leaderboardMode && section.leaderboard_items ? (
-          <LeaderboardPanel items={section.leaderboard_items} title={stripEditorialMarkup(section.section_title)} accent={theme.accent} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} lightCard={lightCard} />
+          <LeaderboardPanel items={section.leaderboard_items} title={stripEditorialMarkup(section.section_title)} accent={theme.accent} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} lightCard={lightCard} />
         ) : null}
         {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && scorecardMode && section.metric_cards ? (
-          <MetricScorecard items={section.metric_cards} accent={theme.accent} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} lightCard={lightCard} />
+          <MetricScorecard items={section.metric_cards} accent={theme.accent} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} lightCard={lightCard} />
         ) : null}
-        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && tableMode ? <TablePanel headers={section.table_headers || []} rows={section.table_rows || []} theme={theme} keyPoints={keyPoints} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} /> : null}
-        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && comparisonMode ? <ComparisonPanel items={section.comparison_items || []} theme={theme} keyPoints={keyPoints} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} /> : null}
+        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && tableMode ? <TablePanel headers={section.table_headers || []} rows={section.table_rows || []} theme={theme} keyPoints={keyPoints} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} /> : null}
+        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && comparisonMode ? <ComparisonPanel items={section.comparison_items || []} theme={theme} keyPoints={keyPoints} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} /> : null}
         {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && !comparisonMode && !diagramMode && terminalMode ? (
           <TerminalPanel
             commands={commandList}
@@ -1893,7 +1897,7 @@ export const SectionVisual: React.FC<{
             toolLabel={toolLabel}
             keyPoints={keyPoints}
             beat={beat}
-            beats={section.beats}
+            beats={focusBeats}
             sectionStartFrame={sectionStartFrame}
             recording={section.terminal_recording}
             sansFontFamily={dmSansFontFamily}
@@ -1906,18 +1910,18 @@ export const SectionVisual: React.FC<{
             theme={theme}
             keyPoints={keyPoints}
             beat={beat}
-            beats={section.beats}
+            beats={focusBeats}
             sectionStartFrame={sectionStartFrame}
             precomputedTokens={beat?.focal_target?.source_field === "code" ? section.code_tokens : (section.config_tokens || section.code_tokens)}
             callouts={section.code_callouts}
           />
         ) : null}
         {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && !comparisonMode && !diagramMode && !terminalMode && !configMode && hasCode ? (
-          <CodeBlock code={section.code || ""} theme={theme} keyPoints={keyPoints} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} precomputedTokens={section.code_tokens} callouts={section.code_callouts} />
+          <CodeBlock code={section.code || ""} theme={theme} keyPoints={keyPoints} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} precomputedTokens={section.code_tokens} callouts={section.code_callouts} />
         ) : null}
         {!activeMotionScene && conceptMode ? <div style={{ width: "100%" }}>
           {["diagram", "architecture", "workflow"].includes(visualHint) && !hasDiagramAsset ? <div style={{ fontSize: FONT_SIZE_SECONDARY, marginBottom: 16 }}>No vetted topology · concept preview</div> : null}
-          <ConceptPanel points={keyPoints} theme={theme} iconName={section.visual_icon} variant={conceptVariant} beat={beat} beats={section.beats} sectionStartFrame={sectionStartFrame} />
+          <ConceptPanel points={keyPoints} theme={theme} iconName={section.visual_icon} variant={conceptVariant} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} />
           {section.logo_row?.length ? <LogoRow items={section.logo_row} accent={theme.accent} /> : null}</div> : null}
       </CameraFrame>
       {section.source_citation ? (

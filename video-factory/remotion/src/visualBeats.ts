@@ -204,3 +204,34 @@ export const validateVisualEvidence = (evidence: VisualEvidence[], claims: Array
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("Invalid visual source URL");
   }
 };
+
+export type NarrationCue = {
+  field: "key_point_index" | "focus_index";
+  index: number;
+  frame: number;
+  word_index: number;
+};
+
+// A sentence can name several things in a single camera beat. Split only the
+// focus track, keeping the original scene, evidence and camera on their clock.
+export function narratedFocus(beats: VisualBeat[] | undefined, cues: NarrationCue[] | undefined) {
+  if (!beats?.length || !cues?.length) return beats;
+  const field = cues[0]?.field;
+  if (!["key_point_index", "focus_index"].includes(field) || cues.length < 2 || cues.length > 6 ||
+      cues.some((cue, i) => !cue || cue.field !== field || cue.index !== i ||
+        !integer(cue.frame) || !integer(cue.word_index) ||
+        cue.frame < beats[0].start_frame || cue.frame >= beats[beats.length - 1].end_frame ||
+        (i > 0 && (cue.frame <= cues[i - 1].frame || cue.word_index <= cues[i - 1].word_index)))) {
+    throw new Error("Invalid narration cues");
+  }
+  return beats.flatMap(beat => {
+    const starts = [beat.start_frame, ...cues.filter(c => c.frame > beat.start_frame && c.frame < beat.end_frame).map(c => c.frame)];
+    return starts.map((start, i) => {
+      const current = cues.filter(c => c.frame <= start).pop();
+      return {
+        ...beat, start_frame: start, end_frame: starts[i + 1] ?? beat.end_frame,
+        focal_target: { ...beat.focal_target, [field]: current?.index },
+      };
+    });
+  });
+}
