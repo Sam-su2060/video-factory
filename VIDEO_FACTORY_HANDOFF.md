@@ -1,5 +1,7 @@
 # Video Factory Optimization — Session Handoff
 
+**2026-12-19 — [Reliability and narration plan](docs/superpowers/plans/2026-12-19-generation-reliability.md) (`208e663`, `td-d8445f`).** Use the archived job read-only. Verify claims and pronunciation first, then pacing and the silent ending, director outcomes, scene and thumbnail variety, and word timing in both formats. The baseline passed 158 focused Python tests, TypeScript and 15 thumbnail checks. Implementation remains open. Fresh provider tests, deployment, push and publication need separate approval.
+
 **2026-12-19 — Counter removal and audio review for `job_b464e8b6` (`td-2292f3`).** Local `0a6191e` removes header counters from landscape, graphs and Shorts. Progress lines and meaningful step numbers remain. The regression failed before the fix. All 94 focused tests, TypeScript, local fonts and both layouts passed afterward.
 
 - The original used Kokoro `am_liam` and no music as requested. Offline WhisperX matched all 291 words to the supplied script. Six of 18 estimated visual cue times differed from measured starts by over 250 ms, with a maximum of 799 ms. Word alignment does not verify pronunciation.
