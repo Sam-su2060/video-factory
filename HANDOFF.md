@@ -2,15 +2,8 @@
 
 ## Current Focus
 
-- **2026-12-19 — [Studio navigation and optional YouTube guidance](docs/operations/video-factory-studio.md), local only (`td-a10223`).** `a2d2d55` adds the shared guidance switch. `85033b1` separates Create, Topics, Videos and YouTube style, groups 29 settings and isolates each topic card's audience and format. Browser checks passed at five widths, 67 focused tests passed and the full suite passed 1,622 with 13 skipped. No pending code edits. Deployment, provider-backed qualification and publishing remain separate.
-
-- **2026-12-19 — Topic-driven Auto, local only (`td-68b717`).** `d39997f` connects director timing and demonstrations to both writing passes. `c5ed5e1` adds [Studio plan previews](docs/operations/video-factory-studio.md), job explanations, scoped style guidance, source-aware topic ranking and n8n Auto handling. Browser fixture, generated workflow parity, both layouts and 1,620 tests passed with 13 skipped. No uncommitted implementation. No live changes. Deployment and live provider qualification remain separate gates.
-
-- Final local checks for `td-27d401` passed with 1,612 tests passing and 13 skipped, both aspect ratios decoded, and no uncommitted implementation. Remaining gates are listening review and separate approval for live rollout.
-
-- **2026-12-18 — Seven Video Factory improvements, local only.** [Plan and measured results](docs/superpowers/plans/2026-12-18-narration-motion-quality.md) · `7d87022` plan, `3adce89` alignment, `a5c95f4` actions, `3ae581e` pacing, `9c93a88` continuity, `230bffc` audiovisual checks, `9b7d77e` HyperFrames insert, `b4f50c8` sound, `f00e6ef` resume and layout fixes. The optional alignment worker needs separate provisioning. HyperFrames and accents stay offline. See `VIDEO_FACTORY_HANDOFF.md` for preview links, validation and remaining listening checks. No push, deployment, publication or live job.
-
-- **2026-12-18 — Shared video style, verified locally.** `493ced1` aligns scene focus and captions to speech. `3896626` makes the dark explainer design the automatic choice for landscape and Shorts while preserving explicit themes. Both narrated previews, TypeScript, SSR, fonts, thumbnails and the full suite passed (1,598 passed, 13 skipped). See [video handoff](VIDEO_FACTORY_HANDOFF.md) for sample files and timing limits. No outstanding code edits. Push, deployment and publishing remain separate approval gates.
+- **2026-12-19 — Live Video Factory and [Studio](docs/operations/video-factory-studio.md) release `dffc4d2e5eccd75a83c740a0` (`01d7b71`, `td-abae53`).** Guarded activation and the existing n8n Production workflow update passed. Previous release `9ff1e69ad6664b4512253769`. Verified all 128 mounted files, published workflow, Tailnet UI, preview plans, service health and open admission with zero active jobs. See [rollback details](VIDEO_FACTORY_HANDOFF.md). No push, schedule change, paid render or upload.
+- **Included changes.** `a2d2d55` and `85033b1` add optional guidance and four Studio sections. `d39997f` and `c5ed5e1` connect topic-driven timing, demonstrations, preview and n8n Auto. The shared explainer design, timed actions, narration, compatible continuity and audiovisual checks are live. [Seven-step results](docs/superpowers/plans/2026-12-18-narration-motion-quality.md) cover the optional WhisperX worker and offline HyperFrames and sound pilots. Provider-backed listening review remains separate.
 
 - **Standing Authorization (Git Checkpoints, recorded 2026-12-14):** Operator authorized automatic local git commits for completed, verified, coherent tasks/checkpoints (including handoff/memory doc updates) without per-commit confirmation, while announcing scope/message/checks, staging explicit paths, scanning for secrets/unrelated changes, and preserving separate approval gates for `git push`, live deployment, publishing, activating timers, and deleting artifacts (see `PROJECT_MEMORY.md` → Operational Caveats & `AGENTS.md` → Git Checkpoints).
 
@@ -165,16 +158,16 @@
 
 ## Current Status
 
-- **Live release:** `/var/lib/video-factory/current` → `/var/lib/video-factory/releases/145f36aa6dc7fef180c93abe` (`previous` → `4fb87b00f3ffb1cb09c795b1`). Includes `5073b73` (9:16 `CameraFrame` clipping fix), Tier 1 fixes (`7996362`), and Tier 2 Studio CSP/security headers (`f3caafe`).
-- **Systemd services (all 6 `active`):**
+- **Live release** `/var/lib/video-factory/current` points to `dffc4d2e5eccd75a83c740a0`. The previous release is `9ff1e69ad6664b4512253769`. Production n8n uses the matching Auto expressions and duration default.
+- **Systemd services** verified active
   - `video-factory.service` (`openclawsvc`, Podman `:50090`)
   - `n8n-bridge.service` (`openclawsvc`, `:50092`)
   - `video-factory-studio.service` (`openclawsvc`, `:50094`, Tailnet Caddy `:50494`)
   - `kokoro-tts.service` (`openclawsvc`, `:50093`, Tailnet Caddy `:50493`)
   - `n8n.service` (`user3`, Podman `n8nio/n8n:2.11.2`, `:5678`, Tailnet Caddy `:51443`)
   - `caddy.service` + `video-factory-secrets.service` (oneshot BWS loader into `/run/video-factory/*.env`)
-- **Git & Remote:** Branch `professional-youtube-video-pipeline` tracks `origin/professional-youtube-video-pipeline` (`https://github.com/Sam-su2060/video-factory.git`), pushed up to `9788428` via RAM-only BWS PAT (`GITHUB_VIDEO_FACTORY_PAT`); local Tier 3.1 commits remain unpushed/undeployed until approved.
-- **Host capacity:** `/` root filesystem has `33 GiB` available (`55%` used of `74 GiB`), after reclaiming ~777 MB of orphaned legacy workspace artifacts.
+- **Git and remote** · Branch `professional-youtube-video-pipeline` was deployed from local `01d7b71`. The local origin tracking ref was `ad88c03`. No push was requested.
+- **Host capacity** · Root had 27 GiB free at rollout.
 
 ## Active Files
 
