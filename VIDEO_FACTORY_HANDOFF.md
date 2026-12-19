@@ -1,5 +1,11 @@
 # Video Factory Optimization — Session Handoff
 
+**2026-12-19 — `job_b464e8b6` audit (`td-686e61`, execution 139).** Verified all 128 mounted files against `dffc4d2e5eccd75a83c740a0` and local source. Inspected the thumbnail and decoded frames from all six sections. No job or runtime changes.
+
+- Decision triage recorded `provider_failed` at the 950-token cap. Truncation is plausible but unconfirmed. Rules and pinned guidance selected `systems_blueprint` with `teal-frost`. The storyboard and script used AI.
+- Auto selected `remotion_data` / `data_hero` with section 5 metrics. Replaying with and without layout guidance gave the same choice. The two-job cooldown allowed the look of `job_dc64e331`. Rank the main demonstration above incidental metrics and check copy before rendering. Final text checks flagged the unsupported zero in “ZERO DELAY AI”.
+- Full-frame cards for version 1.2 and the same Markdown excerpt occupied 719 of 1,184 frames in sections 1–2. Five of six cue starts landed on cards. The normal SSR and AV checks passed. Replaying every frame in memory with uninterrupted concept and motion scenes restored all six targets. Exclude versions from metric selection, protect cue visibility, deduplicate excerpts and test actual focus at cue frames.
+
 **2026-12-19 — Live `dffc4d2e5eccd75a83c740a0` from `01d7b71` (`td-abae53`).** Guarded activation used the existing pinned image and unchanged dependency locks. Updated the already-active n8n Production workflow only. Preserved the existing MCP setting, manual pattern approval, saved defaults and schedules.
 
 - Verified 176 manifest files and all 128 live mounted files. All 72 deployment checks and TypeScript passed. Worker healthy, drain off, jobs idle. Tailnet served the exact Studio assets. The published 29-node workflow matched the staged template. The live form showed the new Auto duration option.

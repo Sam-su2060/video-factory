@@ -2,6 +2,8 @@
 
 ## Current Focus
 
+- **2026-12-19 — Review of `job_b464e8b6` (`td-686e61`).** All 128 mounted files matched the live release. Automatic metric and quote cards covered five of the first six narration cues. The thumbnail repeated an earlier teal data layout and its zero-delay claim failed the text check. See [the video audit](VIDEO_FACTORY_HANDOFF.md) for reproduction and next fixes. No runtime changes or regeneration.
+
 - **2026-12-19 — Live Video Factory and [Studio](docs/operations/video-factory-studio.md) release `dffc4d2e5eccd75a83c740a0` (`01d7b71`, `td-abae53`).** Guarded activation and the existing n8n Production workflow update passed. Previous release `9ff1e69ad6664b4512253769`. Verified all 128 mounted files, published workflow, Tailnet UI, preview plans, service health and open admission with zero active jobs. See [rollback details](VIDEO_FACTORY_HANDOFF.md). No push, schedule change, paid render or upload.
 - **Included changes.** `a2d2d55` and `85033b1` add optional guidance and four Studio sections. `d39997f` and `c5ed5e1` connect topic-driven timing, demonstrations, preview and n8n Auto. The shared explainer design, timed actions, narration, compatible continuity and audiovisual checks are live. [Seven-step results](docs/superpowers/plans/2026-12-18-narration-motion-quality.md) cover the optional WhisperX worker and offline HyperFrames and sound pilots. Provider-backed listening review remains separate.
 
