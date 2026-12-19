@@ -4,7 +4,7 @@ import { dmSansFontFamily, jetBrainsFontFamily, editorialSerifFontFamily } from 
 import { EditorialHeadline, stripEditorialMarkup } from "../components/EditorialHeadline";
 import { activeCaptionCue, type CaptionCue } from "../components/CaptionBar";
 import { CameraFrame } from "../components/CameraFrame";
-import { PortraitFlow, portraitFlow } from "../scenes/PortraitFlow";
+import { PortraitFlow, PortraitNetwork, portraitFlow } from "../scenes/PortraitFlow";
 import { BenchmarkChart } from "../scenes/BenchmarkChart";
 import { LeaderboardPanel } from "../scenes/LeaderboardPanel";
 import { MetricScorecard } from "../scenes/MetricScorecard";
@@ -579,6 +579,10 @@ export const ShortsSectionVisual: React.FC<{
           ) : flow ? (
             <PortraitFlow steps={flow} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame}
               accent={lightCard ? "#6de8df" : theme.accent} mono={jetBrainsFontFamily} />
+          ) : beat?.spoken_focus && focusBeats && section.narration_cues?.[0]?.field === "node_index" &&
+              section.diagram_mode !== "static_asset" && section.diagram_nodes?.length && section.diagram_edges?.length ? (
+            <PortraitNetwork section={section} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame}
+              accent={lightCard ? "#6de8df" : theme.accent} />
           ) : !lightCard ? (
             <NarratedConcept compact narration={section.text} points={section.key_points?.length ? section.key_points : [stripEditorialMarkup(section.section_title)]}
               iconName={section.visual_icon} variant={section.layout_variant} beat={beat} beats={focusBeats}

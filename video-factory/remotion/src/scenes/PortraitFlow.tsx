@@ -62,3 +62,60 @@ export const PortraitFlow: React.FC<{
     })}
   </div>;
 };
+
+// Keep every real edge in a branch or cycle. Independent lanes separate the
+// outward and return paths without imposing a new sequence on the nodes.
+export const PortraitNetwork: React.FC<{
+  section: DiagramPlanInput; beat: VisualBeat; beats: VisualBeat[]; sectionStartFrame: number; accent: string;
+}> = ({section, beat, beats, sectionStartFrame, accent}) => {
+  const frame = useCurrentFrame();
+  const nodes = section.diagram_nodes ?? [];
+  const target = beat.focal_target;
+  const shown = (id: string) => target?.revealed_node_ids?.includes(id);
+  const index = (id: string) => nodes.findIndex(n => n.id === id);
+  const height = Math.min(166, Math.floor(690/nodes.length));
+  const edges = (section.diagram_edges ?? []).map((e,i) => ({...e,i})).filter(e =>
+    e.from !== e.to && index(e.from) >= 0 && index(e.to) >= 0 && shown(e.from) && shown(e.to));
+  const links = edges.filter(e => e.from === target?.active_node_id || e.to === target?.active_node_id);
+  const first = beats.find(b => b.focal_target?.active_node_id === target?.active_node_id);
+  const age = Math.max(0, frame + sectionStartFrame - (first?.start_frame ?? beat.start_frame));
+  const focus = links.find(e => e.from === beat.action?.from_id && e.to === target?.active_node_id)
+    ?? (links.length ? links[Math.floor(age/60) % links.length] : undefined);
+
+  return <div data-scene="portrait-network" style={{width: 812, position: "relative", color: "#eef6ff"}}>
+    <svg width="192" height={height * nodes.length} style={{position: "absolute", left: 0, top: 0}}>
+      {edges.map(e => {
+        const source = height*(index(e.from)+.5)+20;
+        const dest = height*(index(e.to)+.5)-20;
+        const lane = 16 + e.i*18;
+        const active = e === focus;
+        const color = active ? accent : "#72849d";
+        const path = `M192 ${source}H${lane}V${dest}H178`;
+        return <g key={e.i} data-link-from={e.from} data-link-to={e.to}>
+          <path d={path} fill="none" stroke={color} strokeWidth={active ? 5 : 3} strokeLinejoin="round"/>
+          {active && <path d={path} pathLength={100} fill="none" stroke="#fff" strokeWidth={5}
+            strokeDasharray="5 95" strokeDashoffset={-age*2}/>}
+          <path d={`M176 ${dest-10}l16 10-16 10z`} fill={color}/>
+        </g>;
+      })}
+    </svg>
+    {nodes.map(node => {
+      const active = target?.active_node_id === node.id;
+      const visible = !!shown(node.id);
+      requireTextDensity(node.label, 570, 36, 2);
+      return <div key={node.id} style={{height, marginLeft: 192, display: "flex", alignItems: "center"}}>
+        <div data-node-id={node.id} data-focused={active ? "true" : "false"} data-revealed={visible ? "true" : "false"}
+          style={{width: "100%", boxSizing: "border-box", padding: "16px 22px", minHeight: 94, borderRadius: 18,
+            display: "flex", alignItems: "center", color: active ? accent : "#eef6ff", fontSize: 36, fontWeight: 800,
+            overflowWrap: "anywhere", lineHeight: 1.12, background: "#0b121c", opacity: visible ? 1 : .18,
+            border: `3px solid ${active ? accent : "#475569"}`}}>{visible ? node.label : null}</div>
+      </div>;
+    })}
+    <div style={{height: 170, marginTop: 18, textAlign: "center", fontSize: 30, lineHeight: 1.14, fontWeight: 700}}>
+      {focus && <>
+        <div style={{color: accent}}>{nodes[index(focus.from)].label} → {nodes[index(focus.to)].label}</div>
+        {focus.label && <div style={{marginTop: 10}}>{focus.label}</div>}
+      </>}
+    </div>
+  </div>;
+};

@@ -246,6 +246,21 @@ if(data.check === 'explainer') {
     assert(!at(removed,0,{continuity:sequence[2]}).includes('data-slot="0"'));
     assert(at(graph,29).includes('data-node-id="1" data-focused="false" data-revealed="false"'));
     assert(at(graph,30).includes('data-node-id="1" data-focused="true" data-revealed="true"'));
+    if (Component === shorts.ShortsSectionVisual) {
+      const network = {...graph, diagram_edges:[
+        {from:'0',to:'1',label:'send'}, {from:'1',to:'0',label:'return'}, {from:'0',to:'2',label:'lookup'},
+      ]};
+      assert(!at(network,29).includes('data-link-to'));
+      const turn = at(network,30);
+      assert(turn.includes('data-scene="portrait-network"'));
+      assert(turn.includes('data-node-id="1" data-focused="true" data-revealed="true"'));
+      assert(turn.includes('data-link-from="0" data-link-to="1"'));
+      assert(turn.includes('data-link-from="1" data-link-to="0"'));
+      assert(!turn.includes('lookup') && !turn.includes('Cache'));
+      const branch = at(network,60);
+      assert(branch.includes('data-link-from="0" data-link-to="2"') && branch.includes('lookup'));
+      assert(!branch.includes('data-link-from="1" data-link-to="2"'));
+    }
     const before = at(count,29), after = at(count,30);
     assert(!before.includes('Downloads') && !before.includes('Save the copy'));
     assert.equal((before.match(/data-count-active="true"/g)||[]).length,24);
