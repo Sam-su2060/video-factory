@@ -413,17 +413,32 @@ def build_prompt(
     aspect_ratio: str = "16:9",
     recent_creative_history: Optional[list[dict[str, Any]]] = None,
     style_playbook: Optional[dict[str, Any]] = None,
+    words_per_second: Optional[float] = None,
+    chars_per_second: Optional[float] = None,
 ) -> str:
     catalog = compact_claim_catalog(claim_catalog)
     is_short = parse_aspect_ratio(aspect_ratio) == "9:16"
     planned_sections = len(blueprint["sections"]) if blueprint and blueprint.get("sections") else 0
     section_count = planned_sections or (_short_section_range(duration_minutes)[1] if is_short else _target_section_count(duration_minutes))
     target_seconds = _target_narration_seconds(duration_minutes)
-    target_words = int(target_seconds * effective_narration_wps())
+    target_words = int(target_seconds * (words_per_second or effective_narration_wps()))
     words_per_section = max(18 if is_short else 24, target_words // max(1, section_count))
     min_section_words, max_section_words = _section_word_range(words_per_section)
     if is_short and words_per_section < max_section_words:
         min_section_words, max_section_words = int(words_per_section * 0.86), words_per_section
+    length_guidance = (
+        f"Target narration words: about {target_words} words total. "
+        f"NARRATION LENGTH (MANDATORY): each section's 'text' must contain {min_section_words}-{max_section_words} words of narration. "
+    )
+    if chars_per_second:
+        chars = round(target_seconds * chars_per_second / section_count)
+        min_section_words = round(0.8 * words_per_section)
+        max_section_words = round(1.25 * words_per_section)
+        length_guidance = (
+            f"NARRATION LENGTH: at the selected voice speed, aim for {chars} characters including spaces "
+            f"in each section's spoken text, about {words_per_section} words. Use more words for short, plain language "
+            "and fewer for longer technical terms. Fill the time with a concrete action, its result and why it matters. "
+        )
     section_seconds = max(8, target_seconds // max(1, section_count))
     section_range = f"exactly {section_count} sections" if planned_sections or is_short else f"{max(4, section_count - 1)}-{section_count} sections"
     intake_brief = ""
@@ -555,8 +570,7 @@ def build_prompt(
         + "Return ONLY valid JSON with schema: "
         + "{\"title\":\"...\",\"subtitle\":\"...\",\"sections\":[{\"id\":\"s1\",\"text\":\"...\",\"content_kind\":\"unknown\",\"claim_ids\":[],\"code\":\"...\",\"config_snippet\":\"...\",\"command_list\":[\"...\"],\"key_points\":[\"...\"],\"table_headers\":[\"Area\",\"Before\",\"After\"],\"table_rows\":[[\"Triage\",\"Manual\",\"AI-assisted\"]],\"comparison_items\":[{\"label\":\"Before\",\"value\":\"Manual\",\"detail\":\"Raw alert review\"}],\"benchmark_chart\":{\"title\":\"...\",\"orientation\":\"horizontal\",\"items\":[{\"label\":\"Model A\",\"value\":61,\"display_value\":\"61\",\"tag\":\"thinking: xhigh\",\"highlight\":true}]},\"leaderboard_items\":[{\"rank\":1,\"name\":\"Model A\",\"score\":\"1,453\",\"highlight\":true}],\"metric_cards\":[{\"label\":\"Input Price\",\"value\":\"$3\",\"sublabel\":\"per 1M tokens\",\"badge\":\"Launch\",\"tone\":\"hero\"}],\"editorial_clipping\":{\"headline\":\"...\",\"excerpt\":\"...\",\"highlight_phrase\":\"...\",\"highlight_tone\":\"blue\",\"source_label\":\"Official Blog\"},\"stat_contrast\":{\"before_label\":\"Previous\",\"before_value\":\"$6.00\",\"after_label\":\"New\",\"after_value\":\"$2.00\",\"delta_badge\":\"-67%\",\"kicker\":\"Cuts daily run cost\",\"tone\":\"positive\"},\"quote_wall\":[{\"quote\":\"...\",\"author\":\"...\",\"role\":\"...\",\"source\":\"...\",\"highlight_phrase\":\"...\"}],\"scoreboard\":{\"left_name\":\"Model A\",\"right_name\":\"Model B\",\"left_score\":3,\"right_score\":2,\"rounds\":[{\"category\":\"Coding\",\"winner\":\"left\",\"note\":\"...\"}],\"verdict\":\"...\"},\"metaphor\":{\"kind\":\"ratio_strip\",\"headline\":\"...\",\"ratio_filled\":4,\"ratio_total\":5,\"items\":[\"Step 1\"]},\"stinger_data\":{\"chapter_number\":\"02\",\"chapter_title\":\"Why ==Cost== Matters\",\"kicker\":\"...\",\"surface\":\"cream\"},\"code_callouts\":[{\"line\":3,\"label\":\"Key check\",\"tone\":\"risk\"}],\"source_citation\":\"Official Docs · Nov 2026\",\"diagram_nodes\":[{\"id\":\"n1\",\"label\":\"...\",\"kind\":\"service\",\"tone\":\"control\"}],\"diagram_edges\":[{\"from\":\"n1\",\"to\":\"n2\",\"label\":\"...\"}],\"visual_hint\":\"code\",\"visual_icon\":\"terminal\",\"section_title\":\"Short ==Title==\",\"duration_seconds\":15}]}. "
         + f"Use {section_range}. Hard duration budget: total narration must fit within {target_seconds} seconds, leaving room for transitions and outro. "
-        + f"Target narration words: about {target_words} words total. "
-        + f"NARRATION LENGTH (MANDATORY): each section's 'text' must contain {min_section_words}-{max_section_words} words of narration. "
+        + length_guidance
         + f"Set each section's 'duration_seconds' to approximately {section_seconds} seconds — the narration words above genuinely fill that time; do NOT lowball it. "
         + "Too-short narration leaves silent dead air on screen, which is unacceptable; fill each section's duration with substantive spoken content. "
         + "The 'code' field is optional. If the topic involves programming, scripts, or technical tutorials, include a 'code' field with the relevant code snippet to display alongside the narration text. "

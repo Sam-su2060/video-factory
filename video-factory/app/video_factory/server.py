@@ -84,6 +84,7 @@ from .stages.feature_showcase import SHOWCASE_PRESET, build_showcase_script
 from .stages.pilot_render import MAX_PILOT_FRAMES, render_pilot_ranges
 from .stages.narration import (
     FITTER_VERSION, RewriteBudget, fit_narration, sentence_prefix, narration_projection, narration_policy,
+    recent_voice_pace, script_word_rate,
     MAX_REWRITE_OUTPUT_TOKENS, MAX_REWRITE_RESPONSE_BYTES, REWRITE_TIMEOUT_SECONDS,
 )
 from .stages.verifier import (
@@ -2732,6 +2733,32 @@ def synthesize_kokoro_tts(text: str, output_path: Path, speed: float = 1.0, voic
         raise
 
 
+def _uses_kokoro(required_provider: str) -> bool:
+    return required_provider == "kokoro" or (
+        not required_provider and (TTS_PROVIDER == "kokoro" or (not TTS_PROVIDER and bool(KOKORO_TTS_URL)))
+    )
+
+
+def _script_narration_pace(job_dir, recent_jobs, provider, voice, speed, *, cached, showcase):
+    """Keep one estimate across all fitting passes, including requeues."""
+    speed = speed or tts_speed_multiplier()
+    default = _narration_wps_base() * speed
+    if showcase or not _uses_kokoro(provider) or os.environ.get("VIDEO_FACTORY_NARRATION_WPS", "").strip():
+        return default, None
+    identity = {"provider": "kokoro", "model": KOKORO_TTS_MODEL, "voice": voice or KOKORO_TTS_VOICE, "speed": speed}
+    if not cached:
+        pace = recent_voice_pace(job_dir.parent, recent_jobs, **identity)
+        return (pace["words_per_second"] if pace else default), pace
+
+    # A requeue must not reinterpret a saved fitting pass using newer jobs.
+    saved = _read_json(job_dir / "narration_fit.json")
+    pace, rate = saved.get("voice_pace"), saved.get("words_per_second")
+    if (isinstance(pace, dict) and all(pace.get(k) == v for k, v in identity.items())
+            and type(rate) in (int, float) and 1.6 * 0.8 * speed <= rate <= 3 * 1.25 * speed):
+        return rate, None
+    return default, None
+
+
 def synthesize_speech(
     text: str,
     output_path: Path,
@@ -2765,14 +2792,7 @@ def synthesize_speech(
     if required_provider == "edge-tts":
         return validate_speech_result(_call_edge(), text, output_path)
 
-    want_kokoro = (
-        required_provider == "kokoro"
-        or (
-            required_provider == ""
-            and (TTS_PROVIDER == "kokoro" or (TTS_PROVIDER == "" and bool(KOKORO_TTS_URL)))
-        )
-    )
-    if want_kokoro:
+    if _uses_kokoro(required_provider):
         if KOKORO_TTS_URL:
             last_exc: Optional[Exception] = None
             for attempt in range(1, 4):
@@ -3981,6 +4001,7 @@ def _expand_underfilled_narration(
     duration_minutes: float,
     openai_api_key: str,
     *, claim_catalog=None, rewrite_budget=None, model_override: str = "", audience: str = "",
+    words_per_second: Optional[float] = None,
 ) -> tuple[list[dict], bool]:
     """One corrective pass when the script model underfills the word budget.
 
@@ -3993,7 +4014,7 @@ def _expand_underfilled_narration(
     if rewrite_budget is None or not rewrite_budget.approved:
         return sections, False
     target_seconds = _target_narration_seconds(duration_minutes)
-    target_words = int(target_seconds * effective_narration_wps())
+    target_words = int(target_seconds * (words_per_second or effective_narration_wps()))
     total_words = sum(len(str(s.get("text", "")).split()) for s in sections)
     if total_words >= int(target_words * 0.85):
         return sections, False
@@ -4272,11 +4293,12 @@ def _run_gate1_verification_loop(
     telemetry: Any,
     run_ssr: bool,
     aspect_ratio: str = "16:9",
+    words_per_second: Optional[float] = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run Gate 1 pre-TTS verification with bounded deterministic/LLM repair and lesson recording."""
     current_sections = list(script_sections)
     target_seconds = _target_narration_seconds(duration_minutes)
-    wps = effective_narration_wps()
+    wps = words_per_second or effective_narration_wps()
 
     def _evaluate(secs: list[dict[str, Any]], *, allow_ssr: bool) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         prep = build_prepared_tts(
@@ -4708,6 +4730,13 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
 
             stage = _enter_stage("script")
             cached_script = script_artifact_is_valid(job_dir)
+            requested_tts_voice = normalize_tts_voice(request_meta.get("tts_voice"))
+            requested_tts_provider = normalize_tts_provider(request_meta.get("tts_provider"))
+            requested_tts_speed = normalize_tts_speed(request_meta.get("tts_speed"))
+            script_wps, voice_pace = _script_narration_pace(
+                job_dir, recent_creative_history, requested_tts_provider, requested_tts_voice, requested_tts_speed,
+                cached=cached_script, showcase=fixed_showcase,
+            )
             if fixed_showcase:
                 # No free-text prompt or cached provider response can supply
                 # fixture commands or force scene overrides in this path.
@@ -4857,6 +4886,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     except Exception:
                         script_lessons = active_lessons
                 prompt_kwargs: dict[str, Any] = {
+                    "words_per_second": script_wps,
+                    "chars_per_second": voice_pace["chars_per_second"] if voice_pace else None,
                     "audience": str(request_meta.get("audience", "")),
                     "key_points": request_meta.get("key_points"),
                     "tone": str(request_meta.get("tone", "")),
@@ -4953,12 +4984,15 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 rewrite_budget = RewriteBudget(job_dir, os.environ.get("VIDEO_FACTORY_REWRITE_BUDGET_USD", "0"),
                                                 os.environ.get("VIDEO_FACTORY_REWRITE_MODEL_PRICES", "{}"))
                 requested_audience = str(request_meta.get("audience", "")).strip()
+                if voice_pace:
+                    script_wps = script_word_rate(script_data.get("sections", []), voice_pace)
                 script_sections = normalize_sections(
                     script_data.get("sections", []),
                     duration_minutes,
                     topic=topic,
                     claim_catalog=claim_catalog,
                     fit_history=fit_history,
+                    words_per_second=script_wps,
                     visual_focus=effective_visual_focus,
                     three_pilot_enabled=effective_three_pilot_enabled,
                     motion_enabled=effective_motion_enabled,
@@ -4966,6 +5000,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     audience=requested_audience,
                 )
                 expand_kwargs: dict[str, Any] = {
+                    "words_per_second": script_wps,
                     "claim_catalog": claim_catalog,
                     "rewrite_budget": rewrite_budget,
                 }
@@ -4976,7 +5011,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 script_sections, narration_expanded = _expand_underfilled_narration(
                     script_sections, topic, duration_minutes, openai_api_key, **expand_kwargs,
                 )
-                script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes, fit_history=fit_history, phase="expansion")
+                script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes,
+                    fit_history=fit_history, phase="expansion", words_per_second=script_wps)
                 script_data["sections"] = script_sections
 
                 if VERIFIER_ENABLED:
@@ -4987,6 +5023,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         job_dir,
                         topic=topic,
                         duration_minutes=duration_minutes,
+                        words_per_second=script_wps,
                         script_data=script_data,
                         script_sections=script_sections,
                         claim_catalog=claim_catalog,
@@ -5067,7 +5104,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     polish_kwargs["audience"] = requested_audience
                 script_sections = _polish_narration(script_sections, topic, openai_api_key, **polish_kwargs)
                 script_sections = _apply_bounded_prose_cleanup(script_sections, claim_catalog)
-                script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes, fit_history=fit_history, phase="polish")
+                script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes,
+                    fit_history=fit_history, phase="polish", words_per_second=script_wps)
                 script_data["sections"] = script_sections
                 script_data.update(claim_schema_version=CLAIM_SCHEMA_VERSION, claim_catalog=claim_catalog)
                 validate_script_claims(script_data, claim_catalog)
@@ -5075,7 +5113,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 _atomic_write_json(job_dir / "narration_fit.json", {
                     "schema_version": 1, "fitter_version": FITTER_VERSION,
                     "target_narration_seconds": _target_narration_seconds(duration_minutes),
-                    "words_per_second": effective_narration_wps(), "passes": fit_history,
+                    "words_per_second": script_wps, "passes": fit_history,
+                    **({"voice_pace": voice_pace} if voice_pace else {}),
                     "final_digest": digest(narration_projection(script_sections)),
                     "rewrite_budget_status": rewrite_budget.denial or "reserved_operations_complete",
                 })
@@ -5084,7 +5123,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             context = claim_catalog if claim_linkage == "tracked" else None
             # Cached text/audio is inspected, never silently rewritten by a new
             # fitter. Missing/stale fit history stays explicitly unresolved.
-            fit_policy = narration_policy(script_sections, _target_narration_seconds(duration_minutes), effective_narration_wps(),
+            fit_policy = narration_policy(script_sections, _target_narration_seconds(duration_minutes), script_wps,
                                             _read_json(job_dir / "narration_fit.json", default=None))
             validate_sections(script_sections, context, require_fields=claim_linkage == "tracked")
             update_status(job_dir, extra={"claim_linkage": claim_linkage, "claim_catalog_size": len(claim_catalog),
@@ -5127,9 +5166,6 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             public_audio_dir = REMOTION_DIR / "public" / "generated" / job_id
             public_audio_dir.mkdir(parents=True, exist_ok=True)
             processing_filter = f"{TTS_SILENCE_TRIM_FILTER},loudnorm=I=-14:TP=-1:LRA=11"
-            requested_tts_voice = normalize_tts_voice(request_meta.get("tts_voice"))
-            requested_tts_provider = normalize_tts_provider(request_meta.get("tts_provider"))
-            requested_tts_speed = normalize_tts_speed(request_meta.get("tts_speed"))
             requested_cta = normalize_call_to_action(request_meta.get("call_to_action"))
             first_tts_provider = ""
             first_speech_identity: Optional[tuple[str, Optional[str], str]] = None

@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import re
+from statistics import median
 
 from ..state import StateError, atomic_write_json, digest, read_json
 
@@ -25,6 +26,56 @@ PROTECTED_QUALIFIER_RE = re.compile(r"\b(?:not|never|only|unless|except|caution|
 
 def narration_projection(sections):
     return [{key: s.get(key) for key in ("id", "text", "claim_ids", "content_kind")} for s in sections]
+
+
+def recent_voice_pace(root, recent_jobs, *, provider, model, voice, speed):
+    """Estimate the requested pace from independent completed takes of this voice."""
+    samples = []
+    seen = set()
+    for record in recent_jobs[:6]:
+        job = str(record.get("job_id") or "")
+        if not re.fullmatch(r"job_[0-9a-f]{8}", job) or job in seen:
+            continue
+        seen.add(job)
+        try:
+            status = read_json(root / job / "status.json")
+            identity = tuple(status.get(key) for key in ("tts_provider", "tts_model", "tts_voice"))
+            if (identity != (provider, model, voice) or status.get("status") != "completed"
+                    or status.get("tts_voice_consistent") is not True or status.get("audio_cached")):
+                continue
+            sections = read_json(root / job / "props.json").get("sections")
+            if not isinstance(sections, list):
+                continue
+            words = chars = seconds = 0
+            for section in sections:
+                duration, rate = float(section["audio_duration_seconds"]), float(section["tts_speed"])
+                text = section["text"]
+                if not (isinstance(text, str) and text.strip() and 3 <= duration <= 180 and 0.7 <= rate <= 1.4):
+                    continue
+                words += len(text.split())
+                chars += len(text)
+                seconds += duration * rate
+            if seconds >= 20 and 1.6 <= words / seconds <= 3 and 9 <= chars / seconds <= 23:
+                samples.append((words / seconds, chars / seconds))
+        except (StateError, KeyError, TypeError, ValueError, OverflowError):
+            continue
+    if len(samples) < 2:
+        return None
+    return {"provider": provider, "model": model, "voice": voice, "speed": speed, "sample_jobs": len(samples),
+            "words_per_second": round(median(w for w, _ in samples) * speed, 4),
+            "chars_per_second": round(median(c for _, c in samples) * speed, 4)}
+
+
+def script_word_rate(sections, pace):
+    """Short everyday words take less time to say than dense technical terms."""
+    texts = [s["text"] for s in sections if isinstance(s, dict) and isinstance(s.get("text"), str)]
+    words = sum(len(t.split()) for t in texts)
+    chars = sum(len(t) for t in texts)
+    base = pace["words_per_second"]
+    if words < 24 or not chars:
+        return base
+    estimate = pace["chars_per_second"] * words / chars
+    return round(max(0.8 * base, min(1.25 * base, estimate)), 4)
 
 
 def sentence_prefix(text, max_words):

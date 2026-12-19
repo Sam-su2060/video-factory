@@ -251,12 +251,14 @@ def _trim_text_to_word_budget(text: str, max_words: int) -> str:
     return sentence_prefix(text, max_words)[0]
 
 
-def _fit_sections_to_duration_budget(sections: list[dict], target_minutes: float, *, fit_history=None, phase="normalization") -> list[dict]:
+def _fit_sections_to_duration_budget(sections: list[dict], target_minutes: float, *, fit_history=None,
+                                     phase="normalization", words_per_second=None) -> list[dict]:
     if not sections:
         return sections
 
     target_seconds = _target_narration_seconds(target_minutes)
-    fitted, fit_report = fit_narration(sections, target_seconds, effective_narration_wps())
+    wps = words_per_second or effective_narration_wps()
+    fitted, fit_report = fit_narration(sections, target_seconds, wps)
     if fit_history is not None:
         fit_history.append({"phase": phase, **fit_report})
     section_budget = target_seconds / max(1, len(fitted))
@@ -265,7 +267,7 @@ def _fit_sections_to_duration_budget(sections: list[dict], target_minutes: float
         text = str(section.get("text", ""))
         # The LLM routinely lowballs duration_seconds; sizing from the actual
         # narration keeps a short claimed duration from truncating real content.
-        spoken_seconds = len(text.split()) / max(0.1, effective_narration_wps())
+        spoken_seconds = len(text.split()) / max(0.1, wps)
         duration = float(section.get("duration_seconds", section_budget))
         duration = max(8.0, min(max(duration, spoken_seconds), section_budget))
         section["duration_seconds"] = duration
@@ -290,6 +292,7 @@ def normalize_sections(
     *,
     claim_catalog=None,
     fit_history=None,
+    words_per_second=None,
     visual_focus: str = "",
     three_pilot_enabled: bool = False,
     motion_enabled: Optional[bool] = None,
@@ -438,7 +441,8 @@ def normalize_sections(
             }
         ]
 
-    sections = _fit_sections_to_duration_budget(sections, target_minutes, fit_history=fit_history)
+    sections = _fit_sections_to_duration_budget(sections, target_minutes, fit_history=fit_history,
+                                                words_per_second=words_per_second)
     sections = _apply_professional_visual_balance(
         sections,
         topic,

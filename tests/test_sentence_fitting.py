@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "video-factory/app"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from video_factory.stages.narration import (
     FITTER_VERSION, RewriteBudget, sentence_prefix, fit_narration, duration_checks, narration_projection,
+    recent_voice_pace, script_word_rate,
     narration_policy, MAX_REWRITE_INPUT_BYTES, MAX_REWRITE_OUTPUT_TOKENS, MAX_REWRITE_RESPONSE_BYTES,
 )
 from video_factory.state import digest
@@ -25,6 +26,30 @@ import test_final_text_checks as text_fixtures
 
 
 class SentenceFitTest(unittest.TestCase):
+    def test_voice_measurements_normalize_speed_and_exclude_unrelated_or_duplicate_takes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jobs = []
+            for idx, changes in enumerate(({}, {"tts_voice": "other"}, {"audio_cached": True},
+                                          {"tts_voice_consistent": False}, {"status": "failed"}, {})):
+                job = root / f"job_{idx:08x}"
+                job.mkdir()
+                jobs.append({"job_id": job.name})
+                status = dict(status="completed", tts_voice="speaker", tts_provider="kokoro",
+                              tts_model="test", tts_voice_consistent=True)
+                (job / "status.json").write_text(json.dumps({**status, **changes}))
+                speed = 1.25 if idx else 1.0
+                section = {"text": "sample " * 60, "audio_duration_seconds": 30 / speed, "tts_speed": speed}
+                (job / "props.json").write_text(json.dumps({"sections": [section]}))
+            options = dict(provider="kokoro", model="test", voice="speaker", speed=1.2)
+            self.assertIsNone(recent_voice_pace(root, jobs[:-1] + jobs[:1], **options))
+            pace = recent_voice_pace(root, jobs, **options)
+            self.assertEqual(2, pace["sample_jobs"])
+            self.assertEqual(2.4, pace["words_per_second"])
+            self.assertEqual(16.8, pace["chars_per_second"])
+            self.assertGreater(script_word_rate([{"text": "small " * 60}], pace), 2.4)
+            self.assertLess(script_word_rate([{"text": "technical " * 60}], pace), 2.4)
+
     def test_trims_only_at_complete_sentence_end_without_fabricating_punctuation(self):
         text = "A complete sentence. Another complete sentence. A trailing fragment without punctuation"
         self.assertEqual(("A complete sentence.", "sentence_prefix_trimmed"), sentence_prefix(text, 5))
@@ -177,6 +202,42 @@ class NarrationPipelineTest(unittest.TestCase):
         fixture = claim_fixtures.ServerClaimFlowTest()
         fixture.setUp()
         self.server, self.job = fixture.server, fixture.job
+
+    def test_explicit_pace_and_nonmatching_voices_use_the_selected_speed_without_history(self):
+        with (patch.dict(os.environ, {"VIDEO_FACTORY_NARRATION_WPS": "2.5"}),
+              patch.object(self.server, "recent_voice_pace") as measured):
+            for provider in ("kokoro", "edge-tts"):
+                self.assertEqual((2.0, None), self.server._script_narration_pace(
+                    Path("unused"), [], provider, "test", 0.8, cached=False, showcase=False))
+            measured.assert_not_called()
+
+    def test_measured_rate_guides_prompt_fitting_and_cached_policy(self):
+        server = self.server
+        fixture = claim_fixtures.ServerClaimFlowTest()
+        client = fixture.client({"title": "Synthetic", "sections": claim_fixtures.sections()})
+        pace = dict(provider="kokoro", model=server.KOKORO_TTS_MODEL, voice="speaker", speed=1.2,
+                    words_per_second=2.7, chars_per_second=18, sample_jobs=3)
+        with (tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp,
+              patch.dict(os.environ, {"VIDEO_FACTORY_NARRATION_WPS": ""}),
+              patch.object(server, "generate_video_blueprint", return_value=None),
+              patch.object(server, "get_script_candidates", return_value=[(client, "fixture", "fixture")]),
+              patch.object(server, "recent_voice_pace", return_value=pace) as measured,
+              patch.object(server, "synthesize_speech", side_effect=RuntimeError("fixture end"))):
+            job = self.job(Path(tmp))
+            request = json.loads((job / "request.json").read_text())
+            request.update(tts_speed=1.2, tts_voice="speaker", tts_provider="kokoro")
+            (job / "request.json").write_text(json.dumps(request))
+            server.run_pipeline(job.name, job, "Synthetic", 1, "")
+            self.assertIn("characters including spaces", str(client.chat.completions.create.call_args))
+            audit = json.loads((job / "narration_fit.json").read_text())
+            self.assertEqual(1.2, measured.call_args.kwargs["speed"])
+            self.assertEqual(pace, audit["voice_pace"])
+            self.assertEqual({2.7}, {p["words_per_second"] for p in audit["passes"]})
+            server.run_pipeline(job.name, job, "Synthetic", 1, "")
+            measured.assert_called_once()
+            report = json.loads((job / "final_text_checks.json").read_text())
+            self.assertEqual("tracked", report["narration_policy"]["fit_history_status"])
+            self.assertEqual(2.7, report["narration_policy"]["words_per_second"])
 
     def test_unapproved_rewrites_do_not_select_clients_or_call_any_provider(self):
         original = claim_fixtures.sections()
