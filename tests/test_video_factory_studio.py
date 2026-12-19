@@ -51,6 +51,47 @@ def _write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
+class StudioWorkspaceTest(unittest.TestCase):
+    def test_navigation_and_controls_have_unique_targets(self):
+        from html.parser import HTMLParser
+
+        ids, labels, routes, pages, visible = [], [], [], [], []
+
+        class Markup(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                if "id" in attrs:
+                    ids.append(attrs["id"])
+                for key in ("for", "aria-controls", "aria-labelledby", "aria-describedby"):
+                    labels.extend(attrs.get(key, "").split())
+                if "data-route" in attrs:
+                    routes.append(attrs["data-route"])
+                if "data-page" in attrs:
+                    pages.append(attrs["data-page"])
+                    if "hidden" not in attrs:
+                        visible.append(attrs["data-page"])
+
+        Markup().feed(studio.STUDIO_HTML)
+        self.assertCountEqual(pages, ["create", "topics", "videos", "style-playbook"])
+        self.assertEqual(set(pages), set(routes))
+        self.assertEqual(["create"], visible)
+        self.assertEqual(len(set(ids)), len(ids))
+        self.assertFalse(set(labels) - set(ids))
+        self.assertIn('href="/#style-playbook"', studio.STUDIO_HTML)
+
+    def test_workspace_controls_and_topic_generation(self):
+        import shutil
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node required for Studio controls")
+        result = subprocess.run(
+            [node, str(ROOT / "tests" / "studio_workspace.cjs"), str(studio.STUDIO_ASSETS_DIR / "studio.js")],
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+
+
 class VideoFactoryStudioTest(unittest.TestCase):
     def setUp(self):
         self.tmp = self.enterContext(tempfile.TemporaryDirectory(dir="/tmp/opencode"))

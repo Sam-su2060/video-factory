@@ -9,6 +9,9 @@ let pollTimer = null;
 let defaultsFormTouched = false;
 let planRevision = 0;
 let activeTopicFilter = "candidate";
+let visiblePage = "create";
+let recentJobs = [];
+let jobRequest = 0;
 let createAudiencePreset = "default";
 const topicAudienceChoices = {};
 const FALLBACK_AUDIENCE_PRESETS = [
@@ -38,7 +41,7 @@ function audienceLabelForValue(raw) {
 
 function buildAudienceBar(selectedId, onSelect) {
   const bar = el("div", { className: "aud-bar" });
-  bar.appendChild(el("span", { className: "aud-label" }, "Audience:"));
+  bar.appendChild(el("span", { className: "aud-label" }, "Audience"));
   for (const preset of getAudiencePresets()) {
     const btn = el("button", {
       type: "button",
@@ -46,8 +49,10 @@ function buildAudienceBar(selectedId, onSelect) {
       title: preset.description || preset.label
     }, preset.label);
     btn.dataset.audiencePreset = preset.id;
+    btn.setAttribute("aria-pressed", String(preset.id === selectedId));
     btn.onclick = () => {
-      for (const sibling of bar.querySelectorAll(".aud-btn")) {
+      for (const sibling of btn.parentElement.querySelectorAll(".aud-btn")) {
+        sibling.setAttribute("aria-pressed", String(sibling === btn));
         sibling.classList.toggle("active", sibling.dataset.audiencePreset === preset.id);
       }
       onSelect(preset);
@@ -94,13 +99,67 @@ function parseJobIdFromPath() {
   return m ? m[1] : "";
 }
 
+function showPage(page, path, push = true) {
+  visiblePage = page;
+  if (push && location.pathname + location.hash !== path) history.pushState(null, "", path);
+  for (const section of document.querySelectorAll("[data-page]")) section.hidden = section.dataset.page !== page;
+  for (const link of document.querySelectorAll(".nav a")) {
+    if (link.dataset.route === page) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  if (page !== "videos") document.getElementById("video-player").pause();
+  document.getElementById("studio-tools").open = false;
+  document.title = document.querySelector("[data-page]:not([hidden]) h1").textContent + " · Video Factory Studio";
+  if (push) {
+    document.getElementById("main").focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
+}
+
+function openWorkspace(page, push = true) {
+  const jobId = page === "videos" && (push ? selectedJobId : parseJobIdFromPath());
+  const path = jobId ? "/jobs/" + jobId : page === "create" ? "/" : "/#" + page;
+  showPage(page, path, push);
+  if (page === "videos") {
+    if (jobId && selectedJobData?.job_id !== jobId) selectJob(jobId, false);
+    else if (!selectedJobId && recentJobs.length) selectJob(recentJobs[0].job_id, false);
+    refreshJobs().catch(() => { document.getElementById("preview-subtitle").textContent = "Could not refresh recent jobs."; });
+  }
+}
+
+function followLocation() {
+  const hash = location.hash.slice(1);
+  openWorkspace(parseJobIdFromPath() ? "videos" : (["topics", "videos", "style-playbook"].includes(hash) ? hash : "create"), false);
+}
+
+for (const link of document.querySelectorAll("a[data-route]")) {
+  link.addEventListener("click", event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    openWorkspace(link.dataset.route);
+  });
+}
+window.addEventListener("popstate", followLocation);
+document.querySelector(".skip").onclick = event => {
+  event.preventDefault();
+  document.getElementById("main").focus();
+};
+const toolsMenu = document.getElementById("studio-tools");
+document.addEventListener("click", event => { if (!toolsMenu.contains(event.target)) toolsMenu.open = false; });
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && toolsMenu.open) {
+    toolsMenu.open = false;
+    toolsMenu.querySelector("summary").focus();
+  }
+});
+
 function buildFieldControl(spec, value) {
   const wrap = el("div");
   const lbl = el("label", { htmlFor: "def_" + spec.key }, spec.label);
   let ctrl;
   if (spec.type === "bool") {
     ctrl = el("select", { id: "def_" + spec.key });
-    ctrl.append(el("option", { value: "true" }, "true"), el("option", { value: "false" }, "false"));
+    ctrl.append(el("option", { value: "true" }, "On"), el("option", { value: "false" }, "Off"));
     ctrl.value = value ? "true" : "false";
   } else if (spec.type === "model_select") {
     ctrl = el("select", { id: "def_" + spec.key });
@@ -152,59 +211,50 @@ function buildFieldControl(spec, value) {
 }
 
 function fieldSpecs() {
-  const voices = (optionsData.voices || []).map(v => ({ value: v, label: v }));
+  const voices = (optionsData.voices || []).map(v => ({
+    value: v, label: v.replace(/^[ab][fm]_/, "").replace(/^./, c => c.toUpperCase())
+  }));
   const frameColors = optionsData.frame_colors || ["purple", "cyan", "emerald", "blue", "amber", "rose", "theme", "none"];
   const efforts = optionsData.reasoning_efforts || ["", "minimal", "low", "medium", "high", "none", "xhigh"];
   return [
     { key: "aspect_ratio", label: "Aspect Ratio", type: "select", options: [
       { value: "16:9", label: "16:9 (Landscape YouTube)" }, { value: "9:16", label: "9:16 (Vertical YouTube Short)" }
     ]},
-    { key: "target_duration_seconds", label: "Target Duration", type: "select", num: true, options: [
-      { value: 0, label: "0 (Auto)" }, { value: 45, label: "45s (Short)" }, { value: 60, label: "60s (1 min / Short)" }, { value: 90, label: "90s (1.5 min)" },
+    { key: "target_duration_seconds", label: "Duration", type: "select", num: true, options: [
+      { value: 0, label: "Auto · by topic" }, { value: 45, label: "45s (Short)" }, { value: 60, label: "60s (1 min / Short)" }, { value: 90, label: "90s (1.5 min)" },
       { value: 120, label: "120s (2 min)" }, { value: 180, label: "180s (3 min)" }, { value: 240, label: "240s (4 min)" },
       { value: 300, label: "300s (5 min)" }, { value: 420, label: "420s (7 min)" }, { value: 600, label: "600s (10 min)" }
     ]},
-    { key: "tts_voice", label: "Kokoro Voice", type: "select", options: [{ value: "", label: "Server default" }, ...voices] },
-    { key: "tts_speed", label: "Narration Speed", type: "select", floatNum: true, options: [
-      { value: 0, label: "0 (Server default)" }, { value: 0.85, label: "0.85x (Slow)" }, { value: 0.95, label: "0.95x (Relaxed)" },
+    { key: "tts_voice", label: "Kokoro voice", type: "select", options: [{ value: "", label: "Server default" }, ...voices] },
+    { key: "tts_speed", label: "Narration speed", type: "select", floatNum: true, options: [
+      { value: 0, label: "Server default" }, { value: 0.85, label: "0.85x (Slow)" }, { value: 0.95, label: "0.95x (Relaxed)" },
       { value: 1.0, label: "1.0x (Natural)" }, { value: 1.1, label: "1.1x (Crisp)" }, { value: 1.2, label: "1.2x (Energetic)" },
       { value: 1.3, label: "1.3x (Fast)" }
     ]},
-    { key: "tts_provider", label: "TTS Provider", type: "select", options: [
+    { key: "tts_provider", label: "Voice provider", type: "select", options: [
       { value: "", label: "auto (Kokoro)" }, { value: "kokoro", label: "kokoro" },
       { value: "openai", label: "openai" }, { value: "edge-tts", label: "edge-tts" }
     ]},
-    { key: "spine_template", label: "Narrative Spine", type: "select", options: (optionsData.spine_templates || []).map(v => ({ value: v, label: v || "auto" })) },
-    { key: "visual_focus", label: "Visual Focus", type: "select", options: (optionsData.visual_focus || []).map(v => ({ value: v, label: v || "auto" })) },
-    { key: "theme_palette", label: "Theme Palette", type: "select", options: (optionsData.theme_palettes || []).map(v => ({ value: v, label: v || "auto" })) },
-    { key: "frame_color", label: "Video Frame Color", type: "select", options: frameColors.map(v => ({ value: v, label: v === "purple" ? "purple (default)" : v })) },
-    { key: "script_model", label: "Script LLM Model", type: "model_select", options: (optionsData.script_models || []).map(v => ({ value: v, label: v || "server default (google/gemini-3.8-flash)" })) },
+    { key: "spine_template", label: "Story structure", type: "select", options: (optionsData.spine_templates || []).map(v => ({ value: v, label: v ? v.replaceAll("_", " ") : "Auto" })) },
+    { key: "visual_focus", label: "Visual Focus", type: "select", options: (optionsData.visual_focus || []).map(v => ({ value: v, label: v ? v.replaceAll("_", " ") : "Auto" })) },
+    { key: "theme_palette", label: "Theme Palette", type: "select", options: (optionsData.theme_palettes || []).map(v => ({ value: v, label: v ? v.replaceAll("_", " ") : "Auto" })) },
+    { key: "frame_color", label: "Video Frame Color", type: "select", options: frameColors.map(v => ({ value: v, label: v === "theme" ? "Match theme" : v })) },
+    { key: "script_model", label: "Writing model", type: "model_select", options: (optionsData.script_models || []).map(v => ({ value: v, label: v || "Server default" })) },
     { key: "reasoning_effort", label: "Reasoning Effort", type: "select", options: efforts.map(v => ({ value: v, label: v || "auto (low)" })) },
-    { key: "research_mode", label: "Web Research", type: "select", options: (optionsData.research_modes || []).map(v => ({ value: v, label: v === "auto" ? "auto (Decision Engine)" : v })) },
-    { key: "motion_mode", label: "Motion Graphics", type: "select", options: (optionsData.motion_modes || ["auto", "on", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (Decision Engine)" : v })) },
-    { key: "three_d_mode", label: "3D Architecture Scenes", type: "select", options: (optionsData.three_d_modes || ["auto", "on", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (bounded by Decision Engine)" : v })) },
-    { key: "diagram_engine", label: "Diagram Engine", type: "select", options: (optionsData.diagram_engines || ["auto", "remotion_elk", "drawio", "off"]).map(v => ({ value: v, label: v === "auto" ? "auto (Decision Engine)" : v })) },
+    { key: "research_mode", label: "Web Research", type: "select", options: (optionsData.research_modes || []).map(v => ({ value: v, label: v === "auto" ? "Auto · by topic" : v })) },
+    { key: "motion_mode", label: "Motion Graphics", type: "select", options: (optionsData.motion_modes || ["auto", "on", "off"]).map(v => ({ value: v, label: v === "auto" ? "Auto · by topic" : v })) },
+    { key: "three_d_mode", label: "3D Architecture Scenes", type: "select", options: (optionsData.three_d_modes || ["auto", "on", "off"]).map(v => ({ value: v, label: v === "auto" ? "Auto · when supported" : v })) },
+    { key: "diagram_engine", label: "Diagram Engine", type: "select", options: (optionsData.diagram_engines || ["auto", "remotion_elk", "drawio", "off"]).map(v => ({ value: v, label: v === "auto" ? "Auto · by topic" : v })) },
     { key: "thumbnail_mode", label: "Thumbnail Style", type: "select", options: (optionsData.thumbnail_modes || ["remotion_data", "metric_contrast", "blueprint_schematic", "editorial_poster", "ai_hybrid", "bold_banner", "split_vs", "remotion_template", "auto"]).map(v => ({
       value: v,
-      label: v === "remotion_data"
-        ? "remotion_data (Smart Auto — rotates data/metric/blueprint/editorial layouts, zero AI)"
-        : v === "metric_contrast"
-          ? "metric_contrast (Before vs After giant stat contrast)"
-          : v === "blueprint_schematic"
-            ? "blueprint_schematic (Architecture schematic flow card)"
-            : v === "editorial_poster"
-              ? "editorial_poster (High-contrast magazine cover + pull-quote)"
-              : v === "ai_hybrid"
-                ? "ai_hybrid (AI topic art + crisp text)"
-                : v === "bold_banner"
-                  ? "bold_banner (Giant headline + impact ribbon)"
-                  : v === "split_vs"
-                    ? "split_vs (50/50 head-to-head VS showdown)"
-                    : v === "remotion_template"
-                      ? "remotion_template (Studio vector card)"
-                      : "auto (Pick archetype by topic)"
+      label: ({
+        auto: "Auto · by topic", remotion_data: "Auto · data layouts",
+        metric_contrast: "Before and after", blueprint_schematic: "Architecture diagram",
+        editorial_poster: "Editorial poster", ai_hybrid: "AI artwork with text",
+        bold_banner: "Bold headline", split_vs: "Side-by-side comparison", remotion_template: "Studio vector card"
+      })[v] || v
     })) },
-    { key: "captions_enabled", label: "Burned-in Captions (video pixels)", type: "bool" },
+    { key: "captions_enabled", label: "Burned-in captions", type: "bool" },
     { key: "background_music", label: "Background Music", type: "bool" },
     { key: "draft", label: "Fast Draft Mode", type: "bool" },
     { key: "youtube_category_id", label: "YouTube Category ID", type: "select", options: [
@@ -215,7 +265,7 @@ function fieldSpecs() {
     { key: "caption_name", label: "Subtitle Label", type: "text" },
     { key: "upload_thumbnail", label: "Upload Thumbnail", type: "bool" },
     { key: "upload_captions", label: "Upload YouTube CC (.srt)", type: "bool" },
-    { key: "audience", label: "Target Audience", type: "text" },
+    { key: "audience", label: "Custom audience", type: "text" },
     { key: "tone", label: "Brand Tone", type: "text" },
     { key: "presenter", label: "Presenter / Channel", type: "text" },
     { key: "call_to_action", label: "Outro CTA", type: "text" },
@@ -254,28 +304,51 @@ function collectChangedOverrides() {
   return changed;
 }
 
+const quickSettings = ["target_duration_seconds", "captions_enabled", "tts_voice", "tts_speed"];
+const settingGroups = [
+  ["Story & visuals", ["spine_template", "visual_focus", "theme_palette", "frame_color", "motion_mode", "three_d_mode", "diagram_engine", "thumbnail_mode"]],
+  ["Writing & research", ["audience", "tone", "script_model", "reasoning_effort", "research_mode"]],
+  ["Audio & branding", ["tts_provider", "background_music", "presenter", "call_to_action", "description_footer"]],
+  ["Export & upload defaults", ["draft", "youtube_category_id", "caption_language", "caption_name", "upload_thumbnail", "upload_captions"]]
+];
+
 function renderSettingsSummary() {
-  const settings = { ...defaultsData, ...collectChangedOverrides() };
-  const pills = document.getElementById("defaults-summary");
-  pills.replaceChildren();
-  const items = [
-    `Format: ${settings.aspect_ratio || "16:9"}`,
-    `Duration: ${settings.target_duration_seconds ? settings.target_duration_seconds + "s" : "Auto"}`,
-    `Voice: ${settings.tts_voice || "default"} (${settings.tts_speed ? settings.tts_speed + "x" : "default"})`,
-    `Model: ${settings.script_model || "gemini-3.8-flash"} (${settings.reasoning_effort || "low"})`,
-    `Research: ${settings.research_mode || "auto"}`,
-    `Motion: ${settings.motion_mode || "auto"}`,
-    `3D: ${settings.three_d_mode || (settings.three_pilot_enabled ? "on" : "auto")}`,
-    `Diagrams: ${settings.diagram_engine || (settings.render_drawio_diagrams ? "drawio" : "auto")}`,
-    `Thumbnail: ${settings.thumbnail_mode || "remotion_data"}`,
-    `Frame: ${settings.frame_color || "purple"}`,
-    `Focus: ${settings.visual_focus || "auto"}`,
-    `Theme: ${settings.theme_palette || "auto"}`,
-    `Burned-in CC: ${settings.captions_enabled ? "on" : "off (YouTube CC only)"}`
-  ];
-  const audLbl = audienceLabelForValue(settings.audience);
-  if (audLbl) items.push(`Audience: ${audLbl}`);
-  for (const txt of items) pills.appendChild(el("span", { className: "pill" }, txt));
+  const changes = collectChangedOverrides();
+  const settings = { ...defaultsData, ...changes };
+  const short = settings.aspect_ratio === "9:16";
+  for (const button of document.querySelectorAll("[data-format]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.format === settings.aspect_ratio));
+  }
+  document.getElementById("duration-hint").textContent = settings.target_duration_seconds
+    ? "Fixed target. Actual length depends on the narration."
+    : short ? "Auto chooses 45–90 seconds for a Short." : "Auto chooses 1–10 minutes based on the topic.";
+  const preset = getAudiencePresetById(createAudiencePreset);
+  document.getElementById("audience-hint").textContent = createAudiencePreset === "default"
+    ? (settings.audience || "Studio uses your saved audience when available.")
+    : preset.description;
+  const labels = { spine_template: "Story", visual_focus: "Focus", theme_palette: "Theme", research_mode: "Research",
+    motion_mode: "Motion", three_d_mode: "3D", diagram_engine: "Diagrams" };
+  const fixed = Object.entries(labels).filter(([key]) => settings[key] && settings[key] !== "auto");
+  document.getElementById("defaults-summary").textContent = fixed.length
+    ? "Fixed · " + fixed.map(([, name]) => name).join(", ")
+    : "Story, visuals and research on Auto";
+  const shared = fieldSpecs().filter(spec => spec.key in changes && !["audience", "aspect_ratio"].includes(spec.key));
+  document.getElementById("topic-settings").textContent = shared.length
+    ? "Direct generation also uses your edits in Create for " + shared.map(spec => spec.label).join(", ") + "."
+    : "";
+  const count = Object.keys(changes).length;
+  document.getElementById("edit-state").textContent = count
+    ? `${count} change${count === 1 ? "" : "s"} · ${document.getElementById("chk-save-on-run").checked ? "Will save for future videos" : "This video only"}`
+    : "Using Studio defaults";
+}
+
+document.getElementById("chk-save-on-run").onchange = renderSettingsSummary;
+for (const button of document.querySelectorAll("[data-format]")) {
+  button.onclick = () => {
+    const select = document.getElementById("def_aspect_ratio");
+    select.value = button.dataset.format;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  };
 }
 
 function syncDurationOptions() {
@@ -283,16 +356,30 @@ function syncDurationOptions() {
   const duration = document.getElementById("def_target_duration_seconds");
   for (const opt of duration.options) {
     const sec = Number(opt.value);
-    opt.disabled = sec > 0 && (short ? sec < 45 || sec > 90 : sec < 60);
+    opt.hidden = opt.disabled = sec > 0 && (short ? sec < 45 || sec > 90 : sec < 60);
     if (opt.disabled && opt.selected) duration.value = "0";
   }
 }
 
 function renderDefaults() {
   invalidatePlan();
-  const host = document.getElementById("defaults-fields");
-  host.replaceChildren();
-  for (const spec of fieldSpecs()) host.appendChild(buildFieldControl(spec, defaultsData[spec.key]));
+  const host = document.getElementById("create-options");
+  const quick = document.getElementById("quick-fields");
+  const advanced = document.getElementById("defaults-fields");
+  const specs = new Map(fieldSpecs().map(spec => [spec.key, spec]));
+  const field = key => buildFieldControl(specs.get(key), defaultsData[key]);
+  const format = field("aspect_ratio");
+  format.hidden = true;
+  quick.replaceChildren(format, ...quickSettings.map(field));
+  advanced.replaceChildren();
+  for (const [name, keys] of settingGroups) {
+    const group = el("fieldset");
+    group.appendChild(el("legend", null, name));
+    const controls = el("div", { className: "grid-2" });
+    controls.append(...keys.map(field));
+    group.appendChild(controls);
+    advanced.appendChild(group);
+  }
   defaultsFormTouched = false;
   createAudiencePreset = "default";
   renderCreateAudienceBar();
@@ -301,6 +388,7 @@ function renderDefaults() {
   if (!host.dataset.dirtyBound) {
     host.dataset.dirtyBound = "1";
     const update = event => {
+      if (!event.target.id.startsWith("def_")) return;
       defaultsFormTouched = true;
       if (event.target.id === "def_aspect_ratio") syncDurationOptions();
       if (event.target.id === "def_audience") {
@@ -329,77 +417,107 @@ async function loadDefaults() {
   renderDefaults();
 }
 
-function renderJobList(jobs) {
+function filterRecentJobs(jobs, query) {
+  const term = query.trim().toLowerCase();
+  return jobs.filter(job => [job.topic, job.job_id, job.status].some(value =>
+    String(value || "").toLowerCase().includes(term)));
+}
+
+function renderJobList() {
   const host = document.getElementById("job-list");
+  const query = document.getElementById("job-search").value;
+  const jobs = filterRecentJobs(recentJobs, query);
+  const focusedId = host.contains(document.activeElement) && document.activeElement.dataset.job;
   host.replaceChildren();
   if (!jobs.length) {
-    host.appendChild(el("div", { className: "subtitle" }, "No jobs found yet."));
+    host.appendChild(el("div", { className: "subtitle" }, query ? "No matching videos." : "No videos yet. Create your first video to see it here."));
     return;
   }
   for (const job of jobs) {
-    const row = el("div", { className: "job-item" + (job.job_id === selectedJobId ? " active" : "") });
-    const left = el("div");
-    left.append(
-      el("div", { style: "font-weight:600;font-size:14px;" }, job.topic || "(Untitled)"),
-      el("div", { className: "job-id" }, `${job.job_id} · stage=${job.stage}`)
-    );
-    const rightBadges = el("div", { className: "row", style: "gap:6px;" });
-    if (job.aspect_ratio === "9:16") {
-      rightBadges.appendChild(el("span", { className: "badge short" }, "9:16 Short"));
-    }
-    const pillClass = job.status === "completed" ? "badge ok" : (job.status === "failed" ? "badge err" : "badge warn");
-    rightBadges.appendChild(el("span", { className: pillClass }, job.status));
-    if (job.status === "failed") {
-      const quickRetry = el("button", {
-        type: "button",
-        className: "btn warn sm",
-        title: "Retry failed job (resume)"
-      }, "↻ Retry");
-      quickRetry.onclick = (ev) => {
-        ev.stopPropagation();
-        retryJob(job.job_id, "resume");
-      };
-      rightBadges.appendChild(quickRetry);
-    }
-    row.append(left, rightBadges);
+    const row = el("button", { type: "button", className: "job-item" });
+    row.dataset.job = job.job_id;
+    if (job.job_id === selectedJobId) row.setAttribute("aria-current", "true");
+    const state = job.status === "completed" ? "ok" : job.status === "failed" ? "err" : "warn";
+    const info = el("span", { className: "row" });
+    info.append(el("span", { className: "badge " + state }, job.status),
+                el("span", { className: "subtitle" }, job.aspect_ratio === "9:16" ? "9:16 Short" : "16:9"));
+    row.append(el("strong", null, job.topic || "(Untitled)"), info, el("span", { className: "job-id" }, job.job_id));
     row.onclick = () => selectJob(job.job_id);
     host.appendChild(row);
+    if (focusedId === job.job_id) row.focus({ preventScroll: true });
   }
 }
 
+document.getElementById("job-search").addEventListener("input", renderJobList);
+
 async function refreshJobs() {
   const resp = await fetch("/api/jobs");
+  if (!resp.ok) throw new Error("Could not load videos");
   const data = await resp.json();
-  const jobs = data.jobs || [];
-  renderJobList(jobs);
-  if (!selectedJobId && jobs.length) {
-    await selectJob(jobs[0].job_id, false);
+  recentJobs = data.jobs || [];
+  renderJobList();
+  if (visiblePage === "videos" && !selectedJobId && recentJobs.length) {
+    await selectJob(recentJobs[0].job_id, false);
   }
 }
 
 async function selectJob(jobId, updateUrl = true) {
-  const prevJobId = selectedJobId;
+  const request = ++jobRequest;
+  const prevJobId = selectedJobData?.job_id;
+  const panel = document.getElementById("preview-panel");
+  const subtitle = document.getElementById("preview-subtitle");
+  if (updateUrl) {
+    showPage("videos", "/jobs/" + jobId);
+    panel.focus({ preventScroll: true });
+    if (window.matchMedia("(max-width: 800px)").matches) panel.scrollIntoView({ block: "start" });
+  }
   selectedJobId = jobId;
   if (prevJobId !== jobId) {
+    selectedJobData = null;
     uploadFormDirty = false;
+    activeVariant = "std";
+    document.getElementById("video-player").pause();
+    document.getElementById("preview-body").classList.add("hidden");
+    document.getElementById("preview-title").textContent = "Loading video…";
+    subtitle.textContent = "";
+    document.getElementById("preview-badges").replaceChildren();
     document.getElementById("upload-status").textContent = "";
     document.getElementById("thumb-status").textContent = "";
-  }
-  if (updateUrl && window.history && window.history.replaceState) {
-    window.history.replaceState(null, "", "/jobs/" + jobId);
+    document.getElementById("thumb-edit-drawer").classList.add("hidden");
+    for (const section of panel.querySelectorAll("details")) section.open = false;
+    renderJobList();
   }
   if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
-  const resp = await fetch("/api/jobs/" + encodeURIComponent(jobId));
-  if (!resp.ok) {
-    document.getElementById("preview-title").textContent = "Job Not Found";
-    document.getElementById("preview-body").classList.add("hidden");
+  let job;
+  try {
+    const resp = await fetch("/api/jobs/" + encodeURIComponent(jobId));
+    if (request !== jobRequest) return;
+    if (resp.status === 404) {
+      selectedJobData = null;
+      document.getElementById("video-player").pause();
+      document.getElementById("preview-badges").replaceChildren();
+      document.getElementById("preview-title").textContent = "Video not found";
+      subtitle.textContent = "";
+      document.getElementById("preview-body").classList.add("hidden");
+      return;
+    }
+    if (!resp.ok) throw new Error("Could not load video");
+    job = (await resp.json()).job;
+  } catch (_error) {
+    if (request !== jobRequest) return;
+    if (!selectedJobData) document.getElementById("preview-title").textContent = "Video unavailable";
+    subtitle.textContent = "Could not refresh this video. Select it again to retry.";
     return;
   }
-  const data = await resp.json();
-  const job = data.job;
+  if (request !== jobRequest) return;
   document.getElementById("preview-title").textContent = job.topic || job.job_id;
-  document.getElementById("preview-subtitle").textContent =
-    `${job.job_id} · status=${job.status} · stage=${job.stage} · measured=${job.measured_duration_seconds || "?"}s / target=${job.requested_duration_seconds || "auto"}s`;
+  subtitle.textContent = [
+    job.job_id, job.stage && job.stage !== job.status && job.stage.replaceAll("_", " "),
+    job.measured_duration_seconds && `${job.measured_duration_seconds}s recorded`,
+    job.requested_duration_seconds && `${job.requested_duration_seconds}s target`
+  ].filter(Boolean).join(" · ");
+  document.getElementById("quality-summary").textContent =
+    job.av_review_status ? "AV review · " + job.av_review_status : "";
 
   const badges = document.getElementById("preview-badges");
   badges.replaceChildren(el("span", {
@@ -408,32 +526,35 @@ async function selectJob(jobId, updateUrl = true) {
   if (job.aspect_ratio === "9:16") {
     badges.appendChild(el("span", { className: "badge short" }, "9:16 Short"));
   }
-  if (job.delivery && job.delivery.youtube && job.delivery.youtube.video_id) {
+  const deliveryLink = safeHttpUrl(job.delivery?.youtube?.url);
+  if (deliveryLink && job.delivery.youtube.video_id) {
     badges.appendChild(el("a", {
       className: "badge ok",
-      href: job.delivery.youtube.url,
+      href: deliveryLink,
       target: "_blank",
       rel: "noopener"
     }, "YouTube: " + job.delivery.youtube.video_id));
   }
 
   document.getElementById("preview-body").classList.remove("hidden");
+  document.getElementById("thumbnail-tools").hidden = job.status !== "completed";
+  document.getElementById("upload-tools").hidden = job.status !== "completed";
   const qcPills = document.getElementById("qc-pills");
   qcPills.replaceChildren(
-    el("span", { className: "pill" }, "visual: " + job.qc.quality_diagnostic_status),
-    el("span", { className: "pill" }, "mix: " + job.qc.mix_diagnostic_status),
-    el("span", { className: "pill" }, "text: " + job.qc.final_text_check_status),
-    el("span", { className: "pill" }, "upload_qc: " + job.qc.upload_qc_status),
-    el("span", { className: "pill" }, "burned-in: " + (job.captions_enabled ? "on" : "off")),
-    el("span", { className: "pill" }, "cc_srt: " + (job.artifacts.subtitles_ready ? "ready" : "none")),
-    el("span", { className: "pill" }, "frame: " + (job.frame_color || "purple")),
-    el("span", { className: "pill" }, "3d: " + (job.three_scene_rendered ? "rendered" : (job.three_pilot_enabled ? "requested (skipped)" : "off")))
+    el("span", { className: "pill" }, "Visuals · " + job.qc.quality_diagnostic_status),
+    el("span", { className: "pill" }, "Audio mix · " + job.qc.mix_diagnostic_status),
+    el("span", { className: "pill" }, "Text · " + job.qc.final_text_check_status),
+    el("span", { className: "pill" }, "Upload checks · " + job.qc.upload_qc_status),
+    el("span", { className: "pill" }, "Burned-in captions · " + (job.captions_enabled ? "on" : "off")),
+    el("span", { className: "pill" }, "Subtitles · " + (job.artifacts.subtitles_ready ? "ready" : "none")),
+    el("span", { className: "pill" }, "Frame · " + (job.frame_color || "purple")),
+    el("span", { className: "pill" }, "3D · " + (job.three_scene_rendered ? "rendered" : (job.three_pilot_enabled ? "requested (skipped)" : "off")))
   );
   if (job.visual_focus) {
-    qcPills.appendChild(el("span", { className: "pill" }, "focus: " + job.visual_focus));
+    qcPills.appendChild(el("span", { className: "pill" }, "Focus · " + job.visual_focus));
   }
   if (job.audience) {
-    qcPills.appendChild(el("span", { className: "pill" }, "audience: " + audienceLabelForValue(job.audience)));
+    qcPills.appendChild(el("span", { className: "pill" }, "Audience · " + audienceLabelForValue(job.audience)));
   }
   renderPlan(document.getElementById("job-plan"), job.decision_plan, false);
   if (job.local_alignment) {
@@ -442,11 +563,11 @@ async function selectJob(jobId, updateUrl = true) {
   }
   if (job.av_review_status) qcPills.appendChild(el("span", { className: "pill" }, "AV review · " + job.av_review_status));
   if (job.script_model) {
-    qcPills.appendChild(el("span", { className: "pill" }, "model: " + job.script_model + (job.reasoning_effort ? " (" + job.reasoning_effort + ")" : "")));
+    qcPills.appendChild(el("span", { className: "pill" }, "Model · " + job.script_model + (job.reasoning_effort ? " (" + job.reasoning_effort + ")" : "")));
   }
   if (job.verification && job.verification.status) {
     const v = job.verification;
-    qcPills.appendChild(el("span", { className: "pill" }, "verify: " + v.status + " (" + v.remaining_errors + " err, " + v.attempts + " tries)"));
+    qcPills.appendChild(el("span", { className: "pill" }, "Verification · " + v.status + " (" + v.remaining_errors + " err, " + v.attempts + " tries)"));
   }
 
   selectedJobData = job;
@@ -531,11 +652,9 @@ async function selectJob(jobId, updateUrl = true) {
   regenBtn.classList.toggle("hidden", !canRegenerate);
   retryBtn.disabled = !isFailed;
   regenBtn.disabled = !canRegenerate;
-  document.getElementById("btn-banner-retry").disabled = !isFailed;
-  document.getElementById("btn-banner-regenerate").disabled = !isFailed;
   if (isFailed) {
-    errTitle.textContent = `Job Failed at stage=${job.stage || "unknown"} (${job.job_id})`;
-    errMsg.textContent = job.error || "Pipeline failed without a recorded error string; check the execution log below.";
+    errTitle.textContent = job.stage ? "Stopped during " + job.stage.replaceAll("_", " ") : "Generation stopped";
+    errMsg.textContent = job.error || "Check the execution log for details.";
     errBanner.classList.remove("hidden");
   } else {
     errBanner.classList.add("hidden");
@@ -543,6 +662,12 @@ async function selectJob(jobId, updateUrl = true) {
   renderJobEvents(job.job_id, job.events || [], isFailed && prevJobId !== jobId);
 
   const player = document.getElementById("video-player");
+  player.hidden = !(job.status === "completed" && job.artifacts.video_ready);
+  for (const variant of ["std", "yt"]) {
+    const btn = document.getElementById("btn-variant-" + variant);
+    btn.hidden = player.hidden || !job.artifacts.youtube_video_ready;
+    btn.setAttribute("aria-pressed", String(variant === activeVariant));
+  }
   player.classList.toggle("shorts-player", job.aspect_ratio === "9:16");
   const createShortBtn = document.getElementById("btn-create-short");
   const shortStatusEl = document.getElementById("short-create-status");
@@ -636,7 +761,8 @@ async function selectJob(jobId, updateUrl = true) {
 }
 
 document.getElementById("btn-toggle-defaults").onclick = () => {
-  document.getElementById("defaults-drawer").classList.toggle("hidden");
+  const closed = document.getElementById("defaults-drawer").classList.toggle("hidden");
+  document.getElementById("btn-toggle-defaults").setAttribute("aria-expanded", String(!closed));
 };
 document.getElementById("btn-save-defaults").onclick = async () => {
   const statusEl = document.getElementById("defaults-status");
@@ -650,12 +776,14 @@ document.getElementById("btn-save-defaults").onclick = async () => {
   statusEl.textContent = "Saved!";
 };
 document.getElementById("btn-reset-defaults").onclick = async () => {
+  if (!window.confirm("Replace your saved Studio settings with the built-in defaults?")) return;
   const statusEl = document.getElementById("defaults-status");
   const resp = await fetch("/api/defaults/reset", { method: "POST", headers: STUDIO_HEADERS, body: "{}" });
   const data = await resp.json();
   if (!resp.ok) { statusEl.textContent = "Error: " + (data.error || resp.status); return; }
   defaultsData = data.defaults || {};
   renderDefaults();
+  document.getElementById("defaults-badge").textContent = "Defaults: built-in";
   statusEl.textContent = "Reset to built-in defaults";
 };
 function createBrief() {
@@ -718,7 +846,7 @@ function renderPlan(host, plan, preview) {
   }
 }
 
-async function previewPlan() {
+async function previewPlan(scrollToPlan = true) {
   const host = document.getElementById("plan-preview");
   const revision = ++planRevision;
   const payload = createBrief();
@@ -731,6 +859,10 @@ async function previewPlan() {
     if (revision !== planRevision) return;
     if (!resp.ok) { host.textContent = "Check your settings · " + (data.error || resp.status); return; }
     renderPlan(host, data.decision_plan, true);
+    if (scrollToPlan && visiblePage === "create") {
+      const actions = document.querySelector(".create-actions");
+      if (actions.getBoundingClientRect().bottom > window.innerHeight) host.scrollIntoView({ block: "start" });
+    }
   } catch (_err) {
     if (revision === planRevision) host.textContent = "Plan unavailable. Try again when Studio reconnects.";
   }
@@ -739,20 +871,28 @@ async function previewPlan() {
 for (const id of ["topic-input", "keypoints-input"]) {
   document.getElementById(id).addEventListener("input", invalidatePlan);
 }
-document.getElementById("btn-preview-plan").onclick = previewPlan;
+document.getElementById("btn-preview-plan").onclick = () => previewPlan();
 document.getElementById("btn-generate").onclick = async () => {
   const statusEl = document.getElementById("create-status");
   const payload = createBrief();
   if (!payload.topic) { statusEl.textContent = "Enter a video topic first."; return; }
   statusEl.textContent = "Starting job via n8n...";
   payload.save_as_defaults = document.getElementById("chk-save-on-run").checked;
-  const resp = await fetch("/api/jobs/start", { method: "POST", headers: STUDIO_HEADERS, body: JSON.stringify(payload) });
-  const data = await resp.json();
-  if (!resp.ok) { statusEl.textContent = "Start failed: " + (data.error || resp.status); return; }
-  if (data.saved_defaults) await loadDefaults();
-  statusEl.textContent = `Started ${data.job_id || "job"}!`;
-  await refreshJobs();
-  if (data.job_id) await selectJob(data.job_id);
+  const button = document.getElementById("btn-generate");
+  button.disabled = true;
+  try {
+    const resp = await fetch("/api/jobs/start", { method: "POST", headers: STUDIO_HEADERS, body: JSON.stringify(payload) });
+    const data = await resp.json();
+    if (!resp.ok) { statusEl.textContent = "Start failed · " + (data.error || resp.status); return; }
+    statusEl.textContent = `Started ${data.job_id || "job"}.`;
+    if (data.saved_defaults) await loadDefaults();
+    if (data.job_id) await selectJob(data.job_id);
+    await refreshJobs();
+  } catch (_error) {
+    statusEl.textContent = "Could not confirm the current status. Check Videos before trying again.";
+  } finally {
+    button.disabled = false;
+  }
 };
 for (const id of ["yt-edit-title", "yt-edit-desc", "yt-edit-tags", "yt-edit-category", "yt-edit-cap-lang", "yt-edit-cap-name", "yt-chk-thumb", "yt-chk-captions", "yt-chk-kids"]) {
   const node = document.getElementById(id);
@@ -780,7 +920,8 @@ document.getElementById("btn-toggle-thumb-edit").onclick = () => {
   document.getElementById("thumb-edit-drawer").classList.toggle("hidden");
 };
 async function runThumbnailRegenerate(payload) {
-  if (!selectedJobId) return;
+  const jobId = selectedJobId;
+  if (!jobId) return;
   const statusEl = document.getElementById("thumb-status");
   const btnQuick = document.getElementById("btn-regen-thumb");
   const btnCustom = document.getElementById("btn-regen-thumb-custom");
@@ -788,12 +929,13 @@ async function runThumbnailRegenerate(payload) {
   btnCustom.disabled = true;
   statusEl.textContent = "Generating topic thumbnail...";
   try {
-    const resp = await fetch(`/api/jobs/${encodeURIComponent(selectedJobId)}/thumbnail/regenerate`, {
+    const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/thumbnail/regenerate`, {
       method: "POST",
       headers: STUDIO_HEADERS,
       body: JSON.stringify(payload)
     });
     const data = await resp.json();
+    if (selectedJobId !== jobId) return;
     if (!resp.ok) {
       statusEl.textContent = `Thumbnail error (${resp.status}): ${data.error || data.detail || "unknown"}`;
       return;
@@ -805,9 +947,10 @@ async function runThumbnailRegenerate(payload) {
       : `Thumbnail regenerated (${meta.mode || "remotion_data"}${kb ? ", " + kb : ""})!`;
     await selectJob(selectedJobId, false);
   } catch (_err) {
+    if (selectedJobId !== jobId) return;
     statusEl.textContent = "Thumbnail regeneration request failed.";
   } finally {
-    if (selectedJobData && selectedJobData.status === "completed") {
+    if (selectedJobData?.job_id === jobId && selectedJobData.status === "completed") {
       btnQuick.disabled = false;
       btnCustom.disabled = false;
     }
@@ -839,7 +982,8 @@ document.getElementById("btn-regen-thumb-custom").onclick = () => {
   runThumbnailRegenerate(payload);
 };
 document.getElementById("btn-upload-yt").onclick = async () => {
-  if (!selectedJobId) return;
+  const jobId = selectedJobId;
+  if (!jobId) return;
   const title = document.getElementById("yt-edit-title").value.trim();
   if (!title) {
     document.getElementById("upload-status").textContent = "Enter a YouTube title before uploading.";
@@ -861,7 +1005,7 @@ document.getElementById("btn-upload-yt").onclick = async () => {
   btn.disabled = true;
   statusEl.textContent = dryRun ? "Running dry-run upload validation via n8n..." : "Uploading video as PRIVATE via n8n...";
   try {
-    const resp = await fetch(`/api/jobs/${encodeURIComponent(selectedJobId)}/upload`, {
+    const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/upload`, {
       method: "POST",
       headers: STUDIO_HEADERS,
       body: JSON.stringify({
@@ -880,6 +1024,7 @@ document.getElementById("btn-upload-yt").onclick = async () => {
       })
     });
     const data = await resp.json();
+    if (selectedJobId !== jobId) return;
     if (!resp.ok) {
       if (data.video_id) {
         const att = data.attachments || {};
@@ -908,20 +1053,34 @@ document.getElementById("btn-upload-yt").onclick = async () => {
     statusEl.textContent = data.video_id ? `Uploaded Private: ${data.url}${attSuffix}` : "Upload request completed.";
     await selectJob(selectedJobId, false);
   } catch (_err) {
+    if (selectedJobId !== jobId) return;
     statusEl.textContent = "Upload request failed (network/timeout).";
   } finally {
-    if (selectedJobData && selectedJobData.status === "completed") btn.disabled = false;
+    if (selectedJobData?.job_id === jobId && selectedJobData.status === "completed") btn.disabled = false;
   }
 };
 document.getElementById("btn-tg-test").onclick = async () => {
-  const statusEl = document.getElementById("create-status");
-  const resp = await fetch("/api/telegram/test", { method: "POST", headers: STUDIO_HEADERS, body: "{}" });
-  const data = await resp.json();
-  statusEl.textContent = resp.ok && data.sent ? "Telegram test message sent!" : `Telegram test: ${data.error || data.reason || resp.status}`;
+  const statusEl = document.getElementById("tg-badge");
+  try {
+    const resp = await fetch("/api/telegram/test", { method: "POST", headers: STUDIO_HEADERS, body: "{}" });
+    const data = await resp.json();
+    statusEl.textContent = resp.ok && data.sent ? "Test message sent" : `Telegram · ${data.error || data.reason || resp.status}`;
+    statusEl.className = "badge " + (resp.ok && data.sent ? "ok" : "warn");
+  } catch (_error) {
+    statusEl.textContent = "Telegram test failed";
+    statusEl.className = "badge err";
+  }
 };
 document.getElementById("btn-variant-std").onclick = () => { activeVariant = "std"; if (selectedJobId) selectJob(selectedJobId, false); };
 document.getElementById("btn-variant-yt").onclick = () => { activeVariant = "yt"; if (selectedJobId) selectJob(selectedJobId, false); };
-document.getElementById("btn-refresh-jobs").onclick = () => refreshJobs().catch(() => {});
+document.getElementById("btn-refresh-jobs").onclick = async () => {
+  try {
+    await refreshJobs();
+    if (selectedJobId) await selectJob(selectedJobId, false);
+  } catch (_err) {
+    document.getElementById("preview-subtitle").textContent = "Could not refresh recent jobs.";
+  }
+};
 
 function renderJobEvents(jobId, events, autoOpen = false) {
   const detailsEl = document.getElementById("job-log-details");
@@ -929,7 +1088,7 @@ function renderJobEvents(jobId, events, autoOpen = false) {
   const hintEl = document.getElementById("job-log-hint");
   const linesEl = document.getElementById("job-log-lines");
   const list = Array.isArray(events) ? events : [];
-  summaryEl.textContent = `Execution Log [${jobId}] (${list.length} events)`;
+  summaryEl.textContent = `Execution log · ${list.length} event${list.length === 1 ? "" : "s"}`;
   hintEl.textContent = `journalctl -u video-factory -u n8n-bridge -u video-factory-studio | grep ${jobId}`;
   linesEl.replaceChildren();
   if (!list.length) {
@@ -952,8 +1111,6 @@ async function retryJob(jobId, mode = "resume") {
   const btns = [
     document.getElementById("btn-retry-job"),
     document.getElementById("btn-regenerate-job"),
-    document.getElementById("btn-banner-retry"),
-    document.getElementById("btn-banner-regenerate")
   ].filter((b) => b && !b.classList.contains("hidden"));
   btns.forEach((b) => { b.disabled = true; });
   statusEl.textContent = mode === "regenerate"
@@ -967,6 +1124,7 @@ async function retryJob(jobId, mode = "resume") {
       body: JSON.stringify({ mode })
     });
     const data = await resp.json();
+    if (selectedJobId !== jobId) return;
     if (!resp.ok) {
       statusEl.textContent = `Retry failed: ${data.error || data.detail || resp.status}`;
       btns.forEach((b) => { b.disabled = false; });
@@ -977,8 +1135,9 @@ async function retryJob(jobId, mode = "resume") {
       ? `Queued fresh job ${targetId}!`
       : `Requeued ${targetId} — worker resumed.`;
     await refreshJobs();
-    await selectJob(targetId);
+    if (selectedJobId === jobId && visiblePage === "videos") await selectJob(targetId);
   } catch (_err) {
+    if (selectedJobId !== jobId) return;
     statusEl.textContent = "Retry request failed (network error).";
     btns.forEach((b) => { b.disabled = false; });
   }
@@ -986,31 +1145,32 @@ async function retryJob(jobId, mode = "resume") {
 
 document.getElementById("btn-retry-job").onclick = () => retryJob(selectedJobId, "resume");
 document.getElementById("btn-regenerate-job").onclick = () => retryJob(selectedJobId, "regenerate");
-document.getElementById("btn-banner-retry").onclick = () => retryJob(selectedJobId, "resume");
-document.getElementById("btn-banner-regenerate").onclick = () => retryJob(selectedJobId, "regenerate");
 document.getElementById("btn-refresh-log").onclick = async (ev) => {
   ev.preventDefault();
   ev.stopPropagation();
   if (!selectedJobId) return;
-  const resp = await fetch(`/api/jobs/${encodeURIComponent(selectedJobId)}/logs`);
+  const jobId = selectedJobId;
+  const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/logs`);
   if (!resp.ok) return;
   const data = await resp.json();
-  renderJobEvents(selectedJobId, data.events || [], true);
+  if (selectedJobId === jobId) renderJobEvents(jobId, data.events || [], true);
 };
 document.getElementById("btn-create-short").onclick = async () => {
-  if (!selectedJobId) return;
+  const jobId = selectedJobId;
+  if (!jobId) return;
   const btn = document.getElementById("btn-create-short");
   const statusEl = document.getElementById("short-create-status");
   btn.disabled = true;
   statusEl.textContent = `Queuing 9:16 Short from ${selectedJobId}...`;
   statusEl.classList.remove("hidden");
   try {
-    const resp = await fetch(`/api/jobs/${encodeURIComponent(selectedJobId)}/short`, {
+    const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/short`, {
       method: "POST",
       headers: STUDIO_HEADERS,
       body: JSON.stringify({})
     });
     const data = await resp.json();
+    if (selectedJobId !== jobId) return;
     if (!resp.ok) {
       statusEl.textContent = "Create Short failed: " + (data.error || data.detail || resp.status);
       btn.disabled = false;
@@ -1018,8 +1178,9 @@ document.getElementById("btn-create-short").onclick = async () => {
     }
     statusEl.textContent = `Queued Short ${data.job_id || "job"} (9:16)!`;
     await refreshJobs();
-    if (data.job_id) await selectJob(data.job_id);
+    if (data.job_id && selectedJobId === jobId && visiblePage === "videos") await selectJob(data.job_id);
   } catch (_err) {
+    if (selectedJobId !== jobId) return;
     statusEl.textContent = "Create Short request failed.";
     btn.disabled = false;
   }
@@ -1028,14 +1189,18 @@ document.getElementById("btn-create-short").onclick = async () => {
 function renderTopicList(topics, counts, lastRun) {
   const badge = document.getElementById("topics-count-badge");
   const pending = (counts && typeof counts.candidate === "number") ? counts.candidate : 0;
+  const count = document.getElementById("nav-topics-count");
+  count.textContent = String(pending);
+  count.hidden = pending === 0;
   badge.textContent = `${pending} pending`;
   badge.className = "badge " + (pending > 0 ? "ok" : "");
 
   const metaEl = document.getElementById("topics-run-meta");
   if (lastRun && lastRun.created_at) {
-    metaEl.textContent = `Last scout: ${lastRun.created_at} · scanned ${lastRun.fetched_count} · novel ${lastRun.deduped_count} · saved ${lastRun.saved_count}`;
+    const time = String(lastRun.created_at).replace("T", " ").replace("Z", " UTC");
+    metaEl.textContent = `Last scout · ${time} · ${lastRun.fetched_count} scanned · ${lastRun.saved_count} saved`;
   } else {
-    metaEl.textContent = "No scout runs recorded yet. Click Scout Now or run the scheduled n8n scout.";
+    metaEl.textContent = "Select Scout Now to find your first topics.";
   }
 
   const host = document.getElementById("topic-list");
@@ -1079,10 +1244,10 @@ function renderTopicList(topics, counts, lastRun) {
     const initialAud = topicAudienceChoices[t.topic_id] || "default";
     const topRow = el("div", { className: "row", style: "justify-content:space-between;align-items:flex-start;" });
     const titleWrap = el("div", { style: "flex:1;min-width:200px;" });
-    const titleEl = el("div", { style: "font-weight:700;font-size:14px;" }, "");
+    const titleEl = el("h2");
     titleWrap.append(
       titleEl,
-      el("div", { className: "job-id" }, `${t.canonical_entity || ""} · ${t.angle || ""} · ${t.request_category || ""} · status=${t.status}`)
+      el("div", { className: "job-id" }, [t.request_category, t.status].filter(Boolean).join(" · ").replaceAll("_", " "))
     );
     const pillRow = el("div", { className: "row" });
     const publicPill = el("span", { className: "pill hidden", style: "background:rgba(16,185,129,0.18);border-color:rgba(16,185,129,0.45);color:#6ee7b7;" }, "Public angle");
@@ -1121,9 +1286,10 @@ function renderTopicList(topics, counts, lastRun) {
       for (const src of t.source_urls.slice(0, 4)) {
         const href = safeHttpUrl(src && src.url);
         if (!href) continue;
-        const label = (src.source || "source") + (src.title ? ": " + String(src.title).slice(0, 34) : "");
+        const sourceName = { hn_ai: "Hacker News", github_trending: "GitHub", arxiv: "arXiv" }[src.source];
+        const label = sourceName || String(src.source || "Source").replaceAll("_", " ");
         linksRow.appendChild(el("a", {
-          className: "topic-source-link",
+          className: "topic-source-link", title: src.title || href,
           href,
           target: "_blank",
           rel: "noopener noreferrer",
@@ -1156,7 +1322,7 @@ function renderTopicList(topics, counts, lastRun) {
 
     const loadBtn = el("button", {
       type: "button",
-      className: "btn secondary sm",
+      className: "btn primary sm",
       title: "Copy topic, key points, and audience preset into the Create Video form to edit before generating",
     }, "Load in Form");
     loadBtn.onclick = () => {
@@ -1173,13 +1339,14 @@ function renderTopicList(topics, counts, lastRun) {
       }
       renderCreateAudienceBar();
       renderSettingsSummary();
-      previewPlan();
+      openWorkspace("create");
+      previewPlan(false);
       const createStatus = document.getElementById("create-status");
       if (createStatus) {
-        createStatus.textContent = `Loaded topic "${framing.title.slice(0, 72)}" into form — adjust prompt, key points, or defaults and click Generate Video.`;
+        createStatus.textContent = "Topic loaded. You can edit the brief and preview the plan again.";
       }
       document.getElementById("topic-input").focus();
-      window.scrollTo({ top: 0, behavior: "smooth" });
+
     };
 
     const appendShortBtn = () => {
@@ -1199,15 +1366,15 @@ function renderTopicList(topics, counts, lastRun) {
     };
 
     if (canGenerate) {
-      const genBtn = el("button", { type: "button", className: "btn primary sm" }, isLongFailed ? "Retry Video" : "Generate Video");
+      const genBtn = el("button", { type: "button", className: "btn secondary sm" }, isLongFailed ? "Retry Video" : "Generate Video");
       genBtn.onclick = () => generateFromTopic(t.topic_id, genBtn, topicAudienceChoices[t.topic_id] || "default", "16:9", false);
       const snoozeBtn = el("button", { type: "button", className: "btn secondary sm" }, "Snooze 14d");
       snoozeBtn.onclick = () => topicAction(t.topic_id, "snooze", 14);
       const dismissBtn = el("button", { type: "button", className: "btn secondary sm" }, "Dismiss");
       dismissBtn.onclick = () => topicAction(t.topic_id, "dismiss");
-      btnRow.append(genBtn);
+      btnRow.append(loadBtn, genBtn);
       appendShortBtn();
-      btnRow.append(loadBtn, snoozeBtn, dismissBtn);
+      btnRow.append(snoozeBtn, dismissBtn);
     } else if (isLongRendered) {
       const regenBtn = el("button", {
         type: "button",
@@ -1294,7 +1461,10 @@ async function generateFromTopic(topicId, btnEl, audiencePresetId = "default", a
     ? `Starting fresh ${targetLabel} regeneration for ${topicId}${audSuffix}...`
     : `Starting ${targetLabel} generation for ${topicId}${audSuffix}...`;
   try {
-    const overrides = { ...collectChangedOverrides() };
+    const overrides = collectChangedOverrides();
+    // The card has its own audience and format. Do not inherit those from an unrelated draft.
+    delete overrides.audience;
+    delete overrides.aspect_ratio;
     if ((isShort && overrides.target_duration_seconds > 90) || (!isShort && overrides.target_duration_seconds < 60)) {
       overrides.target_duration_seconds = 0;
     }
@@ -1367,7 +1537,7 @@ function renderStylePlaybook(data) {
   const counts = (data && data.counts) || {};
   const activeCount = Number(counts.active || 0) + Number(counts.pinned || 0);
   const candCount = Number(counts.candidate || 0);
-  badgeEl.textContent = `${activeCount} active · ${candCount} pending`;
+  badgeEl.textContent = `${activeCount} approved · ${candCount} pending`;
 
   const settings = (data && data.settings) || {};
   const guidance = document.getElementById("chk-style-guidance");
@@ -1375,6 +1545,7 @@ function renderStylePlaybook(data) {
     guidance.checked = settings.guidance_enabled;
     guidance.disabled = false;
   }
+  document.getElementById("approval-summary").textContent = settings.auto_activate_enabled ? "Automatic" : "Manual review";
   document.getElementById("chk-style-auto-activate").checked = Boolean(settings.auto_activate_enabled);
   if (settings.auto_activate_threshold) {
     document.getElementById("inp-style-threshold").value = String(settings.auto_activate_threshold);
@@ -1389,12 +1560,12 @@ function renderStylePlaybook(data) {
   if (lastRun) {
     const runTs = String(lastRun.created_at || "").replace("T", " ").replace("Z", " UTC");
     metaEl.textContent =
-      `Last scout: ${runTs} · ${lastRun.channels_checked || 0} ch / ${lastRun.videos_analyzed || 0} videos · ` +
-      `${lastRun.outliers_found || 0} outliers · ${lastRun.quota_units_used || 0} quota units · ${freshObs} fresh obs (<=29d TTL)`;
+      `Last scout · ${runTs} · ${lastRun.channels_checked || 0} channels · ${lastRun.videos_analyzed || 0} videos · ` +
+      `${lastRun.outliers_found || 0} outliers · ${lastRun.quota_units_used || 0} quota units · ${freshObs} recent observations`;
   } else {
     metaEl.textContent = apiReady
-      ? `No style scout runs yet · ${Number((data && data.watchlist_count) || 0)} watchlist channels ready (API-only, <=29d TTL).`
-      : "Provision YOUTUBE_API_KEY in BWS to enable live YouTube Style Scout runs (zero yt-dlp).";
+      ? `No style scout runs yet · ${Number((data && data.watchlist_count) || 0)} reference channels.`
+      : "Scouting needs a configured YouTube API key. Saved patterns are still available.";
   }
 
   const patterns = (data && Array.isArray(data.patterns)) ? data.patterns : [];
@@ -1419,9 +1590,9 @@ function renderStylePlaybook(data) {
     for (const [label, cls] of [
       [pat.status || "candidate", pat.status === "pinned" || pat.status === "active" ? "ok" : (pat.status === "disabled" ? "err" : "warn")],
       [pat.scope || "style", ""],
-      [pat.request_category || "*", ""],
-      [`conf ${pat.confidence || 0}`, ""],
-      [`n=${pat.sample_size || 0}`, ""],
+      [!pat.request_category || pat.request_category === "*" ? "All topics" : pat.request_category.replaceAll("_", " "), ""],
+      [`${pat.confidence || 0}% confidence`, ""],
+      [`${pat.sample_size || 0} sample${pat.sample_size === 1 ? "" : "s"}`, ""],
     ]) {
       const b = document.createElement("span");
       b.className = "badge" + (cls ? " " + cls : "");
@@ -1470,7 +1641,7 @@ function renderStylePlaybook(data) {
     actions.style.marginTop = "8px";
     actions.style.gap = "6px";
     for (const [act, lbl, btnCls] of [
-      ["approve", "Approve", "btn primary sm"],
+      ["approve", pat.status === "pinned" ? "Unpin" : "Approve", pat.status === "candidate" ? "btn primary sm" : "btn secondary sm"],
       ["pin", "Pin", "btn secondary sm"],
       ["disable", "Disable", "btn secondary sm"],
     ]) {
@@ -1643,7 +1814,7 @@ async function runStyleScout() {
   const statusEl = document.getElementById("style-status");
   const btn = document.getElementById("btn-scout-style");
   btn.disabled = true;
-  statusEl.textContent = "Scouting YouTube watchlist outliers (API-only, local ffmpeg+tesseract)...";
+  statusEl.textContent = "Looking for standout videos on your reference channels…";
   try {
     const resp = await fetch("/api/style/scout", {
       method: "POST",
@@ -1728,8 +1899,8 @@ async function saveStyleSettings() {
       return;
     }
     statusEl.textContent = enabled
-      ? `Auto-activation enabled (>= ${data.settings.auto_activate_threshold}, n>=${data.settings.auto_activate_min_samples}).`
-      : "Manual review mode enabled (new patterns require Approve).";
+      ? `Automatic approval requires ${data.settings.auto_activate_threshold}% confidence and at least ${data.settings.auto_activate_min_samples} samples.`
+      : "New patterns now need your approval.";
     await refreshStylePlaybook();
   } catch (_err) {
     statusEl.textContent = "Failed to save style policy.";
@@ -1783,8 +1954,6 @@ document.getElementById("btn-watchlist-reset").onclick = () => watchlistAction("
 
 (async function boot() {
   await loadDefaults();
-  const initialJob = parseJobIdFromPath();
-  if (initialJob) selectedJobId = initialJob;
-  await Promise.all([refreshJobs(), refreshTopics().catch(() => {}), refreshStylePlaybook().catch(() => {})]);
-  if (initialJob) await selectJob(initialJob, false);
+  followLocation();
+  await Promise.all([refreshTopics(), refreshStylePlaybook()]);
 })().catch(() => { document.getElementById("studio-meta").textContent = "Failed to load Studio API"; });

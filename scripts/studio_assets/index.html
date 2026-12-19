@@ -11,337 +11,374 @@
 /*__STUDIO_CSS__*/</style>
 </head>
 <body>
-<div class="wrap">
-  <div class="header">
-    <div class="app-brand">
-      <img class="app-icon" src="/favicon.svg" alt="Video Factory Studio icon">
-      <div>
-        <h1 class="title">Video Factory Studio</h1>
-        <div class="subtitle" id="studio-meta">Tailnet control plane · Topic-first creation, persistent defaults, full-res preview &amp; private YouTube upload</div>
+<a class="skip" href="#main">Skip to workspace</a>
+<header class="header">
+  <div class="bar">
+    <a class="app-brand" href="/" data-route="create">
+      <img class="app-icon" src="/favicon.svg" alt="">
+      <span>Video Factory <b>Studio</b></span>
+    </a>
+    <nav class="nav" aria-label="Studio">
+      <a href="/" data-route="create" aria-current="page"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4-1L20 7a2 2 0 0 0-3-3L5 16l-1 4z M14 7l3 3"/></svg> Create</a>
+      <a href="/#topics" data-route="topics"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-9 M14 6h7v7"/></svg> Topics <span id="nav-topics-count" class="counter" hidden></span></a>
+      <a href="/#videos" data-route="videos"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z M10 9l5 3-5 3z"/></svg> Videos</a>
+      <a href="/#style-playbook" data-route="style-playbook"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h7v7H3z M14 4h7v4h-7z M3 15h7v5H3z M14 12h7v8h-7z"/></svg> <span>YouTube style</span></a>
+    </nav>
+    <details class="tools" id="studio-tools">
+      <summary><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3m4 0h9 M4 17h9m4 0h3 M7 5h4v4H7z M13 15h4v4h-4z"/></svg> Tools</summary>
+      <div class="tools-body">
+        <span id="defaults-badge">Loading defaults…</span>
+        <a id="kokoro-link" href="#" target="_blank" rel="noopener">Kokoro Voice Gallery ↗</a>
+        <span class="badge" id="tg-badge">Checking Telegram…</span>
+        <button type="button" class="btn secondary sm" id="btn-tg-test">Test Telegram</button>
       </div>
-    </div>
-    <div class="badges">
-      <span class="badge" id="defaults-badge">Defaults: loading</span>
-      <span class="badge warn" id="tg-badge">Telegram: checking</span>
-      <a class="badge" id="kokoro-link" href="#" target="_blank" rel="noopener">Kokoro Voice Gallery</a>
-      <button type="button" class="btn secondary" id="btn-tg-test">Test Telegram</button>
-    </div>
+    </details>
   </div>
-
-  <div class="layout">
-    <div style="display:grid;gap:18px;">
-      <div class="card">
-        <h2 class="section-title">Create Video</h2>
-        <div style="display:grid;gap:12px;">
+</header>
+<main class="wrap" id="main" tabindex="-1">
+  <div role="alert" id="studio-meta"></div>
+  <section data-page="create" aria-labelledby="create-heading">
+    <div class="page-heading">
+      <div>
+        <h1 id="create-heading">Create a video</h1>
+        <p>Start with a topic. Preview how Studio will tell the story.</p>
+      </div>
+      <a class="browse" data-route="topics" href="/#topics"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-9 M14 6h7v7"/></svg> Browse topics <svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14 M13 6l6 6-6 6"/></svg></a>
+    </div>
+    <div id="create-options">
+      <div class="create-grid">
+        <section class="card brief-card" aria-labelledby="brief-heading">
+          <h2 id="brief-heading"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H5V3z M14 3v5h5 M9 12h6 M9 16h4"/></svg> Video brief</h2>
           <div>
-            <label for="topic-input">Video Topic / Prompt</label>
-            <textarea id="topic-input" placeholder="Enter the topic you want turned into a video..."></textarea>
+            <label for="topic-input">Topic or prompt</label>
+            <textarea id="topic-input" maxlength="2000" rows="3" placeholder="Example: Why does a website load faster the second time?"></textarea>
           </div>
           <div>
-            <label for="keypoints-input">Key Points (optional, one per line)</label>
-            <textarea id="keypoints-input" style="min-height:54px;" placeholder="Optional points to cover..."></textarea>
+            <label for="keypoints-input">Key points <span>Optional · one per line</span></label>
+            <textarea id="keypoints-input" rows="2" placeholder="Add examples, questions or details to cover"></textarea>
           </div>
-          <div class="aud-bar" id="create-audience-bar"></div>
-        </div>
-        <div class="pills" id="defaults-summary"></div>
-        <div id="plan-preview" class="plan-panel hidden" role="status" aria-live="polite"></div>
-        <div class="row">
-          <button type="button" class="btn secondary" id="btn-preview-plan">Preview Plan</button>
-          <button type="button" class="btn primary" id="btn-generate">Generate Video</button>
-          <button type="button" class="btn secondary" id="btn-toggle-defaults">Adjust Settings</button>
-          <label class="check"><input type="checkbox" id="chk-save-on-run"> Save edits as new defaults</label>
-        </div>
-        <div class="status-msg" id="create-status" style="margin-top:8px;"></div>
-
+          <div>
+            <div id="create-audience-bar" class="aud-bar" role="group" aria-label="Audience"></div>
+            <p id="audience-hint" class="subtitle"></p>
+          </div>
+        </section>
+        <section class="card quick-card" aria-labelledby="format-heading">
+          <h2 id="format-heading"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h18v12H3z M3 8V4h18v4 M9 4L6 8 M15 4l-3 4 M21 4l-3 4 M10 12l4 2-4 2z"/></svg> Format &amp; voice</h2>
+          <div class="format-switch" role="group" aria-label="Video format">
+            <button type="button" data-format="16:9"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5h20v14H2z M10 9l5 3-5 3z"/></svg> <span>Landscape<small>16:9 · Full video</small></span></button>
+            <button type="button" data-format="9:16"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h12v20H6z M10 9l4 3-4 3z"/></svg> <span>Short<small>9:16 · Vertical</small></span></button>
+          </div>
+          <div class="grid-2" id="quick-fields"></div>
+          <p id="duration-hint" class="subtitle"></p>
+        </section>
+      </div>
+      <div class="card advanced">
+        <button type="button" id="btn-toggle-defaults" aria-controls="defaults-drawer" aria-expanded="false">
+          <svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3m4 0h9 M4 17h9m4 0h3 M7 5h4v4H7z M13 15h4v4h-4z"/></svg> <span>More settings</span>
+          <span class="subtitle" id="defaults-summary"></span>
+        </button>
         <div class="drawer hidden" id="defaults-drawer">
-          <div class="grid-2" id="defaults-fields"></div>
-          <div class="row">
-            <button type="button" class="btn good" id="btn-save-defaults">Save Defaults</button>
-            <button type="button" class="btn secondary" id="btn-reset-defaults">Reset Built-in Defaults</button>
-            <span class="status-msg" id="defaults-status"></span>
+          <div id="defaults-fields"></div>
+          <div class="defaults-actions">
+            <button type="button" class="btn secondary" id="btn-save-defaults">Save as defaults</button>
+            <button type="button" class="btn secondary" id="btn-reset-defaults">Restore built-in defaults</button>
+            <span class="status-msg" id="defaults-status" role="status"></span>
           </div>
         </div>
-      </div>
-
-      <div class="card" id="topics">
-        <div class="row" style="justify-content:space-between;">
-          <div class="row">
-            <h2 class="section-title" style="margin:0;">Trending AI Topics</h2>
-            <span class="badge" id="topics-count-badge">0 pending</span>
-          </div>
-          <div class="row">
-            <select id="topic-filter" style="width:auto;padding:6px 10px;font-size:12px;">
-              <option value="candidate">Queue</option>
-              <option value="covered">Covered</option>
-              <option value="dismissed">Snoozed / Dismissed</option>
-              <option value="all">All</option>
-            </select>
-            <button type="button" class="btn primary sm" id="btn-scout-topics">Scout Now</button>
-            <button type="button" class="btn secondary sm" id="btn-refresh-topics">Refresh</button>
-          </div>
-        </div>
-        <div class="subtitle">Fit ranks story potential using source coverage, freshness, interest and editorial relevance. It does not predict views. Load a topic to preview its plan.</div>
-        <div class="subtitle" id="topics-run-meta" style="margin-top:6px;">Scheduled discovery queue deduplicated across feeds and existing jobs.</div>
-        <div class="status-msg" id="topics-status" style="margin-top:6px;"></div>
-        <div class="topic-list" id="topic-list"></div>
-      </div>
-
-      <div class="card" id="style-playbook">
-        <div class="row" style="justify-content:space-between;">
-          <div class="row">
-            <h2 class="section-title" style="margin:0;">YouTube Style Playbook</h2>
-            <span class="badge" id="style-count-badge">0 active</span>
-          </div>
-          <div class="row">
-            <select id="style-filter" style="width:auto;padding:6px 10px;font-size:12px;">
-              <option value="all">All</option>
-              <option value="candidate">Pending Review</option>
-              <option value="enabled">Active &amp; Pinned</option>
-              <option value="disabled">Disabled</option>
-            </select>
-            <button type="button" class="btn primary sm" id="btn-scout-style">Scout Styles</button>
-            <button type="button" class="btn secondary sm" id="btn-refresh-style">Refresh</button>
-          </div>
-        </div>
-        <div class="guidance-control">
-          <label class="check"><input type="checkbox" role="switch" id="chk-style-guidance" disabled aria-describedby="style-guidance-help"> Use YouTube guidance</label>
-          <div class="subtitle" id="style-guidance-help">Applies to all new plans and topic rankings. Turning it off keeps your saved patterns, channels and scouting schedule.</div>
-          <div class="status-msg" id="guidance-status" role="status"></div>
-        </div>
-        <div class="subtitle">Approved patterns can guide titles, thumbnails, hooks, pacing and design. The scout uses metadata and thumbnails. It cannot analyze animation or narration.</div>
-        <div class="subtitle" id="style-run-meta" style="margin-top:6px;">API-only packaging &amp; thumbnail telemetry (zero yt-dlp, 29-day observation TTL).</div>
-        <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center;">
-          <label class="row" style="gap:6px;font-size:12px;cursor:pointer;">
-            <input type="checkbox" id="chk-style-auto-activate" />
-            <span>Auto-activate high-confidence patterns (&ge;</span>
-          </label>
-          <input type="number" id="inp-style-threshold" min="60" max="95" value="80" style="width:62px;padding:4px 6px;font-size:12px;" />
-          <span style="font-size:12px;color:var(--muted);">, min samples</span>
-          <input type="number" id="inp-style-min-samples" min="2" max="20" value="3" style="width:54px;padding:4px 6px;font-size:12px;" />
-          <span style="font-size:12px;color:var(--muted);">)</span>
-          <button type="button" class="btn secondary sm" id="btn-save-style-settings">Save Policy</button>
-        </div>
-        <div class="status-msg" id="style-status" style="margin-top:6px;"></div>
-        <div class="topic-list" id="style-pattern-list" style="margin-top:8px;"></div>
-        <details id="style-obs-details" style="margin-top:10px;">
-          <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--accent);">Scouted Outlier Videos &mdash; Preview on YouTube (<span id="style-obs-count">0</span>)</summary>
-          <div class="subtitle" style="margin-top:4px;">Safe official YouTube watch links &amp; local telemetry for the videos behind these patterns (auto-purged within 29 days).</div>
-          <div id="style-obs-list" style="display:grid;gap:6px;margin-top:8px;"></div>
-        </details>
-        <details id="style-watchlist-details" style="margin-top:10px;">
-          <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--accent);">Reference Channel Watchlist (<span id="style-watchlist-count">0</span>)</summary>
-          <div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap;">
-            <input type="text" id="inp-watchlist-id" placeholder="@handle or UC... channel ID" style="flex:1;min-width:170px;padding:6px 8px;font-size:12px;" />
-            <input type="text" id="inp-watchlist-name" placeholder="Label (optional)" style="width:140px;padding:6px 8px;font-size:12px;" />
-            <button type="button" class="btn primary sm" id="btn-watchlist-add">Add</button>
-            <button type="button" class="btn secondary sm" id="btn-watchlist-reset">Reset Defaults</button>
-          </div>
-          <div id="style-watchlist-list" style="display:grid;gap:6px;margin-top:8px;"></div>
-        </details>
-      </div>
-
-      <div class="card">
-        <div class="row" style="justify-content:space-between;">
-          <h2 class="section-title" style="margin:0;">Recent Jobs</h2>
-          <button type="button" class="btn secondary" id="btn-refresh-jobs">Refresh</button>
-        </div>
-        <div class="job-list" id="job-list"></div>
       </div>
     </div>
-
-    <div class="card" id="preview-panel">
-      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
-        <div>
-          <h2 class="section-title" style="margin:0;" id="preview-title">Select or Generate a Job</h2>
-          <div class="subtitle" id="preview-subtitle">Full-resolution Tailnet preview and private YouTube upload live here.</div>
-        </div>
-        <div class="badges" id="preview-badges"></div>
+    <div id="plan-preview" class="plan-panel hidden" role="status" aria-live="polite"></div>
+    <div class="create-actions">
+      <div>
+        <label class="check"><input type="checkbox" id="chk-save-on-run"> Save settings as defaults on generation</label>
+        <div class="subtitle" id="edit-state" aria-live="polite"></div>
       </div>
-
-      <div id="preview-body" class="hidden" style="display:grid;gap:14px;">
-        <div class="row" id="media-controls">
-          <button type="button" class="btn warn hidden" id="btn-retry-job" title="Resume failed job from its last saved stage"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>Retry Failed Job</button>
-          <button type="button" class="btn secondary hidden" id="btn-regenerate-job" title="Start a brand-new job with the same brief and settings"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>Regenerate Fresh</button>
-          <button type="button" class="btn secondary" id="btn-variant-std">Standard MP4</button>
-          <button type="button" class="btn secondary" id="btn-variant-yt">YouTube Export MP4</button>
-          <a class="btn secondary" id="link-dl-mp4" href="#" download>Download MP4</a>
-          <a class="btn secondary" id="link-dl-thumb" href="#" download>Thumbnail PNG</a>
-          <a class="btn secondary" id="link-dl-srt" href="#" download>Subtitles SRT</a>
-          <button type="button" class="btn short hidden" id="btn-create-short">Create Short from Job</button>
+      <div class="row">
+        <button type="button" class="btn secondary" id="btn-preview-plan"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12q10-15 20 0-10 15-20 0z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0"/></svg> Preview plan</button>
+        <button type="button" class="btn primary" id="btn-generate"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l13 8-13 8z"/></svg> Generate video</button>
+      </div>
+    </div>
+    <div class="status-msg" id="create-status" role="status"></div>
+  </section>
+  <section id="topics" data-page="topics" aria-labelledby="topics-heading" hidden>
+    <div class="page-heading">
+      <div><h1 id="topics-heading">Trending AI Topics</h1><p>Load a topic in Create to edit it, or generate directly with the audience on its card.</p></div>
+      <div class="row">
+        <button type="button" class="btn secondary" id="btn-refresh-topics">Refresh</button>
+        <button type="button" class="btn primary" id="btn-scout-topics"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-9 M14 6h7v7"/></svg> Scout Now</button>
+      </div>
+    </div>
+    <div class="toolbar">
+      <span class="badge" id="topics-count-badge">Loading…</span>
+      <div class="subtitle" id="topics-run-meta"></div>
+      <select id="topic-filter" aria-label="Topic status">
+        <option value="candidate">Queue</option>
+        <option value="covered">Covered</option>
+        <option value="dismissed">Snoozed / Dismissed</option>
+        <option value="all">All topics</option>
+      </select>
+    </div>
+    <div class="subtitle">Fit reflects source coverage, freshness, interest and editorial relevance. It does not predict views.</div>
+    <div class="subtitle" id="topic-settings"></div>
+    <div class="status-msg" id="topics-status" role="status"></div>
+    <div class="topic-list" id="topic-list"></div>
+  </section>
+  <section id="style-playbook" data-page="style-playbook" aria-labelledby="style-heading" hidden>
+    <div class="page-heading">
+      <div><h1 id="style-heading">YouTube Style Playbook</h1><p>Optional guidance from channel metadata and thumbnails. The scout cannot analyze animation or narration.</p></div>
+      <div class="row">
+        <button type="button" class="btn secondary" id="btn-refresh-style">Refresh</button>
+        <button type="button" class="btn primary" id="btn-scout-style"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h7v7H3z M14 4h7v4h-7z M3 15h7v5H3z M14 12h7v8h-7z"/></svg> Scout Styles</button>
+      </div>
+    </div>
+    <div class="style-grid">
+      <section class="card guidance-control">
+        <label class="check"><input type="checkbox" role="switch" id="chk-style-guidance" disabled aria-describedby="style-guidance-help"> Use YouTube guidance</label>
+        <p class="subtitle" id="style-guidance-help">Apply approved patterns to new video plans and channel observations to future topic rankings across Studio. Turning this off keeps saved patterns, channels and scouting schedules.</p>
+        <div class="status-msg" id="guidance-status" role="status"></div>
+      </section>
+      <details class="card policy">
+        <summary>Pattern approval <span id="approval-summary"></span></summary>
+        <label class="check"><input type="checkbox" id="chk-style-auto-activate"> Automatically approve patterns that meet both thresholds</label>
+        <div class="grid-2">
+          <div><label for="inp-style-threshold">Confidence (%)</label><input type="number" id="inp-style-threshold" min="60" max="95" value="80"></div>
+          <div><label for="inp-style-min-samples">Minimum samples</label><input type="number" id="inp-style-min-samples" min="2" max="20" value="3"></div>
         </div>
-        <div class="error-banner hidden" id="job-error-banner">
-          <div class="row" style="justify-content:space-between;">
-            <span class="error-banner-title" id="job-error-title">Job Failed</span>
-            <div class="row">
-              <button type="button" class="btn warn sm" id="btn-banner-retry"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>Retry (Resume)</button>
-              <button type="button" class="btn secondary sm" id="btn-banner-regenerate"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>Regenerate Fresh</button>
-            </div>
-          </div>
-          <div class="error-banner-msg" id="job-error-msg"></div>
+        <button type="button" class="btn secondary sm" id="btn-save-style-settings">Save approval policy</button>
+      </details>
+    </div>
+    <div class="toolbar">
+      <span class="badge" id="style-count-badge">Loading…</span>
+      <div class="subtitle" id="style-run-meta"></div>
+      <select id="style-filter" aria-label="Pattern status">
+        <option value="all">All patterns</option>
+        <option value="candidate">Pending review</option>
+        <option value="enabled">Active &amp; pinned</option>
+        <option value="disabled">Disabled</option>
+      </select>
+    </div>
+    <div class="status-msg" id="style-status" role="status"></div>
+    <div class="topic-list" id="style-pattern-list"></div>
+    <details id="style-obs-details" class="card supplement">
+      <summary>Reference videos (<span id="style-obs-count">0</span>)</summary>
+      <div class="subtitle" style="margin-top:4px;">Open reference videos on YouTube. Observations expire after 29 days.</div>
+      <div id="style-obs-list" style="display:grid;gap:6px;margin-top:8px;"></div>
+    </details>
+    <details id="style-watchlist-details" class="card supplement">
+      <summary>Reference channels (<span id="style-watchlist-count">0</span>)</summary>
+      <div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap;">
+        <input type="text" id="inp-watchlist-id" aria-label="Channel handle or ID" placeholder="@handle or UC... channel ID" style="flex:1;min-width:170px;padding:6px 8px;font-size:12px;" />
+        <input type="text" id="inp-watchlist-name" aria-label="Channel label" placeholder="Label (optional)" style="width:140px;padding:6px 8px;font-size:12px;" />
+        <button type="button" class="btn primary sm" id="btn-watchlist-add">Add</button>
+        <button type="button" class="btn secondary sm" id="btn-watchlist-reset">Reset Defaults</button>
+      </div>
+      <div id="style-watchlist-list" style="display:grid;gap:6px;margin-top:8px;"></div>
+    </details>
+  </section>
+  <section id="videos" data-page="videos" aria-labelledby="videos-heading" hidden>
+    <div class="page-heading">
+      <div><h1 id="videos-heading">Your videos</h1><p>Check progress, review the result and prepare a private upload.</p></div>
+      <a class="btn secondary" href="/" data-route="create"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4-1L20 7a2 2 0 0 0-3-3L5 16l-1 4z M14 7l3 3"/></svg> New video</a>
+    </div>
+    <div class="library">
+      <aside class="card recent">
+        <div class="row spread">
+          <h2>Recent Jobs</h2>
+          <button type="button" class="btn secondary sm" id="btn-refresh-jobs">Refresh</button>
         </div>
-        <div class="status-msg hidden" id="retry-job-status"></div>
-        <div class="row hidden" id="companion-jobs-row"></div>
-        <div class="status-msg hidden" id="short-create-status"></div>
-        <video id="video-player" controls playsinline preload="metadata"></video>
-        <div class="pills" id="qc-pills"></div>
-        <div id="job-plan" class="plan-panel hidden"></div>
-        <details class="log-details" id="job-log-details">
-          <summary>
-            <span id="job-log-summary">Execution Log (0 events)</span>
-            <button type="button" class="btn secondary sm" id="btn-refresh-log">Refresh Log</button>
-          </summary>
-          <div class="subtitle" id="job-log-hint" style="margin-top:6px;font-family:ui-monospace,monospace;font-size:11px;"></div>
-          <div class="log-lines" id="job-log-lines"></div>
-        </details>
-
-        <div class="drawer" style="margin-top:0;">
-          <div class="row" style="justify-content:space-between;">
-            <div>
-              <h3 class="section-title" style="margin:0;font-size:15px;">Topic Thumbnail</h3>
-              <div class="subtitle" id="thumb-meta-text">Pure Remotion data-driven cards or optional AI artwork (1280x720, &lt;2 MiB PNG)</div>
-            </div>
-            <div class="row">
-              <button type="button" class="btn" id="btn-regen-thumb">Regenerate Thumbnail</button>
-              <button type="button" class="btn secondary" id="btn-toggle-thumb-edit">Edit Thumbnail</button>
-            </div>
+        <input type="search" id="job-search" aria-label="Search recent jobs" placeholder="Search by topic, status or ID">
+        <div class="job-list" id="job-list"></div>
+      </aside>
+      <article class="card" id="preview-panel" tabindex="-1">
+        <div class="preview-heading">
+          <div class="badges" id="preview-badges"></div>
+          <h2 id="preview-title">Choose a video</h2>
+          <div class="subtitle" id="preview-subtitle">Your selected video and its review tools will appear here.</div>
+        </div>
+        <div id="preview-body" class="hidden">
+          <div class="error-banner hidden" id="job-error-banner">
+            <span class="error-banner-title" id="job-error-title">Job failed</span>
+            <div class="error-banner-msg" id="job-error-msg"></div>
           </div>
-          <div class="row" style="align-items:flex-start;">
-            <img id="thumb-img" class="thumb hidden" alt="Job thumbnail">
-            <div style="flex:1;min-width:240px;display:grid;gap:8px;">
-              <div class="status-msg" id="thumb-status"></div>
-              <div class="drawer hidden" id="thumb-edit-drawer" style="margin-top:0;padding-top:10px;">
-                <div class="grid-2">
-                  <div>
-                    <label for="thumb-edit-title">Thumbnail Headline (2-4 words)</label>
-                    <input type="text" id="thumb-edit-title" maxlength="48" placeholder="HOW LLMS WORK">
-                  </div>
-                  <div>
-                    <label for="thumb-edit-subtitle">Thumbnail Subtitle (optional)</label>
-                    <input type="text" id="thumb-edit-subtitle" maxlength="64" placeholder="Short supporting line">
-                  </div>
-                  <div>
-                    <label for="thumb-edit-mode">Thumbnail Style</label>
-                    <select id="thumb-edit-mode">
-                      <option value="remotion_data">remotion_data (Smart Auto — rotates data/metric/blueprint/editorial layouts, zero AI)</option>
-                      <option value="metric_contrast">metric_contrast (Before vs After giant stat contrast)</option>
-                      <option value="blueprint_schematic">blueprint_schematic (Architecture schematic flow card)</option>
-                      <option value="editorial_poster">editorial_poster (High-contrast magazine cover + pull-quote)</option>
-                      <option value="bold_banner">bold_banner (Giant headline + vivid impact ribbon)</option>
-                      <option value="split_vs">split_vs (50/50 head-to-head VS showdown)</option>
-                      <option value="ai_hybrid">ai_hybrid (AI topic art + crisp text)</option>
-                      <option value="remotion_template">remotion_template (Studio vector card)</option>
-                      <option value="auto">auto (Pick archetype by topic)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label for="thumb-edit-frame">Frame Color</label>
-                    <select id="thumb-edit-frame">
-                      <option value="purple">purple</option>
-                      <option value="cyan">cyan</option>
-                      <option value="emerald">emerald</option>
-                      <option value="blue">blue</option>
-                      <option value="amber">amber</option>
-                      <option value="rose">rose</option>
-                      <option value="none">none</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label for="thumb-edit-banner">Impact Banner / Punch Strip (optional)</label>
-                    <input type="text" id="thumb-edit-banner" maxlength="24" placeholder="10X CHEAPER! / BEATS RIVALS?">
-                  </div>
-                  <div>
-                    <label for="thumb-edit-callout">Corner Badge (optional, bold_banner)</label>
-                    <input type="text" id="thumb-edit-callout" maxlength="20" placeholder="NEW 2026 / TESTED">
-                  </div>
-                  <div>
-                    <label for="thumb-edit-left">VS Left Contender (optional, split_vs)</label>
-                    <input type="text" id="thumb-edit-left" maxlength="18" placeholder="GPT-6.3">
-                  </div>
-                  <div>
-                    <label for="thumb-edit-right">VS Right Contender (optional, split_vs)</label>
-                    <input type="text" id="thumb-edit-right" maxlength="18" placeholder="CLAUDE 4">
-                  </div>
-                </div>
+          <div class="status-msg hidden" id="retry-job-status"></div>
+          <div class="row hidden" id="companion-jobs-row"></div>
+          <div class="status-msg hidden" id="short-create-status"></div>
+          <video id="video-player" aria-label="Selected video" controls playsinline preload="metadata"></video>
+          <div class="row" id="media-controls">
+            <button type="button" class="btn warn hidden" id="btn-retry-job" title="Resume failed job from its last saved stage"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>Resume from last stage</button>
+            <button type="button" class="btn secondary hidden" id="btn-regenerate-job" title="Start a brand-new job with the same brief and settings"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>Regenerate Fresh</button>
+            <button type="button" class="btn secondary" id="btn-variant-std">Standard MP4</button>
+            <button type="button" class="btn secondary" id="btn-variant-yt">YouTube Export MP4</button>
+            <a class="btn secondary" id="link-dl-mp4" href="#" download>Download MP4</a>
+            <a class="btn secondary" id="link-dl-thumb" href="#" download>Thumbnail PNG</a>
+            <a class="btn secondary" id="link-dl-srt" href="#" download>Subtitles SRT</a>
+            <button type="button" class="btn short hidden" id="btn-create-short">Create Short from Job</button>
+          </div>
+          <details class="review-group" id="job-quality">
+            <summary><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l5 5L20 6"/></svg> Plan &amp; quality <span id="quality-summary"></span></summary>
+            <div id="job-plan" class="plan-panel hidden"></div>
+            <div class="pills" id="qc-pills"></div>
+          </details>
+          <details class="review-group" id="thumbnail-tools">
+            <summary><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v16H3z M4 17l5-6 5 5 3-3 4 4 M16 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0"/></svg> Thumbnail</summary>
+            <div class="drawer">
+              <div class="row" style="justify-content:space-between;">
                 <div>
-                  <label for="thumb-edit-prompt">Visual Scene Prompt (optional override, text-free illustration)</label>
-                  <textarea id="thumb-edit-prompt" style="min-height:60px;" maxlength="600" placeholder="Leave blank to auto-generate from the topic, or describe the scene you want on the right side..."></textarea>
+                  <div class="subtitle" id="thumb-meta-text">Pure Remotion data-driven cards or optional AI artwork (1280x720, &lt;2 MiB PNG)</div>
                 </div>
                 <div class="row">
-                  <button type="button" class="btn primary" id="btn-regen-thumb-custom">Apply &amp; Regenerate</button>
-                  <label class="check"><input type="checkbox" id="chk-thumb-reuse-bg"> Reuse current AI background (text/frame only)</label>
+                  <button type="button" class="btn" id="btn-regen-thumb">Regenerate Thumbnail</button>
+                  <button type="button" class="btn secondary" id="btn-toggle-thumb-edit">Edit Thumbnail</button>
+                </div>
+              </div>
+              <div class="row" style="align-items:flex-start;">
+                <img id="thumb-img" class="thumb hidden" alt="Job thumbnail">
+                <div style="flex:1;min-width:240px;display:grid;gap:8px;">
+                  <div class="status-msg" id="thumb-status"></div>
+                  <div class="drawer hidden" id="thumb-edit-drawer" style="margin-top:0;padding-top:10px;">
+                    <div class="grid-2">
+                      <div>
+                        <label for="thumb-edit-title">Thumbnail Headline (2-4 words)</label>
+                        <input type="text" id="thumb-edit-title" maxlength="48" placeholder="HOW LLMS WORK">
+                      </div>
+                      <div>
+                        <label for="thumb-edit-subtitle">Thumbnail Subtitle (optional)</label>
+                        <input type="text" id="thumb-edit-subtitle" maxlength="64" placeholder="Short supporting line">
+                      </div>
+                      <div>
+                        <label for="thumb-edit-mode">Thumbnail Style</label>
+                        <select id="thumb-edit-mode">
+                          <option value="remotion_data">remotion_data (Smart Auto — rotates data/metric/blueprint/editorial layouts, zero AI)</option>
+                          <option value="metric_contrast">metric_contrast (Before vs After giant stat contrast)</option>
+                          <option value="blueprint_schematic">blueprint_schematic (Architecture schematic flow card)</option>
+                          <option value="editorial_poster">editorial_poster (High-contrast magazine cover + pull-quote)</option>
+                          <option value="bold_banner">bold_banner (Giant headline + vivid impact ribbon)</option>
+                          <option value="split_vs">split_vs (50/50 head-to-head VS showdown)</option>
+                          <option value="ai_hybrid">ai_hybrid (AI topic art + crisp text)</option>
+                          <option value="remotion_template">remotion_template (Studio vector card)</option>
+                          <option value="auto">auto (Pick archetype by topic)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label for="thumb-edit-frame">Frame Color</label>
+                        <select id="thumb-edit-frame">
+                          <option value="purple">purple</option>
+                          <option value="cyan">cyan</option>
+                          <option value="emerald">emerald</option>
+                          <option value="blue">blue</option>
+                          <option value="amber">amber</option>
+                          <option value="rose">rose</option>
+                          <option value="none">none</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label for="thumb-edit-banner">Impact Banner / Punch Strip (optional)</label>
+                        <input type="text" id="thumb-edit-banner" maxlength="24" placeholder="10X CHEAPER! / BEATS RIVALS?">
+                      </div>
+                      <div>
+                        <label for="thumb-edit-callout">Corner Badge (optional, bold_banner)</label>
+                        <input type="text" id="thumb-edit-callout" maxlength="20" placeholder="NEW 2026 / TESTED">
+                      </div>
+                      <div>
+                        <label for="thumb-edit-left">VS Left Contender (optional, split_vs)</label>
+                        <input type="text" id="thumb-edit-left" maxlength="18" placeholder="GPT-6.3">
+                      </div>
+                      <div>
+                        <label for="thumb-edit-right">VS Right Contender (optional, split_vs)</label>
+                        <input type="text" id="thumb-edit-right" maxlength="18" placeholder="CLAUDE 4">
+                      </div>
+                    </div>
+                    <div>
+                      <label for="thumb-edit-prompt">Visual Scene Prompt (optional override, text-free illustration)</label>
+                      <textarea id="thumb-edit-prompt" style="min-height:60px;" maxlength="600" placeholder="Leave blank to auto-generate from the topic, or describe the scene you want on the right side..."></textarea>
+                    </div>
+                    <div class="row">
+                      <button type="button" class="btn primary" id="btn-regen-thumb-custom">Apply &amp; Regenerate</button>
+                      <label class="check"><input type="checkbox" id="chk-thumb-reuse-bg"> Reuse current AI background (text/frame only)</label>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-        </div>
+          </details>
+          <details class="review-group" id="upload-tools">
+            <summary><svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 15v5h14v-5 M12 15V3 M7 8l5-5 5 5"/></svg> YouTube upload <span>Private only</span></summary>
+            <div class="drawer">
+              <div class="row" style="justify-content:space-between;">
+                <div>
+                  <div class="subtitle">Review the title, description and captions. Publish publicly later in YouTube Studio.</div>
+                </div>
+              </div>
+              <div>
+                <div class="row" style="justify-content:space-between;">
+                  <label for="yt-edit-title" style="margin:0;">YouTube Title</label>
+                  <span class="subtitle" id="yt-title-count">0 / 100</span>
+                </div>
+                <input type="text" id="yt-edit-title" maxlength="100" placeholder="Video title for YouTube">
+              </div>
+              <div>
+                <div class="row" style="justify-content:space-between;">
+                  <label for="yt-edit-desc" style="margin:0;">Description &amp; Chapters</label>
+                  <span class="subtitle" id="yt-desc-count">0 / 5000</span>
+                </div>
+                <textarea id="yt-edit-desc" style="min-height:130px;" maxlength="5000" placeholder="Video description and chapter timestamps..."></textarea>
+              </div>
+              <div>
+                <label for="yt-edit-tags">Tags (comma-separated, max 500 chars)</label>
+                <input type="text" id="yt-edit-tags" maxlength="500" placeholder="ai, llm, transformers, engineering">
+              </div>
+              <div class="grid-2">
+                <div>
+                  <label for="yt-edit-category">YouTube Category</label>
+                  <select id="yt-edit-category">
+                    <option value="28">28 (Science &amp; Tech)</option>
+                    <option value="27">27 (Education)</option>
+                    <option value="26">26 (Howto &amp; Style)</option>
+                    <option value="25">25 (News &amp; Politics)</option>
+                    <option value="22">22 (People &amp; Blogs)</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="yt-edit-cap-lang">Caption Language</label>
+                  <input type="text" id="yt-edit-cap-lang" maxlength="16" value="en">
+                </div>
+                <div>
+                  <label for="yt-edit-cap-name">Caption Track Label</label>
+                  <input type="text" id="yt-edit-cap-name" maxlength="100" value="English">
+                </div>
+              </div>
+              <div class="row">
+                <label class="check"><input type="checkbox" id="yt-chk-thumb" checked> Upload Thumbnail PNG</label>
+                <label class="check"><input type="checkbox" id="yt-chk-captions" checked> Upload YouTube CC (.srt)</label>
+                <label class="check"><input type="checkbox" id="yt-chk-kids"> Made for Kids</label>
+                <label class="check"><input type="checkbox" id="chk-dry-run"> Dry Run (no YouTube call)</label>
+              </div>
+              <div class="row">
+                <button type="button" class="btn good" id="btn-upload-yt">Upload to YouTube (Private)</button>
+                <button type="button" class="btn secondary" id="btn-reset-seo">Reset to Generated SEO</button>
+              </div>
+              <div class="status-msg" id="upload-status"></div>
+            </div>
 
-        <div class="drawer" style="margin-top:0;">
-          <div class="row" style="justify-content:space-between;">
-            <div>
-              <h3 class="section-title" style="margin:0;font-size:15px;">Upload to YouTube (Private)</h3>
-              <div class="subtitle">Operator-reviewed private upload with editable metadata. Publish publicly inside YouTube Studio.</div>
+            <div class="pinned-comment">
+              <h3>Suggested pinned comment</h3>
+              <div class="seo-box" id="seo-pinned"></div>
             </div>
-            <span class="badge ok">Privacy: Private Only</span>
-          </div>
-          <div>
-            <div class="row" style="justify-content:space-between;">
-              <label for="yt-edit-title" style="margin:0;">YouTube Title</label>
-              <span class="subtitle" id="yt-title-count">0 / 100</span>
-            </div>
-            <input type="text" id="yt-edit-title" maxlength="100" placeholder="Video title for YouTube">
-          </div>
-          <div>
-            <div class="row" style="justify-content:space-between;">
-              <label for="yt-edit-desc" style="margin:0;">Description &amp; Chapters</label>
-              <span class="subtitle" id="yt-desc-count">0 / 5000</span>
-            </div>
-            <textarea id="yt-edit-desc" style="min-height:130px;" maxlength="5000" placeholder="Video description and chapter timestamps..."></textarea>
-          </div>
-          <div>
-            <label for="yt-edit-tags">Tags (comma-separated, max 500 chars)</label>
-            <input type="text" id="yt-edit-tags" maxlength="500" placeholder="ai, llm, transformers, engineering">
-          </div>
-          <div class="grid-2">
-            <div>
-              <label for="yt-edit-category">YouTube Category</label>
-              <select id="yt-edit-category">
-                <option value="28">28 (Science &amp; Tech)</option>
-                <option value="27">27 (Education)</option>
-                <option value="26">26 (Howto &amp; Style)</option>
-                <option value="25">25 (News &amp; Politics)</option>
-                <option value="22">22 (People &amp; Blogs)</option>
-              </select>
-            </div>
-            <div>
-              <label for="yt-edit-cap-lang">Caption Language</label>
-              <input type="text" id="yt-edit-cap-lang" maxlength="16" value="en">
-            </div>
-            <div>
-              <label for="yt-edit-cap-name">Caption Track Label</label>
-              <input type="text" id="yt-edit-cap-name" maxlength="100" value="English">
-            </div>
-          </div>
-          <div class="row">
-            <label class="check"><input type="checkbox" id="yt-chk-thumb" checked> Upload Thumbnail PNG</label>
-            <label class="check"><input type="checkbox" id="yt-chk-captions" checked> Upload YouTube CC (.srt)</label>
-            <label class="check"><input type="checkbox" id="yt-chk-kids"> Made for Kids</label>
-            <label class="check"><input type="checkbox" id="chk-dry-run"> Dry Run (no YouTube call)</label>
-          </div>
-          <div class="row">
-            <button type="button" class="btn good" id="btn-upload-yt">Upload to YouTube (Private)</button>
-            <button type="button" class="btn secondary" id="btn-reset-seo">Reset to Generated SEO</button>
-          </div>
-          <div class="status-msg" id="upload-status"></div>
-        </div>
+          </details>
+          <details class="log-details" id="job-log-details">
+            <summary>
+              <span id="job-log-summary">Execution Log (0 events)</span>
+              <button type="button" class="btn secondary sm" id="btn-refresh-log">Refresh Log</button>
+            </summary>
+            <div class="subtitle" id="job-log-hint" style="margin-top:6px;font-family:ui-monospace,monospace;font-size:11px;"></div>
+            <div class="log-lines" id="job-log-lines"></div>
+          </details>
 
-        <div>
-          <label>Suggested Pinned Comment</label>
-          <div class="seo-box" id="seo-pinned"></div>
         </div>
-      </div>
+      </article>
     </div>
-  </div>
-</div>
+  </section>
+</main>
 
 <script>
 /*__STUDIO_JS__*/</script>
