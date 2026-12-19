@@ -1,5 +1,6 @@
 import { ExplainerBackdrop } from "../components/ExplainerBackdrop";
 import { conceptContinuity, NarratedConcept } from "../scenes/NarratedConcept";
+import { SpokenWalkthrough } from "../scenes/SpokenWalkthrough";
 import { dmSansFontFamily, jetBrainsFontFamily, editorialSerifFontFamily } from "../fonts";
 import { EditorialHeadline, stripEditorialMarkup } from "../components/EditorialHeadline";
 import { validatePrecomputedCodeTokens, type PrecomputedCodeTokens } from "../codeTokens";
@@ -1771,6 +1772,12 @@ export const SectionVisual: React.FC<{
       <CameraFrame motion={beat?.camera_motion} prevMotion={prevBeat?.camera_motion} beatStart={beatStart} duration={beatDuration}>
         {activeMotionScene ? (() => {
           const stages = normalizeMotionStages(section.diagram_nodes, keyPoints, section.section_title, activeMotionScene);
+          if (activeMotionScene === "motion-request-flow" && beat?.spoken_focus &&
+              section.narration_cues?.length === stages.length && stages.every(s => s.id.startsWith("point_"))) {
+            return <SpokenWalkthrough stages={stages} cues={section.narration_cues}
+              now={frame + sectionStartFrame} narration={section.text} accent={theme.accent}
+              illustrative={section.content_kind === "illustrative"} />;
+          }
           const linkedEvidence = evidence.find((e) => section.claim_ids?.includes(e.claim_id) && e.stat_values.length > 0);
           const formattedStat = linkedEvidence
             ? (/^\d{5,}$/.test(linkedEvidence.stat_values[0].trim())

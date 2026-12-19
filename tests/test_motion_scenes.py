@@ -226,6 +226,26 @@ frame = 150;
 const threeLate = renderToStaticMarkup(React.createElement(comp.SectionVisual, {section: threeSec, theme, topic: 'Arch', sectionStartFrame: 0, evidence}));
 assert.notEqual(threeA, threeLate);
 
+// A spoken walkthrough carries its subject into the next shot. Future labels
+// and objects stay off screen until the exact word that introduces them.
+const spoken = {
+  ...makeSection('motion-request-flow', false), visual_hint:'motion', content_kind:'factual',
+  text:'Point at the router. Live camera frames stream as the voice loop gives guidance.',
+  key_points:['Live camera frames', 'Voice loop', 'Guidance'],
+  narration_cues:[4,10,13].map((word_index,index) => ({field:'key_point_index',index,word_index,frame:30+50*index})),
+};
+function shot(f) {
+  frame = f;
+  return renderToStaticMarkup(React.createElement(comp.SectionVisual, {section:spoken, theme, topic:'Camera', sectionStartFrame:0, evidence}));
+}
+assert(shot(29).includes('lucide-router') && !shot(29).includes('Live camera frames'));
+assert(shot(30).includes('data-signal="camera"') && shot(30).includes('lucide-router'));
+assert(!shot(79).includes('Voice loop'));
+assert(shot(80).includes('data-signal="audio"') && shot(80).includes('data-active-stage="point_2"'));
+assert(!shot(129).includes('Guidance'));
+assert(shot(130).includes('lucide-list-checks') && shot(130).includes('data-active-stage="point_3"'));
+assert(!shot(130).includes('Step-by-Step Flow'));
+
 console.log('MOTION_SSR_OK');
 """
         res = subprocess.run(

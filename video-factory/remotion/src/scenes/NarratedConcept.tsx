@@ -67,6 +67,7 @@ const symbols: [RegExp, LucideIcon][] = [
   [/\b(files?|documents?|logs?)\b/i, icons.Files],
   [/\b(api|code|function|sdk|script)\b/i, icons.CodeXml],
   [/\b(test|tests|testing|verify|check)\b/i, icons.ListChecks],
+  [/\b(guidance|steps|instructions|checklist)\b/i, icons.ListChecks],
   [/\b(model|cpu|gpu|chip|processor)\b/i, icons.Cpu],
   [/\b(agent|bot|assistant)\b/i, icons.Bot],
   [/\b(password|secret|key|auth|access|security)\b/i, icons.LockKeyhole],
@@ -75,7 +76,8 @@ const symbols: [RegExp, LucideIcon][] = [
   [/\b(bug|error|failure|errors)\b/i, icons.Bug],
   [/\b(user|person|customer)\b/i, icons.UserRound],
 ];
-const colors = ["#68eee3", "#c4a1ff", "#b1ef86", "#ffc374"];
+export const narrationSymbol = (label: string) => symbols.find(([pattern]) => pattern.test(label))?.[1];
+export const narrationColors = ["#68eee3", "#c4a1ff", "#b1ef86", "#ffc374"];
 const ease = (age: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, age / 10)), 3);
 
 // The noun brings the object into focus. A separate, frame-seekable gesture
@@ -115,8 +117,8 @@ export const NarratedConcept: React.FC<{
     const retained = !!continuity?.retained.includes(normalize(label));
     const start = reveal.firstFrameByIndex.get(i) ?? 0;
     return {
-      label, i, slot, start, color: colors[slot],
-      Icon: symbols.find(([pattern]) => pattern.test(label))?.[1] ??
+      label, i, slot, start, color: narrationColors[slot],
+      Icon: narrationSymbol(label) ??
         (icons as Record<string, LucideIcon>)[toPascalCase(continuity?.iconsBySlot[slot] || iconName)] ?? fallback,
       retained, shown: retained || frame >= start,
     };
