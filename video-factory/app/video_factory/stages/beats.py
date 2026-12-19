@@ -20,6 +20,7 @@ from ..providers.tts import (
     validate_prepared_spoken_section,
 )
 from .critic import EXAMPLE_CUE, SMALL_NUMBERS, numeric_tokens
+from .speech_cues import spoken_label_ranges
 
 BEATS_SCHEMA_VERSION = 1
 BEATS_PLANNER_VERSION = "beats-v1"
@@ -195,6 +196,18 @@ class BeatContractError(ValueError):
     """Raised when house-style, cold-open, or beat-sheet contracts are violated."""
 
 
+def visual_stat_tokens(text: str) -> list[str]:
+    """Only promote measured quantities or named counts. Keep the full numeric audit separate."""
+    counts = set(re.findall(
+        r"(?<![\w.\-‑])(\d+(?:,\d{3})*)\s+(?:users?|voices?|languages?|tokens?|requests?|"
+        r"workers?|files?|devices?|models?|nodes?|cores?|samples?|tests?|tasks?|parameters?)\b",
+        text, re.I,
+    ))
+    counts = {value.replace(",", "") for value in counts}
+    return [value for value in numeric_tokens(text)
+            if value in counts or (" " in value and not value.startswith("v") and value.count(".") < 2)]
+
+
 def build_visual_evidence(verified_claims, documents):
     """Bound native cards to exact current excerpts; never a truth/rights badge."""
     by_id = {d["source_id"]: d for d in documents if isinstance(d, dict) and isinstance(d.get("source_id"), str)} if isinstance(documents, list) else {}
@@ -213,7 +226,7 @@ def build_visual_evidence(verified_claims, documents):
             rows.append({"claim_id": claim["claim_id"], "source_id": support["source_id"],
                          "source_title": source.get("title") or "Source document", "source_url": source.get("final_url") or source["url"],
                          "content_sha256": content_hash, "excerpt": support["excerpt"],
-                         "stat_values": numeric_tokens(claim["text"]), "rights_status": "review_required"})
+                         "stat_values": visual_stat_tokens(claim["text"]), "rights_status": "review_required"})
     if len(rows) > 64:
         raise BeatContractError("visual_evidence_catalog_too_large")
     return rows
@@ -1595,6 +1608,7 @@ def _select_beat_type_and_focus(
     beat_words: list[dict[str, Any]],
     verified_claims_by_id: dict[str, dict[str, Any]],
     evidence_by_claim_id: dict[str, dict[str, Any]],
+    used_quotes: set[str],
     three_enabled: bool = False,
     motion_enabled: Optional[bool] = None,
     section_sync: Optional[dict[str, Any]] = None,
@@ -1850,15 +1864,20 @@ def _select_beat_type_and_focus(
             {"mode": "pan-focus", "start_scale": 1.0, "end_scale": 1.15, "focus_box": {"x": 0.1, "y": 0.2, "width": 0.8, "height": 0.5}},
         )
 
-    # 6. Sourced kinetic stat when beat words contain a numeric token backed by a linked claim
-    beat_numbers = numeric_tokens(beat_text)
+    # A full-screen card would replace the very objects the narration is introducing.
+    motion_scene = _resolve_motion_scene_for_section(
+        section, section_index=section_index, beat_index=beat_index, beat_count=beat_count,
+        three_enabled=three_enabled, motion_enabled=motion_enabled,
+    )
+    allow_card = not motion_scene and not sync.get("spoken_series")
+    beat_numbers = visual_stat_tokens(beat_text) if allow_card else []
     if beat_numbers and claim_ids:
         matched_stat: Optional[tuple[str, str]] = None
         for cid in claim_ids:
             claim = verified_claims_by_id.get(cid)
             if not isinstance(claim, dict):
                 continue
-            claim_numbers = set(numeric_tokens(str(claim.get("text") or "")))
+            claim_numbers = set(visual_stat_tokens(str(claim.get("text") or "")))
             backed = [tok for tok in beat_numbers if tok in claim_numbers]
             if backed:
                 chosen = next((tok for tok in backed if " " in tok), backed[0])
@@ -1872,19 +1891,23 @@ def _select_beat_type_and_focus(
                 {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.22, "focus_box": {"x": 0.15, "y": 0.22, "width": 0.7, "height": 0.56}},
             )
 
-    # 7. Sourced quote card when section references a verified claim with an excerpt
-    if claim_ids and beat_index == beat_count - 1 and beat_count > 1:
-        claim = verified_claims_by_id[claim_ids[0]]
-        supports = claim.get("supports") or []
-        excerpt = supports[0].get("excerpt", claim.get("text", "")) if supports and isinstance(supports[0], dict) else claim.get("text", "")
-        source_id = supports[0].get("source_id", "verified_source") if supports and isinstance(supports[0], dict) else "verified_source"
-        quote = _fit_quote_excerpt(str(excerpt))
-        if quote:
-            return (
-                "quote-card",
-                {"quote_text": quote, "source_id": str(source_id), "claim_id": claim_ids[0]},
-                {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.14, "focus_box": {"x": 0.12, "y": 0.2, "width": 0.76, "height": 0.6}},
-            )
+    # Only feature a passage actually spoken here. Retain the original evidence bytes.
+    if allow_card and beat_index == beat_count - 1 and beat_count > 1:
+        spoken = " ".join(beat_text.casefold().split())
+        for cid in claim_ids:
+            for support in verified_claims_by_id[cid].get("supports") or []:
+                if not isinstance(support, dict) or not support.get("source_id"):
+                    continue
+                quote = _fit_quote_excerpt(str(support.get("excerpt") or ""))
+                plain = " ".join(quote.replace("**", "").casefold().split())
+                if len(plain.split()) < 4 or plain in used_quotes or plain not in spoken:
+                    continue
+                used_quotes.add(plain)
+                return (
+                    "quote-card",
+                    {"quote_text": quote, "source_id": support["source_id"], "claim_id": cid},
+                    {"mode": "push-in", "start_scale": 1.0, "end_scale": 1.14, "focus_box": {"x": 0.12, "y": 0.2, "width": 0.76, "height": 0.6}},
+                )
 
     # 8. Cold open hook on section 0 beat 0
     if section_index == 0 and beat_index == 0:
@@ -1895,14 +1918,6 @@ def _select_beat_type_and_focus(
         )
 
     # 8b. Reviewed 2D/2.5D motion-graphics or opt-in 3D architecture scene
-    motion_scene = _resolve_motion_scene_for_section(
-        section,
-        section_index=section_index,
-        beat_index=beat_index,
-        beat_count=beat_count,
-        three_enabled=three_enabled,
-        motion_enabled=motion_enabled,
-    )
     if motion_scene:
         motion_target: dict[str, Any] = {
             "motion_variant": motion_scene,
@@ -1998,6 +2013,7 @@ def plan_beat_sheet(
     )
 
     section_plans: list[dict[str, Any]] = []
+    used_quotes: set[str] = set()
     all_beat_durations: list[float] = []
 
     for sec_idx, section in enumerate(script["sections"]):
@@ -2075,6 +2091,8 @@ def plan_beat_sheet(
             motion_enabled=motion_enabled,
         )
 
+        section_sync["spoken_series"] = bool(spoken_label_ranges(section.get("key_points") or [], words))
+
         # Allocate beat durations proportionally to spoken sentence lengths when splits fall on punctuation;
         # otherwise use even pacing across the section so single-sentence pacing stays uniform.
         split_at_punctuation = beat_count > 1 and any(
@@ -2131,6 +2149,7 @@ def plan_beat_sheet(
                 beat_words=beat_words,
                 verified_claims_by_id=claims_by_id,
                 evidence_by_claim_id=evidence_by_claim,
+                used_quotes=used_quotes,
                 three_enabled=three_enabled,
                 motion_enabled=motion_enabled,
                 section_sync=section_sync,

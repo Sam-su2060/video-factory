@@ -34,6 +34,13 @@ def review_picture(timeline, props):
         if section.get("narration_cues", []) != cues or cues != narration_cues(
                 section, entry["words"], sections[i - 1] if i else None):
             findings.append("action_target_or_timing")
+        if props.get("aspect_ratio") != "9:16" and any(
+            beat.get("scene") in {"kinetic-stat", "quote-card"}
+            and any(beat["start_frame"] <= frame < beat["end_frame"] for cue in cues
+                    for frame in (cue["frame"], cue.get("action", {}).get("frame", cue["frame"])))
+            for beat in entry["beat_anchors"]
+        ):
+            findings.append("cue_obscured")
         if " ".join(section.get("text", "").split()) != " ".join(entry["display_text"].split()):
             findings.append("script_changed")
         errors.extend(f"{sid}/{code}" for code in findings)
@@ -109,5 +116,7 @@ def review_master(report, timeline, master_path, audio_dir, runner, *, synthetic
     report["audio"] = ("pass" if statuses == {"pass"} else
                        "unmeasured" if statuses == {"unmeasured"} else "warning")
     if not report["errors"]:
-        report["status"] = "pass" if report["audio"] == "pass" else "review"
+        probe = report.get("cue_review", {})
+        complete = probe.get("ssr_status", "pass") == "pass" and not probe.get("cues_unmeasured")
+        report["status"] = "pass" if report["audio"] == "pass" and complete else "review"
     return report

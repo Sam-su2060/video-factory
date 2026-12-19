@@ -54,6 +54,11 @@ export function conceptContinuity(sections: AgentVideoSection[]): (Continuity | 
 }
 
 const symbols: [RegExp, LucideIcon][] = [
+  [/\b(camera|video|lens|webcam)\b/i, icons.Video],
+  [/\b(router|wifi|wi-fi)\b/i, icons.Router],
+  [/\b(audio|speech|listen|voice|microphone)\b/i, icons.AudioLines],
+  [/\b(phone|mobile|smartphone)\b/i, icons.Smartphone],
+  [/\b(screen|display|monitor)\b/i, icons.Monitor],
   [/\b(browser|webpage|website|client)\b/i, icons.PanelsTopLeft],
   [/\b(cache|disk|storage|ssd)\b/i, icons.HardDrive],
   [/\b(server|servers|backend)\b/i, icons.Server],
@@ -96,8 +101,8 @@ const Gesture: React.FC<{action: VisualBeat["action"]; now: number}> = ({action,
 export const NarratedConcept: React.FC<{
   points: string[]; iconName: string; mono: string; accent: string; compact?: boolean;
   beat?: VisualBeat; beats?: VisualBeat[]; sectionStartFrame: number;
-  variant?: Continuity["variant"]; continuity?: Continuity;
-}> = ({points, iconName, mono, accent, compact = false, beat, beats, sectionStartFrame, variant, continuity}) => {
+  variant?: Continuity["variant"]; continuity?: Continuity; narration?: string;
+}> = ({points, iconName, mono, accent, compact = false, beat, beats, sectionStartFrame, variant, continuity, narration}) => {
   const frame = useCurrentFrame();
   const labels = points.slice(0, 4);
   const layout = continuity?.variant ?? variant ?? "split-signals";
@@ -117,6 +122,11 @@ export const NarratedConcept: React.FC<{
     };
   }).sort((a, b) => a.slot - b.slot);
   const active = objects.find(o => o.i === focus && o.shown);
+  // Use the speaker's own opening question during a long lead-in, without
+  // revealing any of the upcoming answers or disturbing retained objects.
+  const question = narration?.trim().match(/^[^.!?\n]{8,88}\?/)?.[0];
+  const showQuestion = question && !continuity && beat?.spoken_focus && reveal.minFirstFrame >= 60 &&
+    frame < reveal.minFirstFrame && !labels.some(label => normalize(question).includes(normalize(label)));
   const hue = active?.color ?? accent;
   const Icon = active?.Icon ?? fallback;
   const age = active && (!continuity || beat?.focal_target?.key_point_index !== undefined) ? frame - active.start : 20;
@@ -148,10 +158,13 @@ export const NarratedConcept: React.FC<{
       </div>
       <div style={{display: "grid", gridTemplateRows: compact ? "repeat(4, 122px)" : "repeat(4, 132px)",
         width: compact ? 804 : 800, alignItems: "center"}}>
-        {objects.map(({i, slot, label, shown, start, retained, Icon: Symbol, color}) => {
+        {showQuestion ? <div data-opening-question style={{gridRow: "1 / -1", fontSize: 56, fontWeight: 700,
+          lineHeight: 1.16, overflowWrap: "anywhere", letterSpacing: -1.5, color: "#eef6ff",
+          opacity: ease(frame) * ease(reveal.minFirstFrame - frame)}}>{question}</div>
+        : objects.map(({i, slot, label, shown, start, retained, Icon: Symbol, color}) => {
           const selected = active?.i === i;
-          const progress = retained ? 1 : ease(frame - start);
-          return <div key={slot} data-focused={selected ? "true" : "false"} data-revealed={shown ? "true" : "false"} data-slot={slot}
+          const progress = retained ? 1 : ease(frame - start + 1);
+          return <div key={slot} data-point-index={i} data-focused={selected ? "true" : "false"} data-revealed={shown ? "true" : "false"} data-slot={slot}
             style={{display: "flex", gridRow: slot + 1, alignItems: "center", gap: 24, minHeight: compact ? 98 : 112,
               borderBottom: `1px solid ${selected ? color + "80" : "#ffffff1f"}`, padding: "8px 20px", boxSizing: "border-box",
               background: selected ? `linear-gradient(90deg, ${color}1e, transparent)` : undefined}}>

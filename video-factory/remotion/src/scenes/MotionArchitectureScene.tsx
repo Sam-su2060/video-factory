@@ -115,6 +115,7 @@ export const MotionArchitectureScene: React.FC<{
   beatStart?: number;
   beatDuration?: number;
   focusedStageIndex?: number;
+  spokenFocus?: boolean;
   sectionDurationFrames?: number;
   lightCard?: boolean;
 }> = ({
@@ -126,6 +127,7 @@ export const MotionArchitectureScene: React.FC<{
   beatStart = 0,
   beatDuration = 120,
   focusedStageIndex,
+  spokenFocus = false,
   sectionDurationFrames,
   lightCard = false,
 }) => {
@@ -143,9 +145,9 @@ export const MotionArchitectureScene: React.FC<{
     focusedStageIndex !== undefined && focusedStageIndex !== null && focusedStageIndex >= 0;
   const activeIndex = hasLockedFocus
     ? Math.min(stageCount - 1, focusedStageIndex!)
-    : Math.min(stageCount - 1, Math.floor(progress * stageCount));
+    : spokenFocus ? -1 : Math.min(stageCount - 1, Math.floor(progress * stageCount));
   const phaseProgress =
-    hasLockedFocus && sectionDurationFrames && sectionDurationFrames > 1
+    (hasLockedFocus || spokenFocus) && sectionDurationFrames && sectionDurationFrames > 1
       ? sectionProgress
       : progress;
   const phaseIndex = phaseProgress < 0.38 ? 0 : phaseProgress < 0.72 ? 1 : 2;
@@ -154,7 +156,7 @@ export const MotionArchitectureScene: React.FC<{
     items.length > 0 &&
     items.every((s) => s.id.startsWith("point_"));
   const badgeText = isKeyPointDerivedFlow ? "Step-by-Step Flow" : spec.badge;
-  const phaseLabel = isKeyPointDerivedFlow
+  const phaseLabel = activeIndex < 0 ? "Overview" : isKeyPointDerivedFlow
     ? (hasLockedFocus ? `Stage ${activeIndex + 1}` : (["Stage 1", "Stage 2", "Stage 3"] as const)[phaseIndex])
     : spec.phaseLabels[phaseIndex];
 
@@ -325,6 +327,7 @@ export const MotionArchitectureScene: React.FC<{
                 key={stage.id}
                 data-motion-stage={stage.id}
                 style={{
+                  visibility: spokenFocus && idx > activeIndex ? "hidden" : "visible",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
@@ -399,6 +402,7 @@ export const MotionArchitectureScene: React.FC<{
                 key={stage.id}
                 data-motion-stage={stage.id}
                 style={{
+                  visibility: spokenFocus && idx > activeIndex ? "hidden" : "visible",
                   padding: "22px 26px",
                   borderRadius: 20,
                   background: lightCard ? (active ? "#eff6ff" : "#f8fafc") : (active ? "rgba(30, 41, 59, 0.96)" : "rgba(15, 23, 42, 0.78)"),

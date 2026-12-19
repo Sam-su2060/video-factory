@@ -113,6 +113,7 @@ export const BenchmarkChart: React.FC<{
             return (
               <div
                 key={`${item.label}-${index}`}
+                data-focused={isRevealed && focusedIdx === index ? "true" : "false"}
                 data-revealed={isRevealed ? "true" : "false"}
                 style={{
                   display: "flex",
@@ -186,6 +187,7 @@ export const BenchmarkChart: React.FC<{
             return (
               <div
                 key={`${item.label}-${index}`}
+                data-focused={isRevealed && focusedIdx === index ? "true" : "false"}
                 data-revealed={isRevealed ? "true" : "false"}
                 style={{ display: "flex", flexDirection: "column", gap: 8, opacity: isRevealed ? (dimmed ? 0.56 : 1) : beat?.spoken_focus ? 0 : 0.22 }}
               >

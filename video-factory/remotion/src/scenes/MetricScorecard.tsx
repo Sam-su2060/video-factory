@@ -75,6 +75,7 @@ export const MetricScorecard: React.FC<{
           return (
             <div
               key={`${item.label}-${index}`}
+              data-focused={isRevealed && focusedIdx === index ? "true" : "false"}
               data-revealed={isRevealed ? "true" : "false"}
               style={{
                 borderRadius: lightCard ? 22 : 18,
@@ -145,6 +146,7 @@ export const MetricScorecard: React.FC<{
         return (
           <div
             key={`${item.label}-${index}`}
+            data-focused={isRevealed && focusedIdx === index ? "true" : "false"}
             data-revealed={isRevealed ? "true" : "false"}
             style={{
               minHeight: 300,

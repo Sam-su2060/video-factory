@@ -90,6 +90,7 @@ from .stages.verifier import (
     build_section_repair_prompt,
     infer_stat_contrast_tone,
     repair_beat_sheet_deterministically,
+    run_ssr_contract_check,
     verify_pre_tts_plan,
 )
 from .stages.lesson_memory import (
@@ -5786,6 +5787,15 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     raise RuntimeError("Incomplete showcase inputs: " + ", ".join(k for k,v in planned.items() if not v))
 
             av_review = review_picture(timeline, composition_data)
+            if (VERIFIER_ENABLED and VERIFIER_SSR_ENABLED and not _is_mock_callable(run_command)
+                    and any(s.get("narration_cues") for s in composition_data["sections"])):
+                probe = run_ssr_contract_check(composition_data, remotion_dir=REMOTION_DIR)
+                av_review["cue_review"] = {k: probe[k] for k in ("ssr_status", "cues_checked", "cues_unmeasured") if k in probe}
+                for finding in probe["anomalies"]:
+                    if finding["code"] == "cue_not_visible":
+                        av_review["errors"].append(f"{finding['section_id']}/cue_not_visible")
+                if av_review["errors"]:
+                    av_review["status"] = "fail"
             _atomic_write_json(job_dir / "av_review.json", av_review)
             if av_review["status"] == "fail":
                 raise RuntimeError("Audiovisual review failed: " + ", ".join(av_review["errors"][:4]))

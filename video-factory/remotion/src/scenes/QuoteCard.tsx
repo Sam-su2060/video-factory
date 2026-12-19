@@ -4,7 +4,8 @@ import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, LINE_BUDGETS, requireTextDensity }
 
 export const QuoteCard: React.FC<{ evidence: VisualEvidence; quote: string; accent: string; lightCard?: boolean }> = ({ evidence, quote, accent, lightCard = false }) => {
   if (!quote || !evidence.excerpt.includes(quote)) throw new Error("Quote is not an exact evidence excerpt");
-  requireTextDensity(quote, 1456, FONT_SIZE_BODY, LINE_BUDGETS.quote);
+  const parts = quote.split(/\*\*([^*\n]+)\*\*/g);
+  requireTextDensity(parts.join(""), 1456, FONT_SIZE_BODY, LINE_BUDGETS.quote);
   requireTextDensity(evidence.source_title, 1456, FONT_SIZE_SECONDARY, LINE_BUDGETS.attribution);
   return (
     <div
@@ -25,7 +26,7 @@ export const QuoteCard: React.FC<{ evidence: VisualEvidence; quote: string; acce
         SOURCE EXCERPT
       </div>
       <blockquote style={{ margin: 0, fontSize: FONT_SIZE_BODY, lineHeight: 1.4, color: lightCard ? "#0f172a" : "#eef2f6", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-        {quote}
+        {parts.map((part, i) => i % 2 ? <strong key={i}>{part}</strong> : part)}
       </blockquote>
       <div style={{ fontSize: FONT_SIZE_SECONDARY, color: lightCard ? "#334155" : "#cbd5e1", marginTop: 40 }}>
         {evidence.source_title}

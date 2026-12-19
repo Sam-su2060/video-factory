@@ -580,7 +580,7 @@ export const ShortsSectionVisual: React.FC<{
             <PortraitFlow steps={flow} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame}
               accent={lightCard ? "#6de8df" : theme.accent} mono={jetBrainsFontFamily} />
           ) : !lightCard ? (
-            <NarratedConcept compact points={section.key_points?.length ? section.key_points : [stripEditorialMarkup(section.section_title)]}
+            <NarratedConcept compact narration={section.text} points={section.key_points?.length ? section.key_points : [stripEditorialMarkup(section.section_title)]}
               iconName={section.visual_icon} variant={section.layout_variant} beat={beat} beats={focusBeats}
               sectionStartFrame={sectionStartFrame} accent={theme.accent} mono={jetBrainsFontFamily} continuity={continuity} />
           ) : (

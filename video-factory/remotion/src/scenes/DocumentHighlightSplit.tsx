@@ -80,8 +80,10 @@ export const DocumentHighlightSplit: React.FC<{
   const visiblePoints = keyPoints.slice(0, 4);
   const focusReveal = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", visiblePoints.length);
   const kpReveal = computeProgressiveReveal(beats, sectionStartFrame, "key_point_index", visiblePoints.length);
-  const revealState = focusReveal.progressive ? focusReveal : kpReveal;
-  const focusedRaw = beat?.focal_target?.focus_index ?? beat?.focal_target?.key_point_index;
+  const spokenPoints = beat?.spoken_focus && kpReveal.progressive;
+  const revealState = !spokenPoints && focusReveal.progressive ? focusReveal : kpReveal;
+  const focusedRaw = spokenPoints ? beat?.focal_target?.key_point_index
+    : beat?.focal_target?.focus_index ?? beat?.focal_target?.key_point_index;
   const hasFocus =
     focusedRaw !== undefined &&
     focusedRaw !== null &&

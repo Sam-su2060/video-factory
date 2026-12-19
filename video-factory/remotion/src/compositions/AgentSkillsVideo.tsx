@@ -1801,6 +1801,7 @@ export const SectionVisual: React.FC<{
               beatStart={beatStart}
               beatDuration={beatDuration}
               focusedStageIndex={beat?.focal_target?.key_point_index}
+              spokenFocus={beat?.spoken_focus && stages.every(s => s.id.startsWith("point_"))}
               sectionDurationFrames={sectionDurationFrames}
               lightCard={lightCard}
             />
@@ -1931,7 +1932,7 @@ export const SectionVisual: React.FC<{
           {lightCard ? (
             <ConceptPanel points={keyPoints} theme={theme} iconName={section.visual_icon} variant={conceptVariant} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} />
           ) : (
-            <NarratedConcept points={keyPoints} iconName={section.visual_icon} variant={conceptVariant} beat={beat}
+            <NarratedConcept narration={section.text} points={keyPoints} iconName={section.visual_icon} variant={conceptVariant} beat={beat}
               beats={focusBeats} sectionStartFrame={sectionStartFrame} accent={theme.accent} mono={jetBrainsFontFamily} continuity={continuity} />
           )}
           {section.logo_row?.length ? <LogoRow items={section.logo_row} accent={theme.accent} /> : null}</div> : null}

@@ -80,6 +80,7 @@ export const LeaderboardPanel: React.FC<{
           return (
             <div
               key={`${item.rank}-${item.name}-${index}`}
+              data-focused={isRevealed && focusedIdx === index ? "true" : "false"}
               data-revealed={isRevealed ? "true" : "false"}
               style={{
                 display: "flex",

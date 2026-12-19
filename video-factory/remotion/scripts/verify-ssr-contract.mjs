@@ -97,6 +97,27 @@ function extractAttrValues(html, attrName) {
   return out;
 }
 
+// Check the element the composition actually focused. Retained objects may
+// occupy a different DOM slot. Uninstrumented panels are reported separately.
+function cueVisible(html, cue, section) {
+  if (/data-scene="(kinetic-stat|quote-card)"/.test(html)) return false;
+  const stage = extractAttrValues(html, "data-active-stage")[0];
+  if (stage && cue.field === "key_point_index" && !section.diagram_nodes?.length) {
+    return stage === `point_${cue.index + 1}`;
+  }
+  const rows = html.match(/<[^>]+data-focused="(?:true|false)"[^>]*>/g) ?? [];
+  if (!rows.length) return null;
+  if (cue.field === "node_index" && !html.includes("data-node-id=")) return null;
+  const target = rows.find((row, position) => {
+    if (cue.field === "node_index") {
+      return extractAttrValues(row, "data-node-id")[0] === section.diagram_nodes?.[cue.index]?.id;
+    }
+    return Number(extractAttrValues(row, "data-point-index")[0] ?? position) === cue.index;
+  });
+  if (!target) return null; // A compact panel can omit trailing items.
+  return target.includes('data-focused="true"') && !target.includes('data-revealed="false"');
+}
+
 function main() {
   const props = parseProps();
   const isShort = String(props.aspect_ratio || "").trim() === "9:16";
@@ -174,6 +195,8 @@ function main() {
 
   const anomalies = [];
   let beatsChecked = 0;
+  let cuesChecked = 0;
+  let cuesUnmeasured = 0;
 
   sections.forEach((section, secIdx) => {
     const tSec = timingSections[secIdx] || { start_frame: 0, end_frame: Math.max(30, Math.round((section.duration_seconds || 6) * 30)) };
@@ -199,13 +222,22 @@ function main() {
     for (let i = 0; i < (beats.length > 6 ? 6 : beats.length); i++) {
       sampledIndices.push(Math.min(beats.length - 1, Math.round(i * step)));
     }
-    const uniqueIndices = [...new Set(sampledIndices)];
+    const probes = new Map();
+    for (const i of sampledIndices) {
+      probes.set(Math.floor((beats[i].start_frame + beats[i].end_frame) / 2), i);
+    }
+    const cueFrames = new Map();
+    for (const cue of section.narration_cues ?? []) {
+      const i = beats.findIndex(b => b.start_frame <= cue.frame && cue.frame < b.end_frame);
+      if (i < 0) continue;
+      probes.set(cue.frame, i);
+      cueFrames.set(cue.frame, cue);
+    }
 
     const renderedByBeat = [];
-    for (const bIdx of uniqueIndices) {
+    for (const [globalFrame, bIdx] of [...probes].sort(([a], [b]) => a - b)) {
       const beat = beats[bIdx];
-      const midGlobal = Math.floor((Number(beat.start_frame || secStart) + Number(beat.end_frame || secStart + secDur)) / 2);
-      currentFrame = Math.max(0, midGlobal - secStart);
+      currentFrame = Math.max(0, globalFrame - secStart);
       beatsChecked += 1;
       try {
         const html = renderToStaticMarkup(
@@ -235,6 +267,17 @@ function main() {
               }),
         );
         renderedByBeat.push({ beat, html });
+        const cue = cueFrames.get(globalFrame);
+        if (cue) {
+          const visible = cueVisible(html, cue, section);
+          if (visible === null) cuesUnmeasured++;
+          else cuesChecked++;
+          if (visible === false) anomalies.push({
+            code: "cue_not_visible", owner: "plan_fixable", severity: "error",
+            section_index: secIdx, section_id: section.id, beat_index: bIdx,
+            message: `Missing focused ${cue.field} ${cue.index} at frame ${globalFrame}`,
+          });
+        }
       } catch (err) {
         const msg = String(err && err.message ? err.message : err);
         let code = "ssr_render_exception";
@@ -364,6 +407,8 @@ function main() {
       ssr_status: ok ? "pass" : "fail",
       sections_checked: sections.length,
       beats_checked: beatsChecked,
+      cues_checked: cuesChecked,
+      cues_unmeasured: cuesUnmeasured,
       anomalies,
     }) + "\n",
   );

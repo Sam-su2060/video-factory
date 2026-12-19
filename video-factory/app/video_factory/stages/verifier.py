@@ -26,6 +26,7 @@ from .beats import (
     lint_banned_prose,
     validate_beat_sheet,
     validate_diagram_topology,
+    visual_stat_tokens,
 )
 from .critic import PLACEHOLDER_COMMAND_RE, numeric_tokens
 
@@ -370,7 +371,7 @@ def _build_ssr_probe_props(
         claim_text = str(claim.get("text") or "").strip()
         if not cid or not claim_text:
             continue
-        stat_vals = numeric_tokens(claim_text)
+        stat_vals = visual_stat_tokens(claim_text)
         supports = claim.get("supports") if isinstance(claim.get("supports"), list) else []
         sources = claim.get("sources") if isinstance(claim.get("sources"), list) else []
         fallback_url = next((str(u) for u in sources if isinstance(u, str) and u.startswith(("http://", "https://"))), "https://verified.example/source")
@@ -486,7 +487,7 @@ def _build_ssr_probe_props(
     return payload
 
 
-def _run_ssr_contract_check(
+def run_ssr_contract_check(
     props_payload: dict[str, Any],
     *,
     remotion_dir: Path,
@@ -527,6 +528,8 @@ def _run_ssr_contract_check(
     return {
         "ssr_status": str(parsed.get("ssr_status") or ("pass" if parsed.get("ok") else "fail")),
         "beats_checked": int(parsed.get("beats_checked") or 0),
+        "cues_checked": int(parsed.get("cues_checked") or 0),
+        "cues_unmeasured": int(parsed.get("cues_unmeasured") or 0),
         "anomalies": parsed.get("anomalies") if isinstance(parsed.get("anomalies"), list) else [],
     }
 
@@ -826,7 +829,7 @@ def verify_pre_tts_plan(
             cid = str(ft.get("claim_id") or "").strip()
             sval = str(ft.get("stat_value") or "").strip()
             claim = claims_by_id.get(cid)
-            allowed_vals = set(numeric_tokens(str(claim.get("text") or ""))) if isinstance(claim, dict) else set()
+            allowed_vals = set(visual_stat_tokens(str(claim.get("text") or ""))) if isinstance(claim, dict) else set()
             if not cid or not sval or sval not in allowed_vals:
                 add_anomaly(
                     "unbacked_kinetic_stat_value",
@@ -1182,7 +1185,7 @@ def verify_pre_tts_plan(
     ssr_status = "not_run"
     if run_ssr and remotion_dir is not None:
         probe_props = _build_ssr_probe_props(script, prepared_tts, beat_sheet, verified_claims=claims)
-        ssr_res = _run_ssr_contract_check(probe_props, remotion_dir=Path(remotion_dir), timeout=ssr_timeout)
+        ssr_res = run_ssr_contract_check(probe_props, remotion_dir=Path(remotion_dir), timeout=ssr_timeout)
         ssr_status = ssr_res.get("ssr_status", "not_run")
         for item in ssr_res.get("anomalies", []):
             if not isinstance(item, dict):
@@ -1360,7 +1363,7 @@ def repair_beat_sheet_deterministically(
             cid = str(ft.get("claim_id") or "").strip()
             sval = str(ft.get("stat_value") or "").strip()
             claim = claims_map.get(cid)
-            allowed_vals = set(numeric_tokens(str(claim.get("text") or ""))) if isinstance(claim, dict) else set()
+            allowed_vals = set(visual_stat_tokens(str(claim.get("text") or ""))) if isinstance(claim, dict) else set()
             if not cid or not sval or sval not in allowed_vals:
                 b["beat_type"] = "concept-focus"
                 b["scene"] = "concept-focus"

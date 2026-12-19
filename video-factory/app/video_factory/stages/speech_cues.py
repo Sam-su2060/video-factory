@@ -125,9 +125,8 @@ def _action(section, previous, field, index, label, words, first, last):
     return result
 
 
-def narration_cues(section: dict, words: list[dict], previous: dict | None = None) -> list[dict]:
-    """Only supersede the semantic beat fallback for a complete, ordered spoken series."""
-    field, labels = _labels(section)
+def spoken_label_ranges(labels: list, words: list[dict]) -> list[tuple[int, int]]:
+    """Match the same complete series before synthesis and on the processed clock."""
     if not 2 <= len(labels) <= 6:
         return []
     # Display spans survive pronunciation expansion (e.g. one acronym → several words).
@@ -141,9 +140,9 @@ def narration_cues(section: dict, words: list[dict], previous: dict | None = Non
         tokens.extend((token, word["index"]) for token in _TOKEN.findall(
             (word.get("display_text") or word["text"]).casefold()))
     spoken = [t for t, _ in tokens]
-    cues = []
+    ranges = []
     cursor = 0
-    for index, label in enumerate(labels):
+    for label in labels:
         phrase = _TOKEN.findall(str(label or "").casefold())
         if not phrase:
             return []
@@ -151,11 +150,19 @@ def narration_cues(section: dict, words: list[dict], previous: dict | None = Non
         if len(hits) != 1 or hits[0] < cursor:
             return []
         cursor = hits[0] + len(phrase)
-        word_index = tokens[hits[0]][1]
+        ranges.append((tokens[hits[0]][1], tokens[cursor - 1][1]))
+    return ranges
+
+
+def narration_cues(section: dict, words: list[dict], previous: dict | None = None) -> list[dict]:
+    """Only supersede the semantic beat fallback for a complete, ordered spoken series."""
+    field, labels = _labels(section)
+    cues = []
+    for index, (word_index, last) in enumerate(spoken_label_ranges(labels, words)):
         frame = math.floor(words[word_index]["timeline_start_seconds"] * FPS + 0.5)
         if cues and frame - cues[-1]["frame"] < 10:
             return []
-        action = _action(section, previous, field, index, str(label), words, word_index, tokens[cursor - 1][1])
+        action = _action(section, previous, field, index, str(labels[index]), words, word_index, last)
         cues.append({"field": field, "index": index, "word_index": word_index, "frame": frame, "action": action})
     for cue, following in zip(cues, cues[1:]):
         if cue["action"]["frame"] >= following["frame"]:
