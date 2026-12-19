@@ -1596,7 +1596,11 @@ export const SectionVisual: React.FC<{
 
   if (scene === "quote-card" || scene === "kinetic-stat" || scene === "evidence-shot") {
     const target = beat?.focal_target;
-    const item = evidence.find(e => e.claim_id === target?.claim_id && (!target.source_id || e.source_id === target.source_id));
+    const linked = evidence.filter(e => e.claim_id === target?.claim_id && (!target.source_id || e.source_id === target.source_id));
+    // Prefer the exact excerpt. If no excerpt matches, let the card reject the
+    // invalid target so the render check can send it back for repair.
+    const item = linked.find(e => (!target?.stat_value || e.stat_values.includes(target.stat_value)) &&
+      (!target?.quote_text || e.excerpt.includes(target.quote_text))) ?? linked[0];
     const receipt = findPreviewReceipt(receipts, target, item);
     return <AbsoluteFill style={{ padding: "48px 96px 24px", display: "flex", flexDirection: "column", gap: 12 }}>
       <h1 style={{ margin: 0, fontSize: FONT_SIZE_HEADING }}>

@@ -92,6 +92,12 @@ def numeric_tokens(text):
     return sorted(set(tokens))
 
 
+def unsupported_claim_numbers(text, supports):
+    """Numbers, including model versions, must occur in the actual cited excerpts."""
+    supported = {token for support in supports for token in numeric_tokens(support["excerpt"])}
+    return sorted(set(numeric_tokens(text)) - supported)
+
+
 def _strings(value, path):
     if isinstance(value, str):
         if value.strip():
@@ -175,8 +181,7 @@ def build_final_text_report(
     for claim in verified_claims:
         if claim.get("claim_id") not in by_id:
             continue
-        support_numbers = {token for support in claim.get("supports", []) for token in numeric_tokens(support["excerpt"])}
-        unmatched = sorted(set(numeric_tokens(claim["text"])) - support_numbers)
+        unmatched = unsupported_claim_numbers(claim["text"], claim.get("supports", []))
         check("claim_excerpt_numbers", claim["claim_id"], "fail" if unmatched else
               "pass" if claim.get("supports") else "unknown", unmatched=unmatched)
 

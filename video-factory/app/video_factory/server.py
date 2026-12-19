@@ -69,7 +69,7 @@ from .stages.beats import (
     collect_protected_spans, lint_banned_prose, rewrite_banned_prose_bounded,
     is_placeholder_diagram_label, validate_diagram_topology,
     check_substantive_anchor, validate_cold_open,
-    plan_beat_sheet, validate_beat_sheet, build_visual_evidence, validate_logo_badges,
+    plan_beat_sheet, validate_beat_sheet, build_visual_evidence, visual_claims_for_sections, validate_logo_badges,
     VALID_MOTION_SCENES, _infer_2d_motion_variant,
 )
 from .stages.semantic import (
@@ -3453,6 +3453,9 @@ def _distill_research(
         "list supports using ONLY the supplied source_id values and an exact, contiguous, "
         "verbatim excerpt of 16-1200 characters from each snapshot. Do not invent URLs, "
         "IDs, quotations, or facts. Keep distinct supports for independent sources. "
+        "Every number, unit and model version in a claim must appear in its exact excerpts. "
+        "Include the version in a quoted passage when available. Otherwise omit it from the claim. "
+        "Keep excerpts focused and exclude unrelated numbers, links and lists. "
         "Repository publication metadata identifies a project publisher and historical revision, "
         "not an individual's statement or current support status. Never infer 'latest' from an approved revision. "
         "Prefer claims supported by more than one source, and prefer primary/official "
@@ -3546,6 +3549,7 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
 
     def finish(documents, distilled, errors):
         ledger = build_research_ledger(topic, query, documents, distilled,
+                                      require_numeric_support=True,
                                       preferred_domains=RESEARCH_PREFERRED_DOMAINS,
                                       source_owners=RESEARCH_SOURCE_OWNERS,
                                       min_corroboration=RESEARCH_MIN_CORROBORATION,
@@ -5526,8 +5530,9 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 },
             )
 
-            current_claims = [c for c in _verified_claims_for_job(job_dir)
-                              if c["claim_id"] in {entry["claim_id"] for entry in claim_catalog}]
+            current_claims = visual_claims_for_sections(
+                _verified_claims_for_job(job_dir) if claim_linkage == "tracked" else [], script_sections,
+            )
             current_documents = _read_json(job_dir / "research.json", default={}).get("documents", [])
             receipts, receipt_warnings = load_preview_receipts(
                 job_dir, current_claims, current_documents,

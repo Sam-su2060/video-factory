@@ -208,6 +208,20 @@ def visual_stat_tokens(text: str) -> list[str]:
             if value in counts or (" " in value and not value.startswith("v") and value.count(".") < 2)]
 
 
+def visual_claims_for_sections(verified_claims, sections):
+    """Keep the complete ledger for review. Only expose relevant excerpts to the renderer."""
+    linked = {cid for section in sections for cid in section.get("claim_ids") or []}
+    result = []
+    for claim in verified_claims:
+        if claim["claim_id"] not in linked:
+            continue
+        numbers = set(numeric_tokens(claim["text"]))
+        supports = [s for s in claim.get("supports", []) if set(numeric_tokens(s["excerpt"])) <= numbers]
+        if supports:
+            result.append({**claim, "supports": supports})
+    return result
+
+
 def build_visual_evidence(verified_claims, documents):
     """Bound native cards to exact current excerpts; never a truth/rights badge."""
     by_id = {d["source_id"]: d for d in documents if isinstance(d, dict) and isinstance(d.get("source_id"), str)} if isinstance(documents, list) else {}
@@ -223,10 +237,12 @@ def build_visual_evidence(verified_claims, documents):
                     type(start) is not int or type(end) is not int or not 0 <= start < end <= len(source["text"]) or
                     source["text"][start:end] != support.get("excerpt")):
                 continue
+            supported = set(numeric_tokens(support["excerpt"]))
             rows.append({"claim_id": claim["claim_id"], "source_id": support["source_id"],
                          "source_title": source.get("title") or "Source document", "source_url": source.get("final_url") or source["url"],
                          "content_sha256": content_hash, "excerpt": support["excerpt"],
-                         "stat_values": visual_stat_tokens(claim["text"]), "rights_status": "review_required"})
+                         "stat_values": [v for v in visual_stat_tokens(claim["text"]) if v in supported],
+                         "rights_status": "review_required"})
     if len(rows) > 64:
         raise BeatContractError("visual_evidence_catalog_too_large")
     return rows
@@ -1878,6 +1894,11 @@ def _select_beat_type_and_focus(
             if not isinstance(claim, dict):
                 continue
             claim_numbers = set(visual_stat_tokens(str(claim.get("text") or "")))
+            if "supports" in claim:
+                claim_numbers.intersection_update(
+                    tok for s in claim.get("supports") or [] if isinstance(s, dict)
+                    for tok in numeric_tokens(str(s.get("excerpt") or ""))
+                )
             backed = [tok for tok in beat_numbers if tok in claim_numbers]
             if backed:
                 chosen = next((tok for tok in backed if " " in tok), backed[0])

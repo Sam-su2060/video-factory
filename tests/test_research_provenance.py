@@ -289,6 +289,22 @@ class ResearchSnapshotIntegrationTest(unittest.TestCase):
         self.server.RESEARCH_PREFERRED_DOMAINS = ["example.com"]
         self.server.RESEARCH_SOURCE_OWNERS = OWNERS
 
+    def test_fresh_research_quarantines_uncited_versions_before_scripting(self):
+        supported = "Model 1.2 supports a controlled rollback."
+        result = {"title": "Synthetic", "url": "https://docs.example.com/a", "raw_content": QUOTE + " " + supported}
+
+        def claims(topic, documents, *args, **kwargs):
+            return {"claims": [{"text": supported, "supports": [
+                {"source_id": documents[0]["source_id"], "excerpt": QUOTE}]},
+                {"text": "Rollback is available in 1.2.", "supports": [
+                    {"source_id": documents[0]["source_id"], "excerpt": supported}]}]}
+
+        with (patch.object(self.server, "search_sources", return_value=[result]),
+              patch.object(self.server, "_distill_research", side_effect=claims)):
+            ledger = self.server.gather_research("Synthetic", "")
+        self.assertEqual(["Rollback is available in 1.2."], ledger["key_points"])
+        self.assertEqual(["claim_excerpt_numbers"], ledger["unverified"][0]["reasons"])
+
     def test_snippets_are_not_usable_when_reader_fetch_fails(self):
         result = {"title": "Synthetic", "url": "https://docs.example.com/a", "content": QUOTE * 20}
         with patch.object(self.server, "search_sources", return_value=[result]), \

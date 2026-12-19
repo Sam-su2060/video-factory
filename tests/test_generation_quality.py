@@ -33,6 +33,14 @@ def claim():
 
 
 class NarratedSceneTest(unittest.TestCase):
+    def test_visual_excerpts_exclude_unlinked_and_extraneous_numbers_without_editing_source(self):
+        first = claim()
+        first["supports"].append({"source_id": "old", "excerpt": "The previous model 1.1 handled audio."})
+        items = beats.visual_claims_for_sections([first, {**claim(), "claim_id": "other"}], [example_section()])
+        self.assertEqual(1, len(items))
+        self.assertEqual(claim()["supports"], items[0]["supports"])
+        self.assertEqual(2, len(first["supports"]))
+
     def test_complete_spoken_series_and_motion_keep_their_stage(self):
         for hint in ("concept", "motion"):
             section = {**example_section(), "visual_hint": hint}

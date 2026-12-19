@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 from ..repository_sources import POLICY_VERSION as REPOSITORY_POLICY_VERSION
 from ..repository_sources import eligible_repository_publication, repository_publication
 from ..claims import claim_id_for_text, compact_claim_catalog, validate_claim_ids
+from .critic import unsupported_claim_numbers
 
 
 # Conservative editorial-owner groups. Unmapped sites remain review-only. Parent
@@ -250,7 +251,7 @@ def _checked_support(support, documents):
 
 def build_research_ledger(topic, query, documents, distilled, *, preferred_domains=(),
                           source_owners=DEFAULT_SOURCE_OWNERS, min_corroboration=2,
-                          required_network_policy=None):
+                          required_network_policy=None, require_numeric_support=False):
     documents = _checked_documents(documents, preferred_domains, source_owners, required_network_policy)
     raw_claims = distilled.get("claims") if isinstance(distilled, dict) else None
     candidates = {}
@@ -298,6 +299,8 @@ def build_research_ledger(topic, query, documents, distilled, *, preferred_domai
         independent_owners = {next(iter(group)) for group in owners_by_text.values() if len(group) == 1}
         if not supports:
             reasons.append("no_valid_supports")
+        elif require_numeric_support and unsupported_claim_numbers(candidate["text"], supports):
+            reasons.append("claim_excerpt_numbers")
         if not authoritative and len(independent_owners) < minimum:
             reasons.append("insufficient_independent_sources")
         entry = {"claim_id": claim_id, "text": candidate["text"], "supports": supports,
