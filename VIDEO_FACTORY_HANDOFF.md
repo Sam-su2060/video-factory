@@ -1,5 +1,13 @@
 # Video Factory Optimization — Session Handoff
 
+**2026-12-19 — Local generation fixes for `job_b464e8b6` (`td-886d0b`).** Production remains on `dffc4d2e5eccd75a83c740a0`. No paid calls or live job edits.
+
+- `d35c68e`, `1aefdf1`, `d303503` protect spoken cues from automatic cards, animate the walkthrough and preserve branches and return paths in Shorts. Renderer checks caught all five original collisions and verified all 18 revised cues in each aspect ratio.
+- `0abd391`, `c62895f` favor the opening demonstration, rotate layouts across three jobs and screen copy. With guidance on or off, Auto chose the router camera view and “LIVE VIDEO MODE”. `a2f3216` screens numbers before new scripts and filters irrelevant excerpts. The saved script still fails four version checks. Keep upload blocked.
+- `8fa7ffc` gives the director 2,048 tokens and reports truncation separately. `190466c` uses recent matching Kokoro takes and requested speed. Six earlier jobs predicted 105.9s of speech for the held-out script, compared with 108.3s measured. A fresh generation is needed to assess the 150s target.
+- Final checks covered all 103 test files in four batches. 1,638 passed, 13 skipped. TypeScript, Studio JavaScript, font readiness and all 15 thumbnail checks passed.
+- Verified the 1280×720 still, portrait frame and 3,561-frame 1080p replay under `~/Videos/generation-audit-EooGBu/`. Full decode passed. All 5,566 original audio packets and timestamps match. Deployment, push, fresh provider generation and publication require separate approval.
+
 **2026-12-19 — `job_b464e8b6` audit (`td-686e61`, execution 139).** Verified all 128 mounted files against `dffc4d2e5eccd75a83c740a0` and local source. Inspected the thumbnail and decoded frames from all six sections. No job or runtime changes.
 
 - Decision triage recorded `provider_failed` at the 950-token cap. Truncation is plausible but unconfirmed. Rules and pinned guidance selected `systems_blueprint` with `teal-frost`. The storyboard and script used AI.

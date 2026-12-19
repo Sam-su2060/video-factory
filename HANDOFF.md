@@ -2,6 +2,9 @@
 
 ## Current Focus
 
+- **2026-12-19 — Local generation fixes for `job_b464e8b6` (`td-886d0b`).** Narration and cue checks `d35c68e`, `1aefdf1`, `d303503`. Auto thumbnails and legacy names `0abd391`, `c62895f`. Planner `8fa7ffc`, voice timing `190466c`, evidence checks `a2f3216`. All 18 cues verified in both aspect ratios. HD replay preserved the original audio and 118.7s video. Four unsupported version references in the saved script still require review.
+- **Release status.** Live release `dffc4d2e5eccd75a83c740a0` and the original job are unchanged. Push, deployment, provider regeneration and publishing remain separate gates. See `VIDEO_FACTORY_HANDOFF.md` for verification.
+
 - **2026-12-19 — Review of `job_b464e8b6` (`td-686e61`).** All 128 mounted files matched the live release. Automatic metric and quote cards covered five of the first six narration cues. The thumbnail repeated an earlier teal data layout and its zero-delay claim failed the text check. See [the video audit](VIDEO_FACTORY_HANDOFF.md) for reproduction and next fixes. No runtime changes or regeneration.
 
 - **2026-12-19 — Live Video Factory and [Studio](docs/operations/video-factory-studio.md) release `dffc4d2e5eccd75a83c740a0` (`01d7b71`, `td-abae53`).** Guarded activation and the existing n8n Production workflow update passed. Previous release `9ff1e69ad6664b4512253769`. Verified all 128 mounted files, published workflow, Tailnet UI, preview plans, service health and open admission with zero active jobs. See [rollback details](VIDEO_FACTORY_HANDOFF.md). No push, schedule change, paid render or upload.
