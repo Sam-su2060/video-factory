@@ -867,6 +867,7 @@ def build_timeline(
     beat_sheet: Optional[dict[str, Any]] = None,
     stinger_duration_seconds: Optional[float] = None,
     cold_open: bool = False,
+    compact_outro: bool = False,
     prepare_fn=None,
 ) -> dict[str, Any]:
     """Build and validate the authoritative timeline.json structure."""
@@ -1099,10 +1100,11 @@ def build_timeline(
             }
             cursor += stinger_frames
 
-    outro_frames = _frame_from_seconds(OUTRO_SECONDS)
+    outro_frames = FPS if compact_outro else _frame_from_seconds(OUTRO_SECONDS)
     outro_start = cursor
     total_frames = outro_start + outro_frames
     outro = {
+        **({"compact": True} if compact_outro else {}),
         "start_frame": outro_start,
         "end_frame": total_frames,
         "duration_frames": outro_frames,
@@ -1337,11 +1339,12 @@ def validate_timeline(timeline: Any) -> dict[str, Any]:
             cursor += stinger_dur_frames
 
     outro = timeline["outro"]
-    expected_outro_frames = _frame_from_seconds(OUTRO_SECONDS)
+    if not isinstance(outro, dict) or ("compact" in outro and outro["compact"] is not True):
+        raise TimelineContractError("invalid_timeline_outro")
+    expected_outro_frames = FPS if outro.get("compact") else _frame_from_seconds(OUTRO_SECONDS)
     expected_total_frames = cursor + expected_outro_frames
     if (
-        not isinstance(outro, dict)
-        or outro.get("start_frame") != cursor
+        outro.get("start_frame") != cursor
         or outro.get("end_frame") != expected_total_frames
         or outro.get("duration_frames") != expected_outro_frames
         or timeline.get("total_duration_frames") != expected_total_frames
@@ -1858,7 +1861,8 @@ def compute_beats_fingerprint(timeline: Optional[dict[str, Any]], *, beats_versi
                     "beat_anchors": sec.get("beat_anchors", []),
                     "narration_cues": sec.get("narration_cues", []),
                 })
-    return _canonical_sha256({"beats_version": str(version), "sections": anchors})
+    return _canonical_sha256({"beats_version": str(version), "sections": anchors,
+                              "outro": timeline.get("outro") if isinstance(timeline, dict) else None})
 
 
 def compute_alignment_fingerprint(speech_provenance: Optional[dict[str, Any]], timeline: Optional[dict[str, Any]] = None) -> str:
@@ -1883,6 +1887,12 @@ def compute_alignment_fingerprint(speech_provenance: Optional[dict[str, Any]], t
                     "normalized_alignment": sec.get("normalized_alignment"),
                     "timing_transform": sec.get("timing_transform"),
                 })
+    # A local worker can change cue or subtitle timing without changing a
+    # provider receipt. Bind its processed clock even when receipts exist.
+    if isinstance(timeline, dict):
+        for sec in timeline.get("sections", []):
+            if isinstance(sec, dict) and sec.get("normalized_alignment"):
+                entries.append({"processed_section": sec.get("id"), "alignment": sec["normalized_alignment"]})
     return _canonical_sha256(entries)
 
 

@@ -2568,8 +2568,8 @@ def get_script_candidates(openai_api_key: str, model_override: str = "") -> list
 def tts_speed_for_section(section: dict, speed_multiplier: Optional[float] = None) -> float:
     """Subtle pacing variation by content type for a more natural, professional read.
 
-    Slower for conceptual/summary emphasis, slightly faster for dense enumerations
-    (tables/comparisons), marginally slower for command/config clarity. Clamped to a
+    Slower for conceptual/summary emphasis and long explanations, brisk for short lists
+    and slightly slower for command/config clarity. Clamped to a
     narrow band so narration stays consistent.
     """
     hint = str(section.get("visual_hint", "")).strip().lower()
@@ -2584,6 +2584,8 @@ def tts_speed_for_section(section: dict, speed_multiplier: Optional[float] = Non
     # Direct one uninterrupted take. Only the script author supplies punctuation.
     # Technical literals, including query strings, must never trigger question pacing.
     text = str(section.get("text") or "").strip()
+    if hint in ("diagram", "architecture", "workflow", "table", "comparison", "list") and len(text.split()) >= 30:
+        speed = 0.95
     if text and hint not in ("terminal", "config", "code", "table", "comparison", "list"):
         if re.search(r"\?(?:\s|$)", text):
             speed *= 0.97
@@ -5118,6 +5120,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "schema_version": 1, "fitter_version": FITTER_VERSION,
                     "target_narration_seconds": _target_narration_seconds(duration_minutes),
                     "words_per_second": script_wps, "passes": fit_history,
+                    "automatic_outro": "compact",
                     **({"voice_pace": voice_pace} if voice_pace else {}),
                     "final_digest": digest(narration_projection(script_sections)),
                     "rewrite_budget_status": rewrite_budget.denial or "reserved_operations_complete",
@@ -5127,8 +5130,9 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             context = claim_catalog if claim_linkage == "tracked" else None
             # Cached text/audio is inspected, never silently rewritten by a new
             # fitter. Missing/stale fit history stays explicitly unresolved.
+            fit_record = _read_json(job_dir / "narration_fit.json", default=None)
             fit_policy = narration_policy(script_sections, _target_narration_seconds(duration_minutes), script_wps,
-                                            _read_json(job_dir / "narration_fit.json", default=None))
+                                            fit_record)
             validate_sections(script_sections, context, require_fields=claim_linkage == "tracked")
             update_status(job_dir, extra={"claim_linkage": claim_linkage, "claim_catalog_size": len(claim_catalog),
                                           "claim_reference_count": sum(len(s.get("claim_ids", [])) for s in script_sections)})
@@ -5622,6 +5626,11 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 speech_provenance=speech_provenance,
                 prepare_fn=_prepare_tts_text,
                 beat_sheet=beat_sheet,
+                # New automatic endings use a brief hold. Preserve explicit calls to action
+                # and saved jobs that predate the compact layout.
+                compact_outro=(not requested_cta and not fixed_showcase
+                               and fit_policy["fit_history_status"] == "tracked"
+                               and fit_record.get("automatic_outro") == "compact"),
             )
             frames = timeline["total_duration_frames"]
             if frames > MAX_RENDER_SECONDS * FPS:
@@ -5822,6 +5831,13 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     raise RuntimeError("Incomplete showcase inputs: " + ", ".join(k for k,v in planned.items() if not v))
 
             av_review = review_picture(timeline, composition_data)
+            av_review["target_seconds"] = round(duration_minutes * 60) if duration_minutes else None
+            speech_checks = [entry.get("speech_check", {}).get("status", "unmeasured")
+                             for entry in (alignment_report or {}).get("sections", [])]
+            av_review["speech_check_status"] = (
+                "review" if "review" in speech_checks else
+                "unmeasured" if not speech_checks or "unmeasured" in speech_checks else
+                "no_discrepancy" if "no_discrepancy" in speech_checks else "not_applicable")
             if (VERIFIER_ENABLED and VERIFIER_SSR_ENABLED and not _is_mock_callable(run_command)
                     and any(s.get("narration_cues") for s in composition_data["sections"])):
                 probe = run_ssr_contract_check(composition_data, remotion_dir=REMOTION_DIR)
@@ -6179,6 +6195,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "mix_diagnostic_status": mix_report["diagnostic_status"],
                     "mix_diagnostics_path": "mix_diagnostics.json",
                     "av_review_status": av_review["status"],
+                    "speech_check_status": av_review["speech_check_status"],
+                    "narration_review_status": av_review["narration"]["status"],
                     "upload_qc_status": qc_record["status"],
                     "upload_eligible": qc_record["upload_eligible"],
                     "upload_qc_reason": qc_record["reason"],

@@ -41,6 +41,20 @@ class CompositionTimingTest(unittest.TestCase):
         self.server = load_server_module()
         self.fixture = json.loads((FIXTURES / "baseline_script.json").read_text())
 
+    def test_compact_outro_changes_only_the_automatic_hold(self):
+        sections = self.fixture["sections"]
+        original = build_timeline(sections)
+        compact = build_timeline(sections, compact_outro=True)
+        self.assertEqual(compact["sections"], original["sections"])
+        self.assertEqual(compact["outro"]["duration_frames"], 30)
+        self.assertEqual(compact["total_duration_frames"], original["total_duration_frames"] - 120)
+        self.assertEqual(compact["outro"]["start_frame"], original["outro"]["start_frame"])
+        self.assertEqual(compact["outro"]["end_sample"], compact["total_duration_samples"])
+        compact["outro"].pop("compact")
+        with self.assertRaises(TimelineContractError):
+            validate_timeline(compact)
+        validate_timeline(original)
+
     def test_fractional_sections_round_individually_like_remotion(self):
         timing = self.server.build_composition_timing(self.fixture["sections"])
         # JS Math.round: 3.017s -> 91f, 3.05s -> 92f, 3.083s -> 92f.

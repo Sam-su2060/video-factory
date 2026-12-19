@@ -730,6 +730,14 @@ class TtsPacingTest(unittest.TestCase):
         self.assertGreaterEqual(pace("Why?", factor=.75), .7)
         self.assertLessEqual(pace("Click now!", "diagram", 1.35), 1.4)
 
+    def test_dense_explanations_are_not_rushed(self):
+        server = load_server_module()
+        for hint in ("diagram", "table", "comparison"):
+            section = {"text": "The camera follows each step. " * 8, "visual_hint": hint}
+            speed = server.tts_speed_for_section(section, 1.0)
+            self.assertLess(speed, 1.0)
+            self.assertAlmostEqual(server.tts_speed_for_section(section, 1.1), 1.1 * speed)
+
     def test_speed_varies_by_content_type_within_safe_band(self):
         server = load_server_module()
         os.environ.pop("VIDEO_FACTORY_TTS_SPEED_MULTIPLIER", None)

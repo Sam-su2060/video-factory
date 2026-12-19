@@ -21,6 +21,19 @@ class ReviewTest(unittest.TestCase):
                                    sections=[dict(section, beats=entry["beat_anchors"],
                                                   narration_cues=entry["narration_cues"])]))
 
+    def test_actual_pace_and_trailing_silence_are_distinct_from_audio_sync(self):
+        from video_factory.stages.av_review import narration_review
+        entry = dict(self.timeline["sections"][0], audio_duration_seconds=10,
+                     spoken_text="word " * 30)
+        timeline = dict(self.timeline, sections=[entry])
+        check = narration_review(timeline, [-21]*200 + [-55]*116)
+        self.assertEqual(check["words_per_minute"], 180)
+        self.assertEqual(check["fast_sections"], ["one"])
+        self.assertEqual(check["trailing_silence_seconds"], 5.8)
+        self.assertEqual(check["status"], "review")
+        self.assertIsNone(narration_review(timeline, [])["trailing_silence_seconds"])
+        self.assertIsNone(narration_review(timeline, [-55]*100)["trailing_silence_seconds"])
+
     def test_resume_invalidates_only_affected_diagnostics(self):
         for stage, paths in STAGE_DOWNSTREAM_ARTIFACTS.items():
             self.assertIn("av_review.json", paths)

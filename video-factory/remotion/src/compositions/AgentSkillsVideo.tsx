@@ -2172,7 +2172,16 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
 
         {/* End screen with subscribe CTA */}
         <Sequence from={timing.outro.start_frame} durationInFrames={timing.outro.end_frame - timing.outro.start_frame}>
-          <EndScreenWithSubscribe callToAction={callToAction} theme={theme} editorial={editorialStyle} paletteKey={paletteKey} designSystem={effectiveDesignSystem} />
+          {timing.outro.end_frame - timing.outro.start_frame <= timing.fps ? (
+            <AbsoluteFill data-outro-style="compact" style={{justifyContent: "center", alignItems: "center"}}>
+              <AnimatedBackground theme={theme} designSystem={effectiveDesignSystem} />
+              <div style={{zIndex: 1, color: "white", fontFamily: dmSansFontFamily, fontWeight: 700, fontSize: 64}}>
+                {callToAction}
+              </div>
+            </AbsoluteFill>
+          ) : (
+            <EndScreenWithSubscribe callToAction={callToAction} theme={theme} editorial={editorialStyle} paletteKey={paletteKey} designSystem={effectiveDesignSystem} />
+          )}
         </Sequence>
         <VideoFrameOverlay frameColor={frame_color} themeAccent={theme.accent} surfaceMode={theme.surfaceMode} designSystem={effectiveDesignSystem} />
         <CaptionBar enabled={captions_enabled} cues={caption_cues} timingMode={caption_timing_mode} fontFamily={dmSansFontFamily} />

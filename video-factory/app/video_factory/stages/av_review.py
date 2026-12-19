@@ -103,9 +103,29 @@ def compare_envelopes(master, source, start):
     return {"audio": result, "offset_ms": best * 50, "correlation": round(scores[best], 3)}
 
 
+def narration_review(timeline, master, target_seconds=None):
+    """Measure delivered takes, excluding visual padding from the speech rate."""
+    counts = [(s["id"], len(s["spoken_text"].split()), s["audio_duration_seconds"])
+              for s in timeline["sections"] if s.get("audio_duration_seconds", 0) > 0]
+    seconds = sum(seconds for _, _, seconds in counts)
+    wpm = round(60 * sum(n for _, n, _ in counts) / seconds, 1) if seconds else None
+    rates = {sid: round(60 * n / duration, 1) for sid, n, duration in counts}
+    fast = [sid for sid, rate in rates.items() if rate > 175]
+    # Report silence only when we found audible material in the encoded master.
+    tail = next((i / 20 for i, db in enumerate(reversed(master)) if db >= -36), None)
+    duration = timeline.get("total_duration_seconds")
+    off_target = bool(target_seconds and duration and abs(duration - target_seconds) > target_seconds * .1)
+    return {"words_per_minute": wpm, "section_wpm": rates, "fast_sections": fast,
+            "target_seconds": target_seconds, "duration_seconds": duration, "outside_target": off_target,
+            "trailing_silence_seconds": tail,
+            "status": "review" if off_target or fast or tail is None or tail > 2 or wpm is None or not 145 <= wpm <= 165
+                      else "within_target"}
+
+
 def review_master(report, timeline, master_path, audio_dir, runner, *, synthetic=False):
     """Acoustic measurements are advisory. An uncertain match never certifies delivery."""
     master = [] if synthetic else _envelope(master_path, runner, 90)
+    report["narration"] = narration_review(timeline, master, report.get("target_seconds"))
     for i, (result, entry) in enumerate(zip(report["sections"], timeline["sections"])):
         result.pop("offset_ms", None)
         result.pop("correlation", None)
@@ -118,5 +138,7 @@ def review_master(report, timeline, master_path, audio_dir, runner, *, synthetic
     if not report["errors"]:
         probe = report.get("cue_review", {})
         complete = probe.get("ssr_status", "pass") == "pass" and not probe.get("cues_unmeasured")
-        report["status"] = "pass" if report["audio"] == "pass" and complete else "review"
+        delivery_ok = report["narration"]["status"] == "within_target"
+        speech_ok = report.get("speech_check_status") not in ("review", "unmeasured")
+        report["status"] = "pass" if report["audio"] == "pass" and complete and delivery_ok and speech_ok else "review"
     return report

@@ -3,11 +3,62 @@ import hashlib
 import json
 import math
 import os
+import re
+import subprocess
 from pathlib import Path
 import sys
 
 MODEL = "wav2vec2_fairseq_base_ls960_asr_ls960.pth"
 SHA256 = "488fd4f16de84438ffc945334278c1b9fb9b7159a806c1080b16111a958c945d"
+
+
+_ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+_CARDINAL = {word: i for i, word in enumerate(_ONES)}
+_CARDINAL.update({word: 20 + i * 10 for i, word in enumerate(_TENS)})
+
+
+def _numbers(text):
+    """Keep values in order. Do not guess at a missing or ambiguous word."""
+    tokens = re.findall(r"[a-z]+|\d+(?:\.\d+)*", text.casefold())
+    values = []
+    i = 0
+    while i < len(tokens):
+        word = tokens[i]
+        i += 1
+        if word in _CARDINAL:
+            value = _CARDINAL[word]
+            if word in _TENS and i < len(tokens) and 0 < _CARDINAL.get(tokens[i], 10) < 10:
+                value += _CARDINAL[tokens[i]]
+                i += 1
+            word = str(value)
+        elif not word[0].isdigit():
+            continue
+        if i + 1 < len(tokens) and tokens[i] == "point" and tokens[i+1] in _ONES[:10]:
+            word += "."
+            i += 1
+            while i < len(tokens) and tokens[i] in _ONES[:10]:
+                word += str(_CARDINAL[tokens[i]])
+                i += 1
+        values.append(word)
+    return values
+
+
+def speech_check(text, transcript):
+    """Advisory comparison against blind recognition. Never certify pronunciation."""
+    if not isinstance(transcript, str) or not transcript.strip() or len(transcript) > 16000:
+        return {"status": "unmeasured"}
+    expected = _numbers(text)
+    names = re.findall(r"\b[A-Za-z]{2,32}\b", text)
+    names = sorted({n for n in names if sum(c.isupper() for c in n) >= 2})
+    if not expected and not names:
+        return {"status": "not_applicable"}
+    heard = _numbers(transcript)
+    letters = re.sub("[^a-z]", "", transcript.casefold())
+    missing = [n for n in names if n.casefold() not in letters]
+    if expected != heard or missing:
+        return {"status": "review", "expected": expected, "recognized": heard, "missing_names": missing}
+    return {"status": "no_discrepancy"}
 
 
 def _validated(prep, result, duration):
@@ -82,7 +133,7 @@ def align_sections(sections, prepared, audio_dir, *, home, runner, language):
         results = json.loads(process.stdout)
         if not isinstance(results, list) or len(results) != len(tasks):
             return report
-    except (OSError, ValueError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return report
     for task, result in zip(tasks, results):
         i = task["index"]
@@ -92,6 +143,7 @@ def align_sections(sections, prepared, audio_dir, *, home, runner, language):
                     or file_artifact(audio_dir / f"section_{i}.mp3")["sha256"] != task["sha256"]):
                 raise ValueError("changed_input")
             section = sections[i]
+            entry["speech_check"] = speech_check(task["text"], result.get("transcript"))
             aligned = _validated(prepared[i], result, section["audio_duration_seconds"])
         except (KeyError, TypeError, ValueError, SpeechContractError):
             entry["reason"] = "rejected_alignment"
@@ -119,6 +171,7 @@ def _worker(root):
     torch.set_num_threads(min(3, os.cpu_count() or 1))
     model, metadata = load_align_model("en", "cpu", model_name="WAV2VEC2_ASR_BASE_960H",
                                        model_dir=str(weights.parent), model_cache_only=True)
+    labels = {v: k for k, v in metadata["dictionary"].items()}
     results = []
     for task in json.load(sys.stdin):
         try:
@@ -131,7 +184,16 @@ def _worker(root):
             segment = {"text": task["text"], "start": 0, "end": len(pcm) / 16000}
             with torch.inference_mode():
                 words = align([segment], model, metadata, pcm, "cpu")["word_segments"]
-            results.append(dict(index=task["index"], sha256=digest, words=words))
+            # Decode the take without the script. Keep timing if recognition fails.
+            transcript = None
+            try:
+                with torch.inference_mode():
+                    scores = model(torch.from_numpy(pcm).unsqueeze(0))[0][0]
+                    ids = scores.argmax(dim=-1).unique_consecutive().tolist()
+                    transcript = "".join(labels[i] for i in ids if i).replace("|", " ")
+            except (RuntimeError, ValueError, KeyError, IndexError):
+                pass
+            results.append(dict(index=task["index"], sha256=digest, words=words, transcript=transcript))
         except (OSError, ValueError, RuntimeError, KeyError, IndexError):
             results.append(None)
     json.dump(results, sys.stdout, allow_nan=False)

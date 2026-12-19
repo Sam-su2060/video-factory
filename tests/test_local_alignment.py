@@ -40,12 +40,41 @@ class AlignmentTest(unittest.TestCase):
         return align_sections(self.sections, self.prep["sections"], self.root, home=str(self.root),
                               runner=runner, language=lang)["sections"]
 
+    def test_blind_number_and_name_checks_do_not_rely_on_forced_timing(self):
+        from video_factory.stages.local_alignment import speech_check
+        script = "GPT-Live-1.2 has 15 voices. Now 41 in 11 languages."
+        heard = "g p t live one point two has fifteen voices now forty one in eleven languages"
+        self.assertEqual(speech_check(script, heard)["status"], "no_discrepancy")
+        for bad in ("fifty", "51", "five", ""):
+            check = speech_check(script, heard.replace("fifteen", bad))
+            self.assertEqual(check["status"], "review")
+            self.assertEqual(check["expected"][1], "15")
+        self.assertEqual(speech_check(script, heard.replace("g p t", "p p t"))["status"], "review")
+        self.assertEqual(speech_check(script, "")["status"], "unmeasured")
+        self.assertEqual(speech_check("No numbers here.", "a test")["status"], "not_applicable")
+        self.assertEqual(speech_check("ChatGPT supports 50.", "chat g p t supports fifty")["status"], "no_discrepancy")
+        self.assertEqual(speech_check("15 and 50", "fifty and fifteen")["status"], "review")
+
+    def test_missing_recognition_does_not_certify_aligned_words(self):
+        self.assertEqual(self.align()[0]["speech_check"]["status"], "unmeasured")
+
     def test_bound_clock_and_pause(self):
         self.assertEqual("aligned", self.align()[0]["status"])
         entry = build_timeline(self.sections, prepared_tts=self.prep)["sections"][0]
         self.assertEqual("word_aligned", entry["timing_mode"])
         self.assertEqual(entry["audio_start_frame"] + 30, entry["narration_cues"][1]["frame"])
         self.assertEqual(2, len(build_aligned_subtitle_cues(entry["normalized_alignment"])))
+
+    def test_local_clock_and_outro_invalidate_derivatives_with_unchanged_receipts(self):
+        from video_factory.stages.timeline import compute_alignment_fingerprint, compute_beats_fingerprint
+        provenance = {"sections": [{"id": "a"}, {"id": "b"}]}
+        old = build_timeline(self.sections, prepared_tts=self.prep)
+        self.align()
+        new = build_timeline(self.sections, prepared_tts=self.prep)
+        self.assertNotEqual(compute_alignment_fingerprint(provenance, old),
+                            compute_alignment_fingerprint(provenance, new))
+        compact = build_timeline(self.sections, prepared_tts=self.prep, compact_outro=True)
+        self.assertNotEqual(compute_beats_fingerprint(new), compute_beats_fingerprint(compact))
 
     def test_invalid_section_preserves_sibling(self):
         for invalid in [dict(word="Wrong"), dict(start=-1), dict(end=1), dict(end=2.1),
