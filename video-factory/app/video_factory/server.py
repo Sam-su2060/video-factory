@@ -789,6 +789,7 @@ class StylePatternActionRequest(BaseModel):
 
 
 class StyleSettingsRequest(BaseModel):
+    guidance_enabled: Optional[StrictBool] = None
     auto_activate_enabled: Optional[StrictBool] = None
     auto_activate_threshold: Optional[int] = None
     auto_activate_min_samples: Optional[int] = None
@@ -6694,6 +6695,7 @@ async def style_settings_endpoint(req: StyleSettingsRequest):
     try:
         settings = update_style_playbook_settings(
             db_path,
+            guidance_enabled=req.guidance_enabled,
             auto_activate_enabled=req.auto_activate_enabled,
             auto_activate_threshold=req.auto_activate_threshold,
             auto_activate_min_samples=req.auto_activate_min_samples,

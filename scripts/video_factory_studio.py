@@ -2610,6 +2610,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         try:
             updated = update_style_playbook_settings(
                 _style_db_path(srv),
+                guidance_enabled=body.get("guidance_enabled"),
                 auto_activate_enabled=body.get("auto_activate_enabled"),
                 auto_activate_threshold=body.get("auto_activate_threshold"),
                 auto_activate_min_samples=body.get("auto_activate_min_samples"),

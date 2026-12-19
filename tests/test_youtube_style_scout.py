@@ -360,6 +360,17 @@ class TestYouTubeStyleScoutWave1(unittest.TestCase):
             self.assertGreater(boost_fresh["boost"], 0)
             self.assertGreaterEqual(boost_fresh["matched_outliers"], 1)
 
+            # Disabling guidance preserves the playbook and its independent approval policy.
+            muted = update_playbook_settings(db, guidance_enabled=False)
+            self.assertTrue(muted["auto_activate_enabled"])
+            self.assertFalse(list_style_playbook(db)["settings"]["guidance_enabled"])
+            self.assertEqual({"patterns": [], "merged_bias": {}},
+                             get_active_style_playbook(db, request_category="head_to_head_comparison"))
+            self.assertEqual(0, get_youtube_demand_boost(db, title="DeepSeek V4 vs Claude 5 Reasoning Benchmarks",
+                                                        now_utc=now + timedelta(days=5))["boost"])
+            update_playbook_settings(db, guidance_enabled=True)
+            self.assertEqual(active1, get_active_style_playbook(db, request_category="head_to_head_comparison"))
+
             expired_time = now + timedelta(days=OBSERVATION_TTL_DAYS + 1)
             boost_expired = get_youtube_demand_boost(
                 db,
@@ -687,6 +698,16 @@ class TestYouTubeStyleScoutWave3Surface(unittest.TestCase):
             st, act_res = req("POST", "/api/style/patterns/pat_abcdef123456/action", {"action": "pin"})
             self.assertEqual(st, 200)
             self.assertEqual(act_res["pattern"]["status"], "pinned")
+
+            plan_body = {"topic": "How queues work"}
+            self.assertEqual(["thumbnail"], req("POST", "/api/jobs/plan", plan_body)[1]["decision_plan"]["matched_style_scopes"])
+            self.assertEqual(400, req("POST", "/api/style/settings", {"guidance_enabled": "false"})[0])
+            self.assertEqual(403, req("POST", "/api/style/settings", {"guidance_enabled": False}, csrf=False)[0])
+            st, saved = req("POST", "/api/style/settings", {"guidance_enabled": False})
+            self.assertEqual(200, st)
+            self.assertFalse(saved["settings"]["guidance_enabled"])
+            self.assertEqual([], req("POST", "/api/jobs/plan", plan_body)[1]["decision_plan"]["matched_style_scopes"])
+            self.assertEqual("pinned", list_style_playbook(style_db)["patterns"][0]["status"])
 
             # Verify Telegram style_digest caption builder
             caption, url = studio._build_telegram_caption(

@@ -439,6 +439,7 @@ def init_style_playbook_store(
                 """
             )
             for k, v in (
+                ("guidance_enabled", "true"),
                 ("auto_activate_enabled", "false"),
                 ("auto_activate_threshold", str(DEFAULT_AUTO_ACTIVATE_THRESHOLD)),
                 ("auto_activate_min_samples", str(DEFAULT_AUTO_ACTIVATE_MIN_SAMPLES)),
@@ -492,6 +493,7 @@ def _read_settings_from_conn(conn: sqlite3.Connection) -> dict[str, Any]:
     except ValueError:
         min_samples = DEFAULT_AUTO_ACTIVATE_MIN_SAMPLES
     return {
+        "guidance_enabled": kv.get("guidance_enabled", "true").strip().lower() == "true",
         "auto_activate_enabled": enabled,
         "auto_activate_threshold": threshold,
         "auto_activate_min_samples": min_samples,
@@ -503,6 +505,7 @@ def get_playbook_settings(db_path: Path | str) -> dict[str, Any]:
     path = _validate_safe_db_path(db_path)
     if not path.exists():
         return {
+            "guidance_enabled": True,
             "auto_activate_enabled": DEFAULT_AUTO_ACTIVATE_ENABLED,
             "auto_activate_threshold": DEFAULT_AUTO_ACTIVATE_THRESHOLD,
             "auto_activate_min_samples": DEFAULT_AUTO_ACTIVATE_MIN_SAMPLES,
@@ -514,13 +517,18 @@ def get_playbook_settings(db_path: Path | str) -> dict[str, Any]:
 def update_playbook_settings(
     db_path: Path | str,
     *,
+    guidance_enabled: Optional[bool] = None,
     auto_activate_enabled: Optional[bool] = None,
     auto_activate_threshold: Optional[int] = None,
     auto_activate_min_samples: Optional[int] = None,
     now_utc: Optional[datetime] = None,
 ) -> dict[str, Any]:
-    """Update hybrid pattern auto-activation settings."""
+    """Control guidance independently of how new patterns are approved."""
     updates: list[tuple[str, str]] = []
+    if guidance_enabled is not None:
+        if not isinstance(guidance_enabled, bool):
+            raise StyleScoutError("invalid_guidance_enabled")
+        updates.append(("guidance_enabled", "true" if guidance_enabled else "false"))
     if auto_activate_enabled is not None:
         if not isinstance(auto_activate_enabled, bool):
             raise StyleScoutError("invalid_auto_activate_enabled")
@@ -2327,6 +2335,8 @@ def get_active_style_playbook(
     lim = max(1, min(int(limit), 16))
     try:
         with closing(_open_db(path, read_only=True)) as conn:
+            if not _read_settings_from_conn(conn)["guidance_enabled"]:
+                return empty
             rows = conn.execute(
                 """
                 SELECT * FROM style_patterns
@@ -2436,6 +2446,8 @@ def get_youtube_demand_boost(
     now_iso = _format_utc(_utc_now(now_utc))
     try:
         with closing(_open_db(path, read_only=True)) as conn:
+            if not _read_settings_from_conn(conn)["guidance_enabled"]:
+                return empty
             rows = conn.execute(
                 """
                 SELECT appeal_score, outlier_ratio, topic_tokens_json

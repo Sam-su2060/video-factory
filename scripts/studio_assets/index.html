@@ -103,7 +103,12 @@
             <button type="button" class="btn secondary sm" id="btn-refresh-style">Refresh</button>
           </div>
         </div>
-        <div class="subtitle">Approved patterns guide titles, thumbnails, hooks, pacing or design when the topic and format match. The scout reads YouTube metadata. It cannot see scene animation or hear narration.</div>
+        <div class="guidance-control">
+          <label class="check"><input type="checkbox" role="switch" id="chk-style-guidance" disabled aria-describedby="style-guidance-help"> Use YouTube guidance</label>
+          <div class="subtitle" id="style-guidance-help">Applies to all new plans and topic rankings. Turning it off keeps your saved patterns, channels and scouting schedule.</div>
+          <div class="status-msg" id="guidance-status" role="status"></div>
+        </div>
+        <div class="subtitle">Approved patterns can guide titles, thumbnails, hooks, pacing and design. The scout uses metadata and thumbnails. It cannot analyze animation or narration.</div>
         <div class="subtitle" id="style-run-meta" style="margin-top:6px;">API-only packaging &amp; thumbnail telemetry (zero yt-dlp, 29-day observation TTL).</div>
         <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center;">
           <label class="row" style="gap:6px;font-size:12px;cursor:pointer;">

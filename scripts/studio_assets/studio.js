@@ -1370,6 +1370,11 @@ function renderStylePlaybook(data) {
   badgeEl.textContent = `${activeCount} active · ${candCount} pending`;
 
   const settings = (data && data.settings) || {};
+  const guidance = document.getElementById("chk-style-guidance");
+  if (typeof settings.guidance_enabled === "boolean") {
+    guidance.checked = settings.guidance_enabled;
+    guidance.disabled = false;
+  }
   document.getElementById("chk-style-auto-activate").checked = Boolean(settings.auto_activate_enabled);
   if (settings.auto_activate_threshold) {
     document.getElementById("inp-style-threshold").value = String(settings.auto_activate_threshold);
@@ -1672,12 +1677,35 @@ async function stylePatternAction(patternId, action) {
       statusEl.textContent = "Pattern update failed: " + (data.error || resp.status);
       return;
     }
+    invalidatePlan();
     statusEl.textContent = `Pattern ${patternId} updated (${action}).`;
     await refreshStylePlaybook();
   } catch (_err) {
     statusEl.textContent = "Pattern action request failed.";
   }
 }
+
+document.getElementById("chk-style-guidance").onchange = async event => {
+  const toggle = event.target;
+  const enabled = toggle.checked;
+  const status = document.getElementById("guidance-status");
+  toggle.disabled = true;
+  status.textContent = "Saving…";
+  try {
+    const response = await fetch("/api/style/settings", {
+      method: "POST", headers: STUDIO_HEADERS, body: JSON.stringify({ guidance_enabled: enabled })
+    });
+    const result = await response.json();
+    if (!response.ok || result.settings?.guidance_enabled !== enabled) throw new Error();
+    status.textContent = enabled ? "Guidance enabled." : "Guidance turned off.";
+    invalidatePlan();
+  } catch (_error) {
+    toggle.checked = !enabled;
+    status.textContent = "Could not confirm this change. Refresh to check the saved setting.";
+  } finally {
+    toggle.disabled = false;
+  }
+};
 
 async function saveStyleSettings() {
   const statusEl = document.getElementById("style-status");
