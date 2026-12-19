@@ -336,9 +336,6 @@ export const ShortsSectionVisual: React.FC<{
             {presenter || "AI Brief"}
           </div>
           <div style={{flex: 1, height: 2, background: `linear-gradient(90deg, ${theme.accent}88, #ffffff14)`}} />
-          <div style={{color: "#d3ddea", fontFamily: jetBrainsFontFamily, fontSize: 26, letterSpacing: 3}}>
-            {String(sectionIndex + 1).padStart(2, "0")} / {String(totalSections).padStart(2, "0")}
-          </div>
           {section.content_kind === "illustrative" ? (
             <div
               data-visual-hint="true"

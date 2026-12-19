@@ -223,6 +223,14 @@ if(data.check === 'explainer') {
       return render(Component,{section,theme,topic:'Networks',sectionStartFrame:100,evidence:[],...extra});
     };
     const revealed = html => (html.match(/data-revealed="true"/g)||[]).length;
+    for (const designSystem of ['systems_blueprint','benchmark_lab','incident_dossier','editorial_magazine','clean_keynote']) {
+      for (const section of [base,graph]) {
+        const header = at(section,30,{designSystem,sectionIndex:2,totalSections:8,presenter:'TechHub'});
+        assert(!/03\s*\/\s*08/.test(header), 'Unexpected section counter for '+designSystem);
+        assert(header.includes('First'));
+        if (Component === shorts.ShortsSectionVisual) assert(header.includes('TechHub'));
+      }
+    }
     assert.equal(revealed(at(base,4)),0);
     assert.equal(revealed(at(base,5)),1);
     const directed = {...base,narration_cues:cueSeries('key_point_index')};

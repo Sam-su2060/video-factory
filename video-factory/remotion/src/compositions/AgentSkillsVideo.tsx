@@ -14,7 +14,7 @@ import { CameraFrame } from "../components/CameraFrame";
 import { CaptionBar, type CaptionCue } from "../components/CaptionBar";
 import { InsightList } from "../components/InsightList";
 import { ProgressiveFocus } from "../components/ProgressiveFocus";
-import { BottomProgressBar, renderDesignHeaderAccessory, VideoFrameOverlay } from "../components/VideoChrome";
+import { BottomProgressBar, VideoFrameOverlay } from "../components/VideoChrome";
 import { ComparisonPanel } from "../scenes/ComparisonPanel";
 import { TablePanel } from "../scenes/TablePanel";
 import { TerminalPanel } from "../scenes/TerminalPanel";
@@ -1680,7 +1680,6 @@ export const SectionVisual: React.FC<{
               />
             </h1>
           </div>
-          {renderDesignHeaderAccessory(designSystem, sectionIndex, totalSections, theme.accent, jetBrainsFontFamily)}
           {section.content_kind === "illustrative" ? (
             <div data-visual-hint style={{ ...visualHintPillStyle(theme.accent), alignSelf: "center", flexShrink: 0 }}>
               Illustrative example
@@ -1761,7 +1760,6 @@ export const SectionVisual: React.FC<{
             accentColor={headlineAccent}
           />
         </h1>
-        {renderDesignHeaderAccessory(designSystem, sectionIndex, totalSections, theme.accent, jetBrainsFontFamily)}
         {section.content_kind === "illustrative" ? (
           <div data-visual-hint style={{ ...(editorialStyle ? { ...visualHintPillStyle("#94a3b8"), background: "rgba(148, 163, 184, 0.08)", border: "1px solid rgba(148, 163, 184, 0.25)" } : visualHintPillStyle(theme.accent)), alignSelf: "center" }}>
             Illustrative example
