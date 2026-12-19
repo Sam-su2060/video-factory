@@ -69,7 +69,7 @@ from .stages.beats import (
     collect_protected_spans, lint_banned_prose, rewrite_banned_prose_bounded,
     is_placeholder_diagram_label, validate_diagram_topology,
     check_substantive_anchor, validate_cold_open,
-    plan_beat_sheet, validate_beat_sheet, build_visual_evidence, visual_claims_for_sections, validate_logo_badges,
+    plan_beat_sheet, validate_beat_sheet, build_visual_evidence, section_attribution, visual_claims_for_sections, validate_logo_badges,
     VALID_MOTION_SCENES, _infer_2d_motion_variant,
 )
 from .stages.semantic import (
@@ -5697,18 +5697,12 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 current_claims,
                 current_documents,
             )
-            evidence_by_claim_id = {ev["claim_id"]: ev for ev in composition_data["visual_evidence"]}
             for sec_idx, sec_payload in enumerate(composition_data["sections"]):
                 if not sec_payload.get("source_citation"):
-                    for cid in sec_payload.get("claim_ids") or []:
-                        ev = evidence_by_claim_id.get(cid)
-                        if ev:
-                            host = (urllib.parse.urlsplit(ev["source_url"]).hostname or "").lower()
-                            title_short = _truncate_on_word_boundary(str(ev.get("source_title") or ""), 60)
-                            citation = f"{title_short} · {host}" if title_short and host else (host or title_short)
-                            if citation:
-                                sec_payload["source_citation"] = citation
-                            break
+                    citation = section_attribution(
+                        sec_payload.get("claim_ids") or [], composition_data["visual_evidence"], current_documents)
+                    if citation:
+                        sec_payload["source_citation"] = citation
                 if sec_idx < len(timeline["sections"]):
                     sec_payload.pop("speech_pauses", None)
                     sec_payload["beats"] = timeline["sections"][sec_idx]["beat_anchors"]

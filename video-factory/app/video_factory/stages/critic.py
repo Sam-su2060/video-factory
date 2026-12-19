@@ -17,7 +17,7 @@ from ..providers.tts import SpeechContractError, validate_prepared_spoken_sectio
 from .narration import duration_checks
 
 SCHEMA_VERSION = 1
-CHECKER_VERSION = "final-text-v3"
+CHECKER_VERSION = "final-text-v4"
 VISIBLE_FIELDS = ("section_title", "key_points", "code", "config_snippet", "command_list",
                   "table_headers", "table_rows", "comparison_items", "diagram_nodes", "diagram_edges", "beats", "logo_row",
                   "benchmark_chart", "leaderboard_items", "metric_cards", "editorial_clipping",
@@ -92,10 +92,21 @@ def numeric_tokens(text):
     return sorted(set(tokens))
 
 
+# A version attached to a product is an identifier. Decimal normalization
+# otherwise treats Model-1.20, Model-1.2 and Other-1.2 as interchangeable.
+_MODEL_VERSION = re.compile(r"(?<![\w-])[a-z][a-z0-9]*(?:-[a-z0-9]+)*-v?\d+(?:\.\d+)+(?![\w-]|\.\d)", re.I)
+
+
+def _model_versions(text):
+    text = text.replace("‑", "-").replace("‐", "-")
+    return {m.casefold() for m in _MODEL_VERSION.findall(re.sub(r"https?://\S+", " ", text))}
+
+
 def unsupported_claim_numbers(text, supports):
     """Numbers, including model versions, must occur in the actual cited excerpts."""
     supported = {token for support in supports for token in numeric_tokens(support["excerpt"])}
-    return sorted(set(numeric_tokens(text)) - supported)
+    versions = {v for support in supports for v in _model_versions(support["excerpt"])}
+    return sorted((set(numeric_tokens(text)) - supported) | (_model_versions(text) - versions))
 
 
 def _strings(value, path):
@@ -159,7 +170,8 @@ def build_final_text_report(
         literal_payload = bool(re.search(r"\.(?:code|config_snippet|command_list)(?:\[|$)", path))
         allowed = set(token for cid in ids if cid in by_id for token in numeric_tokens(by_id[cid]["text"]))
         numbers = numeric_tokens(text)
-        unmatched = sorted(set(numbers) - allowed)
+        versions = {v for cid in ids if cid in by_id for v in _model_versions(by_id[cid]["text"])}
+        unmatched = sorted((set(numbers) - allowed) | (_model_versions(text) - versions))
         numeric_status = "fail" if unmatched else "pass" if numbers else "not_run"
         references = "pass" if ids and all(cid in by_id for cid in ids) else "fail" if kind == "factual" else "unknown"
         surfaces.append({"path": path, "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
@@ -287,6 +299,15 @@ def build_final_text_report(
         check("composition_checked", "composition", "not_run")
     else:
         rendered = composition.get("sections", [])
+        if composition.get("captions_enabled") or composition.get("caption_cues"):
+            cues = composition.get("caption_cues")
+            # Join before comparing so a quantity and its unit can span cues.
+            valid = isinstance(cues, list) and cues and all(
+                isinstance(c, dict) and isinstance(c.get("text"), str) and c["text"].strip() for c in cues)
+            matches = aligned and valid and (
+                " ".join(c["text"] for c in cues).split() ==
+                " ".join(s["text"] for s in prepared_sections).split())
+            check("caption_text_parity", "composition.caption_cues", "pass" if matches else "fail")
         if composition.get("evidence_shots"):
             # Pixel content is not checked by text/semantic prompts. D2a's
             # offline receipts cannot be qualified by a later model opinion.

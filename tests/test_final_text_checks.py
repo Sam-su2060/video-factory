@@ -34,6 +34,28 @@ def codes(report, code):
 
 
 class FinalTextReportTest(unittest.TestCase):
+    def test_version_must_identify_the_same_model_and_keep_trailing_zero(self):
+        script, prepared, claims = fixture("Model-Live-1.2 can guide a repair.")
+        for wrong in ("Other-Live-1.2", "Model-Live-1.20", "Model-Live-1.2.1"):
+            claims[0]["supports"][0]["excerpt"] = wrong + " can guide a repair."
+            result = build_final_text_report(script, prepared, claims)
+            self.assertEqual(codes(result, "claim_excerpt_numbers")[0]["status"], "fail", wrong)
+        claims[0]["supports"][0]["excerpt"] = "Try model‑live‑1.2 for repairs."
+        self.assertEqual(codes(build_final_text_report(script, prepared, claims), "claim_excerpt_numbers")[0]["status"], "pass")
+        script["sections"][0]["text"] = "Other-Live-1.2 can guide a repair."
+        self.assertEqual(build_final_text_report(script, prepared, claims)["status"], "fail")
+
+    def test_captions_match_prepared_speech_across_wraps_and_cue_boundaries(self):
+        script, prepared, claims = fixture()
+        props = dict(script, captions_enabled=True, caption_cues=[{"text":"The timeout"}, {"text":"is 5\nseconds."}])
+        def status():
+            return codes(build_final_text_report(script, prepared, claims, composition=props), "caption_text_parity")[0]["status"]
+        self.assertEqual(status(), "pass")
+        props["caption_cues"][1]["text"] = "is 50 seconds."
+        self.assertEqual(status(), "fail")
+        props["caption_cues"] = []
+        self.assertEqual(status(), "fail")
+
     def test_matching_numbers_do_not_certify_semantics_or_audio_or_upload(self):
         script, prepared, claims = fixture()
         report = build_final_text_report(script, prepared, claims, composition=script, seo={})

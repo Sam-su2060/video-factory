@@ -33,6 +33,15 @@ def claim():
 
 
 class NarratedSceneTest(unittest.TestCase):
+    def test_attribution_uses_linked_primary_source_and_avoids_clipped_titles(self):
+        primary = dict(claim_id="a", source_id="doc", source_url="https://www.vendor.example/news")
+        secondary = dict(claim_id="b", source_id="mirror", source_url="https://mirror.example/post")
+        docs = [{"source_id":"doc", "tier":"primary"}]
+        for rows in ([primary, secondary], [secondary, primary]):
+            self.assertEqual(beats.section_attribution(["b", "a"], rows, docs), "vendor.example")
+            self.assertEqual(beats.section_attribution(["b"], rows, docs), "mirror.example")
+            self.assertFalse(beats.section_attribution([], rows, docs))
+
     def test_visual_excerpts_exclude_unlinked_and_extraneous_numbers_without_editing_source(self):
         first = claim()
         first["supports"].append({"source_id": "old", "excerpt": "The previous model 1.1 handled audio."})

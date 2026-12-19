@@ -11,6 +11,7 @@ import math
 import re
 import statistics
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 from ..claims import ClaimReferenceError, content_kind, validate_claim_ids
 from ..providers.tts import (
@@ -220,6 +221,17 @@ def visual_claims_for_sections(verified_claims, sections):
         if supports:
             result.append({**claim, "supports": supports})
     return result
+
+
+def section_attribution(claim_ids, evidence, documents):
+    """Choose a readable credit from the section's validated evidence only."""
+    primary = {d.get("source_id") for d in documents or [] if isinstance(d, dict) and d.get("tier") == "primary"}
+    linked = [row for row in evidence if row["claim_id"] in claim_ids]
+    for row in sorted(linked, key=lambda r: (r["source_id"] not in primary, claim_ids.index(r["claim_id"]))):
+        host = urlsplit(row["source_url"]).hostname
+        if host:
+            return host.removeprefix("www.")
+    return None
 
 
 def build_visual_evidence(verified_claims, documents):
