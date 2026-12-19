@@ -146,6 +146,12 @@ class Job3b620e3fAuditFixesTest(unittest.TestCase):
         diag_labels = [n["label"] for n in diag_sec["diagram_nodes"]]
         self.assertEqual(["Request Intake", "Schema Validation", "Durable Storage"], diag_labels)
 
+        for text in ("Storage and validation happen before intake.", "We then discuss latency, throughput and cost."):
+            section = dict(explicit_secs[0], text=text)
+            result = server.normalize_sections([section], 2, topic="Include a workflow diagram.")
+            self.assertEqual("concept", result[0]["visual_hint"])
+            self.assertNotIn("diagram_nodes", result[0])
+
     def test_seo_tags_citations_and_thumbnail_markup_hygiene(self) -> None:
         server = load_server_module()
         seo = server._build_seo_metadata(

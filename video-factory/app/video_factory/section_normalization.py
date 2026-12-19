@@ -1,5 +1,6 @@
 """Pure stdlib section normalization, visual balancing, and duration budget helpers."""
 
+import re
 from typing import Optional
 
 from .claims import (
@@ -128,6 +129,34 @@ def _enforce_visual_family_diversity(sections: list[dict]) -> list[dict]:
     return sections
 
 
+def _illustrate_requested_flow(sections: list[dict], topic: str) -> None:
+    """Use a narrated sequence for an explicit diagram request, without adding new labels."""
+    if not re.search(r"\b(?:show|include|draw|add|use|create)\b[^.!?\n]{0,60}\bdiagram\b", topic or "", re.I):
+        return
+    if any(_visual_family(section.get("visual_hint", "")) == "diagram" for section in sections):
+        return
+    for section in sections:
+        labels = section.get("key_points") or []
+        if section.get("visual_hint") != "concept" or not 3 <= len(labels) <= 5:
+            continue
+        text = str(section.get("text", "")).lower()
+        if not re.search(r"\b(pass(?:es)?|flows?|moves?|through|then|followed by)\b", text):
+            continue
+        # Require each stage's head noun in spoken order. An unordered list of
+        # talking points does not establish a flow between its items.
+        spoken = iter(re.findall(r"\w+", text))
+        if not all(str(label).lower().split()[-1] in spoken for label in labels if str(label).strip()):
+            continue
+        nodes = _sanitize_diagram_nodes([{"id": f"step{i}", "label": label} for i, label in enumerate(labels)])
+        if len(nodes) != len(labels):
+            continue
+        edges = [{"from": a["id"], "to": b["id"]} for a, b in zip(nodes, nodes[1:])]
+        candidate = dict(section, visual_hint="architecture", visual_icon="network", diagram_nodes=nodes, diagram_edges=edges)
+        if validate_diagram_topology(candidate, topic=topic)["status"] == "pass":
+            section.update(candidate)
+            return
+
+
 def _apply_professional_visual_balance(
     sections: list[dict],
     topic: str,
@@ -190,6 +219,8 @@ def _apply_professional_visual_balance(
         if hint == "stinger" and not section.get("stinger_data"):
             section["visual_hint"] = "concept"
 
+    if diagram_engine != "off" and visual_focus in {"", "diagrams"}:
+        _illustrate_requested_flow(sections, topic)
     # Keep the authored example intact. A missing payload cannot be repaired
     # by inventing a generic command, a comparison or a set of numbers.
     return _enforce_visual_family_diversity(sections)

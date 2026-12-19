@@ -126,6 +126,7 @@ def _coalesce_token_expr(
         f"={{{{ (() => {{ const src = {src_js}; const inp = {inp_js}; const defs = {DEF_JS}; "
         f"const tok = String(inp.{field_name} ?? '').trim().split(/\\s+/)[0]{norm}; "
         f"if (src === 'studio_webhook' && inp.{field_name} !== undefined) return tok && {auto_checks} ? tok : ''; "
+        "if (tok === 'auto') return ''; "
         f"if (tok && {auto_checks}) return tok; "
         f"const dtok = String(defs.{field_name} ?? '').trim().split(/\\s+/)[0]{norm}; "
         f"return dtok && {def_checks} ? dtok : ''; }})() }}}}"
@@ -201,7 +202,7 @@ def _build_inputs_assignments(node_name: str, capture_node_name: str) -> list[di
             node_name,
             "target_duration_seconds",
             "number",
-            f"={{{{ (() => {{ const inp = {inp_js}; const defs = {DEF_JS}; const raw = inp.target_duration_seconds; if (typeof raw === 'number' && Number.isFinite(raw)) return raw; const m = String(raw ?? '').trim().match(/^(\\d+)/); if (m) return Number(m[1]); if (typeof defs.target_duration_seconds === 'number' && Number.isFinite(defs.target_duration_seconds)) return defs.target_duration_seconds; return 60; }})() }}}}",
+            f"={{{{ (() => {{ const inp = {inp_js}; const defs = {DEF_JS}; const raw = inp.target_duration_seconds; if (typeof raw === 'number' && Number.isFinite(raw)) return raw; const m = String(raw ?? '').trim().match(/^(\\d+)/); if (m) return Number(m[1]); if (typeof defs.target_duration_seconds === 'number' && Number.isFinite(defs.target_duration_seconds)) return defs.target_duration_seconds; return 0; }})() }}}}",
         ),
         _assignment(
             node_name,
@@ -221,13 +222,13 @@ def _build_inputs_assignments(node_name: str, capture_node_name: str) -> list[di
             node_name,
             "research_enabled",
             "string",
-            f"={{{{ (() => {{ const src = {src_js}; const inp = {inp_js}; const defs = {DEF_JS}; if (typeof inp.research_enabled === 'boolean') return String(inp.research_enabled); const rawEnabled = String(inp.research_enabled ?? '').trim().toLowerCase(); if (rawEnabled === 'true' || rawEnabled === 'false') return rawEnabled; const tok = String(inp.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'off') return 'false'; if (tok.startsWith('on_')) return 'true'; if (src === 'studio_webhook' && (inp.research_mode !== undefined || inp.research_enabled !== undefined)) return ''; const dtok = String(defs.research_mode ?? '').trim().toLowerCase(); if (dtok === 'off') return 'false'; if (dtok.startsWith('on_')) return 'true'; return ''; }})() }}}}",
+            f"={{{{ (() => {{ const src = {src_js}; const inp = {inp_js}; const defs = {DEF_JS}; if (typeof inp.research_enabled === 'boolean') return String(inp.research_enabled); const rawEnabled = String(inp.research_enabled ?? '').trim().toLowerCase(); if (rawEnabled === 'true' || rawEnabled === 'false') return rawEnabled; const tok = String(inp.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); if (tok === 'auto') return ''; if (tok === 'off') return 'false'; if (tok.startsWith('on_')) return 'true'; if (src === 'studio_webhook' && (inp.research_mode !== undefined || inp.research_enabled !== undefined)) return ''; const dtok = String(defs.research_mode ?? '').trim().toLowerCase(); if (dtok === 'off') return 'false'; if (dtok.startsWith('on_')) return 'true'; return ''; }})() }}}}",
         ),
         _assignment(
             node_name,
             "research_recency_days",
             "number",
-            f"={{{{ (() => {{ const src = {src_js}; const inp = {inp_js}; const defs = {DEF_JS}; if (typeof inp.research_recency_days === 'number' && Number.isInteger(inp.research_recency_days) && inp.research_recency_days >= 0) return inp.research_recency_days; const tok = String(inp.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); const m = tok.match(/^on_(\\d+)d$/); if (m) return Number(m[1]); if (src === 'studio_webhook' && inp.research_mode !== undefined) return 0; const dtok = String(defs.research_mode ?? '').trim().toLowerCase(); const dm = dtok.match(/^on_(\\d+)d$/); return dm ? Number(dm[1]) : 0; }})() }}}}",
+            f"={{{{ (() => {{ const src = {src_js}; const inp = {inp_js}; const defs = {DEF_JS}; if (typeof inp.research_recency_days === 'number' && Number.isInteger(inp.research_recency_days) && inp.research_recency_days >= 0) return inp.research_recency_days; const tok = String(inp.research_mode ?? '').trim().split(/\\s+/)[0].toLowerCase(); const m = tok.match(/^on_(\\d+)d$/); if (m) return Number(m[1]); if (tok === 'auto') return 0; if (src === 'studio_webhook' && inp.research_mode !== undefined) return 0; const dtok = String(defs.research_mode ?? '').trim().toLowerCase(); const dm = dtok.match(/^on_(\\d+)d$/); return dm ? Number(dm[1]) : 0; }})() }}}}",
         ),
         _assignment(node_name, "audience", "string", _coalesce_string_expr("audience", capture_node_name=capture_node_name)),
         _assignment(
@@ -380,7 +381,7 @@ def build_workflow() -> dict:
             "target_duration_seconds",
             "Target Duration",
             [
-                "0 (Auto - let Architect decide)",
+                "0 (Auto - match topic and format)",
                 "60 (1 min)",
                 "90 (1.5 min)",
                 "120 (2 min)",
@@ -390,7 +391,7 @@ def build_workflow() -> dict:
                 "420 (7 min)",
                 "600 (10 min)",
             ],
-            default_value="60 (1 min)",
+            default_value="0 (Auto - match topic and format)",
         ),
         _form_dropdown_field(
             "tts_voice",

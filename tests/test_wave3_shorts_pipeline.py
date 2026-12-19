@@ -640,7 +640,7 @@ process.stdout.write('OK\n');
 
             # STUDIO_HTML contains required Wave 3.2 controls & CSS.
             self.assertIn("Generate Short (9:16)", studio.STUDIO_HTML)
-            self.assertIn("Create 60s Short from Job", studio.STUDIO_HTML)
+            self.assertIn("Create Short from Job", studio.STUDIO_HTML)
             self.assertIn(".shorts-player", studio.STUDIO_HTML)
             self.assertIn('key: "aspect_ratio"', studio.STUDIO_HTML)
             self.assertIn('id: "def_" + spec.key', studio.STUDIO_HTML)
@@ -666,7 +666,7 @@ process.stdout.write('OK\n');
                 self.assertEqual("public", d1["angle_mode"])
                 self.assertEqual("job_77778888", d1["job_id"])
                 self.assertEqual("9:16", captured_payloads[0]["aspect_ratio"])
-                self.assertEqual(60, captured_payloads[0]["target_duration_seconds"])
+                self.assertEqual(0, captured_payloads[0]["target_duration_seconds"])
                 self.assertTrue(captured_payloads[0]["captions_enabled"])
 
                 # Duplicate 9:16 Short for same topic conflicts with 409.
@@ -701,7 +701,7 @@ process.stdout.write('OK\n');
                 self.assertEqual("9:16", d2["aspect_ratio"])
                 self.assertEqual("job_11112222", captured_payloads[1]["source_job_id"])
                 self.assertEqual("9:16", captured_payloads[1]["aspect_ratio"])
-                self.assertEqual(60, captured_payloads[1]["target_duration_seconds"])
+                self.assertEqual(0, captured_payloads[1]["target_duration_seconds"])
                 self.assertTrue(captured_payloads[1]["captions_enabled"])
 
 

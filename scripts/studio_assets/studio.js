@@ -7,6 +7,7 @@ let uploadFormDirty = false;
 let activeVariant = "std";
 let pollTimer = null;
 let defaultsFormTouched = false;
+let planRevision = 0;
 let activeTopicFilter = "candidate";
 let createAudiencePreset = "default";
 const topicAudienceChoices = {};
@@ -62,11 +63,13 @@ function renderCreateAudienceBar() {
   host.replaceChildren();
   const bar = buildAudienceBar(createAudiencePreset, (preset) => {
     createAudiencePreset = preset.id;
+    invalidatePlan();
     const defInput = document.getElementById("def_audience");
     if (defInput) {
       defInput.value = preset.id === "default" ? String(defaultsData.audience || "") : preset.audience;
       defaultsFormTouched = true;
     }
+    renderSettingsSummary();
   });
   host.append(...bar.childNodes);
 }
@@ -242,8 +245,6 @@ function collectDefaultsForm() {
 }
 
 function collectChangedOverrides() {
-  const drawer = document.getElementById("defaults-drawer");
-  if (!drawer.classList.contains("hidden")) return collectDefaultsForm();
   if (!defaultsFormTouched) return {};
   const form = collectDefaultsForm();
   const changed = {};
@@ -253,38 +254,64 @@ function collectChangedOverrides() {
   return changed;
 }
 
-function renderDefaults() {
+function renderSettingsSummary() {
+  const settings = { ...defaultsData, ...collectChangedOverrides() };
   const pills = document.getElementById("defaults-summary");
   pills.replaceChildren();
   const items = [
-    `Format: ${defaultsData.aspect_ratio || "16:9"}`,
-    `Duration: ${defaultsData.target_duration_seconds || "auto"}s`,
-    `Voice: ${defaultsData.tts_voice || "default"} (${defaultsData.tts_speed || "default"}x)`,
-    `Model: ${defaultsData.script_model || "gemini-3.8-flash"} (${defaultsData.reasoning_effort || "low"})`,
-    `Research: ${defaultsData.research_mode || "auto"}`,
-    `Motion: ${defaultsData.motion_mode || "auto"}`,
-    `3D: ${defaultsData.three_d_mode || (defaultsData.three_pilot_enabled ? "on" : "auto")}`,
-    `Diagrams: ${defaultsData.diagram_engine || (defaultsData.render_drawio_diagrams ? "drawio" : "auto")}`,
-    `Thumbnail: ${defaultsData.thumbnail_mode || "remotion_data"}`,
-    `Frame: ${defaultsData.frame_color || "purple"}`,
-    `Focus: ${defaultsData.visual_focus || "auto"}`,
-    `Theme: ${defaultsData.theme_palette || "auto"}`,
-    `Burned-in CC: ${defaultsData.captions_enabled ? "on" : "off (YouTube CC only)"}`
+    `Format: ${settings.aspect_ratio || "16:9"}`,
+    `Duration: ${settings.target_duration_seconds ? settings.target_duration_seconds + "s" : "Auto"}`,
+    `Voice: ${settings.tts_voice || "default"} (${settings.tts_speed ? settings.tts_speed + "x" : "default"})`,
+    `Model: ${settings.script_model || "gemini-3.8-flash"} (${settings.reasoning_effort || "low"})`,
+    `Research: ${settings.research_mode || "auto"}`,
+    `Motion: ${settings.motion_mode || "auto"}`,
+    `3D: ${settings.three_d_mode || (settings.three_pilot_enabled ? "on" : "auto")}`,
+    `Diagrams: ${settings.diagram_engine || (settings.render_drawio_diagrams ? "drawio" : "auto")}`,
+    `Thumbnail: ${settings.thumbnail_mode || "remotion_data"}`,
+    `Frame: ${settings.frame_color || "purple"}`,
+    `Focus: ${settings.visual_focus || "auto"}`,
+    `Theme: ${settings.theme_palette || "auto"}`,
+    `Burned-in CC: ${settings.captions_enabled ? "on" : "off (YouTube CC only)"}`
   ];
-  const audLbl = audienceLabelForValue(defaultsData.audience);
+  const audLbl = audienceLabelForValue(settings.audience);
   if (audLbl) items.push(`Audience: ${audLbl}`);
   for (const txt of items) pills.appendChild(el("span", { className: "pill" }, txt));
+}
 
+function syncDurationOptions() {
+  const short = document.getElementById("def_aspect_ratio").value === "9:16";
+  const duration = document.getElementById("def_target_duration_seconds");
+  for (const opt of duration.options) {
+    const sec = Number(opt.value);
+    opt.disabled = sec > 0 && (short ? sec < 45 || sec > 90 : sec < 60);
+    if (opt.disabled && opt.selected) duration.value = "0";
+  }
+}
+
+function renderDefaults() {
+  invalidatePlan();
   const host = document.getElementById("defaults-fields");
   host.replaceChildren();
   for (const spec of fieldSpecs()) host.appendChild(buildFieldControl(spec, defaultsData[spec.key]));
   defaultsFormTouched = false;
   createAudiencePreset = "default";
   renderCreateAudienceBar();
+  syncDurationOptions();
+  renderSettingsSummary();
   if (!host.dataset.dirtyBound) {
     host.dataset.dirtyBound = "1";
-    host.addEventListener("input", () => { defaultsFormTouched = true; });
-    host.addEventListener("change", () => { defaultsFormTouched = true; });
+    const update = event => {
+      defaultsFormTouched = true;
+      if (event.target.id === "def_aspect_ratio") syncDurationOptions();
+      if (event.target.id === "def_audience") {
+        createAudiencePreset = "default";
+        renderCreateAudienceBar();
+      }
+      invalidatePlan();
+      renderSettingsSummary();
+    };
+    host.addEventListener("input", update);
+    host.addEventListener("change", update);
   }
 }
 
@@ -408,11 +435,12 @@ async function selectJob(jobId, updateUrl = true) {
   if (job.audience) {
     qcPills.appendChild(el("span", { className: "pill" }, "audience: " + audienceLabelForValue(job.audience)));
   }
-  if (job.decision_plan && job.decision_plan.request_category) {
-    const dp = job.decision_plan;
-    qcPills.appendChild(el("span", { className: "pill" }, "engine: " + dp.source + " (" + dp.request_category + ")"));
-    qcPills.appendChild(el("span", { className: "pill" }, "auto search=" + (dp.effective_research_enabled ? "on" : "off") + " motion=" + (dp.effective_motion_enabled ? "on" : "off") + " diagrams=" + (dp.effective_diagram_engine || "auto")));
+  renderPlan(document.getElementById("job-plan"), job.decision_plan, false);
+  if (job.local_alignment) {
+    const a = job.local_alignment;
+    qcPills.appendChild(el("span", { className: "pill" }, `WhisperX · ${a.aligned}/${a.total} sections`));
   }
+  if (job.av_review_status) qcPills.appendChild(el("span", { className: "pill" }, "AV review · " + job.av_review_status));
   if (job.script_model) {
     qcPills.appendChild(el("span", { className: "pill" }, "model: " + job.script_model + (job.reasoning_effort ? " (" + job.reasoning_effort + ")" : "")));
   }
@@ -630,20 +658,94 @@ document.getElementById("btn-reset-defaults").onclick = async () => {
   renderDefaults();
   statusEl.textContent = "Reset to built-in defaults";
 };
+function createBrief() {
+  const payload = {
+    topic: document.getElementById("topic-input").value.trim(),
+    key_points: document.getElementById("keypoints-input").value,
+    overrides: collectChangedOverrides()
+  };
+  if (createAudiencePreset !== "default") payload.audience_preset = createAudiencePreset;
+  return payload;
+}
+
+function invalidatePlan() {
+  planRevision++;
+  document.getElementById("plan-preview").classList.add("hidden");
+}
+
+function renderPlan(host, plan, preview) {
+  host.replaceChildren();
+  host.classList.toggle("hidden", !plan);
+  if (!plan) return;
+  const readable = text => String(text || "").replaceAll("_", " ");
+  const onOff = value => value ? "On" : "Off";
+  const fallback = { provider_failed: "AI call failed", invalid_response: "invalid AI response", unavailable: "AI unavailable or disabled" };
+  const origin = plan.source === "llm_validated" ? "AI plan" : "Rules-based plan" + (fallback[plan.triage_status] ? " · " + fallback[plan.triage_status] : "");
+  host.appendChild(el("strong", null, `${preview ? "Local estimate" : origin} · ${readable(plan.request_category)}`));
+  if (preview) host.appendChild(el("div", { className: "subtitle" }, "No job or AI call. Generation can refine Auto choices using AI, recent videos and available services."));
+  if (plan.visual_demonstration) host.appendChild(el("p", null, plan.visual_demonstration));
+  const grid = el("div", { className: "plan-grid" });
+  const fixed = plan.overridden_by_user || {};
+  const durationSource = { ai: "AI", brief: "brief", requested: "fixed", architect: "storyboard", default: "default" };
+  for (const [key, label, value] of [
+    ["target_duration_seconds", "Target", plan.effective_duration_seconds && plan.effective_duration_seconds + "s"],
+    ["spine_template", "Story", plan.effective_spine],
+    ["visual_focus", "Focus", plan.effective_visual_focus || "Balanced"],
+    ["research_enabled", "Research", onOff(plan.effective_research_enabled)],
+    ["motion_mode", "Motion", onOff(plan.effective_motion_enabled)],
+    ["three_d_mode", "3D", onOff(plan.effective_three_pilot_enabled)],
+    ["diagram_engine", "Diagrams", plan.effective_diagram_engine],
+    ["theme_palette", "Palette", plan.effective_theme_palette],
+    ["design_system", "Design", plan.effective_design_system],
+  ]) {
+    if (!value) continue;
+    const cell = el("div");
+    const source = key === "target_duration_seconds" && durationSource[plan.duration_source];
+    cell.append(el("small", { className: fixed[key] ? "fixed" : "" }, label + " · " + (source || (fixed[key] ? "fixed" : "auto"))),
+                el("span", null, readable(value)));
+    grid.appendChild(cell);
+  }
+  host.appendChild(grid);
+  const scopes = plan.matched_style_scopes || [];
+  if (scopes.length) host.appendChild(el("p", { className: "subtitle" }, "Matching YouTube guidance · " + scopes.map(readable).join(", ")));
+  const reasons = Object.entries(plan.rationale || {}).filter(([, reason]) => reason);
+  if (reasons.length) {
+    const details = el("details");
+    details.appendChild(el("summary", null, "Why these choices?"));
+    const labels = { duration: "Target", motion: "Motion", three_d: "3D", diagram_engine: "Diagrams", research: "Research", visual_focus: "Focus" };
+    for (const [key, reason] of reasons) details.appendChild(el("p", null, (labels[key] || key) + " · " + reason));
+    host.appendChild(details);
+  }
+}
+
+async function previewPlan() {
+  const host = document.getElementById("plan-preview");
+  const revision = ++planRevision;
+  const payload = createBrief();
+  host.classList.remove("hidden");
+  if (!payload.topic) { host.textContent = "Enter a video topic first."; return; }
+  host.textContent = "Checking the brief…";
+  try {
+    const resp = await fetch("/api/jobs/plan", { method: "POST", headers: STUDIO_HEADERS, body: JSON.stringify(payload) });
+    const data = await resp.json();
+    if (revision !== planRevision) return;
+    if (!resp.ok) { host.textContent = "Check your settings · " + (data.error || resp.status); return; }
+    renderPlan(host, data.decision_plan, true);
+  } catch (_err) {
+    if (revision === planRevision) host.textContent = "Plan unavailable. Try again when Studio reconnects.";
+  }
+}
+
+for (const id of ["topic-input", "keypoints-input"]) {
+  document.getElementById(id).addEventListener("input", invalidatePlan);
+}
+document.getElementById("btn-preview-plan").onclick = previewPlan;
 document.getElementById("btn-generate").onclick = async () => {
   const statusEl = document.getElementById("create-status");
-  const topic = document.getElementById("topic-input").value.trim();
-  if (!topic) { statusEl.textContent = "Enter a video topic first."; return; }
+  const payload = createBrief();
+  if (!payload.topic) { statusEl.textContent = "Enter a video topic first."; return; }
   statusEl.textContent = "Starting job via n8n...";
-  const payload = {
-    topic,
-    key_points: document.getElementById("keypoints-input").value,
-    overrides: collectChangedOverrides(),
-    save_as_defaults: document.getElementById("chk-save-on-run").checked
-  };
-  if (createAudiencePreset && createAudiencePreset !== "default") {
-    payload.audience_preset = createAudiencePreset;
-  }
+  payload.save_as_defaults = document.getElementById("chk-save-on-run").checked;
   const resp = await fetch("/api/jobs/start", { method: "POST", headers: STUDIO_HEADERS, body: JSON.stringify(payload) });
   const data = await resp.json();
   if (!resp.ok) { statusEl.textContent = "Start failed: " + (data.error || resp.status); return; }
@@ -900,7 +1002,7 @@ document.getElementById("btn-create-short").onclick = async () => {
   const btn = document.getElementById("btn-create-short");
   const statusEl = document.getElementById("short-create-status");
   btn.disabled = true;
-  statusEl.textContent = `Queuing 60s 9:16 Short from ${selectedJobId}...`;
+  statusEl.textContent = `Queuing 9:16 Short from ${selectedJobId}...`;
   statusEl.classList.remove("hidden");
   try {
     const resp = await fetch(`/api/jobs/${encodeURIComponent(selectedJobId)}/short`, {
@@ -914,7 +1016,7 @@ document.getElementById("btn-create-short").onclick = async () => {
       btn.disabled = false;
       return;
     }
-    statusEl.textContent = `Queued Short ${data.job_id || "job"} (60s 9:16)!`;
+    statusEl.textContent = `Queued Short ${data.job_id || "job"} (9:16)!`;
     await refreshJobs();
     if (data.job_id) await selectJob(data.job_id);
   } catch (_err) {
@@ -945,7 +1047,8 @@ function renderTopicList(topics, counts, lastRun) {
 
   const topicFramingForPreset = (topicObj, presetId) => {
     const pid = String(presetId || "default").trim().toLowerCase();
-    const wantsPublic = pid === "general_public" || pid === "tech_curious";
+    const wantsPublic = pid === "general_public" || pid === "tech_curious" ||
+      (pid === "default" && /general public|tech.curious|everyday|non-technical|mainstream|beginners/i.test(defaultsData.audience || ""));
     const hasPublic = Boolean(
       (topicObj.public_title && String(topicObj.public_title).trim())
       || (topicObj.public_suggested_topic && String(topicObj.public_suggested_topic).trim())
@@ -985,15 +1088,15 @@ function renderTopicList(topics, counts, lastRun) {
     const publicPill = el("span", { className: "pill hidden", style: "background:rgba(16,185,129,0.18);border-color:rgba(16,185,129,0.45);color:#6ee7b7;" }, "Public angle");
     pillRow.appendChild(publicPill);
     if (typeof t.video_fit_score === "number" && t.video_fit_score > 0) {
-      pillRow.appendChild(el("span", { className: "pill" }, `${t.video_fit_score}/100`));
+      pillRow.appendChild(el("span", { className: "pill" }, `Fit ${t.video_fit_score}/100`));
     }
     if (typeof t.source_count === "number" && t.source_count > 0) {
-      pillRow.appendChild(el("span", { className: "pill" }, `${t.source_count} src`));
+      pillRow.appendChild(el("span", { className: "pill" }, t.source_count === 1 ? "1 source · verify" : `${t.source_count} sources`));
     }
     topRow.append(titleWrap, pillRow);
     card.appendChild(topRow);
 
-    if (t.why_trending) {
+    if (t.why_trending && !(t.key_points || []).includes(t.why_trending)) {
       card.appendChild(el("div", { className: "subtitle", style: "margin-top:0;" }, t.why_trending));
     }
     const kpListEl = el("ul", { className: "topic-kps" });
@@ -1069,6 +1172,8 @@ function renderTopicList(topics, counts, lastRun) {
         if (preset.id !== "default") defaultsFormTouched = true;
       }
       renderCreateAudienceBar();
+      renderSettingsSummary();
+      previewPlan();
       const createStatus = document.getElementById("create-status");
       if (createStatus) {
         createStatus.textContent = `Loaded topic "${framing.title.slice(0, 72)}" into form — adjust prompt, key points, or defaults and click Generate Video.`;
@@ -1086,7 +1191,7 @@ function renderTopicList(topics, counts, lastRun) {
         const regenShortBtn = el("button", {
           type: "button",
           className: "btn short sm",
-          title: "Start a brand-new 60s 9:16 Short for this topic using current defaults",
+          title: "Start a brand-new 9:16 Short for this topic using current defaults",
         }, "Regenerate Short (9:16)");
         regenShortBtn.onclick = () => generateFromTopic(t.topic_id, regenShortBtn, topicAudienceChoices[t.topic_id] || "default", "9:16", true);
         btnRow.appendChild(regenShortBtn);
@@ -1184,17 +1289,19 @@ async function generateFromTopic(topicId, btnEl, audiencePresetId = "default", a
   const preset = getAudiencePresetById(audiencePresetId || "default");
   const audSuffix = (preset && preset.id !== "default") ? ` (${preset.label})` : "";
   const isShort = aspectRatio === "9:16";
-  const targetLabel = isShort ? "60s Short (9:16)" : "video";
+  const targetLabel = isShort ? "Short (9:16)" : "video";
   statusEl.textContent = regenerate
     ? `Starting fresh ${targetLabel} regeneration for ${topicId}${audSuffix}...`
     : `Starting ${targetLabel} generation for ${topicId}${audSuffix}...`;
   try {
     const overrides = { ...collectChangedOverrides() };
+    if ((isShort && overrides.target_duration_seconds > 90) || (!isShort && overrides.target_duration_seconds < 60)) {
+      overrides.target_duration_seconds = 0;
+    }
     const reqBody = { overrides, aspect_ratio: aspectRatio };
     if (regenerate) reqBody.regenerate = true;
     if (isShort) {
       reqBody.overrides.aspect_ratio = "9:16";
-      reqBody.overrides.target_duration_seconds = 60;
       reqBody.overrides.captions_enabled = true;
     }
     if (preset && preset.id !== "default" && preset.audience) {

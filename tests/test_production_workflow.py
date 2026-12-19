@@ -100,6 +100,7 @@ class ProductionWorkflowTest(unittest.TestCase):
         self.assertIn("NOT 'Execute step'", inputs_notes)
         self.assertNotIn("Use Production Form ('Execute step')", inputs_notes)
         form_fields = {f["fieldName"]: f for f in form_node["parameters"]["formFields"]["values"]}
+        self.assertEqual("0 (Auto - match topic and format)", form_fields["target_duration_seconds"]["defaultValue"])
         self.assertEqual("dropdown", form_fields["tts_voice"]["fieldType"])
         self.assertEqual("dropdown", form_fields["tts_speed"]["fieldType"])
         self.assertEqual("dropdown", form_fields["visual_focus"]["fieldType"])
@@ -466,6 +467,8 @@ const formPayload = {
   caption_name: '',
 };
 const formRun = runPipeline(formPayload, savedDefaults);
+const autoForm = runPipeline({...formPayload, target_duration_seconds:'0 (Auto)', research_mode:'auto',
+  spine_template:'auto', theme_palette:'auto', visual_focus:'auto'}, savedDefaults);
 
 const studioWebhookRun = runPipeline({
   headers: {'content-type': 'application/json', 'x-video-factory-studio': '1'},
@@ -500,7 +503,7 @@ const uploadMissingHeader = evalSet(input.validateAssignments, {
 const uploadResp = JSON.parse(evalExpr(input.respondExpr, {json: {statusCode: 409, body: {ok: false, error: 'qc_record_not_passed'}}}));
 
 process.stdout.write(JSON.stringify({
-  manualOutage, manualWithDefaults, formRun, studioWebhookRun, studioWebhookMissingHeader, studioWebhookBrowserOrigin, uploadValid, uploadBad, uploadMissingHeader, uploadResp
+  manualOutage, manualWithDefaults, formRun, autoForm, studioWebhookRun, studioWebhookMissingHeader, studioWebhookBrowserOrigin, uploadValid, uploadBad, uploadMissingHeader, uploadResp
 }));
 """
         res = subprocess.run(
@@ -528,6 +531,7 @@ process.stdout.write(JSON.stringify({
         self.assertIs(False, manual_inputs["upload_to_youtube"])
         self.assertIs(False, manual_inputs["captions_enabled"])
         self.assertIs(False, manual_inputs["_from_studio_webhook"])
+        self.assertEqual(0, out["manualOutage"]["start"]["target_duration_seconds"])
         self.assertEqual("am_liam", manual_inputs["tts_voice"])
         self.assertEqual(1.1, manual_inputs["tts_speed"])
         self.assertEqual("28", manual_inputs["youtube_category_id"])
@@ -553,6 +557,12 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(7, m_saved["research_recency_days"])
         self.assertEqual("Saved Channel", m_saved["presenter"])
         self.assertIs(False, out["manualWithDefaults"]["inputs"]["upload_to_youtube"])
+
+        automatic = out["autoForm"]["start"]
+        self.assertEqual(0, automatic["target_duration_seconds"])
+        self.assertEqual("", automatic["spine_template"])
+        for key in ("research_enabled", "research_recency_days", "theme_palette", "visual_focus"):
+            self.assertNotIn(key, automatic)
 
         # Production form overrides non-empty fields and coalesces blank text fields from saved defaults.
         form_start = out["formRun"]["start"]

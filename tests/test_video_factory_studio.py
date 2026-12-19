@@ -234,7 +234,7 @@ class VideoFactoryStudioTest(unittest.TestCase):
         code, _, raw = _http_request(f"{self.base_url}/api/defaults")
         self.assertEqual(200, code)
         initial = json.loads(raw)
-        self.assertEqual(60, initial["defaults"]["target_duration_seconds"])
+        self.assertEqual(0, initial["defaults"]["target_duration_seconds"])
         self.assertEqual("am_liam", initial["defaults"]["tts_voice"])
         self.assertEqual("google/gemini-3.8-flash", initial["defaults"]["script_model"])
         self.assertEqual("low", initial["defaults"]["reasoning_effort"])
@@ -315,7 +315,7 @@ class VideoFactoryStudioTest(unittest.TestCase):
             body=b"{}",
         )
         self.assertEqual(200, reset_code)
-        self.assertEqual(60, json.loads(reset_raw)["defaults"]["target_duration_seconds"])
+        self.assertEqual(0, json.loads(reset_raw)["defaults"]["target_duration_seconds"])
         self.assertEqual("am_liam", studio.DefaultsStore(self.defaults_path).load()["defaults"]["tts_voice"])
 
     def test_csrf_enforcement_and_no_wildcard_cors(self):
@@ -442,6 +442,62 @@ class VideoFactoryStudioTest(unittest.TestCase):
         self.assertEqual((200, "text/vtt; charset=utf-8"), (vc, vh["Content-Type"]))
         self.assertTrue(vb.decode().startswith("WEBVTT\n\n"))
         self.assertIn("00:00:02.500", vb.decode())
+
+    def test_preview_combines_defaults_and_overrides_without_writing_or_queuing(self):
+        self.store.update({"target_duration_seconds": 240, "motion_mode": "off"})
+        original = self.defaults_path.read_bytes()
+        url = self.base_url + "/api/jobs/plan"
+        request = {"topic": "Queue internals", "key_points": "Ingress\\nConsumers\\nRetries",
+                   "overrides": {"aspect_ratio": "9:16"}, "save_as_defaults": True}
+        with patch.object(studio, "_post_loopback_webhook") as start, patch.object(studio, "_post_factory_json") as remote:
+            self.assertEqual(403, _http_request(url, method="POST", body=b"{}")[0])
+            for body, expected, source in (
+                (request, 75, "brief"),
+                (dict(request, overrides={"target_duration_seconds": 181}), 181, "requested"),
+                (dict(request, topic="A 6 minute explainer", overrides={"target_duration_seconds": 0}), 360, "requested"),
+            ):
+                code, _, raw = _http_request(url, method="POST", headers=self.csrf_headers, body=json.dumps(body).encode())
+                self.assertEqual(200, code, raw)
+                plan = json.loads(raw)["decision_plan"]
+                self.assertEqual(expected, plan["effective_duration_seconds"])
+                self.assertEqual(source, plan["duration_source"])
+                self.assertEqual("preview", plan["triage_status"])
+                self.assertTrue(plan["overridden_by_user"]["motion_mode"])
+                self.assertFalse(plan["effective_motion_enabled"])
+                self.assertTrue(plan["visual_demonstration"])
+                self.assertNotIn("research_queries", plan)
+            bad = dict(request, overrides={"aspect_ratio": "9:16", "target_duration_seconds": 180})
+            self.assertEqual(400, _http_request(url, method="POST", headers=self.csrf_headers, body=json.dumps(bad).encode())[0])
+            start.assert_not_called()
+            remote.assert_not_called()
+        self.assertEqual(original, self.defaults_path.read_bytes())
+        self.assertFalse(list(self.data_root.glob("job_*")))
+
+    def test_short_duration_survives_defaults_roundtrip_and_partial_edits(self):
+        self.store.update({"aspect_ratio": "9:16", "target_duration_seconds": 45})
+        self.assertEqual(45, self.store.load()["defaults"]["target_duration_seconds"])
+        self.store.update({"target_duration_seconds": 51})
+        defaults = self.store.load()["defaults"]
+        self.assertEqual(51, defaults["target_duration_seconds"])
+        payload = studio.build_start_payload(topic="Queues", defaults=defaults, overrides={"aspect_ratio": "16:9"})
+        self.assertEqual(0, payload["target_duration_seconds"])
+
+    def test_job_plan_reports_actual_target_alignment_and_review(self):
+        self._create_sample_job()
+        directory = self.data_root / "job_1122aabb"
+        _write_json(directory / "request.json", {"target_duration_seconds": 240})
+        _write_json(directory / "decision_plan.json", {
+            "effective_duration_seconds": 210, "request_category": "technical_explainer",
+            "triage_status": "validated", "matched_style_scopes": ["title"], "raw_prompt": "private",
+        })
+        _write_json(directory / "av_review.json", {"status": "review"})
+        _write_json(directory / "local_alignment.json", {"sections": [{"status": "aligned"}, {"status": "estimated"}]})
+        detail = self.reader.get_job("job_1122aabb")
+        self.assertEqual(240, detail["decision_plan"]["effective_duration_seconds"])
+        self.assertEqual(["title"], detail["decision_plan"]["matched_style_scopes"])
+        self.assertNotIn("raw_prompt", detail["decision_plan"])
+        self.assertEqual({"total": 2, "aligned": 1}, detail["local_alignment"])
+        self.assertEqual("review", detail["av_review_status"])
 
     def test_job_start_and_decoupled_upload_webhook_proxies(self):
         self.store.update({"tts_voice": "bm_daniel", "visual_focus": "code", "research_mode": "on_7d"})

@@ -60,7 +60,7 @@ _TYPO_REPAIRS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 _DYNAMIC_FLOW_RE = re.compile(
-    r"\b(?:pipeline|request\s+flow|workflow|worker\s+pool|queue|queues|concurren\w*|fan-?out|"
+    r"\b(?:pipelines?|request\s+flows?|route[sd]?\s+requests?|workflows?|worker\s+pools?|queues?|concurren\w*|fan-?out|"
     r"failover|retry|backoff|circuit\s+breaker|orchestrat\w*|lifecycl\w*|stream\w*|routing|"
     r"scal(?:e|ing)|dispatch|scheduler|event\s+loop|daemon|broker)\b",
     re.IGNORECASE,
@@ -265,7 +265,8 @@ def analyze_topic_signals(
     subject = str(intake["subject"])
     entities = extract_comparison_entities(topic)
     kp_text = " ".join(str(x) for x in key_points) if isinstance(key_points, list) else str(key_points or "")
-    combined = " ".join(p for p in (topic, subject, audience, kp_text, tone) if p).strip()
+    # Avoid double counting the cleaned subject or matching "avoid code" in audience presets.
+    combined = " ".join(p for p in (topic, kp_text) if p).strip()
 
     flow_hits = len(_DYNAMIC_FLOW_RE.findall(combined))
     spatial_hits = len(_SPATIAL_ARCH_RE.findall(combined))
@@ -321,6 +322,9 @@ def analyze_topic_signals(
         rec_motion = False
     else:
         rec_motion = dynamic_flow_score >= AUTO_MOTION_SCORE_THRESHOLD or rec_focus == "motion"
+
+    if rec_motion and not rec_focus and flow_hits and not non_system:
+        rec_focus = "motion"
 
     # 3D recommendation: only warranted for strong spatial architecture (never pure comparisons, general-public briefs, or non-system topics).
     rec_three_d = bool(
@@ -385,6 +389,8 @@ def analyze_topic_signals(
     )
 
     rec_design_system = default_design_system_for_category(category, rec_focus)
+    if rec_focus in {"code", "diagrams", "motion"} and category in {"technical_explainer", "tool_or_framework"}:
+        rec_design_system = "systems_blueprint"
 
     return {
         **intake,
@@ -404,6 +410,11 @@ def analyze_topic_signals(
         "recommended_diagram_engine": rec_diagram_engine,
         "recommended_duration_seconds": rec_duration,
         "short_duration_seconds": short_duration,
+        "scope_reason": ("The brief asks for a quick explanation." if concise else
+                         "The brief calls for a deeper walkthrough." if in_depth else
+                         f"The brief covers {point_count} distinct points." if point_count >= 3 else
+                         f"The comparison covers {len(entities)} options." if len(entities) >= 2 else
+                         "The estimate uses the topic category and format."),
         "research_queries": queries,
     }
 
@@ -480,7 +491,7 @@ def build_decision_triage_prompt(
         "\"recommended_diagram_engine\":\"remotion_elk|drawio|off\","
         "\"visual_demonstration\":\"Name the specific subject, spoken cue, visible change and what the viewer learns. No invented claims.\","
         "\"recommended_duration_seconds\":0,"
-        "\"rationale\":{\"research\":\"...\",\"visual_focus\":\"...\",\"motion\":\"...\",\"three_d\":\"...\",\"diagram_engine\":\"...\"}"
+        "\"rationale\":{\"duration\":\"why this many seconds\",\"research\":\"...\",\"visual_focus\":\"...\",\"motion\":\"...\",\"three_d\":\"...\",\"diagram_engine\":\"...\"}"
         "}\n"
         "RULES:\nDesign the demonstration around the audience and fixed_settings. Only recommend choices compatible with them.\n"
         "1. Enable needs_web_research=true whenever named tools/products/models/releases/incidents/comparisons appear so facts are grounded (false ONLY for timeless abstract concepts or explicitly hypothetical prompts).\n"
@@ -813,7 +824,7 @@ def validate_decision_plan(
         eff_focus = "editorial"
         demonstration = ""
         policy_notes.append("focus_adjusted_for_constraints")
-    if not demonstration:
+    if not demonstration or (overridden["visual_focus"] and eff_focus != rec_focus):
         demonstration = {
             "tables": "Keep the options side by side. Highlight only the criterion being discussed and explain when it matters.",
             "code": "Follow one example. Focus on the line being explained and show only a supported result.",
@@ -821,22 +832,44 @@ def validate_decision_plan(
             "motion": "Track one object through its state changes. Pause on the consequence.",
             "editorial": "Reveal the relevant phrase or detail as it is spoken, then explain its practical impact.",
         }.get(eff_focus, "Introduce one concrete example and update it as each new idea is explained.")
-    rationale = {
-        "research": llm_rationale.get("research") or (
-            f"Web research {'enabled' if eff_research else 'skipped'} for {category}"
-            + (f" covering {', '.join(entities)}" if entities else "")
-        ),
-        "visual_focus": (llm_rationale.get("visual_focus") if eff_focus == rec_focus else None) or (
-            f"Selected visual_focus='{eff_focus or 'balanced'}' with spine='{eff_spine}'"
-        ),
-        "motion": llm_rationale.get("motion") or (
-            f"Motion graphics {'enabled' if eff_motion else 'disabled'} (dynamic_flow={dynamic_score})"
-        ),
-        "three_d": llm_rationale.get("three_d") or (
-            f"3D scenes {'enabled (bounded <=11s)' if eff_three_d else 'off'} (spatial_arch={spatial_score})"
-        ),
-        "diagram_engine": llm_rationale.get("diagram_engine") or f"Diagram engine='{eff_diagram_engine}'",
-    }
+    duration_reason = base.get("scope_reason", "Estimated from the brief and format.")
+    if duration_source == "requested":
+        duration_reason = "The supplied target takes priority over the automatic estimate."
+    elif duration_source == "ai":
+        duration_reason = llm_rationale.get("duration") or "The AI director estimated the time needed for the brief."
+    rationale = {"duration": duration_reason}
+    if not overridden["research_enabled"]:
+        if not default_research_enabled and not seed_sources:
+            rationale["research"] = "Research is unavailable in this service configuration."
+        elif seed_sources:
+            rationale["research"] = "The supplied sources require research."
+        else:
+            rationale["research"] = llm_rationale.get("research") or (
+                "Check named products, claims and current details against sources." if eff_research
+                else "The brief can be explained without looking up current facts."
+            )
+    if not overridden["visual_focus"]:
+        rationale["visual_focus"] = (llm_rationale.get("visual_focus") if eff_focus == rec_focus else None) or angle
+    if not overridden["motion_mode"]:
+        rationale["motion"] = (llm_rationale.get("motion") if rec_motion == eff_motion else None) or (
+            "Motion can show how the example changes over time." if eff_motion
+            else "The main comparison or explanation can be read without an animated flow."
+        )
+    if not overridden["three_d_mode"]:
+        if draft or short or eff_duration < AUTO_THREE_D_MIN_SECONDS:
+            rationale["three_d"] = "Drafts, Shorts and brief videos skip automatic 3D scenes."
+        elif not eff_motion:
+            rationale["three_d"] = "3D scenes require motion."
+        else:
+            rationale["three_d"] = (llm_rationale.get("three_d") if rec_three_d == eff_three_d else None) or (
+                "A spatial view can clarify how the system components connect." if eff_three_d
+                else "The topic does not need a spatial walkthrough."
+            )
+    if not overridden["diagram_engine"]:
+        rationale["diagram_engine"] = (llm_rationale.get("diagram_engine") if eff_diagram_engine == rec_diagram else None) or (
+            "Diagrams are available only for supported relationships." if eff_diagram_engine != "off"
+            else "There is no system structure to map."
+        )
 
     result = {
         "schema_version": DECISION_SCHEMA_VERSION,

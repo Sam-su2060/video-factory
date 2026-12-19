@@ -44,9 +44,11 @@
           <div class="aud-bar" id="create-audience-bar"></div>
         </div>
         <div class="pills" id="defaults-summary"></div>
+        <div id="plan-preview" class="plan-panel hidden" role="status" aria-live="polite"></div>
         <div class="row">
+          <button type="button" class="btn secondary" id="btn-preview-plan">Preview Plan</button>
           <button type="button" class="btn primary" id="btn-generate">Generate Video</button>
-          <button type="button" class="btn secondary" id="btn-toggle-defaults">Edit Persistent Defaults</button>
+          <button type="button" class="btn secondary" id="btn-toggle-defaults">Adjust Settings</button>
           <label class="check"><input type="checkbox" id="chk-save-on-run"> Save edits as new defaults</label>
         </div>
         <div class="status-msg" id="create-status" style="margin-top:8px;"></div>
@@ -78,6 +80,7 @@
             <button type="button" class="btn secondary sm" id="btn-refresh-topics">Refresh</button>
           </div>
         </div>
+        <div class="subtitle">Fit ranks story potential using source coverage, freshness, interest and editorial relevance. It does not predict views. Load a topic to preview its plan.</div>
         <div class="subtitle" id="topics-run-meta" style="margin-top:6px;">Scheduled discovery queue deduplicated across feeds and existing jobs.</div>
         <div class="status-msg" id="topics-status" style="margin-top:6px;"></div>
         <div class="topic-list" id="topic-list"></div>
@@ -100,6 +103,7 @@
             <button type="button" class="btn secondary sm" id="btn-refresh-style">Refresh</button>
           </div>
         </div>
+        <div class="subtitle">Approved patterns guide titles, thumbnails, hooks, pacing or design when the topic and format match. The scout reads YouTube metadata. It cannot see scene animation or hear narration.</div>
         <div class="subtitle" id="style-run-meta" style="margin-top:6px;">API-only packaging &amp; thumbnail telemetry (zero yt-dlp, 29-day observation TTL).</div>
         <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center;">
           <label class="row" style="gap:6px;font-size:12px;cursor:pointer;">
@@ -158,7 +162,7 @@
           <a class="btn secondary" id="link-dl-mp4" href="#" download>Download MP4</a>
           <a class="btn secondary" id="link-dl-thumb" href="#" download>Thumbnail PNG</a>
           <a class="btn secondary" id="link-dl-srt" href="#" download>Subtitles SRT</a>
-          <button type="button" class="btn short hidden" id="btn-create-short">Create 60s Short from Job</button>
+          <button type="button" class="btn short hidden" id="btn-create-short">Create Short from Job</button>
         </div>
         <div class="error-banner hidden" id="job-error-banner">
           <div class="row" style="justify-content:space-between;">
@@ -175,6 +179,7 @@
         <div class="status-msg hidden" id="short-create-status"></div>
         <video id="video-player" controls playsinline preload="metadata"></video>
         <div class="pills" id="qc-pills"></div>
+        <div id="job-plan" class="plan-panel hidden"></div>
         <details class="log-details" id="job-log-details">
           <summary>
             <span id="job-log-summary">Execution Log (0 events)</span>

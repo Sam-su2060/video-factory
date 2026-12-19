@@ -38,6 +38,8 @@ from video_factory.state import (
     redact_log_text,
     utc_now,
 )
+from video_factory.stages.decision_engine import _duration_from_topic, decide_video_plan
+from video_factory.stages.intake import classify_video_request
 from video_factory.stages.lesson_memory import LessonMemoryError, list_lessons, record_operator_lesson
 from video_factory.stages.topic_scout import (
     TOPIC_ID_RE,
@@ -53,6 +55,7 @@ from video_factory.stages.youtube_style_scout import (
     PATTERN_ID_RE,
     StyleScoutError,
     apply_pattern_action as apply_style_pattern_action,
+    get_active_style_playbook,
     list_style_playbook,
     list_watchlist as list_style_watchlist,
     manage_watchlist_channel,
@@ -192,7 +195,7 @@ FALLBACK_KOKORO_VOICES = [
 ]
 
 FACTORY_DEFAULTS: dict[str, Any] = {
-    "target_duration_seconds": 60,
+    "target_duration_seconds": 0,
     "tts_voice": "am_liam",
     "tts_speed": 1.1,
     "tts_provider": "",
@@ -399,11 +402,11 @@ def validate_default_value(key: str, value: Any, *, aspect_ratio: str = "16:9") 
     raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"unknown_default_key:{key}")
 
 
-def validate_defaults_patch(patch: Any) -> dict[str, Any]:
+def validate_defaults_patch(patch: Any, *, aspect_ratio: str = "16:9") -> dict[str, Any]:
     """Validate a partial or full defaults dictionary."""
     if not isinstance(patch, dict):
         raise RequestValidationError(HTTPStatus.BAD_REQUEST, "defaults_must_be_object")
-    patch_ar = "16:9"
+    patch_ar = aspect_ratio
     if "aspect_ratio" in patch and patch["aspect_ratio"] is not None:
         if not isinstance(patch["aspect_ratio"], str):
             raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_default_value:aspect_ratio")
@@ -440,7 +443,7 @@ class DefaultsStore:
         for key, val in raw_defaults.items():
             if key in FACTORY_DEFAULTS:
                 try:
-                    merged[key] = validate_default_value(key, val)
+                    merged[key] = validate_default_value(key, val, aspect_ratio=raw_defaults.get("aspect_ratio", "16:9"))
                 except RequestValidationError:
                     continue
         if "three_d_mode" not in raw_defaults and raw_defaults.get("three_pilot_enabled") is True:
@@ -461,10 +464,10 @@ class DefaultsStore:
         }
 
     def update(self, patch: dict[str, Any]) -> dict[str, Any]:
-        validated = validate_defaults_patch(patch)
         with self._lock():
             current = self.load()["defaults"]
-            merged = {**current, **validated}
+            validated = validate_defaults_patch(patch, aspect_ratio=current["aspect_ratio"])
+            merged = _merge_format_defaults(current, validated)
             record = {
                 "schema_version": 1,
                 "updated_at": utc_now(),
@@ -566,6 +569,15 @@ def _is_public_audience_selection(audience_preset: Any, effective_audience: str)
     )
 
 
+def _merge_format_defaults(defaults: dict[str, Any], edits: dict[str, Any]) -> dict[str, Any]:
+    merged = {**defaults, **edits}
+    # Switching format must not inherit an out-of-range target from the previous format.
+    if "target_duration_seconds" not in edits and merged["aspect_ratio"] != defaults["aspect_ratio"]:
+        if not 60 <= merged["target_duration_seconds"] <= 90:
+            merged["target_duration_seconds"] = 0
+    return merged
+
+
 def build_start_payload(
     *,
     topic: Any,
@@ -587,8 +599,8 @@ def build_start_payload(
     if clean_source_job and JOB_ID_RE.fullmatch(clean_source_job) is None:
         raise RequestValidationError(HTTPStatus.BAD_REQUEST, "invalid_source_job_id")
 
-    validated_overrides = validate_defaults_patch(overrides) if overrides is not None else {}
-    effective = {**defaults, **validated_overrides}
+    validated_overrides = validate_defaults_patch(overrides, aspect_ratio=defaults["aspect_ratio"]) if overrides is not None else {}
+    effective = _merge_format_defaults(defaults, validated_overrides)
     effective_aspect_ratio = str(effective.get("aspect_ratio", "16:9")).strip().lower() or "16:9"
     if effective_aspect_ratio not in ALLOWED_ASPECT_RATIOS:
         effective_aspect_ratio = "16:9"
@@ -610,6 +622,9 @@ def build_start_payload(
     else:
         three_pilot_enabled = bool(effective.get("three_pilot_enabled", False)) if "three_d_mode" not in effective else False
 
+    if motion_mode == "off" and three_pilot_enabled:
+        raise RequestValidationError(HTTPStatus.BAD_REQUEST, "3D requires motion. Set motion to Auto or On.")
+
     if "diagram_engine" in validated_overrides:
         diagram_engine = validated_overrides["diagram_engine"]
     elif validated_overrides.get("render_drawio_diagrams") is True:
@@ -621,7 +636,7 @@ def build_start_payload(
     elif diagram_engine in {"off", "remotion_elk"}:
         render_drawio_diagrams = False
     else:
-        render_drawio_diagrams = bool(effective.get("render_drawio_diagrams", False))
+        render_drawio_diagrams = False
 
     return {
         "_source": "video_factory_studio",
@@ -746,6 +761,49 @@ def _bounded_nonneg_number(val: Any, *, max_val: float) -> int | float | None:
     if not math.isfinite(num) or num < 0 or num > max_val:
         return None
     return val
+
+
+def _decision_summary(plan: dict[str, Any]) -> dict[str, Any]:
+    """Expose choices and explanations without raw prompts, source material or provider responses."""
+    result = {key: str(plan.get(key) or "")[:320] for key in (
+        "request_category", "triage_status", "duration_source", "visual_demonstration",
+        "effective_spine", "effective_design_system", "effective_theme_palette",
+        "effective_visual_focus", "effective_diagram_engine",
+    )}
+    result["source"] = str(plan.get("source") or "deterministic")
+    result["effective_duration_seconds"] = _bounded_number(plan.get("effective_duration_seconds"), max_val=600)
+    for key in ("effective_research_enabled", "effective_motion_enabled", "effective_three_pilot_enabled"):
+        result[key] = plan.get(key) is True
+    for key in ("matched_style_scopes", "policy_notes", "entities"):
+        items = plan.get(key)
+        result[key] = [item[:100] for item in items[:8] if isinstance(item, str)] if isinstance(items, list) else []
+    flags = plan.get("overridden_by_user")
+    result["overridden_by_user"] = {k: v is True for k, v in flags.items()} if isinstance(flags, dict) else {}
+    reasons = plan.get("rationale")
+    result["rationale"] = {key: str(reasons[key])[:240] for key in (
+        "duration", "research", "motion", "three_d", "diagram_engine", "visual_focus"
+    ) if isinstance(reasons, dict) and key in reasons}
+    return result
+
+
+def _preview_decision(payload: dict[str, Any], style_db: Path) -> dict[str, Any]:
+    topic, aspect = payload["topic"], payload["aspect_ratio"]
+    brief = {key: payload[key] for key in ("audience", "key_points", "tone")}
+    category = classify_video_request(topic, **brief)["request_category"]
+    try:
+        playbook = get_active_style_playbook(style_db, request_category=category, format_cohort=aspect)
+    except (StyleScoutError, OSError, sqlite3.Error):
+        playbook = {}
+    overrides = dict(payload)
+    if aspect == "16:9" and not overrides["target_duration_seconds"]:
+        overrides["target_duration_seconds"] = 60 * (_duration_from_topic(topic) or 0)
+    plan = decide_video_plan(
+        topic, **brief, overrides=overrides, style_playbook=playbook,
+        constraints={"aspect_ratio": aspect, "draft": payload["draft"]},
+    )
+    plan["matched_style_scopes"] = sorted({p["scope"] for p in playbook.get("patterns", [])})
+    plan["triage_status"] = "preview"
+    return _decision_summary(plan)
 
 
 class JobReader:
@@ -980,16 +1038,21 @@ class JobReader:
             )
             decision_data = self._read_optional_json(job_dir / "decision_plan.json")
             if isinstance(decision_data, dict) and decision_data.get("request_category"):
-                summary["decision_plan"] = {
-                    "source": str(decision_data.get("source") or "deterministic"),
-                    "request_category": str(decision_data.get("request_category") or ""),
-                    "entities": [str(e) for e in (decision_data.get("entities") or [])[:5]],
-                    "effective_research_enabled": bool(decision_data.get("effective_research_enabled")),
-                    "effective_visual_focus": str(decision_data.get("effective_visual_focus") or ""),
-                    "effective_motion_enabled": decision_data.get("effective_motion_enabled"),
-                    "effective_three_pilot_enabled": bool(decision_data.get("effective_three_pilot_enabled")),
-                    "effective_diagram_engine": str(decision_data.get("effective_diagram_engine") or ""),
-                    "rationale": decision_data.get("rationale") if isinstance(decision_data.get("rationale"), dict) else {},
+                summary["decision_plan"] = _decision_summary(decision_data)
+                # Older runs stored a recommendation even if the architect subsequently changed it.
+                actual_target = _bounded_number(request_data.get("target_duration_seconds"), max_val=600)
+                if actual_target:
+                    summary["decision_plan"]["effective_duration_seconds"] = actual_target
+                if status_data.get("duration_source") in {"architect", "default"}:
+                    summary["decision_plan"]["duration_source"] = status_data["duration_source"]
+            review = self._read_optional_json(job_dir / "av_review.json")
+            if review.get("status") in {"pass", "fail", "review", "pending"}:
+                summary["av_review_status"] = review["status"]
+            aligned = self._read_optional_json(job_dir / "local_alignment.json").get("sections")
+            if isinstance(aligned, list) and aligned:
+                summary["local_alignment"] = {
+                    "total": len(aligned),
+                    "aligned": sum(isinstance(sec, dict) and sec.get("status") == "aligned" for sec in aligned),
                 }
             verification_data = self._read_optional_json(job_dir / "verification.json")
             if isinstance(verification_data, dict) and verification_data.get("status"):
@@ -1948,7 +2011,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
         self._send_json(HTTPStatus.OK, {"ok": True, **record})
 
-    def _handle_job_start(self, body: dict[str, Any]) -> None:
+    def _handle_job_start(self, body: dict[str, Any], *, preview: bool = False) -> None:
         srv: StudioHTTPServer = self.server  # type: ignore[assignment]
         save_flag = body.get("save_as_defaults", False)
         if type(save_flag) is not bool:
@@ -1964,6 +2027,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                 overrides=effective_overrides,
                 key_points=body.get("key_points"),
             )
+            if preview:
+                plan = _preview_decision(payload, _style_db_path(srv))
+                self._send_json(HTTPStatus.OK, {"ok": True, "decision_plan": plan})
+                return
             saved_defaults = False
             if save_flag and isinstance(effective_overrides, dict) and effective_overrides:
                 srv.defaults_store.update(effective_overrides)
@@ -2234,9 +2301,6 @@ class StudioHandler(BaseHTTPRequestHandler):
             current_defaults = srv.defaults_store.load()["defaults"]
             effective_overrides["aspect_ratio"] = "9:16"
             effective_overrides.setdefault("captions_enabled", True)
-            raw_dur = effective_overrides.get("target_duration_seconds")
-            if type(raw_dur) is not int or not 45 <= raw_dur <= 90:
-                effective_overrides["target_duration_seconds"] = 60
             if "audience" not in effective_overrides:
                 effective_overrides["audience"] = (
                     str(detail.get("audience") or "").strip()
@@ -2674,11 +2738,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 preset_key = str(body.get("audience_preset") or "").strip().lower()
                 if "audience" not in effective_overrides and preset_key not in {"builders", "deep_tech"}:
                     effective_overrides["audience"] = AUDIENCE_PRESET_MAP["general_public"]["audience"]
-                effective_overrides["aspect_ratio"] = "9:16"
                 effective_overrides.setdefault("captions_enabled", True)
-                raw_dur = effective_overrides.get("target_duration_seconds")
-                if type(raw_dur) is not int or not 45 <= raw_dur <= 90:
-                    effective_overrides["target_duration_seconds"] = 60
+            effective_overrides["aspect_ratio"] = requested_aspect_ratio
             resolved_audience = str(
                 effective_overrides.get("audience")
                 if "audience" in effective_overrides
@@ -2893,8 +2954,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(HTTPStatus.CREATED, {"ok": True, "lesson": lesson})
             return
-        if path == "/api/jobs/start":
-            self._handle_job_start(body)
+        if path in {"/api/jobs/start", "/api/jobs/plan"}:
+            self._handle_job_start(body, preview=path == "/api/jobs/plan")
             return
         if path == "/api/telegram/test":
             self._handle_telegram_test()

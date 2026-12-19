@@ -66,6 +66,16 @@
     font-size: 12px; padding: 4px 10px; border-radius: 999px;
     background: rgba(15, 23, 42, 0.9); border: 1px solid rgba(148, 163, 184, 0.25); color: #cbd5e1;
   }
+  .plan-panel {
+    margin: 10px 0 14px; padding: 14px; border-radius: 12px; border: 1px solid var(--border);
+    background: rgba(8, 47, 73, .24); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere;
+  }
+  .plan-panel strong { color: var(--cyan); font-size: 14px; }
+  .plan-panel p { margin: 7px 0; }
+  .plan-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 10px; margin: 12px 0; }
+  .plan-grid small { display: block; color: var(--muted); font-size: 12px; }
+  .plan-grid .fixed { color: var(--emerald); }
+  .plan-panel summary { cursor: pointer; color: var(--cyan); }
   .drawer { margin-top: 14px; padding-top: 14px; border-top: 1px solid rgba(148, 163, 184, 0.18); display: grid; gap: 12px; }
   .hidden { display: none !important; }
   .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #e2e8f0; cursor: pointer; text-transform: none; letter-spacing: 0; font-weight: 500; }

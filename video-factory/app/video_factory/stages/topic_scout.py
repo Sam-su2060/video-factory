@@ -1071,79 +1071,24 @@ def _extract_json_object(raw_text: str) -> Optional[dict[str, Any]]:
 
 
 def _default_suggested_topic(cluster: dict[str, Any]) -> str:
-    title = cluster["title"]
-    cat = cluster["request_category"]
-    if cat == "model_release":
-        return _clean_text(f"{title}: architecture, benchmarks, and pricing tradeoffs", 240)
-    if cat == "head_to_head_comparison":
-        return _clean_text(f"{title}: benchmark and cost breakdown", 240)
-    if cat == "incident_analysis":
-        return _clean_text(f"{title}: root cause, impact, and mitigation", 240)
-    if cat == "tool_or_framework":
-        return _clean_text(f"{title}: practical workflow, setup, and limits", 240)
-    return _clean_text(f"How {title} works: mechanism, benchmarks, and limits", 240)
+    return _clean_text(cluster["title"], 240)
 
 
 def _default_key_points(cluster: dict[str, Any]) -> list[str]:
-    points: list[str] = []
-    if cluster["summary"]:
-        points.append(_clean_text(cluster["summary"], 110))
-    srcs = ", ".join(sorted(cluster["sources"]))
-    points.append(f"Corroborated across {len(cluster['sources'])} source(s): {srcs}"[:110])
-    points.append("Concrete benchmarks, code/CLI workflows, and practical trade-offs")
-    return [p for p in points if p][:5]
+    # Scout metadata belongs on the card. Do not turn it into a script requirement.
+    return [_clean_text(cluster["summary"], 110)] if cluster["summary"] else []
 
 
 def _default_public_title(cluster: dict[str, Any]) -> str:
-    title = _clean_text(cluster["title"], 100)
-    cat = cluster["request_category"]
-    if cat == "model_release":
-        return _clean_text(f"{title} Explained: Why Everyone Is Talking About It", 160)
-    if cat == "head_to_head_comparison":
-        return _clean_text(f"{title}: Which One Is Actually Better for You?", 160)
-    if cat == "incident_analysis":
-        return _clean_text(f"What Happened With {title} and What It Means", 160)
-    if cat == "tool_or_framework":
-        return _clean_text(f"{title}: What It Actually Does for Everyday Users", 160)
-    return _clean_text(f"Why {title} Matters Right Now (Plain-English Guide)", 160)
+    return _clean_text(cluster["title"], 160)
 
 
 def _default_public_topic(cluster: dict[str, Any]) -> str:
-    title = _clean_text(cluster["title"], 120)
-    cat = cluster["request_category"]
-    if cat == "model_release":
-        return _clean_text(
-            f"What {title} actually changes for everyday users: real-world capabilities, cost, and honest limits",
-            240,
-        )
-    if cat == "head_to_head_comparison":
-        return _clean_text(
-            f"{title} for everyday users: real-world differences, pricing, and which one is worth using",
-            240,
-        )
-    if cat == "incident_analysis":
-        return _clean_text(
-            f"What happened with {title}, who is affected in real life, and what to do next",
-            240,
-        )
-    if cat == "tool_or_framework":
-        return _clean_text(
-            f"What {title} actually lets you do in plain English: real examples, cost, and limits",
-            240,
-        )
-    return _clean_text(
-        f"Why {title} matters right now in plain English: everyday impact and where it still falls short",
-        240,
-    )
+    return _clean_text(f"Explain {cluster['title']} in plain English. Why would it matter to the viewer?", 240)
 
 
 def _default_public_key_points(cluster: dict[str, Any]) -> list[str]:
-    points: list[str] = []
-    if cluster["summary"]:
-        points.append(_clean_text(cluster["summary"], 110))
-    points.append("What actually changes for everyday users, creators, and normal workflows")
-    points.append("Real-world cost, availability, and honest limits where it still falls short")
-    return [p for p in points if p][:5]
+    return _default_key_points(cluster)
 
 
 def _build_llm_prompts(clusters: list[dict[str, Any]], history_rows: list[dict[str, Any]], max_candidates: int) -> tuple[str, str]:
@@ -1157,6 +1102,7 @@ def _build_llm_prompts(clusters: list[dict[str, Any]], history_rows: list[dict[s
         "(1) technical framing ('title', 'suggested_topic', 'key_points') for developers/engineers, AND "
         "(2) broad public framing ('public_title', 'public_suggested_topic', 'public_key_points') written in plain, curiosity-driven English "
         "focused on everyday impact, real cost, and honest limits with zero unexplained jargon. "
+        "Tie each point to a specific detail or question in the source. Never assume benchmarks, pricing, CLI steps or a confirmed cause. "
         "Return strict JSON only: {\"selected\": [{\"cluster_index\": 0, \"duplicate_of_id\": null, "
         "\"canonical_entity\": \"slug\", \"angle\": \"release|benchmark|architecture|comparison|incident|tutorial|explainer\", "
         "\"request_category\": \"model_release|tool_or_framework|head_to_head_comparison|incident_analysis|technical_explainer\", "
@@ -1236,8 +1182,11 @@ def _candidate_from_cluster(cluster: dict[str, Any], *, llm_item: Optional[dict[
             public_key_points = _default_public_key_points(cluster)
         raw_score = llm_item.get("video_fit_score")
         try:
-            fit_score = max(0, min(100, int(raw_score))) if raw_score is not None else cluster["heuristic_score"]
-        except (TypeError, ValueError):
+            # Keep freshness, source breadth, engagement and bounded YouTube demand
+            # in the ranking even when the model supplies an editorial score.
+            editorial = max(0, min(100, int(raw_score)))
+            fit_score = round(0.6 * cluster["heuristic_score"] + 0.4 * editorial)
+        except (TypeError, ValueError, OverflowError):
             fit_score = cluster["heuristic_score"]
     else:
         entity = cluster["canonical_entity"]
@@ -1420,7 +1369,7 @@ def run_topic_scout(
     accepted: list[dict[str, Any]] = []
     existing_ids = {str(r["topic_id"]) for r in history_rows}
     batch_rows: list[dict[str, Any]] = []
-    for cand in raw_candidates:
+    for cand in sorted(raw_candidates, key=lambda item: -item["video_fit_score"]):
         if len(accepted) >= max_keep:
             break
         if _matches_blocking_history(

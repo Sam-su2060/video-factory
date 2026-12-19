@@ -70,6 +70,18 @@ class TopicScoutCoreUnitTest(unittest.TestCase):
         self.data_root.mkdir()
         self.now = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
 
+    def test_editorial_score_keeps_source_signals_and_fallback_avoids_filler(self):
+        cluster = dict(canonical_entity="queues", angle="explainer", request_category="technical_explainer",
+                       title="How AI queues work", summary="How a queue handles retries", sources={"hn"},
+                       source_items=[], heuristic_score=40)
+        candidate = topic_scout._candidate_from_cluster
+        weak = candidate(cluster, llm_item={"video_fit_score": 95})
+        strong = candidate(dict(cluster, heuristic_score=90), llm_item={"video_fit_score": 80})
+        self.assertGreater(strong["video_fit_score"], weak["video_fit_score"])
+        self.assertEqual(40, candidate(cluster, llm_item={"video_fit_score": "invalid"})["video_fit_score"])
+        self.assertEqual([cluster["summary"]], candidate(cluster)["key_points"])
+        self.assertEqual(cluster["title"], candidate(cluster)["suggested_topic"])
+
     def test_canonicalize_url_and_external_id_extraction(self) -> None:
         self.assertEqual(
             "https://example.com/posts/deepseek-r2?id=42&tag=ai",

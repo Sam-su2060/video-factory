@@ -22,8 +22,7 @@ REQUEST_CATEGORIES: dict[str, dict[str, Any]] = {
         "visual_focus": "editorial",
         "theme_palette": "editorial-obsidian",
         "angle_template": (
-            "Contrast the official launch positioning for '{subject}' against actual benchmark scores, "
-            "pricing/speed trade-offs, and model-card or safety-testing caveats."
+            "Show which documented change in '{subject}' matters in a real task and identify any unverified claims."
         ),
     },
     "tool_or_framework": {
@@ -32,8 +31,7 @@ REQUEST_CATEGORIES: dict[str, dict[str, Any]] = {
         "visual_focus": "",
         "theme_palette": "midnight-cyan",
         "angle_template": (
-            "Show what '{subject}' changes in practitioner workflows, verified capabilities/commands, "
-            "and concrete setup limits or failure modes."
+            "Show what someone can accomplish with '{subject}' and what evidence would verify the result."
         ),
     },
     "head_to_head_comparison": {
@@ -42,8 +40,7 @@ REQUEST_CATEGORIES: dict[str, dict[str, Any]] = {
         "visual_focus": "tables",
         "theme_palette": "editorial-obsidian",
         "angle_template": (
-            "Compare the contenders in '{subject}' across measurable benchmarks, cost/latency trade-offs, "
-            "and when each choice actually wins."
+            "Compare the options in '{subject}' against the same task and show which criteria change the decision."
         ),
     },
     "incident_analysis": {
@@ -52,7 +49,7 @@ REQUEST_CATEGORIES: dict[str, dict[str, Any]] = {
         "visual_focus": "editorial",
         "theme_palette": "amber-incident",
         "angle_template": (
-            "Trace the timeline, verified blast radius, root cause, and concrete remediation for '{subject}'."
+            "Explain what is known about '{subject}', who was affected and which questions remain open."
         ),
     },
     "technical_explainer": {
@@ -61,8 +58,7 @@ REQUEST_CATEGORIES: dict[str, dict[str, Any]] = {
         "visual_focus": "",
         "theme_palette": "teal-frost",
         "angle_template": (
-            "Explain the core mechanism of '{subject}' through one concrete problem, implementation path, "
-            "failure mode, and practical remedy."
+            "Explain how '{subject}' works by following one example that the viewer can reason about."
         ),
     },
 }

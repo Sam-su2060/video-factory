@@ -168,6 +168,19 @@ class DecisionEngineTests(unittest.TestCase):
         self.assertEqual("provider_failed", fallback["triage_status"])
         self.assertNotIn("private diagnostic", str(fallback))
 
+    def test_auto_flow_is_driven_by_story_and_fixed_settings_take_precedence(self):
+        flow = decide_video_plan("How a request flows through a queue and worker pool")
+        self.assertEqual("motion", flow["effective_visual_focus"])
+        self.assertEqual("systems_blueprint", flow["effective_design_system"])
+        self.assertTrue(flow["effective_motion_enabled"])
+        locked = decide_video_plan("How queues work", overrides={"motion_mode": "off", "visual_focus": "tables"},
+                                   llm_caller=lambda prompt: {"request_category": "technical_explainer",
+                                       "recommended_visual_focus": "motion", "visual_demonstration": "Use a moving queue."})
+        self.assertEqual("tables", locked["effective_visual_focus"])
+        self.assertFalse(locked["effective_motion_enabled"])
+        self.assertNotIn("moving queue", locked["visual_demonstration"])
+        self.assertNotIn("motion", locked["rationale"])
+
     def test_director_guidance_reaches_prompts_without_imposing_automatic_spine(self):
         intake = {"request_category": "technical_explainer", "spine_explicit": False,
                   "visual_demonstration": "Show a packet reaching the router."}
