@@ -2,6 +2,8 @@
 
 ## Current Focus
 
+- **2026-12-19 — Counter removal and generation review (`td-2292f3`).** Local `0a6191e` removes the top-right section count in both formats. All 94 focused tests, TypeScript, fonts and 18 cues per format passed. The original job used estimated timing. Review the spoken number near 1:28 and four version references before any publication. Local previews and timing results are in `VIDEO_FACTORY_HANDOFF.md`. Production is unchanged.
+
 - **2026-12-19 — Local generation fixes for `job_b464e8b6` (`td-886d0b`).** Narration and cue checks `d35c68e`, `1aefdf1`, `d303503`. Auto thumbnails and legacy names `0abd391`, `c62895f`. Planner `8fa7ffc`, voice timing `190466c`, evidence checks `a2f3216`. All 18 cues verified in both aspect ratios. HD replay preserved the original audio and 118.7s video. Four unsupported version references in the saved script still require review.
 - **Release status.** Live release `dffc4d2e5eccd75a83c740a0` and the original job are unchanged. Push, deployment, provider regeneration and publishing remain separate gates. See `VIDEO_FACTORY_HANDOFF.md` for verification.
 

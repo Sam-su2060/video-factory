@@ -1,5 +1,12 @@
 # Video Factory Optimization — Session Handoff
 
+**2026-12-19 — Counter removal and audio review for `job_b464e8b6` (`td-2292f3`).** Local `0a6191e` removes header counters from landscape, graphs and Shorts. Progress lines and meaningful step numbers remain. The regression failed before the fix. All 94 focused tests, TypeScript, local fonts and both layouts passed afterward.
+
+- The original used Kokoro `am_liam` and no music as requested. Offline WhisperX matched all 291 words to the supplied script. Six of 18 estimated visual cue times differed from measured starts by over 250 ms, with a maximum of 799 ms. Word alignment does not verify pronunciation.
+- At 1:28 Whisper base.en, tiny.en and wav2vec2 all transcribed “50” for the scripted “15”. Listen to `voice-count-check.m4a` and review the final 5.8 seconds of silence. Four version checks and independent qualification still block publication. The optional alignment worker remains offline in production.
+- Under `~/Videos/generation-audit-EooGBu/`, `Live-video-no-counter.mp4` keeps the original timing. `Live-video-aligned.mp4` uses measured starts with all 18 cues checked in each format. Both HD copies decoded fully with 3,561 frames and the same 5,566 audio packets and timestamps. The companion SRT holds captions for readability, with 37 cues at up to 21 characters/s.
+- The original job and live release are unchanged. Push, deployment, fresh provider generation and publication remain separate approval gates.
+
 **2026-12-19 — Local generation fixes for `job_b464e8b6` (`td-886d0b`).** Production remains on `dffc4d2e5eccd75a83c740a0`. No paid calls or live job edits.
 
 - `d35c68e`, `1aefdf1`, `d303503` protect spoken cues from automatic cards, animate the walkthrough and preserve branches and return paths in Shorts. Renderer checks caught all five original collisions and verified all 18 revised cues in each aspect ratio.
