@@ -228,19 +228,25 @@ def ground_thumbnail_copy(seo: dict[str, Any], composition: dict[str, Any]) -> d
     claims = [str(c.get("text") or "") for c in composition.get("claim_catalog") or []
               if isinstance(c, dict) and c.get("claim_id") in linked]
     evidence = [set(numeric_tokens(text)) for text in claims]
+    title = strip_editorial_markup(str(composition.get("title") or ""))
+    # A legacy title may be the only record of the product name. Preserve
+    # the exact hyphenated model identifier, never a detached number or claim.
+    product = re.compile(r"\b[a-z][a-z0-9]*(?:[-‑][a-z][a-z0-9]*)*[-‑]v?\d+(?:\.\d+)+\b", re.I)
+    legacy_models = {m.casefold() for m in product.findall(title)} if "claim_catalog" not in composition else set()
 
     def supported(copy: str) -> bool:
         # A zero elsewhere in a release cannot substantiate a zero-latency promise.
         if re.search(r"\b(?:(?:no|zero|0)\s*[- ]?(?:delay|lag|latency)|(?:delay|lag|latency)[- ]free|"
                      r"guaranteed|unlimited|always private)\b", copy, re.I):
             return False
+        if legacy_models:
+            copy = product.sub(lambda m: "" if m[0].casefold() in legacy_models else m[0], copy)
         numbers = set(numeric_tokens(re.sub(r"\bzero[- ]trust\b", "", copy, flags=re.I)))
         return not numbers or any(numbers <= values for values in evidence)
 
     if not supported(str(result.get("thumbnail_banner") or "")):
         result.pop("thumbnail_banner", None)
     if not supported(str(result.get("thumbnail_text") or "")):
-        title = strip_editorial_markup(str(composition.get("title") or ""))
         # Prefer a complete subject phrase over a clipped possessive or leading verb.
         subject = re.split(r"['’]s\s+", title, maxsplit=1)[-1].split(":")[0]
         candidates = [clean_trailing_connectors(" ".join(subject.split()[-3:]))]

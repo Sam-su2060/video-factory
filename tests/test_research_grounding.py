@@ -84,7 +84,10 @@ class ResearchGatherTest(unittest.TestCase):
 
     def test_corroborated_claims_become_grounded_key_points(self):
         s = self.server
-        s.search_sources = lambda q, **kw: self._two_sources()
+        sources = self._two_sources()
+        for source in sources:
+            source["raw_content"] = "The protocol uses TLS 1.3. " + source["raw_content"]
+        s.search_sources = lambda q, **kw: sources
         s.get_script_candidates = _fake_candidates(
             [{"text": "The protocol uses TLS 1.3.", "sources": ["S1", "S2"]}]
         )
@@ -97,6 +100,16 @@ class ResearchGatherTest(unittest.TestCase):
             brief["sources"],
             ["https://docs.example.com/a", "https://standards.example.org/b"],
         )
+
+    def test_two_sources_without_the_version_cannot_ground_it(self):
+        s = self.server
+        s.search_sources = lambda q, **kw: self._two_sources()
+        s.get_script_candidates = _fake_candidates(
+            [{"text": "The protocol uses TLS 1.3.", "sources": ["S1", "S2"]}]
+        )
+        brief = s.gather_research("secure transport", "")
+        self.assertEqual([], brief["claims"])
+        self.assertEqual(["claim_excerpt_numbers"], brief["unverified"][0]["reasons"])
 
     def test_single_secondary_source_claim_does_not_ground_or_cite(self):
         s = self.server

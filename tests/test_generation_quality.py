@@ -147,3 +147,12 @@ class ThumbnailDirectionTest(unittest.TestCase):
             self.assertEqual(hook, ground_thumbnail_copy({"thumbnail_text": hook}, comp)["thumbnail_text"])
         for hook in ("NO LAG", "0ms delay", "100% PRIVATE", "10X faster"):
             self.assertNotEqual(hook, ground_thumbnail_copy({"thumbnail_text": hook}, comp)["thumbnail_text"])
+
+    def test_legacy_model_names_do_not_allow_new_versions_or_numeric_promises(self):
+        from video_factory.seo import ground_thumbnail_copy
+        legacy = {"title": "Model-Live-1.2 camera setup"}
+        def hook(text):
+            return ground_thumbnail_copy({"thumbnail_text": text}, legacy)["thumbnail_text"]
+        self.assertEqual("Model-Live-1.2", hook("Model-Live-1.2"))
+        for text in ("Model-Live-1.3", "Model-Live-1.2 20% FASTER", "1.2"):
+            self.assertNotEqual(text, hook(text))
