@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_DIR = ROOT / "video-factory" / "app"
@@ -23,6 +25,35 @@ HTTPException = server.HTTPException
 
 
 class DecisionEngineTests(unittest.TestCase):
+    def test_director_budget_and_distinct_fallback_causes(self):
+        valid = json.dumps({"request_category": "technical_explainer"})
+        limit = server.DECISION_TOKEN_LIMIT
+        self.assertGreaterEqual(limit, 2 * 950)
+        for content, reason, used, expected in (
+            (valid, "stop", 1200, "validated"),
+            ("```json\n" + valid + "\n```", None, 400, "validated"),
+            ("{", "length", 900, "truncated"),
+            (None, None, limit, "truncated"),
+            ("{", "stop", 220, "invalid_response"),
+            ("[]", "stop", 90, "invalid_response"),
+        ):
+            response = SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=content), finish_reason=reason)],
+                usage=SimpleNamespace(completion_tokens=used),
+            )
+            with (self.subTest(reason=reason, used=used), patch.object(server, "DECISION_LLM_ENABLED", True),
+                  patch.object(server, "make_openrouter_client") as client,
+                  patch.object(server, "DECISION_LLM_MODEL", "pinned/director"),
+                  patch.object(server, "_create_openrouter_completion", return_value=response) as create):
+                caller = server._run_decision_llm_triage("Cameras", api_key="test", model_override="test/script")
+                result = decide_video_plan("Cameras", llm_caller=caller, overrides={"target_duration_seconds": 150})
+                self.assertEqual(expected, result["triage_status"])
+                self.assertEqual(150, result["effective_duration_seconds"])
+                create.assert_called_once()
+                self.assertEqual("pinned/director", create.call_args.kwargs["model"])
+                self.assertEqual(limit, create.call_args.kwargs["max_tokens"])
+                self.assertEqual(0, client.return_value.with_options.call_args.kwargs["max_retries"])
+
     def test_stdlib_only_import(self):
         proc = subprocess.run(
             [

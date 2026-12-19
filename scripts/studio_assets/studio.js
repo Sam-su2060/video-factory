@@ -807,7 +807,7 @@ function renderPlan(host, plan, preview) {
   if (!plan) return;
   const readable = text => String(text || "").replaceAll("_", " ");
   const onOff = value => value ? "On" : "Off";
-  const fallback = { provider_failed: "AI call failed", invalid_response: "invalid AI response", unavailable: "AI unavailable or disabled" };
+  const fallback = { provider_failed: "AI call failed", truncated: "AI plan hit its token limit", invalid_response: "invalid AI response", unavailable: "AI unavailable or disabled" };
   const origin = plan.source === "llm_validated" ? "AI plan" : "Rules-based plan" + (fallback[plan.triage_status] ? " · " + fallback[plan.triage_status] : "");
   host.appendChild(el("strong", null, `${preview ? "Local estimate" : origin} · ${readable(plan.request_category)}`));
   if (preview) host.appendChild(el("div", { className: "subtitle" }, "No job or AI call. Generation can refine Auto choices using AI, recent videos and available services."));

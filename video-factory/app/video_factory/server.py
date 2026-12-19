@@ -44,6 +44,8 @@ from .stages.intake import (
     format_architect_evidence_brief,
 )
 from .stages.decision_engine import (
+    DECISION_TOKEN_LIMIT,
+    parse_decision_response,
     _TOPIC_DURATION_RE,
     _duration_from_topic,
     DIAGRAM_ENGINES,
@@ -444,7 +446,7 @@ TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "").strip()
 YOUTUBE_API_KEY = os.environ.get("YOUTUBE_API_KEY", "").strip()
 TAVILY_SEARCH_URL = os.environ.get("VIDEO_FACTORY_TAVILY_URL", "https://api.tavily.com/search")
 DECISION_LLM_ENABLED = os.environ.get("VIDEO_FACTORY_DECISION_LLM", "true").lower() in ("true", "1", "yes")
-DECISION_LLM_MODEL = os.environ.get("VIDEO_FACTORY_DECISION_MODEL", OPENROUTER_POLISH_MODEL).strip()
+DECISION_LLM_MODEL = os.environ.get("VIDEO_FACTORY_DECISION_MODEL", "").strip()
 VERIFIER_ENABLED = os.environ.get("VIDEO_FACTORY_VERIFIER_ENABLED", "true").lower() in ("true", "1", "yes")
 VERIFIER_LLM_REPAIR_ENABLED = os.environ.get("VIDEO_FACTORY_VERIFIER_LLM_REPAIR", "true").lower() in ("true", "1", "yes")
 try:
@@ -3649,13 +3651,13 @@ def _run_decision_llm_triage(
 
     def _call(prompt: str) -> Any:
         client = make_openrouter_client(effective_key).with_options(max_retries=0, timeout=15.0)
-        selected_model = model_override or DECISION_LLM_MODEL
+        selected_model = DECISION_LLM_MODEL or model_override or OPENROUTER_POLISH_MODEL
         response = _create_openrouter_completion(
             client,
             model=selected_model,
             response_format={"type": "json_object"},
             messages=[{"role": "user", "content": prompt}],
-            max_tokens=950,
+            max_tokens=DECISION_TOKEN_LIMIT,
             reasoning_effort="minimal",
         )
         _record_active_llm_call(
@@ -3665,10 +3667,7 @@ def _run_decision_llm_triage(
             response=response,
             prompt_text=prompt,
         )
-        raw = (response.choices[0].message.content or "").strip()
-        if not raw:
-            return None
-        return json.loads(raw)
+        return parse_decision_response(response)
 
     return _call
 

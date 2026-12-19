@@ -419,6 +419,37 @@ def analyze_topic_signals(
     }
 
 
+DECISION_TOKEN_LIMIT = 2048
+
+
+class DecisionTruncated(ValueError):
+    """The planner ran out of output tokens before completing its decision."""
+
+
+def parse_decision_response(response: Any) -> Any:
+    """Accept only a complete object. Keep provider bodies out of fallback diagnostics."""
+    choices = getattr(response, "choices", None)
+    if not choices:
+        return None
+    choice = choices[0]
+    reason = str(getattr(choice, "finish_reason", "") or "").lower()
+    if reason in {"length", "max_tokens", "max_output_tokens"}:
+        raise DecisionTruncated()
+    raw = getattr(getattr(choice, "message", None), "content", None)
+    if isinstance(raw, str):
+        fenced = re.fullmatch(r"\s*```(?:json)?\s*(\{.*\})\s*```\s*", raw, re.I | re.S)
+        try:
+            value = json.loads(fenced.group(1) if fenced else raw)
+        except json.JSONDecodeError:
+            pass
+        else:
+            return value if isinstance(value, dict) else None
+    used = getattr(getattr(response, "usage", None), "completion_tokens", None)
+    if isinstance(used, int) and used >= DECISION_TOKEN_LIMIT:
+        raise DecisionTruncated()
+    return None
+
+
 def build_decision_triage_prompt(
     topic: str,
     signals: dict[str, Any],
@@ -471,7 +502,8 @@ def build_decision_triage_prompt(
         "Analyze the user's request and decide the optimal production configuration BEFORE research and scripting.\n"
         f"INPUT: {json.dumps(context, ensure_ascii=True)}"
         f"{history_block}\n"
-        "Return ONLY valid JSON with this exact schema:\n"
+        "Keep the response compact. Use at most 12 words per rationale and 30 for visual_demonstration. "
+        "Do not repeat the brief or include Markdown. Return ONLY valid JSON with this exact schema:\n"
         "{"
         "\"request_category\":\"model_release|tool_or_framework|head_to_head_comparison|incident_analysis|technical_explainer\","
         "\"subject\":\"clean subject (fix obvious typos in subject/queries, keep real product names intact)\","
@@ -952,6 +984,10 @@ def decide_video_plan(
         )
         try:
             raw_llm = llm_caller(prompt)
+            triage_status = "invalid_response"
+        except DecisionTruncated:
+            triage_status = "truncated"
+        except json.JSONDecodeError:
             triage_status = "invalid_response"
         except Exception:
             triage_status = "provider_failed"
