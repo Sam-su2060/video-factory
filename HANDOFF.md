@@ -2,6 +2,8 @@
 
 ## Current Focus
 
+- **2026-12-19 — [Studio navigation and optional YouTube guidance](docs/operations/video-factory-studio.md), local only (`td-a10223`).** `a2d2d55` adds the shared guidance switch. `85033b1` separates Create, Topics, Videos and YouTube style, groups 29 settings and isolates each topic card's audience and format. Browser checks passed at five widths, 67 focused tests passed and the full suite passed 1,622 with 13 skipped. No pending code edits. Deployment, provider-backed qualification and publishing remain separate.
+
 - **2026-12-19 — Topic-driven Auto, local only (`td-68b717`).** `d39997f` connects director timing and demonstrations to both writing passes. `c5ed5e1` adds [Studio plan previews](docs/operations/video-factory-studio.md), job explanations, scoped style guidance, source-aware topic ranking and n8n Auto handling. Browser fixture, generated workflow parity, both layouts and 1,620 tests passed with 13 skipped. No uncommitted implementation. No live changes. Deployment and live provider qualification remain separate gates.
 
 - Final local checks for `td-27d401` passed with 1,612 tests passing and 13 skipped, both aspect ratios decoded, and no uncommitted implementation. Remaining gates are listening review and separate approval for live rollout.

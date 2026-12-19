@@ -2,11 +2,24 @@
 
 `scripts/video_factory_studio.py` provides a Tailnet-only web UI (`127.0.0.1:50094`, intended behind Caddy Tailnet ACL at `https://clawsrv.tail6629b1.ts.net:50494`), atomic persistent production defaults, HTTP `Range`-capable media streaming (`video.mp4`, `thumbnail.png`, `subtitles.srt`, `subtitles.vtt`), decoupled private YouTube upload submission, and outbound-only Telegram notifications.
 
+## Finding your way around Studio
+
+| Section | What you can do |
+| --- | --- |
+| **Create** | Write the brief, choose the audience, switch between landscape and Short, set the voice and preview the plan. |
+| **Topics** | Browse the queue, check sources and choose an audience for each story. **Load in Form** replaces the topic and key points in Create and previews the new brief. |
+| **Videos** | Search recent jobs by topic, status or ID. Select one to see its player, downloads, plan, checks and execution log. Completed jobs also offer thumbnail editing and a separate private upload step. |
+| **YouTube style** | Turn guidance on or off, review patterns and manage reference channels. The approval policy is a separate control. |
+
+Changing sections in the same tab keeps the current brief until you reload or replace it. The **Tools** menu contains the voice gallery, saved defaults status and Telegram test. Links to `/jobs/<job_id>` open the selected video. The topic and playbook digests still open `/#topics` and `/#style-playbook`.
+
 ## How Studio chooses a plan
 
-Enter a topic or use **Load in Form** on a trending story. Select the audience, give the viewer a question to answer, and include any essential facts or examples in **Key Points**. Use **Adjust Settings** to change the format or fix individual choices. The settings summary reflects the current form. Changes persist only when you save them.
+In **Create**, give the viewer a question to answer and add essential facts or examples under **Key points**. **Format & voice** holds duration, burned-in captions, voice and narration speed. Switching formats resets an incompatible duration to Auto. **More settings** groups story and visuals, writing and research, audio and branding, and export and upload defaults. Its summary shows which creative choices are fixed.
 
-**Preview Plan** calls the private, CSRF-protected `POST /api/jobs/plan` endpoint. It validates the same brief as **Generate Video** and reads applicable local style guidance. It makes no provider call, queues no work, and ignores the save-defaults checkbox. Changing the brief clears the estimate. Loading a trending topic runs this preview automatically.
+Edits normally apply to this video. To keep them, select **Save as defaults** under **More settings** or check **Save settings as defaults on generation**. **Restore built-in defaults** asks for confirmation before replacing saved settings.
+
+**Preview plan** calls the private, CSRF-protected `POST /api/jobs/plan` endpoint. It validates the same brief as **Generate video** and reads applicable local style guidance. It makes no provider call, queues no work, and ignores the save-defaults checkbox. Changing the brief clears the estimate. Loading a trending topic runs this preview automatically.
 
 | Choice | What drives it |
 | --- | --- |
@@ -21,7 +34,7 @@ For example, with Auto settings and no extra points, try **PostgreSQL vs SQLite 
 
 ### Reading a job
 
-The job panel shows the resolved target, fixed and automatic settings, available rationale and matching YouTube guidance. It distinguishes an AI plan from a rules-based fallback. A match shows eligibility. The model may use only some of the guidance. Check the actual video for scene use and compare its measured length with the target. Older jobs may lack provenance fields.
+In **Videos**, open **Plan & quality** for the resolved target, fixed and automatic settings, available rationale and matching YouTube guidance. It distinguishes an AI plan from a rules-based fallback. A match shows eligibility. The model may use only some of the guidance. Check the actual video for scene use and compare its measured length with the target. Older jobs may lack provenance fields.
 
 [WhisperX](../video-factory-local-alignment.md) is optional and requires a provisioned worker. When a report exists, Studio shows how many sections accepted local alignment. Other sections retain their available timing. The audiovisual review checks timeline consistency and decoded speech timing. It cannot judge factual accuracy, the meaning of a scene or the naturalness of a voice. Remotion remains the compositor. [HyperFrames scenes](../../video-factory/remotion/pilots/hyperframes/README.md) and [sound accents](../video-factory-accents.md) remain offline experiments.
 
@@ -29,7 +42,11 @@ The job panel shows the resolved target, fixed and automatic settings, available
 
 New trending candidates with a valid AI fit score combine 60% source signals and 40% editorial judgment. The first part uses freshness, engagement, source coverage, topic relevance and any available capped YouTube demand signal. Without a valid AI score the source score stands alone. This is an editorial ranking. Verify single-source stories before relying on them. Loading the story copies its audience-specific brief into the form. Existing queue entries retain their saved scores.
 
-The YouTube Style Playbook uses metadata and packaging observations. Approved or pinned patterns match the topic category and video format, including wildcard rules. Title and thumbnail guidance belongs to packaging. Hook, pacing and design advice can inform planning. The scout cannot infer the actual sequence of shots, spoken emphasis or audience retention from metadata.
+When generating directly from a topic card, the card's audience and the chosen format take precedence over an open draft. Studio lists other edits carried over from Create. A direct Short uses burned-in captions and defaults to a public-facing angle. Choose **Builders** or **Deep Tech** for a technical angle.
+
+**YouTube style → Use YouTube guidance** is a shared setting. It saves immediately and starts enabled to preserve existing behavior. Switching it off excludes playbook patterns from new plans and removes the YouTube demand signal from future topic rankings. Existing jobs, saved scores, channels, pattern approvals and scout schedules stay intact. Switch it back on to use eligible patterns again. **Pattern approval** controls how new suggestions become eligible, independently of this switch.
+
+The YouTube Style Playbook uses metadata and thumbnail observations. Approved or pinned patterns match the topic category and video format, including wildcard rules. Title and thumbnail guidance belongs to packaging. Hook, pacing and design advice can inform planning. The scout cannot infer the actual sequence of shots, spoken emphasis or audience retention from metadata.
 
 ## Security & Network Boundary
 
@@ -82,5 +99,5 @@ The YouTube Style Playbook uses metadata and packaging observations. Approved or
 
 6. **Verify:**
    - Open `https://clawsrv.tail6629b1.ts.net:50494/` over Tailscale.
-   - Click **Test Telegram** to confirm outbound delivery.
-   - Save persistent defaults in **Edit Persistent Defaults** and verify they survive a browser refresh and service restart.
+   - Use **Tools → Test Telegram** to confirm outbound delivery.
+   - Save persistent defaults in **Create → More settings → Save as defaults** and verify they survive a browser refresh and service restart.

@@ -1,5 +1,10 @@
 # Video Factory Optimization — Session Handoff
 
+**2026-12-19 — [Studio workspace](docs/operations/video-factory-studio.md), local only (`td-a10223`).** `a2d2d55` makes approved YouTube guidance and future demand scoring optional. `85033b1` separates creation, topics, searchable videos and style management.
+
+- Isolated browser checks covered 320–1280 px, format changes, topic loading, guidance persistence, navigation, stale job responses and Plan & quality. Local estimates used tables for a comparison (180s) and diagrams for routing (210s landscape, 75s Short). All 67 focused tests passed. Full suite passed 1,622 with 13 skipped.
+- No remaining implementation changes. No live settings, deployments, provider calls or uploads. WhisperX still needs its optional worker. HyperFrames and sound accents remain offline. Qualify narration and timing on a full video and a Short before rollout.
+
 **2026-12-19 — [Topic-driven Auto and Studio](docs/operations/video-factory-studio.md), local only.** `d39997f` and `c5ed5e1` cover `td-68b717`.
 
 - All seven inspected recent jobs had AI decision plans. Six landscape jobs targeted 240 seconds, including five sized by the architect. The director's exact seconds now reach storyboard and script, persist for retries and respect manual settings. Removed invented visual filler. Explicit diagrams can follow supported stages in spoken order.
