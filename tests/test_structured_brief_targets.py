@@ -147,6 +147,17 @@ class StructuredTargetsTest(unittest.TestCase):
                 self.assertFalse(saved.get("style_playbook_applied"))
                 self.assertEqual("ai", saved["duration_source"])
                 self.assertEqual("ai", json.loads((job / "request.json").read_text())["duration_source"])
+                self.server._run_pipeline_locked("job_12345678", job, topic, seconds / 60, "")
+                self.assertEqual(1, triage.call_count)
+                resumed = json.loads((job / "decision_plan.json").read_text())
+                self.assertTrue(resumed["reused"])
+                self.assertEqual(direction, resumed["visual_demonstration"])
+                resumed["effective_motion_enabled"] = "corrupt"
+                (job / "decision_plan.json").write_text(json.dumps(resumed))
+                self.server._run_pipeline_locked("job_12345678", job, topic, seconds / 60, "")
+                self.assertEqual(2, triage.call_count)
+                self.server._run_pipeline_locked("job_12345678", job, "Different topic", seconds / 60, "")
+                self.assertEqual(3, triage.call_count)
 
     def test_helper_transports_second_targets_and_spines_and_does_not_reuse_different_briefs(self):
         bridge, cli = load_bridge_module_without_drawio_env(), load_videojob_module()

@@ -531,7 +531,10 @@ class VideoFactoryStudioTest(unittest.TestCase):
             "effective_duration_seconds": 210, "request_category": "technical_explainer",
             "triage_status": "validated", "matched_style_scopes": ["title"], "raw_prompt": "private",
         })
-        _write_json(directory / "av_review.json", {"status": "review"})
+        _write_json(directory / "av_review.json", {
+            "status": "review", "speech_check_status": "review", "narration": {
+                "words_per_minute": 161.2, "fast_sections": ["s3", "s4"],
+                "trailing_silence_seconds": 5.8, "private": "never forward"}})
         _write_json(directory / "local_alignment.json", {"sections": [{"status": "aligned"}, {"status": "estimated"}]})
         detail = self.reader.get_job("job_1122aabb")
         self.assertEqual(240, detail["decision_plan"]["effective_duration_seconds"])
@@ -539,6 +542,9 @@ class VideoFactoryStudioTest(unittest.TestCase):
         self.assertNotIn("raw_prompt", detail["decision_plan"])
         self.assertEqual({"total": 2, "aligned": 1}, detail["local_alignment"])
         self.assertEqual("review", detail["av_review_status"])
+        self.assertEqual("review", detail["speech_check_status"])
+        self.assertEqual({"words_per_minute": 161.2, "fast_sections": 2,
+                          "trailing_silence_seconds": 5.8}, detail["narration"])
 
     def test_job_start_and_decoupled_upload_webhook_proxies(self):
         self.store.update({"tts_voice": "bm_daniel", "visual_focus": "code", "research_mode": "on_7d"})

@@ -24,7 +24,23 @@ server = load_server_module()
 HTTPException = server.HTTPException
 
 
+class SimpleRateLimit(RuntimeError):
+    status_code = 429
+
+
 class DecisionEngineTests(unittest.TestCase):
+    def test_safe_director_outcomes_and_fixed_settings(self):
+        for error, reason in [(TimeoutError("private"), "timeout"), (RuntimeError("private"), "provider_failed"),
+                              (SimpleRateLimit("private"), "rate_limited")]:
+            def fail(_):
+                raise error
+            result = decide_video_plan("Queues", llm_caller=fail, overrides={"motion_mode":"off"})
+            self.assertEqual(reason, result["triage_status"])
+            self.assertFalse(result["effective_motion_enabled"])
+            self.assertNotIn("private", json.dumps(result))
+        self.assertEqual("disabled", decide_video_plan("Queues", constraints={"director_enabled": False})["triage_status"])
+        self.assertEqual("unavailable", decide_video_plan("Queues")["triage_status"])
+
     def test_director_budget_and_distinct_fallback_causes(self):
         valid = json.dumps({"request_category": "technical_explainer"})
         limit = server.DECISION_TOKEN_LIMIT
@@ -53,6 +69,19 @@ class DecisionEngineTests(unittest.TestCase):
                 self.assertEqual("pinned/director", create.call_args.kwargs["model"])
                 self.assertEqual(limit, create.call_args.kwargs["max_tokens"])
                 self.assertEqual(0, client.return_value.with_options.call_args.kwargs["max_retries"])
+
+    def test_compact_recovery_uses_normal_validation_and_honors_override(self):
+        prompts = []
+        def caller(prompt):
+            prompts.append(prompt)
+            return {"request_category":"technical_explainer", "recommended_duration_seconds": 80}
+        for compact in (False, True):
+            plan = decide_video_plan("Queues", constraints={"compact_prompt":compact, "aspect_ratio":"9:16"},
+                                     overrides={"target_duration_seconds":50}, llm_caller=caller)
+            self.assertEqual("validated", plan["triage_status"])
+            self.assertEqual(50, plan["effective_duration_seconds"])
+        self.assertLess(len(prompts[1]), len(prompts[0]))
+        self.assertIn("visual_demonstration", prompts[1])
 
     def test_stdlib_only_import(self):
         proc = subprocess.run(

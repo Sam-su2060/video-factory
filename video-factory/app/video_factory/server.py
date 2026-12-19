@@ -3661,6 +3661,29 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
     return finish(documents, distilled, errors)
 
 
+def _resolve_director_plan(job_dir, topic, kwargs, model, duration_source):
+    """Freeze a validated plan for the same job. Later jobs can change creative history."""
+    prior = _read_json(job_dir / "decision_plan.json")
+    signature = prior.pop("plan_digest", None)
+    prior.pop("reused", None)
+    inputs = {k: v for k, v in kwargs.items() if k not in ("llm_caller", "recent_creative_history")}
+    overrides = dict(inputs["overrides"])
+    if duration_source in ("ai", "brief") and prior.get("effective_duration_seconds") == overrides["target_duration_seconds"]:
+        # Auto writes its selected duration back to the request on the first attempt.
+        overrides["target_duration_seconds"] = None
+    key = digest({"topic": topic, "model": model, **inputs, "overrides": overrides})
+    same = prior.get("input_digest") == key and signature == digest(prior)
+    if same and prior.get("source") == "llm_validated" and prior.get("triage_status") == "validated":
+        return dict(prior, reused=True)
+    # Only a subsequent invocation can attempt recovery. Never loop on paid calls.
+    compact = same and prior.get("triage_status") in ("truncated", "invalid_response")
+    if compact:
+        kwargs = dict(kwargs, constraints=dict(kwargs["constraints"], compact_prompt=True))
+    plan = decide_video_plan(topic, **kwargs)
+    plan.update(input_digest=key, reused=False, compact_prompt=compact)
+    return plan
+
+
 def _run_decision_llm_triage(
     topic: str,
     *,
@@ -4658,13 +4681,16 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         "draft": draft,
                         "seed_sources": request_meta.get("seed_sources") or [],
                         "default_research_enabled": bool(RESEARCH_ENABLED or TAVILY_API_KEY),
+                        "director_enabled": DECISION_LLM_ENABLED,
                     },
                     "llm_caller": llm_triage_caller,
                     "recent_creative_history": recent_creative_history,
                 }
                 if active_style_playbook.get("patterns"):
                     decision_kwargs["style_playbook"] = active_style_playbook
-                decision_plan = decide_video_plan(topic, **decision_kwargs)
+                decision_plan = _resolve_director_plan(
+                    job_dir, topic, decision_kwargs, DECISION_LLM_MODEL or requested_script_model or OPENROUTER_POLISH_MODEL,
+                    request_meta.get("duration_source"))
                 if style_db is not None and decision_plan.get("request_category"):
                     try:
                         active_style_playbook = get_active_style_playbook(
@@ -4681,6 +4707,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 if request_meta.get("duration_source") in {"ai", "brief"} and requested_seconds:
                     decision_plan["duration_source"] = request_meta["duration_source"]
                     decision_plan["overridden_by_user"]["target_duration_seconds"] = False
+                decision_plan["plan_digest"] = digest({k: v for k, v in decision_plan.items() if k != "reused"})
                 _atomic_write_json(job_dir / "decision_plan.json", decision_plan)
                 effective_design_system = str(
                     decision_plan.get("effective_design_system")
@@ -4719,6 +4746,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     job_dir,
                     extra={
                         "decision_source": decision_plan.get("source"),
+                        "director_status": decision_plan.get("triage_status"),
+                        "director_reused": decision_plan.get("reused", False),
                         "duration_source": decision_plan.get("duration_source"),
                         "request_category": decision_plan.get("request_category"),
                         "intake_spine": effective_spine,

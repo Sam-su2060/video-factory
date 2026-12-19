@@ -462,6 +462,7 @@ def build_decision_triage_prompt(
     overrides: Optional[dict[str, Any]] = None,
     recent_creative_history: Optional[list[dict[str, Any]]] = None,
     style_playbook: Optional[dict[str, Any]] = None,
+    compact: bool = False,
 ) -> str:
     """Build a compact JSON-only Stage 0 Director Triage prompt for a fast LLM."""
     kp_list = key_points if isinstance(key_points, list) else ([str(key_points)] if key_points else [])
@@ -497,6 +498,16 @@ def build_decision_triage_prompt(
     style_block = format_style_playbook_for_prompt(style_playbook, target="decision")
     if style_block:
         history_block += "\n" + style_block
+    if compact:
+        return (
+            "Return one JSON object only. Keep the fixed settings. Give a concrete demonstration, "
+            "a valid category and a duration in seconds. Do not add facts or rationale. "
+            f"Categories: {', '.join(REQUEST_CATEGORIES)}. "
+            f"Duration: {'45..90' if aspect_ratio == '9:16' else '60..600'}. "
+            'Schema: {"request_category":"...", "recommended_duration_seconds":0, '
+            '"visual_demonstration":"subject, action and result in 25 words"}\n'
+            f"INPUT: {json.dumps(context, ensure_ascii=True)}{history_block}"
+        )
     return (
         "You are the Stage 0 Decision Engine for a technical YouTube video pipeline. "
         "Analyze the user's request and decide the optimal production configuration BEFORE research and scripting.\n"
@@ -967,8 +978,9 @@ def decide_video_plan(
     """Run Stage 0 deterministic analysis, optional fast LLM triage, and policy validation."""
     signals = analyze_topic_signals(topic, audience=audience, key_points=key_points, tone=tone)
     raw_llm: Any = None
-    triage_status = "unavailable"
-    if llm_caller is not None:
+    enabled = (constraints or {}).get("director_enabled", True)
+    triage_status = "unavailable" if enabled else "disabled"
+    if enabled and llm_caller is not None:
         req_dur = (overrides or {}).get("target_duration_seconds") or 0
         prompt = build_decision_triage_prompt(
             topic,
@@ -981,6 +993,7 @@ def decide_video_plan(
             requested_duration_seconds=int(req_dur) if isinstance(req_dur, int) else 0,
             recent_creative_history=recent_creative_history,
             style_playbook=style_playbook,
+            compact=(constraints or {}).get("compact_prompt") is True,
         )
         try:
             raw_llm = llm_caller(prompt)
@@ -989,8 +1002,15 @@ def decide_video_plan(
             triage_status = "truncated"
         except json.JSONDecodeError:
             triage_status = "invalid_response"
-        except Exception:
-            triage_status = "provider_failed"
+        except Exception as exc:
+            # Keep SDK-specific exceptions and potentially sensitive response bodies private.
+            code = getattr(exc, "status_code", None)
+            if isinstance(exc, TimeoutError) or type(exc).__name__ == "APITimeoutError" or code in (408, 504):
+                triage_status = "timeout"
+            elif code == 429:
+                triage_status = "rate_limited"
+            else:
+                triage_status = "provider_failed"
     result = validate_decision_plan(
         raw_llm,
         signals,

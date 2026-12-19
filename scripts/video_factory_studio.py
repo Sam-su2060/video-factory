@@ -770,7 +770,11 @@ def _decision_summary(plan: dict[str, Any]) -> dict[str, Any]:
         "effective_spine", "effective_design_system", "effective_theme_palette",
         "effective_visual_focus", "effective_diagram_engine",
     )}
-    result["source"] = str(plan.get("source") or "deterministic")
+    result["source"] = "llm_validated" if plan.get("source") == "llm_validated" else "deterministic"
+    result["reused"] = plan.get("reused") is True
+    if result["triage_status"] not in {"validated", "disabled", "unavailable", "truncated", "timeout",
+                                       "rate_limited", "provider_failed", "invalid_response", "preview"}:
+        result["triage_status"] = "unknown"
     result["effective_duration_seconds"] = _bounded_number(plan.get("effective_duration_seconds"), max_val=600)
     for key in ("effective_research_enabled", "effective_motion_enabled", "effective_three_pilot_enabled"):
         result[key] = plan.get(key) is True
@@ -1048,6 +1052,16 @@ class JobReader:
             review = self._read_optional_json(job_dir / "av_review.json")
             if review.get("status") in {"pass", "fail", "review", "pending"}:
                 summary["av_review_status"] = review["status"]
+            if review.get("speech_check_status") in {"review", "unmeasured", "no_discrepancy", "not_applicable"}:
+                summary["speech_check_status"] = review["speech_check_status"]
+            narration = review.get("narration")
+            if isinstance(narration, dict):
+                fast = narration.get("fast_sections")
+                summary["narration"] = {
+                    "words_per_minute": _bounded_number(narration.get("words_per_minute"), max_val=1000),
+                    "trailing_silence_seconds": _bounded_nonneg_number(narration.get("trailing_silence_seconds"), max_val=900),
+                    "fast_sections": len(fast) if isinstance(fast, list) else None,
+                }
             aligned = self._read_optional_json(job_dir / "local_alignment.json").get("sections")
             if isinstance(aligned, list) and aligned:
                 summary["local_alignment"] = {

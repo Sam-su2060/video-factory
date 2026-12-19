@@ -562,6 +562,13 @@ async function selectJob(jobId, updateUrl = true) {
     qcPills.appendChild(el("span", { className: "pill" }, `WhisperX · ${a.aligned}/${a.total} sections`));
   }
   if (job.av_review_status) qcPills.appendChild(el("span", { className: "pill" }, "AV review · " + job.av_review_status));
+  const speech = {review: "Check spoken values", unmeasured: "Speech unverified",
+    no_discrepancy: "No speech mismatch detected", not_applicable: "No speech targets"};
+  if (speech[job.speech_check_status]) qcPills.appendChild(el("span", {className: "pill"}, speech[job.speech_check_status]));
+  const take = job.narration;
+  if (take?.words_per_minute) qcPills.appendChild(el("span", {className: "pill"}, take.words_per_minute + " words/min"));
+  if (take?.fast_sections) qcPills.appendChild(el("span", {className: "pill"}, "Fast sections · " + take.fast_sections));
+  if (take?.trailing_silence_seconds != null) qcPills.appendChild(el("span", {className: "pill"}, take.trailing_silence_seconds + "s silent ending"));
   if (job.script_model) {
     qcPills.appendChild(el("span", { className: "pill" }, "Model · " + job.script_model + (job.reasoning_effort ? " (" + job.reasoning_effort + ")" : "")));
   }
@@ -807,8 +814,9 @@ function renderPlan(host, plan, preview) {
   if (!plan) return;
   const readable = text => String(text || "").replaceAll("_", " ");
   const onOff = value => value ? "On" : "Off";
-  const fallback = { provider_failed: "AI call failed", truncated: "AI plan hit its token limit", invalid_response: "invalid AI response", unavailable: "AI unavailable or disabled" };
-  const origin = plan.source === "llm_validated" ? "AI plan" : "Rules-based plan" + (fallback[plan.triage_status] ? " · " + fallback[plan.triage_status] : "");
+  const fallback = { provider_failed: "AI call failed", truncated: "AI plan hit its token limit", invalid_response: "invalid AI response",
+    timeout: "AI request timed out", rate_limited: "AI rate limit reached", disabled: "AI director disabled", unavailable: "AI director unavailable" };
+  const origin = plan.source === "llm_validated" ? (plan.reused ? "Saved AI plan" : "AI plan") : "Rules-based plan" + (fallback[plan.triage_status] ? " · " + fallback[plan.triage_status] : "");
   host.appendChild(el("strong", null, `${preview ? "Local estimate" : origin} · ${readable(plan.request_category)}`));
   if (preview) host.appendChild(el("div", { className: "subtitle" }, "No job or AI call. Generation can refine Auto choices using AI, recent videos and available services."));
   if (plan.visual_demonstration) host.appendChild(el("p", null, plan.visual_demonstration));
