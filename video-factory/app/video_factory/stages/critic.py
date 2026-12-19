@@ -25,7 +25,7 @@ VISIBLE_FIELDS = ("section_title", "key_points", "code", "config_snippet", "comm
                   "code_callouts", "source_citation")
 GLOBAL_FIELDS = ("title", "subtitle", "presenter", "callToAction", "visual_evidence", "evidence_shots")
 SEO_FIELDS = ("youtube_title", "youtube_description", "youtube_tags", "hashtags", "chapters",
-              "pinned_comment", "thumbnail_text", "search_keywords")
+              "pinned_comment", "thumbnail_text", "thumbnail_banner", "search_keywords")
 SMALL_NUMBERS = dict(zip(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(),
     map(str, range(20)),

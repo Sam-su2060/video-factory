@@ -34,6 +34,7 @@ THUMBNAIL_MODES = (
     "remotion_template",
 )
 THUMBNAIL_LAYOUTS = (
+    "demonstration",
     "data_hero",
     "metric_contrast",
     "blueprint_schematic",
@@ -200,6 +201,16 @@ def resolve_thumbnail_layout(
     cat = (request_category or "").strip().lower()
     clean_entities = [str(e).strip() for e in (entities or []) if str(e).strip()]
     if eff == "remotion_data":
+        if (hero_data or {}).get("demonstration"):
+            # Guidance can rotate relevant alternatives, never replace the
+            # central example with an unrelated benchmark or excerpt.
+            alternatives = ["bold_banner"]
+            if (hero_data or {}).get("schematic_edges"):
+                alternatives.append("blueprint_schematic")
+            preferred = [p for p in (preferred_layouts or []) if p in alternatives]
+            return choose_novel_thumbnail_layout(
+                ["demonstration", *preferred, *alternatives], "demonstration", recent_layouts=recent_layouts,
+            )[0]
         hero_kind = str((hero_data or {}).get("kind") or "").strip().lower()
         if hero_kind == "bars":
             natural_layout = "data_hero"
@@ -328,6 +339,47 @@ def _scan_thumbnail_candidates(secs: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+_DEMO_OBJECTS = {
+    "router": r"routers?",
+    "document": r"documents?|forms?|pdfs?|invoices?",
+    "files": r"files?|folders?|backups?",
+    "database": r"databases?|sql|postgres(?:ql)?",
+    "server": r"servers?|containers?|clusters?",
+    "terminal": r"terminal|shell|cli|commands?",
+    "code": r"code|scripts?|functions?|debugger",
+    "lock": r"passwords?|privacy|authentication|permissions?",
+    "audio": r"voices?|audio|microphone|speech",
+    "camera": r"cameras?|webcams?|live video",
+}
+
+
+def _demonstration(sections: list[dict[str, Any]], subject: str, category: str) -> dict[str, str] | None:
+    """A concrete opening walkthrough can outrank incidental numbers in later chapters."""
+    if category not in {"technical_explainer", "tool_or_framework"} or not sections:
+        return None
+    if re.search(r"\b(benchmarks?|rankings?|leaderboard|scores?|pricing|costs?|vs|versus|comparison)\b", subject, re.I):
+        return None
+    opening = sections[:2]
+    if not any(s.get("visual_hint") in {"motion", "diagram", "workflow", "demo", "terminal", "code", "concept"}
+               for s in opening):
+        return None
+    if any(s.get("benchmark_chart") or s.get("stat_contrast") or s.get("leaderboard_items") for s in opening):
+        return None
+    narration = " ".join(str(s.get("text") or "") for s in opening)
+    if not narration.strip():
+        return None
+    # Prefer nouns the author chose to show. Never introduce an object from a
+    # search brief, an illustration, or a keyword mentioned only in the SEO.
+    labels = " ".join(str(point) for s in opening for point in s.get("key_points") or [])
+    for source in (labels, subject):
+        for name, pattern in _DEMO_OBJECTS.items():
+            noun = re.compile(r"\b(?:" + pattern + r")\b", re.I)
+            if noun.search(source) and noun.search(narration):
+                camera = re.search(r"\b(camera|webcam|live video)\b", narration, re.I)
+                return {"subject": name, "context": "camera" if camera else "detail"}
+    return None
+
+
 def extract_thumbnail_hero_data(
     sections: list[dict[str, Any]] | None,
     *,
@@ -399,8 +451,10 @@ def extract_thumbnail_hero_data(
         editorial_quote = _ascii_clean_label(ed.get("excerpt") or "", 120)
         editorial_source = _ascii_clean_label(ed.get("source_label") or ed.get("headline") or "", 40)
 
+    cat_lower = str(request_category or "").strip().lower()
+    demo = _demonstration(non_illustrative_secs, f"{title} {topic}", cat_lower)
     auto_banner = sanitize_thumbnail_banner(banner_text, max_chars=24)
-    if not auto_banner and contrast_aux is not None:
+    if not demo and not auto_banner and contrast_aux is not None:
         auto_banner = sanitize_thumbnail_banner(contrast_aux[1].get("delta_badge", ""), max_chars=24)
 
     footer_label = ""
@@ -421,7 +475,6 @@ def extract_thumbnail_hero_data(
 
     is_incident_cat = str(request_category or "").strip().lower() == "incident_analysis"
     clean_entities = [str(e).strip() for e in (entities or []) if str(e).strip()]
-    cat_lower = str(request_category or "").strip().lower()
 
     aux_before_label = _ascii_clean_label(contrast_aux[1].get("before_label") or "Before", 24).upper() if contrast_aux else ""
     aux_before_value = _ascii_clean_label(contrast_aux[1].get("before_value") or "", 16) if contrast_aux else ""
@@ -444,6 +497,8 @@ def extract_thumbnail_hero_data(
             vs_right_stat = f"{cr} WINS" if cl + cr > 0 else ""
 
     avail_layouts: list[str] = []
+    if demo:
+        avail_layouts.append("demonstration")
     if contrast_aux is not None:
         avail_layouts.append("metric_contrast")
     if len(schematic_nodes) >= 2:
@@ -480,6 +535,11 @@ def extract_thumbnail_hero_data(
         "spec_pills": spec_pills,
         "available_layouts": avail_layouts,
     }
+
+    if demo:
+        hero["demonstration"] = demo
+        hero["items"] = collected_points
+        return hero
 
     # Evaluate non-illustrative sections first; only fall back to illustrative sections if no factual candidate exists.
     has_non_illustrative_primary = any(

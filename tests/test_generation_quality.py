@@ -88,3 +88,54 @@ class NarratedSceneTest(unittest.TestCase):
             "source_id": "src", "claim_id": "c", "quote_text": claim()["supports"][0]["excerpt"]})
         self.assertIn("s1/cue_obscured", review_picture(timeline, props)["errors"])
         self.assertIn("cue_not_visible", [a["code"] for a in check()["anomalies"]])
+
+
+class ThumbnailDirectionTest(unittest.TestCase):
+    def setUp(self):
+        self.sections = [example_section(), {"visual_hint": "motion", "text": "The router flashes."},
+                         {"visual_hint": "editorial", "metric_cards": [{"label": "Score", "value": "4 of 5"},
+                                                                        {"label": "Voices", "value": "41"}]}]
+        self.sections[0]["key_points"] = ["Camera feed", "Audio loop", "Live router troubleshooting"]
+
+    def test_story_beats_incidental_metrics_even_with_guidance(self):
+        from video_factory.stages.thumbnail import extract_thumbnail_hero_data, resolve_thumbnail_layout
+        hero = extract_thumbnail_hero_data(self.sections, title="Live video help", request_category="technical_explainer")
+        self.assertEqual("router", hero["demonstration"]["subject"])
+        self.assertEqual("camera", hero["demonstration"]["context"])
+        for prefs in ([], ["data_hero", "bold_banner"]):
+            self.assertEqual("demonstration", resolve_thumbnail_layout(
+                "remotion_data", hero_data=hero, preferred_layouts=prefs,
+                recent_layouts=["metric_contrast", "bold_banner", "data_hero"]))
+        self.assertNotEqual("demonstration", resolve_thumbnail_layout(
+            "remotion_data", hero_data=hero, recent_layouts=["demonstration"]))
+        self.assertEqual("editorial_poster", resolve_thumbnail_layout("editorial_poster", hero_data=hero))
+        benchmark = extract_thumbnail_hero_data(self.sections, title="Router benchmarks", request_category="technical_explainer")
+        self.assertEqual("data_hero", resolve_thumbnail_layout("remotion_data", hero_data=benchmark))
+        self.assertEqual("41", benchmark["items"][1]["display_value"])
+
+    def test_no_inferred_objects_from_an_illustration_or_an_unspoken_keyword(self):
+        from video_factory.stages.thumbnail import extract_thumbnail_hero_data
+        for change in ({"content_kind": "illustrative"}, {"text": "Check the status indicator."}):
+            sections = [{**self.sections[0], **change}, self.sections[-1]]
+            hero = extract_thumbnail_hero_data(sections, title="Camera setup", request_category="technical_explainer")
+            self.assertNotIn("demonstration", hero)
+
+    def test_layout_rotation_reaches_third_recent_job(self):
+        from video_factory.stages.creative_history import choose_novel_thumbnail_layout
+        result = choose_novel_thumbnail_layout(["data_hero", "editorial_poster"], "data_hero",
+                                              recent_layouts=["metric_contrast", "bold_banner", "data_hero"])
+        self.assertEqual(("editorial_poster", True), result)
+
+    def test_unsupported_hook_and_banner_replaced_before_seo_checks(self):
+        from video_factory.seo import ground_thumbnail_copy, select_thumbnail_copy
+        comp = {"title": "Inside OpenAI's Continuous Live Video Mode", "sections": self.sections,
+                "claim_catalog": [claim(), {"claim_id": "other", "text": "Zero delay elsewhere."}]}
+        raw = {"thumbnail_text": "ZERO DELAY AI", "thumbnail_banner": "10X FASTER"}
+        safe = ground_thumbnail_copy(raw, comp)
+        self.assertEqual("LIVE VIDEO MODE", safe["thumbnail_text"])
+        self.assertFalse(safe.get("thumbnail_banner"))
+        self.assertEqual("LIVE VIDEO MODE", select_thumbnail_copy(raw, comp, "Live video")[0])
+        for hook in ("20 MS", "ZERO TRUST MESH", "CAMERA PRIVACY?"):
+            self.assertEqual(hook, ground_thumbnail_copy({"thumbnail_text": hook}, comp)["thumbnail_text"])
+        for hook in ("NO LAG", "0ms delay", "100% PRIVATE", "10X faster"):
+            self.assertNotEqual(hook, ground_thumbnail_copy({"thumbnail_text": hook}, comp)["thumbnail_text"])

@@ -8,6 +8,7 @@ import textwrap
 from typing import Any, Optional
 
 from .constants import parse_description_footer
+from .stages.critic import numeric_tokens
 from .stages.thumbnail import (
     clean_trailing_connectors,
     derive_subject_thumbnail_hook,
@@ -218,6 +219,39 @@ def coerce_thumbnail_props(title: str, subtitle: str) -> dict[str, str]:
     }
 
 
+def ground_thumbnail_copy(seo: dict[str, Any], composition: dict[str, Any]) -> dict[str, Any]:
+    """Reject unsupported automatic promises before SEO checks and still generation."""
+    result = dict(seo)
+    sections = [s for s in composition.get("sections") or [] if isinstance(s, dict)
+                and str(s.get("content_kind") or "").strip().lower() != "illustrative"]
+    linked = {cid for s in sections for cid in s.get("claim_ids") or []}
+    claims = [str(c.get("text") or "") for c in composition.get("claim_catalog") or []
+              if isinstance(c, dict) and c.get("claim_id") in linked]
+    evidence = [set(numeric_tokens(text)) for text in claims]
+
+    def supported(copy: str) -> bool:
+        # A zero elsewhere in a release cannot substantiate a zero-latency promise.
+        if re.search(r"\b(?:(?:no|zero|0)\s*[- ]?(?:delay|lag|latency)|(?:delay|lag|latency)[- ]free|"
+                     r"guaranteed|unlimited|always private)\b", copy, re.I):
+            return False
+        numbers = set(numeric_tokens(re.sub(r"\bzero[- ]trust\b", "", copy, flags=re.I)))
+        return not numbers or any(numbers <= values for values in evidence)
+
+    if not supported(str(result.get("thumbnail_banner") or "")):
+        result.pop("thumbnail_banner", None)
+    if not supported(str(result.get("thumbnail_text") or "")):
+        title = strip_editorial_markup(str(composition.get("title") or ""))
+        # Prefer a complete subject phrase over a clipped possessive or leading verb.
+        subject = re.split(r"['’]s\s+", title, maxsplit=1)[-1].split(":")[0]
+        candidates = [clean_trailing_connectors(" ".join(subject.split()[-3:]))]
+        candidates.extend(str(point) for sec in sections for point in (sec.get("key_points") or []))
+        candidates.append(" ".join(w for w in _seo_words(title) if not numeric_tokens(w))[:36])
+        candidates.append("HOW IT WORKS")
+        result["thumbnail_text"] = next((c.upper() for c in candidates if c and len(c) <= 36
+                                         and supported(c) and not is_generic_thumbnail_hook(c)), "")
+    return result
+
+
 def select_thumbnail_copy(
     seo_metadata: Optional[dict[str, Any]],
     composition_data: Optional[dict[str, Any]],
@@ -226,6 +260,7 @@ def select_thumbnail_copy(
     """Select punchy thumbnail headline (preferring seo_metadata.thumbnail_text) and descriptor subtitle."""
     seo = seo_metadata if isinstance(seo_metadata, dict) else {}
     comp = composition_data if isinstance(composition_data, dict) else {}
+    seo = ground_thumbnail_copy(seo, comp)
     comp_title = str(comp.get("title") or topic or "").strip()
     comp_sub = str(comp.get("subtitle") or "").strip()
     yt_title = str(seo.get("youtube_title") or "").strip()

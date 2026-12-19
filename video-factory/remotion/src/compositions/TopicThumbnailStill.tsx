@@ -5,6 +5,7 @@ import { AiHybridThumbnail } from "../thumbnails/AiHybridThumbnail";
 import { BlueprintSchematicThumbnail } from "../thumbnails/BlueprintSchematicThumbnail";
 import { BoldBannerThumbnail } from "../thumbnails/BoldBannerThumbnail";
 import { DataHeroThumbnail } from "../thumbnails/DataHeroThumbnail";
+import { DemonstrationThumbnail } from "../thumbnails/DemonstrationThumbnail";
 import { EditorialPosterThumbnail } from "../thumbnails/EditorialPosterThumbnail";
 import { MetricContrastThumbnail } from "../thumbnails/MetricContrastThumbnail";
 import { SplitVsThumbnail } from "../thumbnails/SplitVsThumbnail";
@@ -51,6 +52,7 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
   const bgAsset = safeStaticImage(background_image);
   const badgeText = safeEyebrow(eyebrow);
   const effectiveLayout: TopicThumbnailLayout =
+    (layout === "demonstration" && !!hero_data?.demonstration) ||
     layout === "data_hero" ||
     layout === "metric_contrast" ||
     layout === "blueprint_schematic" ||
@@ -88,6 +90,9 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
     },
   };
 
+  if (effectiveLayout === "demonstration") {
+    return <DemonstrationThumbnail {...layoutProps} />;
+  }
   if (effectiveLayout === "data_hero") {
     return <DataHeroThumbnail {...layoutProps} />;
   }

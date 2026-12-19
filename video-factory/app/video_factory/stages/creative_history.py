@@ -601,7 +601,7 @@ def build_creative_constraints(
     )
 
     avoid_thumbs: list[str] = []
-    for j in jobs[:2]:
+    for j in jobs[:3]:
         tl = str(j.get("thumbnail_layout") or "").strip().lower()
         if tl and tl not in avoid_thumbs:
             avoid_thumbs.append(tl)
@@ -718,8 +718,8 @@ def choose_novel_thumbnail_layout(
     if explicit_override or not recent or len(pool) <= 1:
         return (pref or (pool[0] if pool else "data_hero")), False
 
-    recent_two = set(recent[:2])
-    if pref and pref not in recent_two:
+    cooldown = set(recent[:3])
+    if pref and pref not in cooldown:
         return pref, False
 
     last_idx: dict[str, int] = {}
@@ -732,9 +732,9 @@ def choose_novel_thumbnail_layout(
         chosen = fresh[0]
         return chosen, chosen != pref
 
-    not_in_two = [x for x in pool if x not in recent_two]
-    if not_in_two:
-        chosen = sorted(not_in_two, key=lambda x: (-last_idx.get(x, 999), pool.index(x)))[0]
+    outside_cooldown = [x for x in pool if x not in cooldown]
+    if outside_cooldown:
+        chosen = max(outside_cooldown, key=last_idx.get)
         return chosen, chosen != pref
 
     not_prev = [x for x in pool if x != recent[0]]

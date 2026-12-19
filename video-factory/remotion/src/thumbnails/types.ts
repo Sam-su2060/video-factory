@@ -1,4 +1,5 @@
 export type TopicThumbnailLayout =
+  | "demonstration"
   | "data_hero"
   | "metric_contrast"
   | "blueprint_schematic"
@@ -15,6 +16,10 @@ export type ThumbnailHeroItem = {
 };
 
 export type ThumbnailHeroData = {
+  demonstration?: {
+    subject: "router" | "document" | "files" | "database" | "server" | "terminal" | "code" | "lock" | "audio" | "camera";
+    context: "camera" | "detail";
+  };
   kind?: "bars" | "metric_contrast" | "vs" | "points";
   kicker?: string;
   items?: ThumbnailHeroItem[];

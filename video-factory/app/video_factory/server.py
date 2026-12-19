@@ -225,6 +225,7 @@ from .seo import (
     _subtitle_chunks,
     _fit_ascii_lines,
     coerce_thumbnail_props,
+    ground_thumbnail_copy,
     select_thumbnail_copy,
     compute_thumbnail_sha256,
     _append_sources_to_description,
@@ -1511,7 +1512,7 @@ def _llm_seo_overrides(
         + '"youtube_description": "2-3 sentence value hook, no chapter list", '
         + '"youtube_tags": ["8-15 lowercase search tags"], '
         + '"thumbnail_text": "2-4 punchy uppercase-friendly ASCII words naming the specific subject or core contrast, max 36 chars, high CTR — NEVER emit generic filler like \'SYSTEMS BREAKDOWN\', \'DEEP DIVE\', \'TECH OVERVIEW\', or \'TECHNICAL GUIDE\'", '
-        + '"thumbnail_banner": "optional 2-3 word uppercase impact ribbon, max 22 ASCII chars (e.g. \'10X CHEAPER!\', \'BEATS RIVALS?\', \'3 BIG LIMITS\'), or empty string", '
+        + '"thumbnail_banner": "optional short question about the demonstrated task or tradeoff, max 22 ASCII chars. Avoid guarantees, unsupported figures, and restating the headline", '
         + '"pinned_comment": "1 concise, natural viewer discussion question grounded in this specific video topic (max 140 chars)", '
         + '"thumbnail_visual_prompt": "1-2 concise sentences describing a dramatic, text-free 16:9 photoreal or tactile editorial visual metaphor with concrete recognizable domain objects — NO generic glowing crystal cubes, NO floating neon brains, NO words, letters, numbers, or logos"}'
     )
@@ -1556,14 +1557,14 @@ def build_seo_metadata(
     baseline = _build_seo_metadata(script_data, topic, duration_minutes)
     baseline.setdefault("seo_source", "template")
     if not use_llm:
-        return baseline
+        return ground_thumbnail_copy(baseline, script_data)
     seo_call_kwargs: dict[str, Any] = {}
     if audience:
         seo_call_kwargs["audience"] = audience
     if style_playbook:
         seo_call_kwargs["style_playbook"] = style_playbook
     llm_overrides = _llm_seo_overrides(script_data, topic, duration_minutes, api_key, **seo_call_kwargs)
-    return _merge_seo_metadata(baseline, llm_overrides)
+    return ground_thumbnail_copy(_merge_seo_metadata(baseline, llm_overrides), script_data)
 
 
 def generate_subtitles(
@@ -6426,10 +6427,13 @@ def _regenerate_job_thumbnail_locked(
         req_callout = getattr(req, "badge_callout", None)
         req_left = getattr(req, "left_label", None)
         req_right = getattr(req, "right_label", None)
+        previous_copy = ground_thumbnail_copy({
+            "thumbnail_banner": prev_thumb_meta.get("banner_text") or seo_meta.get("thumbnail_banner")
+        }, props_meta)
         banner_text = (
             str(req_banner).strip()
             if req_banner is not None
-            else str(prev_thumb_meta.get("banner_text") or seo_meta.get("thumbnail_banner") or "").strip()
+            else str(previous_copy.get("thumbnail_banner") or "").strip()
         )
         badge_callout = (
             str(req_callout).strip()
