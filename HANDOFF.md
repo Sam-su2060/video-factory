@@ -2,6 +2,8 @@
 
 ## Current Focus
 
+- **2026-12-19 — Topic-driven Auto, local only (`td-68b717`).** `d39997f` connects director timing and demonstrations to both writing passes. `c5ed5e1` adds [Studio plan previews](docs/operations/video-factory-studio.md), job explanations, scoped style guidance, source-aware topic ranking and n8n Auto handling. Browser fixture, generated workflow parity, both layouts and 1,620 tests passed with 13 skipped. No uncommitted implementation. No live changes. Deployment and live provider qualification remain separate gates.
+
 - Final local checks for `td-27d401` passed with 1,612 tests passing and 13 skipped, both aspect ratios decoded, and no uncommitted implementation. Remaining gates are listening review and separate approval for live rollout.
 
 - **2026-12-18 — Seven Video Factory improvements, local only.** [Plan and measured results](docs/superpowers/plans/2026-12-18-narration-motion-quality.md) · `7d87022` plan, `3adce89` alignment, `a5c95f4` actions, `3ae581e` pacing, `9c93a88` continuity, `230bffc` audiovisual checks, `9b7d77e` HyperFrames insert, `b4f50c8` sound, `f00e6ef` resume and layout fixes. The optional alignment worker needs separate provisioning. HyperFrames and accents stay offline. See `VIDEO_FACTORY_HANDOFF.md` for preview links, validation and remaining listening checks. No push, deployment, publication or live job.

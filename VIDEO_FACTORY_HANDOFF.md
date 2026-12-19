@@ -1,5 +1,11 @@
 # Video Factory Optimization — Session Handoff
 
+**2026-12-19 — [Topic-driven Auto and Studio](docs/operations/video-factory-studio.md), local only.** `d39997f` and `c5ed5e1` cover `td-68b717`.
+
+- All seven inspected recent jobs had AI decision plans. Six landscape jobs targeted 240 seconds, including five sized by the architect. The director's exact seconds now reach storyboard and script, persist for retries and respect manual settings. Removed invented visual filler. Explicit diagrams can follow supported stages in spoken order.
+- An isolated Studio check showed a comparison using tables and a routing brief using diagrams at 210s landscape and 75s portrait. A 45s override, stale preview handling, topic loading and job diagnostics passed. A simulated 12-section timeline with 33 cues passed both SSR layouts. Workflow parity, JS syntax, stdlib Studio import and 1,620 Python tests passed with 13 skips, including storage checks on private scratch.
+- Preview uses local rules. Generation can use AI, recent history and approved packaging advice. New scout scores retain source signals. No pending code edits. No new provider-backed render, live scout, defaults change, deployment or publication. Qualify real narrated jobs in both formats after separate approval. WhisperX remains optional. HyperFrames and accents remain offline.
+
 **2026-12-18 — Seven-step [plan and results](docs/superpowers/plans/2026-12-18-narration-motion-quality.md), local only.** `7d87022` plan, `3adce89` optional WhisperX, `a5c95f4` timed actions, `3ae581e` delivery, `9c93a88` partial continuity, `230bffc` audiovisual review, `9b7d77e` isolated HyperFrames insert, `b4f50c8` offline sound, `f00e6ef` resume and explicit layouts.
 
 - Combined 21.13-second narrated examples outside Git. Landscape [with accents](/home/user3/Videos/factory-optimization-eSZxH2/presentation/cache-full-accents.mp4) or [voice only](/home/user3/Videos/factory-optimization-eSZxH2/presentation/cache-full-voice.mp4). Portrait [with accents](/home/user3/Videos/factory-optimization-eSZxH2/presentation/cache-short-accents.mp4) or [voice only](/home/user3/Videos/factory-optimization-eSZxH2/presentation/cache-short-voice.mp4). All decoded at 30 fps with 634 frames. Identical video packets in each pair. The copies compensate for 42 ms of measured encoder delay. The service does not apply this correction.

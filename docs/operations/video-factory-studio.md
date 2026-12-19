@@ -2,6 +2,35 @@
 
 `scripts/video_factory_studio.py` provides a Tailnet-only web UI (`127.0.0.1:50094`, intended behind Caddy Tailnet ACL at `https://clawsrv.tail6629b1.ts.net:50494`), atomic persistent production defaults, HTTP `Range`-capable media streaming (`video.mp4`, `thumbnail.png`, `subtitles.srt`, `subtitles.vtt`), decoupled private YouTube upload submission, and outbound-only Telegram notifications.
 
+## How Studio chooses a plan
+
+Enter a topic or use **Load in Form** on a trending story. Select the audience, give the viewer a question to answer, and include any essential facts or examples in **Key Points**. Use **Adjust Settings** to change the format or fix individual choices. The settings summary reflects the current form. Changes persist only when you save them.
+
+**Preview Plan** calls the private, CSRF-protected `POST /api/jobs/plan` endpoint. It validates the same brief as **Generate Video** and reads applicable local style guidance. It makes no provider call, queues no work, and ignores the save-defaults checkbox. Changing the brief clears the estimate. Loading a trending topic runs this preview automatically.
+
+| Choice | What drives it |
+| --- | --- |
+| Format and fixed options | Studio merges saved settings with edits for this run. Explicit options win within format and compatibility limits. Switching formats clears incompatible inherited durations. In the n8n form, explicitly choosing Auto clears the corresponding saved creative choice. Omitted manual-trigger fields can still inherit defaults. |
+| Auto duration | The director considers subject, scope, audience, format and key points. The landscape range is 60–600 seconds and Shorts allow 45–90. The exact target reaches both writing passes and is retained for retries. The encoded duration depends on the recorded speech and transitions. |
+| Narrative and visuals | During generation, an optional AI director proposes an angle, research queries, a demonstration and production settings. The service validates these choices. The storyboard and script receive the same demonstration. Evidence, available assets and display constraints determine which scenes survive. An automatic narrative structure is advisory. |
+| Motion and 3D | A queue walkthrough can follow a request through the system. A comparison can highlight one criterion at a time. Automatic 3D needs motion and a suitable spatial explanation. Drafts, Shorts and brief landscape videos skip automatic 3D. An enabled option permits relevant scenes without guaranteeing a scene count. |
+| Research, design and recent work | The live job can refine the estimate with configured research, approved style guidance, applicable lessons and recent videos in the same format. It can vary the palette and design while respecting fixed choices. |
+| Voice and timing | The selected voice and speed provide the baseline. Wording, punctuation and section type guide delivery. Speech timing controls reveals. Matching labels can keep their positions across compatible scenes. |
+
+For example, with Auto settings and no extra points, try **PostgreSQL vs SQLite for offline apps** and then **Deep dive into distributed request routing through queues and worker pools**. The local estimates use different stories, visual focus and timing. Switch to 9:16 to see the shorter budget, or set a fixed target and preview again.
+
+### Reading a job
+
+The job panel shows the resolved target, fixed and automatic settings, available rationale and matching YouTube guidance. It distinguishes an AI plan from a rules-based fallback. A match shows eligibility. The model may use only some of the guidance. Check the actual video for scene use and compare its measured length with the target. Older jobs may lack provenance fields.
+
+[WhisperX](../video-factory-local-alignment.md) is optional and requires a provisioned worker. When a report exists, Studio shows how many sections accepted local alignment. Other sections retain their available timing. The audiovisual review checks timeline consistency and decoded speech timing. It cannot judge factual accuracy, the meaning of a scene or the naturalness of a voice. Remotion remains the compositor. [HyperFrames scenes](../../video-factory/remotion/pilots/hyperframes/README.md) and [sound accents](../video-factory-accents.md) remain offline experiments.
+
+### Choosing topics and using YouTube guidance
+
+New trending candidates with a valid AI fit score combine 60% source signals and 40% editorial judgment. The first part uses freshness, engagement, source coverage, topic relevance and any available capped YouTube demand signal. Without a valid AI score the source score stands alone. This is an editorial ranking. Verify single-source stories before relying on them. Loading the story copies its audience-specific brief into the form. Existing queue entries retain their saved scores.
+
+The YouTube Style Playbook uses metadata and packaging observations. Approved or pinned patterns match the topic category and video format, including wildcard rules. Title and thumbnail guidance belongs to packaging. Hook, pacing and design advice can inform planning. The scout cannot infer the actual sequence of shots, spoken emphasis or audience retention from metadata.
+
 ## Security & Network Boundary
 
 - **Zero public webhooks / zero Tailscale Funnel:** Telegram notifications are outbound-only (`POST https://api.telegram.org/bot.../sendPhoto` or `sendMessage`). Clicking **Open Tailnet Preview** opens `https://clawsrv.tail6629b1.ts.net:50494/jobs/<job_id>` directly in your Tailnet-connected browser.
