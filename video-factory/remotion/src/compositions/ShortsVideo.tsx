@@ -1,5 +1,6 @@
 import { ExplainerBackdrop } from "../components/ExplainerBackdrop";
 import { conceptContinuity, NarratedConcept } from "../scenes/NarratedConcept";
+import { CableDemo } from "../scenes/CableDemo";
 import { dmSansFontFamily, jetBrainsFontFamily, editorialSerifFontFamily } from "../fonts";
 import { EditorialHeadline, stripEditorialMarkup } from "../components/EditorialHeadline";
 import { activeCaptionCue, type CaptionCue } from "../components/CaptionBar";
@@ -375,6 +376,7 @@ export const ShortsSectionVisual: React.FC<{
             accentColor={theme.headlineItalicColor || theme.secondaryAccent || theme.accent}
           />
         </h1>
+        {section.cable_demo && <CableDemo portrait times={section.cable_demo} now={sectionStartFrame + frame} />}
       </div>
 
       {/* Center vertical visual stage */}

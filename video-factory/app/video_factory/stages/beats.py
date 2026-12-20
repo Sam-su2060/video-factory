@@ -22,6 +22,7 @@ from ..providers.tts import (
 )
 from .critic import EXAMPLE_CUE, SMALL_NUMBERS, numeric_tokens
 from .speech_cues import spoken_label_ranges
+from ..timing import FPS
 
 BEATS_SCHEMA_VERSION = 1
 BEATS_PLANNER_VERSION = "beats-v1"
@@ -221,6 +222,33 @@ def visual_claims_for_sections(verified_claims, sections):
         if supports:
             result.append({**claim, "supports": supports})
     return result
+
+
+def cable_demo_frames(section, words):
+    """Animate a network repair only when the take explicitly names all three states."""
+    if (section.get("visual_hint") not in ("diagram", "workflow", "architecture")
+            or not section.get("diagram_nodes") or not section.get("diagram_edges")
+            or section.get("diagram_mode") == "static_asset" or section.get("motion_scene")):
+        return None
+    text = " ".join(w["text"].casefold() for w in words)
+    if re.search(r"\?|\b(?:not|never|no|without|avoid|if|unless|might|could|won't|can't|don't)\b|n[’']t\b", text):
+        return None
+    phrases = {
+        "loose": r"\bloose (?:wan |ethernet |network )(?:patch )?cable\b",
+        "connect": r"\b(?:snap (?:it|the cable) back into place|plug (?:it|the cable) back in|reconnect the cable)\b",
+        "green": r"\b(?:connection|status light|link light|indicator) turns (green)\b",
+    }
+    frames = {}
+    for state, pattern in phrases.items():
+        matches = list(re.finditer(pattern, text))
+        if len(matches) != 1:
+            return None
+        match = matches[0]
+        index = text.count(" ", 0, match.start(1 if state == "green" else 0))
+        frames[state] = math.floor(words[index]["timeline_start_seconds"] * FPS + .5)
+    if frames["loose"] + 10 <= frames["connect"] and frames["connect"] + 16 <= frames["green"]:
+        return frames
+    return None
 
 
 def section_attribution(claim_ids, evidence, documents):

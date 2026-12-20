@@ -529,6 +529,7 @@ def run_ssr_contract_check(
         "ssr_status": str(parsed.get("ssr_status") or ("pass" if parsed.get("ok") else "fail")),
         "beats_checked": int(parsed.get("beats_checked") or 0),
         "cues_checked": int(parsed.get("cues_checked") or 0),
+        "demonstration_checks": int(parsed.get("demonstration_checks") or 0),
         "cues_unmeasured": int(parsed.get("cues_unmeasured") or 0),
         "anomalies": parsed.get("anomalies") if isinstance(parsed.get("anomalies"), list) else [],
     }

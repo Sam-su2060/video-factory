@@ -59,6 +59,38 @@ class NarratedSceneTest(unittest.TestCase):
             scenes = {b["scene"] for b in plan["sections"][0]["beats"]}
             self.assertEqual({"cold-open-hook", "concept-focus" if hint == "concept" else "motion-request-flow"}, scenes)
 
+    def test_cable_motion_requires_the_spoken_problem_action_and_result(self):
+        text = "Live Camera shows a loose WAN patch cable. Snap it back into place. The Setup App connection turns green."
+        section = {**example_section(), "visual_hint": "diagram", "text": text,
+                   "diagram_nodes": [{"id": "a", "label": "Live Camera"}, {"id": "b", "label": "Setup App"}],
+                   "diagram_edges": [{"from": "a", "to": "b", "label": "Status"}]}
+        entry = build_timeline([section])["sections"][0]
+        frames = beats.cable_demo_frames(section, entry["words"])
+        expected = {w["text"].lower().strip("."): round(w["timeline_start_seconds"] * 30) for w in entry["words"]}
+        self.assertEqual({"loose": expected["loose"], "connect": expected["snap"], "green": expected["green"]}, frames)
+        for unsafe in ("Never snap it back into place.", "Snap it back into place?", "Check the plug.",
+                       "Snap it back into place. Snap it back into place."):
+            candidate = dict(section, text=text.replace("Snap it back into place.", unsafe))
+            self.assertIsNone(beats.cable_demo_frames(candidate, build_timeline([candidate])["sections"][0]["words"]))
+        self.assertIsNone(beats.cable_demo_frames(dict(section, diagram_mode="static_asset"), entry["words"]))
+        self.assertIsNone(beats.cable_demo_frames(dict(section, visual_hint="code"), entry["words"]))
+
+        plan = beats.plan_beat_sheet({"sections": [section]}, motion_enabled=False)
+        timeline = build_timeline([section], beat_sheet=plan)
+        entry = timeline["sections"][0]
+        section.update(beats=entry["beat_anchors"], narration_cues=entry["narration_cues"], cable_demo=frames)
+        props = {"sections": [section], "render_timing": timeline, "theme_palette": "teal-frost"}
+        self.assertFalse(review_picture(timeline, props)["errors"])
+        if shutil.which("node") and (REMOTION / "node_modules").is_dir():
+            for ratio in ("16:9", "9:16"):
+                result = subprocess.run(["node", str(REMOTION / "scripts/verify-ssr-contract.mjs")],
+                    input=json.dumps(dict(props, aspect_ratio=ratio)), capture_output=True, text=True, check=True)
+                report = json.loads(result.stdout)
+                self.assertTrue(report["ok"], report)
+                self.assertEqual(3, report["demonstration_checks"])
+        frames["green"] -= 5
+        self.assertIn("s1/cable_timing", review_picture(timeline, props)["errors"])
+
     def test_versions_are_still_checked_but_not_advertised_as_metrics(self):
         text = "Model-Live-1.2, GPT‑4.1, Python 3.13, v3.2, and version 1.2.3 support 20 ms and 67.3%."
         self.assertIn("1.2", numeric_tokens(text))

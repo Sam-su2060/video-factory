@@ -1,5 +1,6 @@
 import { ExplainerBackdrop } from "../components/ExplainerBackdrop";
 import { conceptContinuity, NarratedConcept } from "../scenes/NarratedConcept";
+import { CableDemo, type CableTimes } from "../scenes/CableDemo";
 import { SpokenWalkthrough } from "../scenes/SpokenWalkthrough";
 import { dmSansFontFamily, jetBrainsFontFamily, editorialSerifFontFamily } from "../fonts";
 import { EditorialHeadline, stripEditorialMarkup } from "../components/EditorialHeadline";
@@ -117,6 +118,7 @@ export type AgentVideoSection = {
   diagram_asset_path?: string;
   diagram_mode?: "animated_graph" | "static_asset";
   diagram_layout?: PrecomputedElkLayout;
+  cable_demo?: CableTimes;
   layout_variant?: "split-signals" | "step-timeline" | "spotlight-grid";
   layout_automatic?: boolean;
   motion_scene?: MotionSceneName;
@@ -247,6 +249,7 @@ export const normalizeSections = (sections: AgentVideoSection[], claimCatalog: C
       diagram_asset_path: s.diagram_asset_path,
       diagram_mode: s.diagram_mode,
       diagram_layout: s.diagram_layout,
+      cable_demo: s.cable_demo,
       layout_variant: s.layout_variant,
       layout_automatic: s.layout_automatic,
       motion_scene: s.motion_scene,
@@ -1680,6 +1683,7 @@ export const SectionVisual: React.FC<{
               />
             </h1>
           </div>
+          {section.cable_demo && <CableDemo times={section.cable_demo} now={sectionStartFrame + frame} />}
           {section.content_kind === "illustrative" ? (
             <div data-visual-hint style={{ ...visualHintPillStyle(theme.accent), alignSelf: "center", flexShrink: 0 }}>
               Illustrative example

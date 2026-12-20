@@ -196,6 +196,7 @@ function main() {
   const anomalies = [];
   let beatsChecked = 0;
   let cuesChecked = 0;
+  let demonstrationChecks = 0;
   let cuesUnmeasured = 0;
 
   sections.forEach((section, secIdx) => {
@@ -234,6 +235,17 @@ function main() {
       cueFrames.set(cue.frame, cue);
     }
 
+    const demoFrames = new Map();
+    for (const [state, frame] of Object.entries(section.cable_demo ?? {})) {
+      const i = beats.findIndex(b => b.start_frame <= frame && frame < b.end_frame);
+      if (i < 0) {
+        anomalies.push({code: "demonstration_not_visible", owner: "plan_fixable", severity: "error",
+          section_index: secIdx, section_id: section.id, message: "Demonstration outside the section"});
+        continue;
+      }
+      probes.set(frame, i);
+      demoFrames.set(frame, state);
+    }
     const renderedByBeat = [];
     for (const [globalFrame, bIdx] of [...probes].sort(([a], [b]) => a - b)) {
       const beat = beats[bIdx];
@@ -267,6 +279,14 @@ function main() {
               }),
         );
         renderedByBeat.push({ beat, html });
+        if (demoFrames.has(globalFrame)) {
+          const state = demoFrames.get(globalFrame);
+          demonstrationChecks++;
+          if (!html.includes('data-cable-state="' + state + '"')) {
+            anomalies.push({code: "demonstration_not_visible", owner: "plan_fixable", severity: "error",
+              section_index: secIdx, section_id: section.id, message: "Missing cable state at frame " + globalFrame});
+          }
+        }
         const cue = cueFrames.get(globalFrame);
         if (cue) {
           const visible = cueVisible(html, cue, section);
@@ -408,6 +428,7 @@ function main() {
       sections_checked: sections.length,
       beats_checked: beatsChecked,
       cues_checked: cuesChecked,
+      demonstration_checks: demonstrationChecks,
       cues_unmeasured: cuesUnmeasured,
       anomalies,
     }) + "\n",
