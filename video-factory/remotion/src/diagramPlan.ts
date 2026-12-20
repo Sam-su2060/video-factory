@@ -1,5 +1,6 @@
+import { diagramCardFits, wrappedCardLines } from "./diagramText";
 import { validatePrecomputedElkLayout, type PrecomputedElkLayout } from "./elkLayout";
-import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, requireTextDensity, validateTextDensity } from "./theme/tokens";
+import { FONT_SIZE_SECONDARY } from "./theme/tokens";
 import { DIAGRAM_KIND_STYLES } from "./theme/videoThemes";
 
 export type DiagramNode = {
@@ -90,11 +91,35 @@ const minCardWidthForLabel = (label: string, floorWidth: number): number => {
   const floor = Math.max(224, floorWidth);
   if (!trimmed) return floor;
   for (let w = floor; w <= 460; w += 8) {
-    if (validateTextDensity(trimmed, w - 40, FONT_SIZE_BODY, 2).status === "pass") {
+    if (wrappedCardLines(trimmed, w) <= 2) {
       return w;
     }
   }
   return 460;
+};
+
+const withoutReturnEdges = (
+  nodes: Array<{ id: string }>,
+  edges: Array<{ from: string; to: string }>,
+): Array<{ from: string; to: string }> => {
+  const open = new Set<string>();
+  const done = new Set<string>();
+  const kept: Array<{ from: string; to: string }> = [];
+  const visit = (id: string) => {
+    if (open.has(id) || done.has(id)) return;
+    open.add(id);
+    for (const edge of edges) {
+      if (edge.from !== id || open.has(edge.to)) continue;
+      kept.push(edge);
+      visit(edge.to);
+    }
+    open.delete(id);
+    done.add(id);
+  };
+  const ids = nodes.map((n) => n.id.trim());
+  ids.filter((id) => !edges.some((e) => e.to === id)).forEach(visit);
+  ids.forEach(visit);
+  return kept;
 };
 
 const computeLayeredSlots = (
@@ -133,9 +158,11 @@ const computeLayeredSlots = (
   const count = explicitNodes.length;
   const colOf = new Array<number>(count).fill(0);
   // Longest-path layering on acyclic steps avoids left-pointing zigzags.
+  // Reply arrows are skipped. Counting them would push the same cards right on every pass.
+  const forward = withoutReturnEdges(explicitNodes, explicitEdges);
   for (let pass = 0; pass < count - 1; pass++) {
     let changed = false;
-    for (const edge of explicitEdges) {
+    for (const edge of forward) {
       const u = indexById.get(edge.from);
       const v = indexById.get(edge.to);
       if (u !== undefined && v !== undefined && u !== v && colOf[v] <= colOf[u] && colOf[u] + 1 < count) {
@@ -178,8 +205,8 @@ const computeLayeredSlots = (
         const visualPos = reverseX ? len - 1 - pos : pos;
         const nodeIndices = cols[colIdx];
         const rows = nodeIndices.length;
-        const nodeH = rows >= 2 ? 132 : 168;
-        const gapY = 16;
+        const nodeH = rows >= 2 ? 156 : 168; // 156 is the least that holds a two-line name.
+        const gapY = 12;
         const colH = rows * nodeH + Math.max(0, rows - 1) * gapY;
         const baseY = yStart + Math.max(0, Math.round((bandHeight - colH) / 2));
         nodeIndices.forEach((nIdx, rIdx) => {
@@ -195,8 +222,8 @@ const computeLayeredSlots = (
 
     const topIndices = Array.from({ length: topCount }, (_, i) => i);
     const botIndices = Array.from({ length: botCount }, (_, i) => topCount + i);
-    placeBand(topIndices, 28, 280, false);
-    placeBand(botIndices, 392, 280, true);
+    placeBand(topIndices, 16, 324, false);
+    placeBand(botIndices, 360, 324, true);
     return slots;
   }
 
@@ -212,7 +239,7 @@ const computeLayeredSlots = (
   cols.forEach((nodeIndices, cIdx) => {
     const nodeW = colWidths[cIdx];
     const rows = nodeIndices.length;
-    const nodeH = rows >= 3 ? 144 : 172;
+    const nodeH = rows >= 3 ? 156 : 172;
     const gapY = rows >= 3 ? 48 : 72;
     const totalColH = rows * nodeH + (rows - 1) * gapY;
     const startY = Math.max(marginY, Math.round((boardH - totalColH) / 2));
@@ -291,7 +318,9 @@ export const buildDiagramPlan = (section: DiagramPlanInput): { nodes: DiagramNod
     ...(node.kind ? { kind: node.kind } : {}),
     tone: toTone(node.tone, node.kind, i),
   }));
-  nodes.forEach(node => requireTextDensity(node.label, node.width - 40, FONT_SIZE_BODY, 2));
+  if (!nodes.every((node) => diagramCardFits(node.label, node.width, node.height))) {
+    throw new Error("Text exceeds the phone-reading density budget; refit content, do not shrink type");
+  }
   return { nodes, edges: explicitEdges };
 };
 

@@ -346,6 +346,7 @@ function load(relative, extra={}) {
   const m = new Module(filename,module); m.paths = module.paths;
   m.require = id => {
     if (id in extra) return extra[id];
+    if (id.startsWith('.') && id.endsWith('.json')) return require(path.resolve(path.dirname(filename), id));
     if (id.startsWith('.')) {
       for (const ext of ['.ts','.tsx']) {
         const target=path.resolve(path.dirname(filename),id+ext);

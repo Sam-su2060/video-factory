@@ -152,6 +152,7 @@ function load(relative, extra = {}) {
   m.require = (id) => {
     if (id in extra) return extra[id];
     if (id.startsWith('@remotion/google-fonts/')) return {loadFont: () => ({fontFamily: 'sans-serif'})};
+    if (id.startsWith('.') && id.endsWith('.json')) return require(path.resolve(path.dirname(filename), id));
     if (id.startsWith('.')) {
       for (const ext of ['.ts', '.tsx']) {
         const target = path.resolve(path.dirname(filename), id + ext);

@@ -1,4 +1,4 @@
-import { FONT_SIZE_BODY, requireTextDensity } from "./theme/tokens";
+import { diagramCardFits } from "./diagramText";
 
 export type ElkPoint = { x: number; y: number };
 export type ElkLabelBox = { x: number; y: number; width: number; height: number };
@@ -52,7 +52,7 @@ function boxesOverlap(
 
 /**
  * Validate precomputed ELK graph layout against exact diagram identity,
- * 1600x700 board bounds, non-overlapping node boxes, and 36px phone density.
+ * 1600x700 board bounds, non-overlapping node boxes, and card text that fits at 36px.
  */
 export function validatePrecomputedElkLayout(
   artifact: PrecomputedElkLayout | undefined,
@@ -83,11 +83,7 @@ export function validatePrecomputedElkLayout(
     ) {
       return null;
     }
-    try {
-      requireTextDensity(got.label, got.width - 40, FONT_SIZE_BODY, 2);
-    } catch {
-      return null;
-    }
+    if (!diagramCardFits(got.label, got.width, got.height)) return null;
     for (let j = i + 1; j < artifact.nodes.length; j++) {
       if (boxesOverlap(got, artifact.nodes[j])) return null;
     }

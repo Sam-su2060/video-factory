@@ -314,8 +314,9 @@ class Job00c14f12Round2FixesTest(unittest.TestCase):
         by_id = {n["id"]: n for n in item["layout"]["nodes"]}
         for nid, node_obj in by_id.items():
             self.assertGreaterEqual(node_obj["width"], 244, nid)
-        self.assertGreaterEqual(by_id["n3"]["width"], 280)
-        self.assertGreaterEqual(by_id["n4"]["width"], 280)
+        # Measured in the browser, both names wrap to two lines at this width. Three lines need 196 or more.
+        self.assertLessEqual(by_id["n3"]["height"], 184)
+        self.assertLessEqual(by_id["n4"]["height"], 184)
 
     def test_remotion_ssr_round2_components_and_thumbnails(self) -> None:
         node = _find_node()

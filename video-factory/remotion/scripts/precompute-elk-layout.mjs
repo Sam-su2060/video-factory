@@ -19,7 +19,7 @@ const FONT_SIZE_BODY = 36;
 const FONT_SIZE_SECONDARY = 28;
 const MIN_NODE_WIDTH = 244;
 const MAX_NODE_WIDTH = 460;
-const NODE_PADDING_X = 40;
+const NODE_PADDING_X = 44; // Real padding is 40. The rest absorbs browser rounding.
 const MIN_NODE_GAP = 24;
 const MIN_LABEL_CLEARANCE = 8;
 const MAX_EDGE_LABEL_CHARS = 36;
@@ -70,35 +70,36 @@ function estimateTextWidthPx(text, fontSize = FONT_SIZE_SECONDARY) {
   return width;
 }
 
-function estimateWordWrappedLines(text, innerWidth, fontSize) {
-  let total = 0;
-  const safeInner = Math.max(40, innerWidth - 4);
-  for (const rawLine of String(text).split("\n")) {
-    const words = rawLine.trim().split(/\s+/).filter(Boolean);
-    if (words.length === 0) {
-      total += 1;
-      continue;
-    }
-    let lineCount = 1;
-    let lineW = 0;
-    const spaceW = estimateTextWidthPx(" ", fontSize);
-    for (const word of words) {
-      const wordW = estimateTextWidthPx(word, fontSize);
-      if (wordW > safeInner && lineW === 0) {
-        lineCount += Math.ceil(wordW / safeInner) - 1;
-        lineW = wordW % safeInner || safeInner;
-      } else if (lineW === 0) {
-        lineW = wordW;
-      } else if (lineW + spaceW + wordW <= safeInner) {
-        lineW += spaceW + wordW;
+// Same rule and widths as src/diagramText.ts, which rejects cards that break it.
+// A single word wider than the card does not fit, because the browser never splits it.
+const CARD_GLYPH_WIDTHS = require("../src/fonts/dm-sans-bold-widths.json");
+
+function cardWordWidth(word) {
+  let width = 0;
+  for (const ch of word) width += (CARD_GLYPH_WIDTHS[ch] ?? 1.05) * FONT_SIZE_BODY;
+  return width;
+}
+
+function wrappedCardLines(label, cardWidth) {
+  const inner = cardWidth - NODE_PADDING_X;
+  const space = cardWordWidth(" ");
+  let lines = 1;
+  let used = 0;
+  for (const word of String(label).trim().split(/\s+/)) {
+    // The browser may also break after a hyphen.
+    word.split(/(?<=-)/).forEach((part, index) => {
+      const gap = used && index === 0 ? space : 0;
+      const width = cardWordWidth(part);
+      if (width > inner) lines = Infinity;
+      if (used && used + gap + width > inner) {
+        lines += 1;
+        used = width;
       } else {
-        lineCount += 1;
-        lineW = wordW;
+        used += gap + width;
       }
-    }
-    total += lineCount;
+    });
   }
-  return Math.max(1, total);
+  return lines;
 }
 
 function resolveSemanticTone(node, index) {
@@ -118,14 +119,14 @@ function measureNodeBox(label, minWidth = MIN_NODE_WIDTH, compactHeight = false,
   const floorWidth = Math.max(MIN_NODE_WIDTH, minWidth);
   const effectiveMaxW = Math.max(floorWidth, Math.min(MAX_NODE_WIDTH, maxWidth));
   for (let w = floorWidth; w <= effectiveMaxW; w += 8) {
-    const lines = estimateWordWrappedLines(trimmed, w - NODE_PADDING_X, FONT_SIZE_BODY);
+    const lines = wrappedCardLines(trimmed, w);
     if (lines <= 2) {
       const height = compactHeight ? (lines > 1 ? 156 : 140) : (lines > 1 ? 184 : 164);
       return { width: w, height };
     }
   }
   for (let w = floorWidth; w <= effectiveMaxW; w += 8) {
-    const lines = estimateWordWrappedLines(trimmed, w - NODE_PADDING_X, FONT_SIZE_BODY);
+    const lines = wrappedCardLines(trimmed, w);
     if (lines <= 3) {
       return { width: w, height: compactHeight ? 196 : 216 };
     }
@@ -772,6 +773,7 @@ async function computeOneLayout(elk, spec) {
   }
   if (isMultiRow) {
     widthModes.push({ baseMinWidth: MIN_NODE_WIDTH, maxW: 268 });
+    widthModes.push({ baseMinWidth: MIN_NODE_WIDTH, maxW: 288 });
   }
   const betweenCandidates = [148, 128, 104, 84, 56, 28, 14];
   const nodeNodeCandidates = [56, 44];

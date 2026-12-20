@@ -870,8 +870,12 @@ const DiagramBoard: React.FC<{
     } else {
       const sameRow = to.y + to.height > from.y && to.y < from.y + from.height;
       const sameCol = to.x + to.width > from.x && to.x < from.x + from.width;
-      const rowBackward = sameRow && to.x + to.width <= from.x;
-      const backward = !sameCol && !sameRow && to.x + to.width <= from.x;
+      const leftward = !sameCol && to.x + to.width <= from.x;
+      // A return arrow past another card goes underneath, so it never looks joined to that card.
+      const cardBetween = nodes.some((n) => n.x >= to.x + to.width && n.x + n.width <= from.x &&
+        n.y < from.y + from.height / 2 && n.y + n.height > from.y + from.height / 2);
+      const rowBackward = sameRow && leftward && !cardBetween;
+      const backward = leftward && !rowBackward;
       if (rowBackward) {
         const startX = from.x;
         const startY = from.y + from.height / 2;
@@ -1263,7 +1267,7 @@ const DiagramBoard: React.FC<{
               />
               <text
                 x={cx}
-                y={twoLines ? cy - 8 : cy + 9}
+                y={twoLines ? cy - 3 : cy + 9}
                 fill={lightCard ? "#0f172a" : "#f8fafc"}
                 fontSize={FONT_SIZE_SECONDARY}
                 fontWeight={700}
