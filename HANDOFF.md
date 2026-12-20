@@ -2,12 +2,13 @@
 
 ## Current Focus
 
+- **2026-12-20 — Live Video Factory and Studio release `f84cf6a2f62f403cd8af90a2` from `f610b0f` (`td-6c41ef`).** Guarded deployment includes the counter removal, generation fixes and English Kokoro timing worker. All 131 mounted code files matched. Studio over Tailnet, plan preview, service health and admission passed with zero active jobs. Previous release `dffc4d2e5eccd75a83c740a0`. See [the video handoff](VIDEO_FACTORY_HANDOFF.md) for rollback and the worker switch. The original job remains unchanged and requires listening and source review. No provider generation, upload or push.
+
 - **2026-12-20 — [Generation reliability and narration](docs/superpowers/plans/2026-12-19-generation-reliability.md) (`td-9ce91e`, plan `208e663`).** Local checkpoints cover evidence (`366b3df`, `ffe93bf`), narration (`b4bfdb9`), director and Studio (`58f15ea`), opening and thumbnail variety (`f64173b`), captions (`9df9621`) and the cable demonstration (`412f112`). Python passed 1,658 with 13 skipped. TypeScript, Studio, fonts, 18 thumbnail checks and local HD decode passed. See `VIDEO_FACTORY_HANDOFF.md` for the replay, four unsupported versions and 1:28 voice check. Human review and an approved fresh pilot remain open. No push, deployment or publishing.
 
 - **2026-12-19 — Counter removal and generation review (`td-2292f3`).** Local `0a6191e` removes the top-right section count in both formats. All 94 focused tests, TypeScript, fonts and 18 cues per format passed. The original job used estimated timing. Review the spoken number near 1:28 and four version references before any publication. Local previews and timing results are in `VIDEO_FACTORY_HANDOFF.md`. Production is unchanged.
 
 - **2026-12-19 — Local generation fixes for `job_b464e8b6` (`td-886d0b`).** Narration and cue checks `d35c68e`, `1aefdf1`, `d303503`. Auto thumbnails and legacy names `0abd391`, `c62895f`. Planner `8fa7ffc`, voice timing `190466c`, evidence checks `a2f3216`. All 18 cues verified in both aspect ratios. HD replay preserved the original audio and 118.7s video. Four unsupported version references in the saved script still require review.
-- **Release status.** Live release `dffc4d2e5eccd75a83c740a0` and the original job are unchanged. Push, deployment, provider regeneration and publishing remain separate gates. See `VIDEO_FACTORY_HANDOFF.md` for verification.
 
 - **2026-12-19 — Review of `job_b464e8b6` (`td-686e61`).** All 128 mounted files matched the live release. Automatic metric and quote cards covered five of the first six narration cues. The thumbnail repeated an earlier teal data layout and its zero-delay claim failed the text check. See [the video audit](VIDEO_FACTORY_HANDOFF.md) for reproduction and next fixes. No runtime changes or regeneration.
 
@@ -167,7 +168,7 @@
 
 ## Current Status
 
-- **Live release** `/var/lib/video-factory/current` points to `dffc4d2e5eccd75a83c740a0`. The previous release is `9ff1e69ad6664b4512253769`. Production n8n uses the matching Auto expressions and duration default.
+- **Live release** `/var/lib/video-factory/current` points to `f84cf6a2f62f403cd8af90a2`. The previous release is `dffc4d2e5eccd75a83c740a0`. The matching n8n workflows needed no changes.
 - **Systemd services** verified active
   - `video-factory.service` (`openclawsvc`, Podman `:50090`)
   - `n8n-bridge.service` (`openclawsvc`, `:50092`)
@@ -175,8 +176,8 @@
   - `kokoro-tts.service` (`openclawsvc`, `:50093`, Tailnet Caddy `:50493`)
   - `n8n.service` (`user3`, Podman `n8nio/n8n:2.11.2`, `:5678`, Tailnet Caddy `:51443`)
   - `caddy.service` + `video-factory-secrets.service` (oneshot BWS loader into `/run/video-factory/*.env`)
-- **Git and remote** · Branch `professional-youtube-video-pipeline` was deployed from local `01d7b71`. The local origin tracking ref was `ad88c03`. No push was requested.
-- **Host capacity** · Root had 27 GiB free at rollout.
+- **Git and remote** · Branch `professional-youtube-video-pipeline` was deployed from local `f610b0f`. The local origin tracking ref was `ad88c03`. No push was requested.
+- **Host capacity** · Root had 25 GiB free at rollout.
 
 ## Active Files
 

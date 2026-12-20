@@ -17,9 +17,22 @@ load_align_model("en", "cpu")
 PY
 ```
 
-Set `VIDEO_FACTORY_ALIGNER_HOME` to the absolute directory containing `align-env` and `models` only in an approved test environment. Use a trusted installation mounted read-only for workers. Verify that the service can read the files and execute the interpreter. Unset the variable to turn it off. Do not copy the environment into the release tree. No models are bundled.
+For local tests, set `VIDEO_FACTORY_ALIGNER_HOME` to the absolute directory containing `align-env` and `models`. Verify that the service can read the files and execute the interpreter. Keep the environment and models outside the release tree.
 
 The worker checks the pinned English checkpoint digest before inference. Sections over 90 seconds or 4,000 characters stay on estimates. The parent checks every word, monotonic bounds, mean alignment score and audio identity. These checks reject malformed timings but cannot prove exact onset or pronunciation. Review representative recordings before broad activation.
+
+## Production configuration and rollback
+
+The service drop-in `/etc/systemd/system/video-factory.service.d/30-word-alignment.conf` sets `CONTAINERS_CONF_OVERRIDE` to `/var/lib/video-factory/aligners/whisperx-3.8.6-cpu-488fd4f16de8.conf`. This applies only to Video Factory. The Podman configuration mounts the adjacent versioned directory at `/opt/video-factory-aligner` with `ro,nosuid,nodev` and sets `VIDEO_FACTORY_ALIGNER_HOME` to that path inside the container.
+
+The directory contains a private Python 3.11 runtime, the CPU environment, the pinned weights and English tokenizer files. Run `sha256sum --check --quiet SHA256SUMS` inside the directory to verify its inventory. The host owns the runtime and model as root. Only the `models/nltk` subtree belongs to `openclawsvc`, with directories at 0555 and files at 0444. Rootless Podman maps that account to the container user. NLTK refuses tokenizer files owned by an unmapped account. Keep the mount read-only and retain NLTK's ownership checks.
+
+The service configuration survives a release rollback. For an approved change to disable the worker, move just the drop-in to a new private backup directory outside the unit search path and run `sudo systemctl daemon-reload`. Then choose one guarded activation from the repository root.
+
+- To keep the code, run `sudo env RELEASE="$(readlink -f /var/lib/video-factory/current)" bash scripts/deploy_video_factory_overrides.sh`. Selecting the same release retains the previous pointer.
+- To restore the previous code too, verify the target of `/var/lib/video-factory/previous` first and run `sudo env ROLLBACK=1 bash scripts/deploy_video_factory_overrides.sh`.
+
+Check that the new container has neither the worker environment variable nor the mount. Verify health, open admission and a Studio preview plan. To re-enable the worker, verify the inventory, restore the drop-in, reload systemd and repeat the guarded activation of the current release. Test accepted word timings and recognition on known audio before relying on the results.
 
 ## Reading the review
 

@@ -4,7 +4,7 @@
 
 ## Local results
 
-The fresh pilot and human listening review remain open. No deployment, external provider generation or publication was performed. A checked box indicates implementation and offline testing only.
+The operator authorized deployment on 20 December. Release `f84cf6a2f62f403cd8af90a2` is live with English Kokoro word alignment. A checked box indicates implementation and offline testing. The fresh provider pilot and human listening review remain open. The original job was preserved and nothing was published.
 
 | Area | Offline result | Remaining evidence |
 | --- | --- | --- |
@@ -12,7 +12,7 @@ The fresh pilot and human listening review remain open. No deployment, external 
 | Narration | `b4bfdb9` adds speech, pace and tail checks. Three recognizers returned 50 for the scripted 15 near 1:28. All three returned 15, 41 and 11 on a separate six-second take using two sentences. | Listen to both takes. Check an approved fresh script for natural delivery, speaking rate and length. |
 | Director | `58f15ea` exercises validated plans, distinct failures, compact recovery on subsequent invocations and reuse on resume. Studio shows the selected source and fallback reason. | Validate real first-attempt behavior in the approved pilot. The original failure cause remains unknown. |
 | Variety and thumbnail | `f64173b` checks separate opening, scene, style and thumbnail outcomes. Four comparable Auto fixtures gave four different combinations. The close-up retained the router at full size and 320×180. `412f112` shows the loose cable, reconnection and green indicator alongside the graph. | Check these choices across real briefs. Automatic rotation applies to compatible layouts. The cable illustration requires unambiguous ordered wording. |
-| Synchronization | `9df9621` preserves all 291 words in 36 non-overlapping captions below 21 characters/s. One caption starts 310 ms into its first word. Both formats passed all 18 focus and three cable probes. The largest difference from a separate Whisper base.en word timestamp was 147 ms. | Human onset marks are still needed. The optional worker remains off in production. |
+| Synchronization | `9df9621` preserves all 291 words in 36 non-overlapping captions below 21 characters/s. One caption starts 310 ms into its first word. Both formats passed all 18 focus and three cable probes. The largest difference from a separate Whisper base.en word timestamp was 147 ms. | The live worker aligned all six archived takes. Human onset marks are still needed. |
 
 The full Python suite ran 1,671 tests across 103 modules. 1,658 passed and 13 skipped. TypeScript, Studio, local fonts and 18 thumbnail checks passed. See [the video handoff](../../../VIDEO_FACTORY_HANDOFF.md) for the private replay, audio checks and release gates.
 
