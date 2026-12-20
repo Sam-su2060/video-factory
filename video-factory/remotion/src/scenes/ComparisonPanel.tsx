@@ -4,6 +4,7 @@ import { InsightList } from "../components/InsightList";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, requireTextDensity } from "../theme/tokens";
 import { isLightCardTheme, SEMANTIC_CARD_PALETTE, type VideoTheme } from "../theme/videoThemes";
 import { computeProgressiveReveal, type VisualBeat } from "../visualBeats";
+import { thingSymbol } from "../narrationSymbols";
 import { onCue, rowOpacity } from "../waitingRow";
 
 export const ComparisonPanel: React.FC<{
@@ -23,6 +24,10 @@ export const ComparisonPanel: React.FC<{
   });
   const revealState = computeProgressiveReveal(beats, sectionStartFrame, "focus_index", items.length);
   const lightCard = isLightCardTheme(theme);
+  // Two products of one kind rightly share a picture.
+  const symbols = items.map(item => thingSymbol(`${item.value} ${item.label}`));
+  const pictured = columns <= 3 && symbols.every(Boolean);
+  const valueSize = columns === 2 && items.every(item => item.value.length <= 24) ? 62 : 48;
 
   return (
     <div
@@ -91,7 +96,11 @@ export const ComparisonPanel: React.FC<{
                   }}
                 />
               </div>
-              <div style={{ ...onCue(isRevealed), marginTop: 20, fontSize: 48, lineHeight: 1.15, fontWeight: 800, color: lightCard ? "#0f172a" : "#f8fafc" }}>
+              {pictured ? <div data-comparison-picture style={{ height: 190, marginTop: 18, display: "grid", placeItems: "center",
+                color: lightCard ? lightLabelColor : pal.text }}>
+                {React.createElement(symbols[index]!, { size: 160, strokeWidth: 1.4 })}
+              </div> : null}
+              <div style={{ ...onCue(isRevealed), marginTop: 20, fontSize: valueSize, lineHeight: 1.15, fontWeight: 800, color: lightCard ? "#0f172a" : "#f8fafc" }}>
                 {item.value}
               </div>
               {item.detail ? <div style={{ ...onCue(isRevealed), marginTop: 18, fontSize: FONT_SIZE_BODY, lineHeight: 1.3, color: lightCard ? "#334155" : "#cbd5e1" }}>{item.detail}</div> : null}

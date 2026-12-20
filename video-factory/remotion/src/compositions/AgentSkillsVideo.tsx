@@ -10,6 +10,7 @@ import { type PrecomputedElkLayout } from "../elkLayout";
 import { type PrecomputedTerminalRecording } from "../terminalRecording";
 import { validateClaimReferences, type ClaimCatalogEntry, type ContentKind } from "../claimReferences";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, FONT_SIZE_HEADING, SAFE_FRAME, requireTextDensity, lineWindow } from "../theme/tokens";
+import { LeadIn, leadIn } from "../scenes/LeadIn";
 import { MOTION_SCENES, activeVisualBeat, narratedFocus, computeProgressiveReveal, resolveRenderTiming, validateVisualBeats, validateVisualEvidence, findPreviewReceipt,
   type MotionSceneName, type NarrationCue, type VisualBeat, type RenderTiming, type VisualEvidence, type LogoBadge, type EvidenceShotReceipt } from "../visualBeats";
 import { onCue, rowOpacity } from "../waitingRow";
@@ -1569,6 +1570,11 @@ export const SectionVisual: React.FC<{
   const scorecardMode = Boolean(section.metric_cards && section.metric_cards.length >= 2);
   const tableMode = visualHint === "table" && Boolean(section.table_headers?.length && section.table_rows?.length);
   const comparisonMode = visualHint === "comparison" && Boolean(section.comparison_items?.length);
+  // Until the voice reaches a panel's first entry the panel would be an empty frame.
+  const panelEntries = statContrastMode ? 2 : tableMode ? section.table_rows!.length : comparisonMode ? section.comparison_items!.length : 0;
+  const panelReveal = computeProgressiveReveal(focusBeats, sectionStartFrame, "focus_index", panelEntries);
+  const lead = panelReveal.progressive && frame < panelReveal.minFirstFrame
+    ? leadIn(section.text, section.beats, sectionStartFrame, panelReveal.minFirstFrame) : undefined;
   const conceptMode =
     !diagramMode &&
     !hasDiagramAsset &&
@@ -1820,6 +1826,7 @@ export const SectionVisual: React.FC<{
             />
           );
         })() : null}
+        {lead && !activeMotionScene && !stingerMode ? <LeadIn lead={lead} until={panelReveal.minFirstFrame} /> : null}
         {!activeMotionScene && stingerMode && section.stinger_data ? (
           <ChapterStinger
             stinger={section.stinger_data}
@@ -1833,7 +1840,7 @@ export const SectionVisual: React.FC<{
             monoFontFamily={jetBrainsFontFamily}
           />
         ) : null}
-        {!activeMotionScene && !stingerMode && statContrastMode && section.stat_contrast ? (
+        {!activeMotionScene && !stingerMode && !lead && statContrastMode && section.stat_contrast ? (
           <KineticStatContrast
             data={section.stat_contrast}
             accent={theme.accent}
@@ -1908,8 +1915,8 @@ export const SectionVisual: React.FC<{
         {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && scorecardMode && section.metric_cards ? (
           <MetricScorecard items={section.metric_cards} accent={theme.accent} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} monoFontFamily={jetBrainsFontFamily} lightCard={lightCard} />
         ) : null}
-        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && tableMode ? <TablePanel headers={section.table_headers || []} rows={section.table_rows || []} theme={theme} keyPoints={keyPoints} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} /> : null}
-        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && comparisonMode ? <ComparisonPanel items={section.comparison_items || []} theme={theme} keyPoints={keyPoints} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} /> : null}
+        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !lead && tableMode ? <TablePanel headers={section.table_headers || []} rows={section.table_rows || []} theme={theme} keyPoints={keyPoints} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} /> : null}
+        {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && !lead && comparisonMode ? <ComparisonPanel items={section.comparison_items || []} theme={theme} keyPoints={keyPoints} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} /> : null}
         {!activeMotionScene && !stingerMode && !statContrastMode && !quoteWallMode && !scoreboardMode && !metaphorMode && !editorialSplitMode && !benchmarkMode && !leaderboardMode && !scorecardMode && !tableMode && !comparisonMode && !diagramMode && terminalMode ? (
           <TerminalPanel
             commands={commandList}

@@ -176,7 +176,6 @@ export const KineticStatContrast: React.FC<{
               fontWeight: 800,
               fontFamily: monoFontFamily,
               color: lightCard ? "#64748b" : "#94a3b8",
-              textDecoration: rev1 && pop1 > 0.5 ? "line-through" : "none",
               whiteSpace: "nowrap",
             }}
           >

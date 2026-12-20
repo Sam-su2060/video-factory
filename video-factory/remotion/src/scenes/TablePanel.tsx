@@ -33,6 +33,7 @@ export const TablePanel: React.FC<{
     : 0;
   const preview = revealState.progressive && beat?.focal_target?.focus_index === undefined && frame < earliestRowFrame && !beat?.spoken_focus;
   const lightCard = isLightCardTheme(theme);
+  const rowPadding = rows.length <= 2 ? 44 : rows.length === 3 ? 32 : 18;
 
   return (
     <div
@@ -51,7 +52,7 @@ export const TablePanel: React.FC<{
       }}
     >
       <div style={{ padding: "20px 26px", borderBottom: lightCard ? "1px solid #e2e8f0" : `1px solid ${theme.accent}33`, color: lightCard ? "#047857" : theme.accent, fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, letterSpacing: 1.6, textTransform: "uppercase" }}>
-        Summary Comparison
+        At a glance
       </div>
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${columnCount}, 1fr)`, background: lightCard ? "#f1f5f9" : `${theme.accent}1a` }}>
         {headers.map((header) => (
@@ -90,7 +91,7 @@ export const TablePanel: React.FC<{
                           }}
           >
             {headers.map((_, colIndex) => (
-              <div key={`${rowIndex}-${colIndex}`} style={{ ...onCue(isRevealed || preview || colIndex === 0), padding: "18px 20px", fontSize: FONT_SIZE_BODY, lineHeight: 1.25, color: lightCard ? (colIndex === 0 ? "#0f172a" : "#334155") : (colIndex === 0 ? "#f8fafc" : "#cbd5e1"), fontWeight: colIndex === 0 ? 800 : 500, borderRight: lightCard ? "1px solid #e2e8f0" : "1px solid rgba(255,255,255,0.06)", borderTop: lightCard ? "1px solid #e2e8f0" : "1px solid rgba(255,255,255,0.06)" }}>
+              <div key={`${rowIndex}-${colIndex}`} style={{ ...onCue(isRevealed || preview || colIndex === 0), padding: `${rowPadding}px 20px`, fontSize: FONT_SIZE_BODY, lineHeight: 1.25, color: lightCard ? (colIndex === 0 ? "#0f172a" : "#334155") : (colIndex === 0 ? "#f8fafc" : "#cbd5e1"), fontWeight: colIndex === 0 ? 800 : 500, borderRight: lightCard ? "1px solid #e2e8f0" : "1px solid rgba(255,255,255,0.06)", borderTop: lightCard ? "1px solid #e2e8f0" : "1px solid rgba(255,255,255,0.06)" }}>
                 {row[colIndex] || ""}
               </div>
             ))}

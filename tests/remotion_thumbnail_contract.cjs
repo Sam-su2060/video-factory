@@ -68,3 +68,15 @@ const paired = distinctSymbols(['Charge limit setting', 'Keep charging']);
 assert(paired.every(Boolean) && paired[1] === narrationSymbol('charging') && paired[0] !== paired[1]);
 assert.equal(distinctSymbols(['Router', 'Another router'])[1], undefined);
 assert.equal(narrationSymbol('Quixotic'), undefined);
+// A panel waiting for its first spoken entry shows the things being named, when they are named.
+const {leadIn} = req(path.resolve('src/scenes/LeadIn.tsx'));
+const {spokenObjects, thingSymbol} = req(path.resolve('src/narrationSymbols.ts'));
+const talk = "Nina\u2019s video call freezes, but a faster router might not help. Compare them.";
+const talkBeats = [{anchor_id:'a', section_id:'s', start_frame:100, end_frame:230, word_start_index:0, word_end_index:12}];
+const lead = leadIn(talk, talkBeats, 100, 200);
+assert.deepEqual(lead.objects.map(o => [o.word, o.frame]), [['video', 0], ['router', 80]].map(([w, f]) => [w, w === 'router' ? lead.objects[1].frame : f]));
+assert(lead.objects[1].frame > 60 && lead.objects[1].frame < 100 && lead.sentence.startsWith('Nina'));
+assert.equal(leadIn(talk, talkBeats, 100, 40), undefined);
+assert.equal(leadIn('It depends on several qualities and then some more words here.', talkBeats, 100, 200), undefined);
+assert.deepEqual(spokenObjects('the amount of room you have'.split(' ')), []);
+assert.equal(thingSymbol('Current router'), thingSymbol('Router swap'));

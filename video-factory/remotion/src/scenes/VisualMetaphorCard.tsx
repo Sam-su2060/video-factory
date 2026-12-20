@@ -221,7 +221,7 @@ export const VisualMetaphorCard: React.FC<{
               style={{
                 position: "relative",
                 borderRadius: 18,
-                padding: "24px 26px",
+                padding: compact ? "24px 26px" : "56px 32px",
                 background: lightCard ? "#fef2f2" : "rgba(239, 68, 68, 0.12)",
                 border: `2px solid ${secondaryAccent}66`,
                 textAlign: "center",
@@ -230,20 +230,12 @@ export const VisualMetaphorCard: React.FC<{
               <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: secondaryAccent, textTransform: "uppercase", marginBottom: 6 }}>
                 Before
               </div>
-              <div style={{ fontSize: compact ? 30 : 38, fontWeight: 800, color: mutedInk }}>
+              {/* The line belongs to the words, so it stays centred on them at any size. */}
+              <div style={{ position: "relative", display: "inline-block", fontSize: compact ? 34 : 50, fontWeight: 800, color: mutedInk }}>
                 {metaphor.legacy_label}
+                <div style={{ position: "absolute", left: 0, top: "52%", height: 5, borderRadius: 999, background: secondaryAccent,
+                  width: `${Math.round(strike * 100)}%` }} />
               </div>
-              <div
-                style={{
-                  position: "absolute",
-                  left: "10%",
-                  top: "54%",
-                  height: 6,
-                  borderRadius: 999,
-                  background: secondaryAccent,
-                  width: `${Math.round(strike * 80)}%`,
-                }}
-              />
             </div>
             <div style={{ fontSize: 40, fontWeight: 900, color: accent, textAlign: "center" }}>
               {compact ? "↓" : "→"}
@@ -253,7 +245,7 @@ export const VisualMetaphorCard: React.FC<{
               data-revealed="true"
               style={{
                 borderRadius: 18,
-                padding: "24px 26px",
+                padding: compact ? "24px 26px" : "56px 32px",
                 background: lightCard ? "#ecfdf5" : `${accent}20`,
                 border: `2.5px solid ${accent}`,
                 textAlign: "center",
@@ -262,7 +254,7 @@ export const VisualMetaphorCard: React.FC<{
               <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, color: accent, textTransform: "uppercase", marginBottom: 6 }}>
                 Now
               </div>
-              <div style={{ fontSize: compact ? 30 : 38, fontWeight: 900, color: ink, fontFamily: serifFontFamily, fontStyle: "italic" }}>
+              <div style={{ fontSize: compact ? 34 : 54, fontWeight: 900, color: ink, fontFamily: serifFontFamily, fontStyle: "italic" }}>
                 {metaphor.modern_label}
               </div>
             </div>
