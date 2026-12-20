@@ -164,4 +164,4 @@ Each writer produced the source summary, blueprint and script for three archived
 - **Reviewer.** All eight configurations caught all 62 planted errors with no false alarms. Flash stays as reviewer at about $0.002 per review because it comes from a different maker than Sol. The planted errors were clear ones, so this does not prove subtle cases.
 - `VIDEO_FACTORY_DECISION_MODEL` keeps the 15-second decision call on Flash, since Sol has no `minimal` effort. Script repair now uses `low`. The writer timeout is 180s.
 
-**Deployment also needs:** the updated `video-factory.service`, the n8n Production workflow (new dropdown entries), and the saved Studio default, which is still Hydrogen at high effort and overrides the server default.
+**Deployed 20 December** as `b81c9aad39ba646053ddfcfb`, with the updated service unit, n8n Production form and saved Studio default. The four-video pilot is still to do.

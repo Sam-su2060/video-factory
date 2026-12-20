@@ -1,6 +1,11 @@
 # Video Factory Optimization — Session Handoff
 
-**2026-12-20 — Cause analysis and [fix plan](docs/superpowers/plans/2026-12-20-verified-corrections.md) for `job_363183b0` (`td-adb3e4`).** Read-only replay plus local Kokoro tests. Steps 1 to 6 are implemented locally (`td-e013fd`), not deployed. Deployment also needs the updated `video-factory.service`, which sets the $0.10 correction limit and list prices.
+**2026-12-20 — Live `b81c9aad39ba646053ddfcfb` from `c6a31a0` (`td-e013fd`).** Same image and dependency locks. Kokoro unchanged. No video has been generated on this release yet.
+
+- Old unit, Studio defaults and n8n Production workflow are in root-only `/var/lib/video-factory/backups/pre-sol-20261220-180722/`. The workflow copy contains the live token.
+- Rollback: restore that `video-factory.service`, reload systemd, then `sudo env ROLLBACK=1 bash scripts/deploy_video_factory_overrides.sh`. Also set the saved Studio writing model back, since the old release has no price for Sol and refuses its repairs.
+
+**2026-12-20 — Cause analysis and [fix plan](docs/superpowers/plans/2026-12-20-verified-corrections.md) for `job_363183b0` (`td-adb3e4`).** Read-only replay plus local Kokoro tests. Steps 1 to 6 are live (`td-e013fd`).
 
 - Writer: `openai/gpt-6.2-sol` at medium effort. The comparison table and deployment needs are in the plan. The saved Studio default overrides the server default.
 - Diagrams: `src/diagramText.ts` and `scripts/precompute-elk-layout.mjs` must use the same width rule and `dm-sans-bold-widths.json`. A mismatch silently drops the computed layout. The operator confirmed the repaired “fifteen” by ear.
