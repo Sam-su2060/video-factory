@@ -1,6 +1,6 @@
 # Video Factory Optimization — Session Handoff
 
-**2026-12-20 — Staged, not active: `b5123cb5e20b447327a20ef9` from `e53f614` (`td-e013fd`).** It holds fixes from the tap-to-pay remake. Activation needs operator approval: `sudo -n env RELEASE=/var/lib/video-factory/releases/b5123cb5e20b447327a20ef9 bash scripts/deploy_video_factory_overrides.sh`. Full suite OK (13 skipped).
+**2026-12-20 — Live `b5123cb5e20b447327a20ef9` from `e53f614` (`td-e013fd`).** Operator approved it. It holds fixes from the tap-to-pay remake. Previous release `2ff15b832a33fcdaac6499cf`; snapshot `/var/lib/video-factory/backups/20261220-214821-255107`; roll back with `ROLLBACK=1 sudo -E bash scripts/deploy_video_factory_overrides.sh`. All six services were active, and the factory and bridge health checks were ok. Full suite OK (13 skipped).
 
 - **Tap-to-pay remake `job_0252963a` on `2ff15b832a33fcdaac6499cf`.** 179.0 s for a 180 s target. The opening picture worked: the thumbnail photo plays first and fades into section 1, and the thumbnail reuses it. The example opens with "Say you tap…". There were no names. The concept frames were a timer ring, a hexagon and a gauge. Cost was about $0.19 for text plus the picture. One review reason: `fast_section` on s1.
 - **Pace settled too slow.** Takes were 1.0 at 201.8 and 0.793 at 152.6 words/min. 152.6 was accepted because it was inside 152 to 172 and the length was on target. Takes now settle only at 156 or faster (`SETTLED_SLOWEST`).
