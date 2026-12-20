@@ -3458,6 +3458,7 @@ def _distill_research(
         "verbatim excerpt of 16-1200 characters from each snapshot. Do not invent URLs, "
         "IDs, quotations, or facts. Keep distinct supports for independent sources. "
         "Every number, unit and model version in a claim must appear in its exact excerpts. "
+        "Preserve the counted object and qualifiers such as new, up to and at least. Keep additions separate from totals. "
         "Include the version in a quoted passage when available. Otherwise omit it from the claim. "
         "Keep excerpts focused and exclude unrelated numbers, links and lists. "
         "Repository publication metadata identifies a project publisher and historical revision, "

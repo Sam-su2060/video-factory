@@ -45,6 +45,16 @@ class FinalTextReportTest(unittest.TestCase):
         script["sections"][0]["text"] = "Other-Live-1.2 can guide a repair."
         self.assertEqual(build_final_text_report(script, prepared, claims)["status"], "fail")
 
+    def test_count_subject_and_bound_cannot_be_swapped_or_dropped(self):
+        from video_factory.stages.critic import unsupported_claim_numbers
+        support = [{"excerpt": "Up to 20 ms. We added 15 new voices, for a total of 41 unique voices across 11 languages."}]
+        for claim in ("20 ms", "at least 20 ms", "41 new voices", "11 voices", "15 languages"):
+            self.assertTrue(unsupported_claim_numbers(claim, support), claim)
+        self.assertFalse(unsupported_claim_numbers("Up to 20 milliseconds. 15 new voices, 41 voices in 11 languages.", support))
+        script, prepared, claims = fixture("15 new voices bring the total to 41 voices.")
+        script["sections"][0]["text"] = "41 new voices bring the total to 15 voices."
+        self.assertEqual("fail", build_final_text_report(script, prepared, claims)["surfaces"][0]["numeric_status"])
+
     def test_captions_match_prepared_speech_across_wraps_and_cue_boundaries(self):
         script, prepared, claims = fixture()
         props = dict(script, captions_enabled=True, caption_cues=[{"text":"The timeout"}, {"text":"is 5\nseconds."}])

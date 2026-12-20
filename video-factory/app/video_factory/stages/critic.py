@@ -17,7 +17,7 @@ from ..providers.tts import SpeechContractError, validate_prepared_spoken_sectio
 from .narration import duration_checks
 
 SCHEMA_VERSION = 1
-CHECKER_VERSION = "final-text-v4"
+CHECKER_VERSION = "final-text-v5"
 VISIBLE_FIELDS = ("section_title", "key_points", "code", "config_snippet", "command_list",
                   "table_headers", "table_rows", "comparison_items", "diagram_nodes", "diagram_edges", "beats", "logo_row",
                   "benchmark_chart", "leaderboard_items", "metric_cards", "editorial_clipping",
@@ -71,7 +71,15 @@ def _normalize_spoken_decimals(text):
     return _SPOKEN_DECIMAL_RE.sub(_replace, text)
 
 
-def numeric_tokens(text):
+_BOUND = re.compile(r"\b(up to|at most|at least|more than|less than|fewer than|over|under|about|approximately)\s*$", re.I)
+_COUNT = re.compile(
+    r"\s+(?:(new|additional|unique|total)\s+)?"
+    r"(voices?|languages?|users?|requests?|workers?|files?|devices?|tokens?|nodes?|cores?|samples?|tasks?|parameters?)\b",
+    re.I,
+)
+
+
+def numeric_tokens(text, *, bind_context=False):
     # URLs and chapter timecodes are provenance/timing, not quantities. Chapter
     # titles and all other digits (including versions/code) are still inspected.
     text = re.sub(r"https?://\S+", " ", text)
@@ -88,7 +96,18 @@ def numeric_tokens(text):
         currency = text[:match.start()].rstrip()[-1:]
         if currency in {"$", "€", "£"}:
             unit = currency + (" " + unit if unit else "")
-        tokens.append(number + (" " + unit if unit else ""))
+        token = number + (" " + unit if unit else "")
+        if bind_context:
+            bound = _BOUND.search(text[:match.start()])
+            if bound:
+                token = bound[1].casefold() + " " + token
+            # A count can also be shown alone on a card. When a noun is present,
+            # require evidence for that role, including additions versus totals.
+            count = _COUNT.match(text, match.end())
+            if count and not unit:
+                modifier = "new " if (count[1] or "").casefold() in ("new", "additional") else ""
+                tokens.append(token + " " + modifier + count[2].casefold().rstrip("s"))
+        tokens.append(token)
     return sorted(set(tokens))
 
 
@@ -102,11 +121,15 @@ def _model_versions(text):
     return {m.casefold() for m in _MODEL_VERSION.findall(re.sub(r"https?://\S+", " ", text))}
 
 
+def numeric_facts(text):
+    """Bind common explicit qualifiers and model names without changing display tokens."""
+    return set(numeric_tokens(text, bind_context=True)) | _model_versions(text)
+
+
 def unsupported_claim_numbers(text, supports):
     """Numbers, including model versions, must occur in the actual cited excerpts."""
-    supported = {token for support in supports for token in numeric_tokens(support["excerpt"])}
-    versions = {v for support in supports for v in _model_versions(support["excerpt"])}
-    return sorted((set(numeric_tokens(text)) - supported) | (_model_versions(text) - versions))
+    supported = {token for support in supports for token in numeric_facts(support["excerpt"])}
+    return sorted(numeric_facts(text) - supported)
 
 
 def _strings(value, path):
@@ -168,10 +191,9 @@ def build_final_text_report(
 
     def surface(path, text, ids, kind):
         literal_payload = bool(re.search(r"\.(?:code|config_snippet|command_list)(?:\[|$)", path))
-        allowed = set(token for cid in ids if cid in by_id for token in numeric_tokens(by_id[cid]["text"]))
+        allowed = {token for cid in ids if cid in by_id for token in numeric_facts(by_id[cid]["text"])}
         numbers = numeric_tokens(text)
-        versions = {v for cid in ids if cid in by_id for v in _model_versions(by_id[cid]["text"])}
-        unmatched = sorted((set(numbers) - allowed) | (_model_versions(text) - versions))
+        unmatched = sorted(numeric_facts(text) - allowed)
         numeric_status = "fail" if unmatched else "pass" if numbers else "not_run"
         references = "pass" if ids and all(cid in by_id for cid in ids) else "fail" if kind == "factual" else "unknown"
         surfaces.append({"path": path, "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
@@ -388,7 +410,7 @@ def build_final_text_report(
             "narration_policy": narration_policy,
             "checks": checks, "surfaces": surfaces,
             "limitations": ["Numeric membership is not entailment, polarity, entity or unit-conversion verification",
-                             "Only digit quantities and English zero through nineteen are extracted; no complete numeric-language coverage",
+                             "Bound and count checks cover common English phrases only. Other than decimals, words above nineteen are not normalized.",
                              "Literal payload numbers are checked lexically, not validated AMIs, versions or deployable defaults",
                              "Classification is a declaration, never proof that allegations are hypothetical",
                              "Command diagnostics detect only known placeholder names; no execution, tool or flag verification",

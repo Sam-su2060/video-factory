@@ -192,6 +192,17 @@ class ThumbnailDirectionTest(unittest.TestCase):
         for hook in ("NO LAG", "0ms delay", "100% PRIVATE", "10X faster"):
             self.assertNotEqual(hook, ground_thumbnail_copy({"thumbnail_text": hook}, comp)["thumbnail_text"])
 
+    def test_thumbnail_preserves_the_product_and_count_qualifiers(self):
+        from video_factory.seo import ground_thumbnail_copy
+        composition = {"title": "A live demo", "sections": self.sections, "claim_catalog": [
+            {"claim_id": "c", "text": "Model-Live-1.2 adds 15 new voices for a total of 41 voices in 11 languages."}]}
+        for bad in ("OTHER-1.2", "MODEL-LIVE-1.20", "41 NEW VOICES", "11 VOICES", "15 LANGUAGES"):
+            safe = ground_thumbnail_copy({"thumbnail_text": bad, "thumbnail_banner": bad}, composition)
+            self.assertNotEqual(bad, safe["thumbnail_text"])
+            self.assertNotIn("thumbnail_banner", safe)
+        for good in ("MODEL‑LIVE‑1.2", "15 NEW VOICES", "41 VOICES", "11 LANGUAGES"):
+            self.assertEqual(good, ground_thumbnail_copy({"thumbnail_text": good}, composition)["thumbnail_text"])
+
     def test_legacy_model_names_do_not_allow_new_versions_or_numeric_promises(self):
         from video_factory.seo import ground_thumbnail_copy
         legacy = {"title": "Model-Live-1.2 camera setup"}
