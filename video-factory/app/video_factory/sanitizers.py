@@ -34,7 +34,7 @@ def normalize_key_points(value: Any) -> list[str]:
 
 _FILLER_OPENERS_RE = re.compile(
     r"^(?:Exactly|Absolutely|Sure|Alright|Well|Great|Right|So|Now|Next|Then|Finally|Furthermore|Moreover|Ultimately|OK|Okay|Indeed|Certainly|Of course|Definitely)"
-    r"[,\.!\s]*",
+    r"\b[,\.!\s]*",  # Whole words only: "Some" must not lose its "So".
     re.IGNORECASE,
 )
 

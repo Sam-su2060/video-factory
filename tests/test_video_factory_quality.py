@@ -1120,5 +1120,12 @@ class HighValueOverridesTest(unittest.TestCase):
             self.assertEqual(422, ctx.exception.status_code)
 
 
+class FillerOpenerTest(unittest.TestCase):
+    def test_only_whole_filler_words_are_removed(self):
+        server = load_server_module()
+        self.assertEqual("Some scanners check redirects.", server._sanitize_tts_text("Some scanners check redirects."))
+        self.assertEqual("Nowadays most codes work.", server._sanitize_tts_text("Nowadays most codes work."))
+        self.assertEqual("The code is safe.", server._sanitize_tts_text("So, the code is safe."))
+
 if __name__ == "__main__":
     unittest.main()
