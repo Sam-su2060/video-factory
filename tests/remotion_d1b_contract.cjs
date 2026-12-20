@@ -264,7 +264,9 @@ if(data.check === 'explainer') {
       assert(turn.includes('data-node-id="1" data-focused="true" data-revealed="true"'));
       assert(turn.includes('data-link-from="0" data-link-to="1"'));
       assert(turn.includes('data-link-from="1" data-link-to="0"'));
-      assert(!turn.includes('lookup') && !turn.includes('Cache'));
+      // A later step shows its name, dimmed. Its link and highlight wait for the voice.
+      assert(!turn.includes('lookup') && !turn.includes('data-link-to="2"'));
+      assert(turn.includes('data-node-id="2" data-focused="false" data-revealed="false"') && turn.includes('Cache'));
       const branch = at(network,60);
       assert(branch.includes('data-link-from="0" data-link-to="2"') && branch.includes('lookup'));
       assert(!branch.includes('data-link-from="1" data-link-to="2"'));

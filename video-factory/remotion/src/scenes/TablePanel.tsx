@@ -4,6 +4,7 @@ import { InsightList } from "../components/InsightList";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, requireTextDensity } from "../theme/tokens";
 import { isLightCardTheme, SEMANTIC_CARD_PALETTE, type VideoTheme } from "../theme/videoThemes";
 import { computeProgressiveReveal, type VisualBeat } from "../visualBeats";
+import { onCue, rowOpacity } from "../waitingRow";
 
 export const TablePanel: React.FC<{
   headers: string[];
@@ -30,7 +31,7 @@ export const TablePanel: React.FC<{
   const earliestRowFrame = revealState.progressive && revealState.firstFrameByIndex.size > 0
     ? Math.min(...Array.from(revealState.firstFrameByIndex.values()))
     : 0;
-  const isTableOverview = revealState.progressive && beat?.focal_target?.focus_index === undefined && frame < earliestRowFrame;
+  const preview = revealState.progressive && beat?.focal_target?.focus_index === undefined && frame < earliestRowFrame && !beat?.spoken_focus;
   const lightCard = isLightCardTheme(theme);
 
   return (
@@ -85,12 +86,11 @@ export const TablePanel: React.FC<{
                     : "rgba(15,23,42,0.68)",
               borderLeft: `4px solid ${lightCard ? (isFocused ? theme.accent : "#cbd5e1") : (isFocused ? pal.border : `${pal.border}88`)}`,
               boxShadow: isFocused && !lightCard ? `inset 0 0 24px ${pal.glow}` : undefined,
-              opacity: isRevealed ? reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66) : isTableOverview && !beat?.spoken_focus ? 0.58 : 0,
-              transform: revealState.progressive ? `translateY(${interpolate(reveal, [0, 1], [12, 0])}px)` : undefined,
-            }}
+              opacity: rowOpacity(revealState, isRevealed, reveal, beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66),
+                          }}
           >
             {headers.map((_, colIndex) => (
-              <div key={`${rowIndex}-${colIndex}`} style={{ padding: "18px 20px", fontSize: FONT_SIZE_BODY, lineHeight: 1.25, color: lightCard ? (colIndex === 0 ? "#0f172a" : "#334155") : (colIndex === 0 ? "#f8fafc" : "#cbd5e1"), fontWeight: colIndex === 0 ? 800 : 500, borderRight: lightCard ? "1px solid #e2e8f0" : "1px solid rgba(255,255,255,0.06)", borderTop: lightCard ? "1px solid #e2e8f0" : "1px solid rgba(255,255,255,0.06)" }}>
+              <div key={`${rowIndex}-${colIndex}`} style={{ ...onCue(isRevealed || preview || colIndex === 0), padding: "18px 20px", fontSize: FONT_SIZE_BODY, lineHeight: 1.25, color: lightCard ? (colIndex === 0 ? "#0f172a" : "#334155") : (colIndex === 0 ? "#f8fafc" : "#cbd5e1"), fontWeight: colIndex === 0 ? 800 : 500, borderRight: lightCard ? "1px solid #e2e8f0" : "1px solid rgba(255,255,255,0.06)", borderTop: lightCard ? "1px solid #e2e8f0" : "1px solid rgba(255,255,255,0.06)" }}>
                 {row[colIndex] || ""}
               </div>
             ))}

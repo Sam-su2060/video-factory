@@ -101,11 +101,15 @@ Model quality is untested until the approved pilot. The tests use fixed replies.
 
 ### 5. Fix charts and empty scenes
 
-- [ ] Add an optional maximum to chart data and fill it from “N out of M”. Keep the largest-value scale when no maximum is stated.
-- [ ] Show labels and empty tracks from the first frame. Only the bar and its value wait for the cue.
-- [ ] Add a render check that fails when a section's main visual is blank for more than two seconds.
+- [x] Add an optional maximum to chart data and fill it from “N out of M”. Keep the largest-value scale when no maximum is stated.
+- [x] Show labels and empty tracks from the first frame. Only the bar and its value wait for the cue.
+- [x] Add a render check that fails when a section's main visual is blank for more than two seconds.
 
 **Done when** 4 out of 5 fills 80% in both formats, and the blank check fails on the archived job and passes on the replay.
+
+**Result, 20 December.** 4 out of 5 fills 80% in both formats and in the thumbnail. With the previous panels the check reports 8.5s of empty chart in section five and 3.5s of nearly invisible diagram in section four. It reports nothing on the replay. The same fault existed in seven other panels, so all of them now share one rule: names show dimmed from the first frame, while values, links and highlights wait for the voice. Leaderboards show only the rank before the cue. Vertical diagrams used to hide later step names and now follow the same rule.
+
+A blank scene is reported in `av_review.json` and marks the video “Needs review”. It does not stop the render.
 
 ### 6. Say plainly when a video is not ready
 

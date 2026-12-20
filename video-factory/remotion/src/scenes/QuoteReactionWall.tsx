@@ -2,6 +2,7 @@ import React from "react";
 import { interpolate, useCurrentFrame } from "remotion";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, requireTextDensity } from "../theme/tokens";
 import { computeProgressiveReveal, type VisualBeat } from "../visualBeats";
+import { onCue, rowOpacity } from "../waitingRow";
 
 export type QuoteReactionItem = {
   quote: string;
@@ -108,8 +109,8 @@ export const QuoteReactionWall: React.FC<{
                 : lightCard
                   ? "0 18px 40px rgba(0, 0, 0, 0.18)"
                   : "0 18px 42px rgba(0, 0, 0, 0.45)",
-              opacity: isRevealed ? reveal * (isDimmed ? 0.58 : 1) : 0,
-              transform: `translateY(${interpolate(reveal, [0, 1], [16, 0])}px)`,
+              opacity: rowOpacity(revealState, isRevealed, reveal, isDimmed ? 0.58 : 1),
+              transform: revealState.progressive ? undefined : `translateY(${interpolate(reveal, [0, 1], [16, 0])}px)`,
               display: "flex",
               flexDirection: "column",
               justifyContent: "space-between",
@@ -131,6 +132,7 @@ export const QuoteReactionWall: React.FC<{
               </div>
               <div
                 style={{
+                  ...onCue(isRevealed),
                   fontSize: visible.length === 1 && !compact ? 36 : compact ? FONT_SIZE_SECONDARY : 28,
                   lineHeight: 1.38,
                   fontWeight: 500,

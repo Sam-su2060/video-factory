@@ -82,6 +82,7 @@ from .stages.semantic import (
     prepare_meaning_packet, validate_meaning_response,
 )
 from .stages.spend import CorrectionSpend
+from .stages.chart_scale import stated_maximum
 from .stages.demonstration import attach_opening_demonstration, device_demo_frames
 from .stages.takes import NORMAL_WPS, PART_PAUSE_SECONDS, START_FACTOR, own_take_parts, pace_decision
 from .stages.precompute import precompute_shiki_tokens_for_sections, precompute_elk_layouts_for_sections
@@ -4030,6 +4031,10 @@ def _build_composition_section_payload(
         metaphor = _sanitize_metaphor(sec_data.pop("metaphor"))
         if metaphor:
             sec_data["metaphor"] = metaphor
+    if sec_data.get("benchmark_chart"):
+        maximum = stated_maximum(sec_data["benchmark_chart"], section.get("text"))
+        if maximum:
+            sec_data["benchmark_chart"] = {**sec_data["benchmark_chart"], "max_value": maximum}
     for key, choices in (("layout_variant", ("split-signals", "spotlight-grid", "step-timeline")),
                          ("diagram_mode", ("animated_graph", "static_asset"))):
         value = str(section.get(key, "")).strip().lower()
@@ -6159,10 +6164,11 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 "review" if "review" in speech_checks else
                 "unmeasured" if not speech_checks or "unmeasured" in speech_checks else
                 "no_discrepancy" if "no_discrepancy" in speech_checks else "not_applicable")
-            if (VERIFIER_ENABLED and VERIFIER_SSR_ENABLED and not _is_mock_callable(run_command)
-                    and any(s.get("narration_cues") or s.get("cable_demo") for s in composition_data["sections"])):
+            probe_expected = any(s.get("narration_cues") or s.get("cable_demo") or s.get("device_demo")
+                                 for s in composition_data["sections"])
+            if VERIFIER_ENABLED and VERIFIER_SSR_ENABLED and not _is_mock_callable(run_command) and probe_expected:
                 probe = run_ssr_contract_check(composition_data, remotion_dir=REMOTION_DIR)
-                av_review["cue_review"] = {k: probe[k] for k in ("ssr_status", "cues_checked", "cues_unmeasured", "demonstration_checks") if k in probe}
+                av_review["cue_review"] = {k: probe[k] for k in ("ssr_status", "cues_checked", "cues_unmeasured", "demonstration_checks", "blank_visuals") if k in probe}
                 for finding in probe["anomalies"]:
                     if finding["code"] in ("cue_not_visible", "demonstration_not_visible"):
                         av_review["errors"].append(f"{finding['section_id']}/{finding['code']}")

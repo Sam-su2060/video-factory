@@ -21,6 +21,7 @@ import urllib.error
 import urllib.request
 
 from .creative_history import choose_novel_thumbnail_layout
+from .chart_scale import stated_maximum
 from .demonstration import SUBJECTS
 
 THUMBNAIL_MODES = (
@@ -551,11 +552,12 @@ def extract_thumbnail_hero_data(
             except (TypeError, ValueError):
                 vals.append(0.0)
         max_v = max(vals) if vals and max(vals) > 0 else 1.0
+        stated = stated_maximum(bench, b_sec.get("text"))
         items_out = []
         for idx, (it, val) in enumerate(zip(raw_items, vals)):
             lbl = _ascii_clean_label(it.get("label") or f"Model {idx + 1}", 24)
             disp = _ascii_clean_label(it.get("display_value") or f"{val:g}", 20)
-            ratio = round(max(0.24, min(0.96, (val / max_v) * 0.94)), 3)
+            ratio = round(max(0.24, min(0.96, val / stated if stated else (val / max_v) * 0.94)), 3)
             items_out.append({
                 "label": lbl,
                 "display_value": disp,

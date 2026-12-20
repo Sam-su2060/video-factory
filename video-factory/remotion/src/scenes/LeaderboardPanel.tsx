@@ -2,6 +2,7 @@ import React from "react";
 import { interpolate, useCurrentFrame } from "remotion";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, requireTextDensity } from "../theme/tokens";
 import { computeProgressiveReveal, type VisualBeat } from "../visualBeats";
+import { onCue, rowOpacity } from "../waitingRow";
 
 export type LeaderboardItem = {
   rank: number;
@@ -92,24 +93,24 @@ export const LeaderboardPanel: React.FC<{
                 background: rowBg,
                 border: rowBorder,
                 boxShadow: isHero && !lightCard ? `0 0 24px ${accent}30` : "none",
-                opacity: isRevealed ? reveal * (dimmed ? 0.58 : 1) : beat?.spoken_focus ? 0 : 0.22,
-                transform: `translateY(${isRevealed ? interpolate(reveal, [0, 1], [12, 0]) : 4}px)`,
+                opacity: rowOpacity(revealState, isRevealed, reveal, dimmed ? 0.58 : 1),
+                transform: revealState.progressive ? undefined : `translateY(${interpolate(reveal, [0, 1], [12, 0])}px)`,
               }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: 18, minWidth: 0 }}>
                 <span style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, color: lightCard ? (isHero ? accent : "#64748b") : (isHero ? "#93c5fd" : "#94a3b8"), fontFamily: monoFontFamily, flexShrink: 0 }}>
                   #{item.rank}
                 </span>
-                <span style={{ fontSize: FONT_SIZE_BODY, fontWeight: isHero ? 700 : 500, color: lightCard ? "#0f172a" : (isHero ? "#ffffff" : "#e2e8f0") }}>
+                <span style={{ ...onCue(isRevealed), fontSize: FONT_SIZE_BODY, fontWeight: isHero ? 700 : 500, color: lightCard ? "#0f172a" : (isHero ? "#ffffff" : "#e2e8f0") }}>
                   {item.name}
                 </span>
                 {item.tag ? (
-                  <span style={{ fontSize: FONT_SIZE_SECONDARY, color: lightCard ? "#475569" : "#94a3b8" }}>
+                  <span style={{ ...onCue(isRevealed), fontSize: FONT_SIZE_SECONDARY, color: lightCard ? "#475569" : "#94a3b8" }}>
                     {item.tag}
                   </span>
                 ) : null}
               </div>
-              <span style={{ fontSize: FONT_SIZE_BODY, fontWeight: 800, color: lightCard ? (isHero ? "#1e40af" : "#334155") : (isHero ? "#ffffff" : "#cbd5e1"), fontFamily: monoFontFamily, flexShrink: 0 }}>
+              <span style={{ ...onCue(isRevealed), fontSize: FONT_SIZE_BODY, fontWeight: 800, color: lightCard ? (isHero ? "#1e40af" : "#334155") : (isHero ? "#ffffff" : "#cbd5e1"), fontFamily: monoFontFamily, flexShrink: 0 }}>
                 {item.score}
               </span>
             </div>

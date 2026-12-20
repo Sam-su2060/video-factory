@@ -25,6 +25,7 @@ import {
   validateVisualBeats,
   validateVisualEvidence,
 } from "../visualBeats";
+import { onCue, rowOpacity } from "../waitingRow";
 import {
   getAgentSkillsDurationInFrames,
   getTheme,
@@ -508,7 +509,7 @@ export const ShortsSectionVisual: React.FC<{
                     data-focused={isFocused ? "true" : "false"}
                     data-revealed={visible(idx) ? "true" : "false"}
                     style={{
-                      visibility: visible(idx) ? "visible" : "hidden",
+                      opacity: rowOpacity(reveal, visible(idx), 1),
                       borderRadius: 20,
                       padding: "20px 24px",
                       background: cardBg,
@@ -521,11 +522,11 @@ export const ShortsSectionVisual: React.FC<{
                     <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, color: theme.accent, textTransform: "uppercase" }}>
                       {item.label}
                     </div>
-                    <div style={{ fontSize: 38, fontWeight: 900, color: ink, marginTop: 4 }}>
+                    <div style={{ ...onCue(visible(idx)), fontSize: 38, fontWeight: 900, color: ink, marginTop: 4 }}>
                       {item.value}
                     </div>
                     {item.detail ? (
-                      <div style={{ fontSize: FONT_SIZE_SECONDARY, color: mutedInk, marginTop: 4 }}>
+                      <div style={{ ...onCue(visible(idx)), fontSize: FONT_SIZE_SECONDARY, color: mutedInk, marginTop: 4 }}>
                         {item.detail}
                       </div>
                     ) : null}
@@ -557,7 +558,7 @@ export const ShortsSectionVisual: React.FC<{
                     data-focused={isFocused ? "true" : "false"}
                     data-revealed={visible(rIdx) ? "true" : "false"}
                     style={{
-                      visibility: visible(rIdx) ? "visible" : "hidden",
+                      opacity: rowOpacity(reveal, visible(rIdx), 1),
                       borderRadius: 14,
                       padding: "14px 16px",
                       background: lightCard ? "#f8fafc" : "rgba(15, 23, 42, 0.72)",
@@ -570,7 +571,7 @@ export const ShortsSectionVisual: React.FC<{
                     }}
                   >
                     <span style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, color: ink, minWidth: 0, overflowWrap: "break-word" }}>{row[0] || ""}</span>
-                    <span style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: theme.accent, minWidth: 0, textAlign: "right", overflowWrap: "break-word" }}>{row.slice(1).join(" · ")}</span>
+                    <span style={{ ...onCue(visible(rIdx)), fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: theme.accent, minWidth: 0, textAlign: "right", overflowWrap: "break-word" }}>{row.slice(1).join(" · ")}</span>
                   </div>
                 );
               })}
@@ -600,7 +601,7 @@ export const ShortsSectionVisual: React.FC<{
                     data-focused={isFocused ? "true" : "false"}
                     data-revealed={visible(idx) ? "true" : "false"}
                     style={{
-                      visibility: visible(idx) ? "visible" : "hidden",
+                      opacity: rowOpacity(reveal, visible(idx), 1),
                       borderRadius: 20,
                       padding: "20px 24px",
                       background: cardBg,
@@ -630,7 +631,7 @@ export const ShortsSectionVisual: React.FC<{
                     >
                       0{idx + 1}
                     </div>
-                    <div style={{ fontSize: FONT_SIZE_BODY, fontWeight: 700, color: ink, lineHeight: 1.25, minWidth: 0, overflowWrap: "break-word" }}>
+                    <div style={{ ...onCue(visible(idx)), fontSize: FONT_SIZE_BODY, fontWeight: 700, color: ink, lineHeight: 1.25, minWidth: 0, overflowWrap: "break-word" }}>
                       {point}
                     </div>
                   </div>

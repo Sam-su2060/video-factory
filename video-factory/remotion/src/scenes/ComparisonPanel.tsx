@@ -4,6 +4,7 @@ import { InsightList } from "../components/InsightList";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, requireTextDensity } from "../theme/tokens";
 import { isLightCardTheme, SEMANTIC_CARD_PALETTE, type VideoTheme } from "../theme/videoThemes";
 import { computeProgressiveReveal, type VisualBeat } from "../visualBeats";
+import { onCue, rowOpacity } from "../waitingRow";
 
 export const ComparisonPanel: React.FC<{
   items: Array<{ label: string; value: string; detail?: string }>;
@@ -71,8 +72,8 @@ export const ComparisonPanel: React.FC<{
                 boxShadow: lightCard
                   ? (isFocused ? "0 14px 28px rgba(37, 99, 235, 0.14)" : "0 8px 18px rgba(15, 23, 42, 0.06)")
                   : isFocused ? `0 0 30px ${pal.glow}` : "0 14px 28px rgba(0,0,0,0.35)",
-                opacity: isRevealed ? reveal * (beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66) : beat?.spoken_focus ? 0 : 0.22,
-                transform: `translateY(${isRevealed ? interpolate(reveal, [0, 1], [18, 0]) : 4}px)`,
+                opacity: rowOpacity(revealState, isRevealed, reveal, beat?.focal_target?.focus_index === undefined || isFocused ? 1 : .66),
+                transform: revealState.progressive ? undefined : `translateY(${interpolate(reveal, [0, 1], [18, 0])}px)`,
                 display: "flex",
                 flexDirection: "column",
               }}
@@ -90,10 +91,10 @@ export const ComparisonPanel: React.FC<{
                   }}
                 />
               </div>
-              <div style={{ marginTop: 20, fontSize: 48, lineHeight: 1.15, fontWeight: 800, color: lightCard ? "#0f172a" : "#f8fafc" }}>
+              <div style={{ ...onCue(isRevealed), marginTop: 20, fontSize: 48, lineHeight: 1.15, fontWeight: 800, color: lightCard ? "#0f172a" : "#f8fafc" }}>
                 {item.value}
               </div>
-              {item.detail ? <div style={{ marginTop: 18, fontSize: FONT_SIZE_BODY, lineHeight: 1.3, color: lightCard ? "#334155" : "#cbd5e1" }}>{item.detail}</div> : null}
+              {item.detail ? <div style={{ ...onCue(isRevealed), marginTop: 18, fontSize: FONT_SIZE_BODY, lineHeight: 1.3, color: lightCard ? "#334155" : "#cbd5e1" }}>{item.detail}</div> : null}
             </div>
           );
         })}

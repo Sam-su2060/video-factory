@@ -549,6 +549,7 @@ def run_ssr_contract_check(
         "cues_checked": int(parsed.get("cues_checked") or 0),
         "demonstration_checks": int(parsed.get("demonstration_checks") or 0),
         "cues_unmeasured": int(parsed.get("cues_unmeasured") or 0),
+        "blank_visuals": parsed.get("blank_visuals") if isinstance(parsed.get("blank_visuals"), list) else [],
         "anomalies": parsed.get("anomalies") if isinstance(parsed.get("anomalies"), list) else [],
     }
 

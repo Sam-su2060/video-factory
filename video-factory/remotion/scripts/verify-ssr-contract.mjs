@@ -118,6 +118,15 @@ function cueVisible(html, cue, section) {
   return target.includes('data-focused="true"') && !target.includes('data-revealed="false"');
 }
 
+// Rows wait for their spoken cue. Until one shows, a data panel is an empty card.
+// These scenes draw their own picture around the rows.
+const SELF_ILLUSTRATED = /data-scene="(?:narrated-concept|document-highlight-split|scoreboard-tracker|kinetic-stat-contrast|chapter-stinger|quote-card|kinetic-stat|evidence-shot)"|data-device-demo|data-cable-state/;
+function isBlank(html) {
+  const rows = html.match(/<[^>]+data-revealed="(?:true|false)"[^>]*>/g) ?? [];
+  return rows.length > 0 && !SELF_ILLUSTRATED.test(html)
+    && rows.every((row) => row.includes("visibility:hidden") || Number(/[;"]opacity:([\d.]+)/.exec(row)?.[1] ?? 1) < 0.3);
+}
+
 function main() {
   const props = parseProps();
   const isShort = String(props.aspect_ratio || "").trim() === "9:16";
@@ -194,6 +203,7 @@ function main() {
     paletteKey === "studio-cobalt";
 
   const anomalies = [];
+  const blankVisuals = [];
   let beatsChecked = 0;
   let cuesChecked = 0;
   let demonstrationChecks = 0;
@@ -246,38 +256,41 @@ function main() {
       probes.set(frame, i);
       demoFrames.set(frame, state);
     }
+    const render = (globalFrame) => {
+      currentFrame = Math.max(0, globalFrame - secStart);
+      return renderToStaticMarkup(
+        isShort
+          ? React.createElement(ShortsSectionVisual, {
+              section,
+              continuity: continuity[secIdx],
+              theme,
+              sectionStartFrame: secStart,
+              sectionIndex: secIdx,
+              totalSections: sections.length,
+              presenter: String(props.presenter || "Video Factory"),
+            })
+          : React.createElement(SectionVisual, {
+              section,
+              continuity: continuity[secIdx],
+              theme,
+              topic: String(props.title || "Video"),
+              sectionStartFrame: secStart,
+              sectionDurationFrames: secDur,
+              sectionIndex: secIdx,
+              totalSections: sections.length,
+              evidence,
+              receipts,
+              editorialStyle,
+              designSystem,
+            }),
+      );
+    };
     const renderedByBeat = [];
     for (const [globalFrame, bIdx] of [...probes].sort(([a], [b]) => a - b)) {
       const beat = beats[bIdx];
-      currentFrame = Math.max(0, globalFrame - secStart);
       beatsChecked += 1;
       try {
-        const html = renderToStaticMarkup(
-          isShort
-            ? React.createElement(ShortsSectionVisual, {
-                section,
-                continuity: continuity[secIdx],
-                theme,
-                sectionStartFrame: secStart,
-                sectionIndex: secIdx,
-                totalSections: sections.length,
-                presenter: String(props.presenter || "Video Factory"),
-              })
-            : React.createElement(SectionVisual, {
-                section,
-                continuity: continuity[secIdx],
-                theme,
-                topic: String(props.title || "Video"),
-                sectionStartFrame: secStart,
-                sectionDurationFrames: secDur,
-                sectionIndex: secIdx,
-                totalSections: sections.length,
-                evidence,
-                receipts,
-                editorialStyle,
-                designSystem,
-              }),
-        );
+        const html = render(globalFrame);
         renderedByBeat.push({ beat, html });
         if (demoFrames.has(globalFrame)) {
           const state = demoFrames.get(globalFrame);
@@ -329,6 +342,23 @@ function main() {
           beat_index: bIdx,
           message: msg.slice(0, 240),
         });
+      }
+    }
+
+    // Nothing else can leave a panel empty, so skip sections without spoken cues.
+    if (section.narration_cues?.length) {
+      let blankFrom = null;
+      for (let frame = secStart; frame <= secStart + secDur; frame += 15) {
+        let blank = false;
+        try {
+          blank = frame < secStart + secDur && isBlank(render(frame));
+        } catch { /* The beat checks above report render errors. */ }
+        if (blank) blankFrom ??= frame;
+        else if (blankFrom !== null) {
+          if (frame - blankFrom > 60) blankVisuals.push({section_id: String(section.id || `section_${secIdx}`),
+            start_frame: blankFrom, end_frame: frame});
+          blankFrom = null;
+        }
       }
     }
 
@@ -438,6 +468,7 @@ function main() {
       cues_checked: cuesChecked,
       demonstration_checks: demonstrationChecks,
       cues_unmeasured: cuesUnmeasured,
+      blank_visuals: blankVisuals,
       anomalies,
     }) + "\n",
   );

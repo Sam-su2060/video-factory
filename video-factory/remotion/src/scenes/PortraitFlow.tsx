@@ -2,6 +2,7 @@ import React from "react";
 import { useCurrentFrame } from "remotion";
 import { buildDiagramPlan, type DiagramPlanInput, type DiagramNode, type DiagramEdge } from "../diagramPlan";
 import type { VisualBeat } from "../visualBeats";
+import { rowOpacity } from "../waitingRow";
 import { requireTextDensity } from "../theme/tokens";
 
 type Step = { node: DiagramNode; incoming?: DiagramEdge };
@@ -53,10 +54,10 @@ export const PortraitFlow: React.FC<{
         <div data-node-id={node.id} data-focused={active ? "true" : "false"} data-revealed={visible ? "true" : "false"}
           style={{height, display: "flex", alignItems: "center", borderRadius: 20, boxSizing: "border-box",
             border: `2px solid ${active ? accent : "#475569"}`, background: "#0b121c",
-            boxShadow: active ? `0 0 40px ${accent}35` : undefined, opacity: visible ? .35 + .65 * phase : .18}}>
+            boxShadow: active ? `0 0 40px ${accent}35` : undefined, opacity: rowOpacity({progressive: true}, visible, phase)}}>
           <span style={{width: 120, textAlign: "center", flexShrink: 0, fontFamily: mono, fontSize: 30, color: accent}}>0{i + 1}</span>
           <span style={{fontSize: 36, fontWeight: 800, lineHeight: 1.08, width: 610, overflowWrap: "anywhere",
-            color: active ? accent : "#eef6ff"}}>{visible ? node.label : null}</span>
+            color: active ? accent : "#eef6ff"}}>{node.label}</span>
         </div>
       </React.Fragment>;
     })}
@@ -107,8 +108,8 @@ export const PortraitNetwork: React.FC<{
         <div data-node-id={node.id} data-focused={active ? "true" : "false"} data-revealed={visible ? "true" : "false"}
           style={{width: "100%", boxSizing: "border-box", padding: "16px 22px", minHeight: 94, borderRadius: 18,
             display: "flex", alignItems: "center", color: active ? accent : "#eef6ff", fontSize: 36, fontWeight: 800,
-            overflowWrap: "anywhere", lineHeight: 1.12, background: "#0b121c", opacity: visible ? 1 : .18,
-            border: `3px solid ${active ? accent : "#475569"}`}}>{visible ? node.label : null}</div>
+            overflowWrap: "anywhere", lineHeight: 1.12, background: "#0b121c", opacity: rowOpacity({progressive: true}, visible, 1),
+            border: `3px solid ${active ? accent : "#475569"}`}}>{node.label}</div>
       </div>;
     })}
     <div style={{height: 170, marginTop: 18, textAlign: "center", fontSize: 30, lineHeight: 1.14, fontWeight: 700}}>

@@ -143,7 +143,8 @@ def review_master(report, timeline, master_path, audio_dir, runner, *, synthetic
                        "unmeasured" if statuses == {"unmeasured"} else "warning")
     if not report["errors"]:
         probe = report.get("cue_review", {})
-        complete = probe.get("ssr_status", "pass") == "pass" and not probe.get("cues_unmeasured")
+        complete = (probe.get("ssr_status", "pass") == "pass" and not probe.get("cues_unmeasured")
+                    and not probe.get("blank_visuals"))
         delivery_ok = report["narration"]["status"] == "within_target"
         speech_ok = report.get("speech_check_status") not in ("review", "unmeasured")
         report["status"] = "pass" if report["audio"] == "pass" and complete and delivery_ok and speech_ok else "review"

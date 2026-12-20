@@ -12,6 +12,7 @@ import { validateClaimReferences, type ClaimCatalogEntry, type ContentKind } fro
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, FONT_SIZE_HEADING, SAFE_FRAME, requireTextDensity, lineWindow } from "../theme/tokens";
 import { MOTION_SCENES, activeVisualBeat, narratedFocus, computeProgressiveReveal, resolveRenderTiming, validateVisualBeats, validateVisualEvidence, findPreviewReceipt,
   type MotionSceneName, type NarrationCue, type VisualBeat, type RenderTiming, type VisualEvidence, type LogoBadge, type EvidenceShotReceipt } from "../visualBeats";
+import { onCue, rowOpacity } from "../waitingRow";
 import { CameraFrame } from "../components/CameraFrame";
 import { CaptionBar, type CaptionCue } from "../components/CaptionBar";
 import { InsightList } from "../components/InsightList";
@@ -432,12 +433,12 @@ const ConceptPanel: React.FC<{
     ? Math.min(Math.max(0, visible.length - 1), beat!.focal_target!.key_point_index!)
     : -1;
   const revealState = computeProgressiveReveal(beats, sectionStartFrame, "key_point_index", visible.length, true);
-  const cardReveal = (idx: number): { isRevealed: boolean; opacityScale: number; slideY: number } => {
-    if (!revealState.progressive) return { isRevealed: true, opacityScale: 1, slideY: 0 };
+  const cardReveal = (idx: number): { isRevealed: boolean; opacityScale: number } => {
+    if (!revealState.progressive) return { isRevealed: true, opacityScale: 1 };
     const firstFrame = revealState.firstFrameByIndex.get(idx) ?? 0;
-    if (frame < firstFrame) return { isRevealed: false, opacityScale: 0, slideY: 16 };
+    if (frame < firstFrame) return { isRevealed: false, opacityScale: 0 };
     const prog = interpolate(frame, [firstFrame, firstFrame + 14], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
-    return { isRevealed: true, opacityScale: prog, slideY: interpolate(prog, [0, 1], [16, 0]) };
+    return { isRevealed: true, opacityScale: prog };
   };
 
   if (variant === "step-timeline") {
@@ -486,8 +487,7 @@ const ConceptPanel: React.FC<{
                 boxShadow: lightCard
                   ? (isFocused ? "0 12px 24px rgba(37, 99, 235, 0.12)" : "0 4px 12px rgba(15, 23, 42, 0.05)")
                   : (isFocused ? `0 0 26px ${pal.glow}` : "0 10px 24px rgba(0,0,0,0.28)"),
-                opacity: rev.isRevealed ? rev.opacityScale * (isDimmed ? 0.65 : 1) : 0.22,
-                transform: `translateY(${rev.isRevealed ? rev.slideY : 4}px)`,
+                opacity: rowOpacity(revealState, rev.isRevealed, rev.opacityScale, isDimmed ? 0.65 : 1),
               }}
             >
               <div
@@ -508,7 +508,7 @@ const ConceptPanel: React.FC<{
               >
                 0{index + 1}
               </div>
-              <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: lightCard ? "#0f172a" : "#f8fafc", flex: 1 }}>
+              <div style={{ ...onCue(rev.isRevealed), fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: lightCard ? "#0f172a" : "#f8fafc", flex: 1 }}>
                 {point}
               </div>
               <IconComponent size={32} color={isFocused ? (lightCard ? lpal.text : pal.text) : (lightCard ? "#64748b" : "#94a3b8")} strokeWidth={1.8} />
@@ -563,8 +563,7 @@ const ConceptPanel: React.FC<{
             boxShadow: lightCard
               ? (leadFocused ? "0 12px 24px rgba(37, 99, 235, 0.12)" : "0 6px 16px rgba(15, 23, 42, 0.05)")
               : (leadFocused || !hasFocus ? `0 0 28px ${leadPal.glow}` : "0 10px 24px rgba(0,0,0,0.28)"),
-            opacity: leadRev.isRevealed ? leadRev.opacityScale * (leadDimmed ? 0.65 : 1) : 0.22,
-            transform: `translateY(${leadRev.isRevealed ? leadRev.slideY : 4}px)`,
+            opacity: rowOpacity(revealState, leadRev.isRevealed, leadRev.opacityScale, leadDimmed ? 0.65 : 1),
           }}
         >
           <div
@@ -586,7 +585,7 @@ const ConceptPanel: React.FC<{
             <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: lightCard ? leadLight.text : leadPal.text }}>
               Key Takeaway
             </div>
-            <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 800, color: lightCard ? "#0f172a" : "#f8fafc" }}>{lead || "Overview"}</div>
+            <div style={{ ...onCue(leadRev.isRevealed), fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 800, color: lightCard ? "#0f172a" : "#f8fafc" }}>{lead || "Overview"}</div>
           </div>
         </div>
         {supporting.length > 0 ? (
@@ -615,8 +614,7 @@ const ConceptPanel: React.FC<{
                     boxShadow: lightCard
                       ? (isFocused ? "0 12px 24px rgba(37, 99, 235, 0.12)" : "0 6px 16px rgba(15, 23, 42, 0.05)")
                       : (isFocused ? `0 0 24px ${pal.glow}` : "0 12px 24px rgba(0,0,0,0.3)"),
-                    opacity: supRev.isRevealed ? supRev.opacityScale * (isDimmed ? 0.65 : 1) : 0.22,
-                    transform: `translateY(${supRev.isRevealed ? supRev.slideY : 4}px)`,
+                    opacity: rowOpacity(revealState, supRev.isRevealed, supRev.opacityScale, isDimmed ? 0.65 : 1),
                     display: "flex",
                     flexDirection: "column",
                     justifyContent: "space-between",
@@ -625,7 +623,7 @@ const ConceptPanel: React.FC<{
                   <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: lightCard ? (isFocused ? "#047857" : lpal.text) : pal.text }}>
                     Takeaway {index + 2}
                   </div>
-                  <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: lightCard ? "#0f172a" : "#f8fafc" }}>{point}</div>
+                  <div style={{ ...onCue(supRev.isRevealed), fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: lightCard ? "#0f172a" : "#f8fafc" }}>{point}</div>
                 </div>
               );
             })}
@@ -706,8 +704,7 @@ const ConceptPanel: React.FC<{
                 boxShadow: lightCard
                   ? (isFocused ? "0 12px 24px rgba(37, 99, 235, 0.12)" : "0 6px 16px rgba(15, 23, 42, 0.05)")
                   : (isFocused ? `0 0 26px ${pal.glow}` : "0 16px 30px rgba(0,0,0,0.28)"),
-                opacity: rev.isRevealed ? rev.opacityScale * (isDimmed ? 0.65 : 1) : 0.22,
-                transform: `translateY(${rev.isRevealed ? rev.slideY : 4}px)`,
+                opacity: rowOpacity(revealState, rev.isRevealed, rev.opacityScale, isDimmed ? 0.65 : 1),
                 display: "flex",
                 flexDirection: "column",
                 justifyContent: "space-between",
@@ -716,7 +713,7 @@ const ConceptPanel: React.FC<{
               <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, letterSpacing: 1.4, textTransform: "uppercase", color: lightCard ? lpal.text : pal.text }}>
                 Point {index + 1}
               </div>
-              <div style={{ fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: lightCard ? "#0f172a" : "#f8fafc" }}>{point}</div>
+              <div style={{ ...onCue(rev.isRevealed), fontSize: FONT_SIZE_BODY, lineHeight: 1.25, fontWeight: 700, color: lightCard ? "#0f172a" : "#f8fafc" }}>{point}</div>
             </div>
           );
         })}
@@ -1130,14 +1127,10 @@ const DiagramBoard: React.FC<{
         const isRevealed = !beat?.focal_target?.revealed_node_ids || beat.focal_target.revealed_node_ids.includes(node.id);
         const revealStart = firstFrameByNode.get(node.id) ?? 0;
         const progressiveOpacity = hasProgressiveNodes
-          ? (isRevealed ? interpolate(frame, [revealStart, revealStart + 14], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }) : 0)
+          ? rowOpacity({ progressive: true }, isRevealed, interpolate(frame, [revealStart, revealStart + 14], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" }))
           : (nodeProgress * (isRevealed ? 1 : 0.44));
-        const progressiveTranslate = hasProgressiveNodes
-          ? (isRevealed ? interpolate(progressiveOpacity, [0, 1], [16, 0]) : 16)
-          : interpolate(nodeProgress, [0, 1], [18, 0]);
-        const progressiveScale = hasProgressiveNodes
-          ? (isRevealed ? interpolate(progressiveOpacity, [0, 1], [0.96, 1]) : 0.96)
-          : interpolate(nodeProgress, [0, 1], [0.95, 1]);
+        const progressiveTranslate = hasProgressiveNodes ? 0 : interpolate(nodeProgress, [0, 1], [18, 0]);
+        const progressiveScale = hasProgressiveNodes ? 1 : interpolate(nodeProgress, [0, 1], [0.95, 1]);
         const stepTag = String(index + 1).padStart(2, "0");
 
         return (

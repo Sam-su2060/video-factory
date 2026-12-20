@@ -2,6 +2,7 @@ import React from "react";
 import { interpolate, useCurrentFrame } from "remotion";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, requireTextDensity } from "../theme/tokens";
 import { computeProgressiveReveal, type VisualBeat } from "../visualBeats";
+import { onCue, rowOpacity } from "../waitingRow";
 
 export type MetricCardItem = {
   label: string;
@@ -46,6 +47,7 @@ export const MetricScorecard: React.FC<{
     ? Math.min(...Array.from(revealState.firstFrameByIndex.values()))
     : 0;
   const isOverviewBeat = revealState.progressive && focusedIdx === undefined && frame < earliestRevealFrame;
+  const preview = isOverviewBeat && !beat?.spoken_focus;
   const cols = Math.max(1, Math.min(4, visible.length));
   visible.forEach((item) => {
     requireTextDensity(item.label, layout === "stacked" ? 560 : 1480 / cols, FONT_SIZE_SECONDARY, 2);
@@ -83,8 +85,8 @@ export const MetricScorecard: React.FC<{
                 background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(11, 16, 28, 0.96), rgba(7, 10, 18, 0.98))",
                 border: lightCard ? `2px solid ${isFocused ? tone.border : "#e2e8f0"}` : `1.5px solid ${isFocused ? tone.border : `${tone.border}66`}`,
                 boxShadow: isFocused && tone.glow !== "none" ? `0 0 24px ${tone.glow}` : lightCard ? "0 16px 32px rgba(0,0,0,0.18)" : "0 12px 24px rgba(0,0,0,0.4)",
-                opacity: isRevealed ? reveal * (focusedIdx === undefined || isFocused ? 1 : 0.62) : isOverviewBeat && !beat?.spoken_focus ? 0.72 : 0,
-                transform: `translateY(${interpolate(reveal, [0, 1], [12, 0])}px)`,
+                opacity: !isRevealed && preview ? 0.72 : rowOpacity(revealState, isRevealed, reveal, focusedIdx === undefined || isFocused ? 1 : 0.62),
+                transform: revealState.progressive ? undefined : `translateY(${interpolate(reveal, [0, 1], [12, 0])}px)`,
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
@@ -97,12 +99,12 @@ export const MetricScorecard: React.FC<{
                   {item.label}
                 </div>
                 {item.sublabel ? (
-                  <div style={{ fontSize: FONT_SIZE_SECONDARY, color: lightCard ? "#475569" : "#94a3b8", marginTop: 4 }}>
+                  <div style={{ ...onCue(isRevealed || preview), fontSize: FONT_SIZE_SECONDARY, color: lightCard ? "#475569" : "#94a3b8", marginTop: 4 }}>
                     {item.sublabel}
                   </div>
                 ) : null}
               </div>
-              <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6, flexShrink: 0 }}>
+              <div style={{ ...onCue(isRevealed || preview), display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6, flexShrink: 0 }}>
                 <div style={{ fontSize: 44, fontWeight: 800, color: lightCard ? "#0f172a" : "#ffffff", lineHeight: 1.05, fontFamily: monoFontFamily }}>
                   {item.value}
                 </div>
@@ -155,8 +157,8 @@ export const MetricScorecard: React.FC<{
               background: lightCard ? "#ffffff" : "linear-gradient(180deg, rgba(11, 16, 28, 0.96), rgba(7, 10, 18, 0.98))",
               border: lightCard ? `2px solid ${isFocused ? tone.border : "#e2e8f0"}` : `1.5px solid ${isFocused ? tone.border : `${tone.border}77`}`,
               boxShadow: isFocused && tone.glow !== "none" ? `0 0 32px ${tone.glow}` : lightCard ? "0 20px 44px rgba(0,0,0,0.22)" : "0 20px 44px rgba(0,0,0,0.48)",
-              opacity: isRevealed ? reveal * (focusedIdx === undefined || isFocused ? 1 : 0.62) : isOverviewBeat && !beat?.spoken_focus ? 0.72 : 0,
-              transform: `translateY(${interpolate(reveal, [0, 1], [18, 0])}px)`,
+              opacity: !isRevealed && preview ? 0.72 : rowOpacity(revealState, isRevealed, reveal, focusedIdx === undefined || isFocused ? 1 : 0.62),
+              transform: revealState.progressive ? undefined : `translateY(${interpolate(reveal, [0, 1], [18, 0])}px)`,
               display: "flex",
               flexDirection: "column",
               justifyContent: "space-between",
@@ -167,10 +169,10 @@ export const MetricScorecard: React.FC<{
             <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: lightCard ? "#334155" : "#cbd5e1", letterSpacing: 0.4 }}>
               {item.label}
             </div>
-            <div style={{ fontSize: 64, fontWeight: 800, color: lightCard ? "#0f172a" : "#ffffff", lineHeight: 1.05, fontFamily: monoFontFamily }}>
+            <div style={{ ...onCue(isRevealed || preview), fontSize: 64, fontWeight: 800, color: lightCard ? "#0f172a" : "#ffffff", lineHeight: 1.05, fontFamily: monoFontFamily }}>
               {item.value}
             </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 10, width: "100%" }}>
+            <div style={{ ...onCue(isRevealed || preview), display: "flex", flexDirection: "column", gap: 10, width: "100%" }}>
               {item.sublabel ? (
                 <div style={{ fontSize: FONT_SIZE_SECONDARY, color: lightCard ? "#475569" : "#94a3b8", lineHeight: 1.25 }}>
                   {item.sublabel}

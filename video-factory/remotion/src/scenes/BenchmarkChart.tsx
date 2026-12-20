@@ -2,6 +2,7 @@ import React from "react";
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, requireTextDensity } from "../theme/tokens";
 import { computeProgressiveReveal, type VisualBeat } from "../visualBeats";
+import { onCue, rowOpacity } from "../waitingRow";
 
 export type BenchmarkItem = {
   label: string;
@@ -16,6 +17,8 @@ export type BenchmarkChartData = {
   title: string;
   subtitle?: string;
   unit?: string;
+  /** Stated full scale, such as 5 for "4 out of 5". */
+  max_value?: number;
   orientation?: "horizontal" | "vertical";
   items: BenchmarkItem[];
 };
@@ -41,7 +44,7 @@ export const BenchmarkChart: React.FC<{
   });
 
   const maxValue = Math.max(
-    1,
+    chart.max_value || 1,
     ...items.map((item) => (Number.isFinite(item.value) && item.value > 0 ? item.value : 0)),
   );
   const focusedIdx = beat?.focal_target?.focus_index;
@@ -106,7 +109,7 @@ export const BenchmarkChart: React.FC<{
                   config: { damping: 20, stiffness: 95 },
                 });
             const ratio = Math.max(0.08, Math.min(1, item.value / maxValue));
-            const barHeight = Math.round((compact ? 220 : 280) * ratio * (isRevealed ? grow : 0.25));
+            const barHeight = Math.round((compact ? 220 : 280) * ratio * grow);
             const isHero = isRevealed && (Boolean(item.highlight) || focusedIdx === index);
             const dimmed = isRevealed && focusedIdx !== undefined && focusedIdx !== index;
             const valueText = item.display_value || `${item.value}${chart.unit ? ` ${chart.unit}` : ""}`;
@@ -120,12 +123,13 @@ export const BenchmarkChart: React.FC<{
                   flexDirection: "column",
                   alignItems: "center",
                   gap: 10,
-                  opacity: isRevealed ? (dimmed ? 0.58 : 1) : beat?.spoken_focus ? 0 : 0.22,
+                  opacity: rowOpacity(revealState, isRevealed, 1, dimmed ? 0.58 : 1),
                 }}
               >
                 {item.delta ? (
                   <div
                     style={{
+                      ...onCue(isRevealed),
                       padding: "4px 12px",
                       borderRadius: 999,
                       background: lightCard ? (isHero ? "#dbeafe" : "#fee2e2") : (isHero ? "rgba(59, 130, 246, 0.20)" : "rgba(239, 68, 68, 0.16)"),
@@ -139,10 +143,11 @@ export const BenchmarkChart: React.FC<{
                     {item.delta}
                   </div>
                 ) : null}
-                <div style={{ fontSize: FONT_SIZE_BODY, fontWeight: 800, color: isHero ? heroLabelColor : normalLabelColor, fontFamily: monoFontFamily }}>
+                <div style={{ ...onCue(isRevealed), fontSize: FONT_SIZE_BODY, fontWeight: 800, color: isHero ? heroLabelColor : normalLabelColor, fontFamily: monoFontFamily }}>
                   {valueText}
                 </div>
-                <div style={{ width: "100%", height: compact ? 230 : 290, display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
+                <div style={{ width: "100%", height: compact ? 220 : 280, display: "flex", alignItems: "flex-end", justifyContent: "center",
+                  background: `linear-gradient(${trackBg}, ${trackBg}) center / 72% 100% no-repeat` }}>
                   <div
                     style={{
                       width: "72%",
@@ -189,7 +194,7 @@ export const BenchmarkChart: React.FC<{
                 key={`${item.label}-${index}`}
                 data-focused={isRevealed && focusedIdx === index ? "true" : "false"}
                 data-revealed={isRevealed ? "true" : "false"}
-                style={{ display: "flex", flexDirection: "column", gap: 8, opacity: isRevealed ? (dimmed ? 0.56 : 1) : beat?.spoken_focus ? 0 : 0.22 }}
+                style={{ display: "flex", flexDirection: "column", gap: 8, opacity: rowOpacity(revealState, isRevealed, 1, dimmed ? 0.56 : 1) }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12 }}>
                   <div style={{ display: "flex", alignItems: "baseline", gap: 12, minWidth: 0 }}>
@@ -202,7 +207,7 @@ export const BenchmarkChart: React.FC<{
                       </span>
                     ) : null}
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
+                  <div style={{ ...onCue(isRevealed), display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
                     {item.delta ? (
                       <span style={{ fontSize: FONT_SIZE_SECONDARY, color: lightCard ? accent : "#93c5fd", fontWeight: 700, fontFamily: monoFontFamily }}>
                         {item.delta}
@@ -216,7 +221,7 @@ export const BenchmarkChart: React.FC<{
                 <div style={{ width: "100%", height: compact ? 26 : 34, borderRadius: 10, background: trackBg, overflow: "hidden" }}>
                   <div
                     style={{
-                      width: `${isRevealed ? Math.round(ratio * grow * 100) : 8}%`,
+                      width: `${Math.round(ratio * grow * 100)}%`,
                       height: "100%",
                       borderRadius: 10,
                       background: isHero
