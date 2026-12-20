@@ -1,6 +1,13 @@
 # Video Factory Optimization — Session Handoff
 
-**2026-12-20 — Pilot results and staged release `e7d6b8b9f17b7b2e910784bf` from `00a395f` (`td-e013fd`).** Same image and service unit as the live release. Activate with `RELEASE=/var/lib/video-factory/releases/e7d6b8b9f17b7b2e910784bf` and `scripts/deploy_video_factory_overrides.sh`.
+**2026-12-20 — Live `818fcfdf848c8d9fd740098b` from `57a2344` (`td-e013fd`).** Same image and service unit. It supersedes the staged `e7d6b8b9f17b7b2e910784bf`. Snapshot `/var/lib/video-factory/backups/20261220-205355-193567`; roll back with `ROLLBACK=1 sudo -E bash scripts/deploy_video_factory_overrides.sh`.
+
+- **Pace.** At speed 1.0 `am_liam` measured 185 to 196 words/min. The old correction slowed takes to 0.73 to 0.80 to fill short scripts, which the operator heard as slow. The goal is now 160 (accepted 152 to 172), never below normal for length, with up to three interpolated corrections.
+- **Concept frames.** `conceptShapes` gives each new concept scene a dial, hexagon, gauge, viewfinder or diamond.
+- **Names.** Prompts forbid named people; Gate 1 `invented_person_name` sends them to repair. Checked on 69 saved scripts: only Sam, Maya and Nina were found.
+- **Opening picture.** `generate_thumbnail(picture_only=True)` runs after the title is written and before rendering. The picture opens the video for up to 2.8 seconds, and the thumbnail reuses it. Disable with `VIDEO_FACTORY_OPENING_PICTURE=false`.
+
+**2026-12-20 — Pilot results (`td-e013fd`).**
 
 | Video | Length / target | Words per minute | Cost | Review reason |
 |---|---|---|---|---|
