@@ -129,7 +129,7 @@ A length more than 5% from the target, a missing meaning review, unchecked spoke
 
 1. **Offline.** Replay `job_363183b0` and `job_b464e8b6` from copies. Run the full suite, TypeScript, thumbnail and Studio checks. Render both formats and inspect the opening, chart, thumbnail and number sentence.
    **Done, 20 December.** The complete pipeline ran locally on the archived script with real voice, alignment and rendering, without paid calls. The 16:9 pace was 155 words/min and the length was 153.7s with the old 5s ending, or 149.7s with the 1s ending fresh jobs use. A three-section 9:16 version ran at 157 words/min and 74.7s against 75s. Neither had a blank scene. The only open reason in both was the meaning review, which needs the paid pilot. Overlapping arrow labels in a five-step 16:9 diagram are an older layout fault outside this plan.
-2. **Deploy with approval.** Use the guarded release script and keep `f84cf6a2f62f403cd8af90a2` for rollback. Expected runtime changes are Video Factory and Studio. Kokoro and the n8n workflows should not change.
+2. **Deploy with approval.** Use the guarded release script and keep `f84cf6a2f62f403cd8af90a2` for rollback. Expected changes are Video Factory, Studio and the n8n Production workflow. Kokoro should not change.
 3. **Fresh pilot with approval.** Generate four videos: this topic again, a different explainer, a comparison and a Short. Use `am_liam` for at least two. Record first results and final results separately.
 
 **The release passes only if** all four videos have no unsupported number, correct numbers confirmed by a listener, 145 to 165 words/min, length within 5%, a subject-led opening and thumbnail, and no blank scene. A video that stops at “Needs review” with the correct reason counts as a safe hold, not a success. If any defect ships as “Ready”, stop and fix that gate first. Four videos are a pilot, so keep recording the same measures afterward.
@@ -145,6 +145,23 @@ Deployment, the paid pilot, pushing and publishing still need separate approval.
 ## Follow-up before deployment, 20 December
 
 - **Diagram layout.** The archived job already held a clean layout for its section two diagram. The renderer rejected it because its text estimate was stricter than the layout step. This affected 7 of 100 archived diagrams with a computed layout. Both sides now read measured DM Sans widths, and all 99 computed layouts are accepted. Ten archived diagrams still get no computed layout. The three with invalid node names still draw nothing.
-- **Writing model.** Open decision. Jobs on Hydrogen ran at high effort and wrote about 38,700 tokens each, against 4,900 for Flash at low effort. The selected model writes the plan, source summary, blueprint and script. SEO copy and the meaning review stay on the polish model.
-- **If Gemini Helium is adopted:** add it to `VIDEO_FACTORY_REWRITE_MODEL_PRICES`, the Studio list and the n8n form. Without a price, script repair is refused as `model_not_priced`. Raise script repair from `minimal` to `low`. `VIDEO_FACTORY_CRITIC_MODEL` is not passed into the container yet.
-- A paid side-by-side test needs approval before any default changes.
+- **Writing model.** Decided by a paid comparison on 20 December ($1.97 of an approved $2). Default writer is now `openai/gpt-6.2-sol` at medium effort. Helium, Terra, Hydrogen and Flash remain selectable.
+- **Claim checks.** Replaying the comparison showed the number check rejecting true claims: bold text in a source, “zero-day”, “the three models”, “39 cents”, and pages that say “the model” where the claim names it. Fixed. Usable claims across 18 saved runs rose from 141 to 180 and none were lost. A named product must still appear on the cited page, and that passage is now stored with the claim.
+- **Blocked repairs.** A motion panel after the opening card was reported as a code defect, which stops all script repairs. It affected two of three Sol scripts. Fixed.
+
+### Writing model comparison
+
+Each writer produced the source summary, blueprint and script for three archived topics from identical sources, followed by the real Gate 1. Muse Ember 1.1 and Haiku 5.5 then reviewed every script for unsupported meaning. One run per topic, so small gaps mean little.
+
+| Writer | Cost per video | Meaning flags, 3 topics | Longest call |
+|---|---|---|---|
+| GPT-6.2 Sol, medium | $0.110 | 4 | 50s |
+| Gemini Helium, low | $0.098 | 9 | 42s |
+| Gemini 3.8 Flash, low (old default) | $0.029 | 40 | 26s |
+
+- Over two topics: Terra medium had 1 flag at $0.046 but one call took 95s and its second script ranked last. Helium medium had 11 at $0.184 and invented a product name. Muse Ember had 5 at $0.006, but its third script was cut off by the test's 8,000-token limit. Haiku 5.5 finished one of two scripts. Hydrogen was not run as a writer because of its cost.
+- Costs exclude the decision plan, SEO copy, review and repair. A real Sol repair took 23.5s and $0.031, with every edit accepted.
+- **Reviewer.** All eight configurations caught all 62 planted errors with no false alarms. Flash stays as reviewer at about $0.002 per review because it comes from a different maker than Sol. The planted errors were clear ones, so this does not prove subtle cases.
+- `VIDEO_FACTORY_DECISION_MODEL` keeps the 15-second decision call on Flash, since Sol has no `minimal` effort. Script repair now uses `low`. The writer timeout is 180s.
+
+**Deployment also needs:** the updated `video-factory.service`, the n8n Production workflow (new dropdown entries), and the saved Studio default, which is still Hydrogen at high effort and overrides the server default.

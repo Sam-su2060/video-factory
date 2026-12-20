@@ -2,6 +2,7 @@
 
 **2026-12-20 — Cause analysis and [fix plan](docs/superpowers/plans/2026-12-20-verified-corrections.md) for `job_363183b0` (`td-adb3e4`).** Read-only replay plus local Kokoro tests. Steps 1 to 6 are implemented locally (`td-e013fd`), not deployed. Deployment also needs the updated `video-factory.service`, which sets the $0.10 correction limit and list prices.
 
+- Writer: `openai/gpt-6.2-sol` at medium effort. The comparison table and deployment needs are in the plan. The saved Studio default overrides the server default.
 - Diagrams: `src/diagramText.ts` and `scripts/precompute-elk-layout.mjs` must use the same width rule and `dm-sans-bold-widths.json`. A mismatch silently drops the computed layout. The operator confirmed the repaired “fifteen” by ear.
 - `am_liam` blurs “fifteen new” in full-section takes. Synthesizing that sentence alone gave 21 of 21 correct by recognizer majority, against 20 of 21 for current takes. Changing the stress broke 14, so do not use it. Listening is still required.
 - Kokoro pace is not proportional to the speed setting. This script measured 176 words/min at 1.0, 161 at 0.85 and 145 at 0.80.
