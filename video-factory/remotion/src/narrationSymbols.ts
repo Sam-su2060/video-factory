@@ -67,7 +67,8 @@ const ideas: [RegExp, LucideIcon][] = [
   [/\b(declin(e|es|ed)|refus(e|es|ed|al)|reject(s|ed)?|block(s|ed)?|denied|stop(s|ped)?|never|avoid)\b/i, icons.Ban],
   [/\b(protect(s|ed|ion)?|safe|safety|safer|privacy)\b/i, icons.ShieldCheck],
   [/\b(git|commits?|branch(es)?|merge|midpoint)\b/i, icons.GitBranch],
-  [/\b(api|apis|code|functions?|sdk|scripts?)\b/i, icons.CodeXml],
+  // A bare "code" is as often a QR or door code as software.
+  [/\b(api|apis|source code|coding|codebase|functions?|sdk|scripts?)\b/i, icons.CodeXml],
   [/\b(tests?|testing|verif(y|ies|ied|ication)|checks?|checked)\b/i, icons.ListChecks],
   [/\b(guidance|steps?|instructions?|checklists?)\b/i, icons.ListChecks],
   [/\b(sensors?|measures?|measur(ed|ing)|readings?)\b/i, icons.Activity],

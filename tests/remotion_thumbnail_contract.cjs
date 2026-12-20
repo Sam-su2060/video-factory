@@ -87,3 +87,5 @@ const shapes = conceptShapes([plain('a', ['One', 'Two']), {id: 'b', text: 'x', v
   plain('c', ['Three', 'Four']), plain('d', ['Five', 'Six']), plain('e', ['Five', 'Seven']), plain('f', ['Eight', 'Nine'])]);
 assert.equal(new Set([shapes[0], shapes[2], shapes[3], shapes[5]]).size, 4);
 assert.equal(shapes[4], shapes[3]);
+assert.equal(narrationSymbol('Another code underneath'), undefined);
+assert.equal(narrationSymbol('Source code review'), narrationSymbol('API'));

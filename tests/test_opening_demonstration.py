@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "video-factory/app"))
 from video_factory.sanitizers import _sanitize_metaphor
 from video_factory.stages.demonstration import (
-    SUBJECTS, OTHER_SUBJECT, attach_opening_demonstration, device_demo_frames, opening_demonstration)
+    SUBJECTS, OTHER_SUBJECT, attach_opening_demonstration, subject_icon, device_demo_frames, opening_demonstration)
 from video_factory.stages.thumbnail import extract_thumbnail_hero_data
 from video_factory.stages.verifier import run_ssr_contract_check
 
@@ -65,6 +65,11 @@ class Opening(unittest.TestCase):
         for category in ("technical_explainer", "model_release"):
             hero = extract_thumbnail_hero_data([section], title="Live video", request_category=category)
             self.assertEqual({"subject": "espresso", "context": "camera"}, hero["demonstration"])
+
+    def test_qr_code_is_not_programming_code(self):
+        for text in ("Point your phone at the QR code", "a fake qr-code sticker", "scan the QR"):
+            self.assertEqual("qr", subject_icon(text))
+        self.assertEqual("code", subject_icon("Step through the code in a debugger"))
 
     def test_renderer_knows_every_subject(self):
         source = (ROOT / "video-factory/remotion/src/demoSubjects.ts").read_text()
