@@ -1,5 +1,11 @@
 # Video Factory Optimization — Session Handoff
 
+**2026-12-20 — Cause analysis and [fix plan](docs/superpowers/plans/2026-12-20-verified-corrections.md) for `job_363183b0` (`td-adb3e4`).** Read-only replay plus local Kokoro tests. Nothing implemented.
+
+- `am_liam` blurs “fifteen new” in full-section takes. Synthesizing that sentence alone gave 21 of 21 correct by recognizer majority, against 20 of 21 for current takes. Changing the stress broke 14, so do not use it. Listening is still required.
+- Kokoro pace is not proportional to the speed setting. This script measured 176 words/min at 1.0, 161 at 0.85 and 145 at 0.80.
+- Private takes and scripts are in `~/Videos/number-repair-20261220/`.
+
 **2026-12-20 — Fresh explainer `job_363183b0` on `f84cf6a2f62f403cd8af90a2` (`td-ba5bd6`, execution 140).** Read-only audit. The director produced a validated plan without reuse. Two animated ELK graphs rendered. The counter was absent. All 4,100 frames decoded, the original and YouTube AAC packet payload hashes matched, and the video and thumbnail matched their stored hashes.
 
 - **Visuals.** The first 22s used a `replaces_crossing` card. The script supplied `items` but the component reads `legacy_label` and `modern_label`, so generic defaults displaced the planned phone and espresso machine. The question opening repeated. Design, palette, sequence and thumbnail changed. A `metaphor` and `architecture` opening excluded demonstration thumbnails. The blueprint thumbnail shows a pipeline under a benchmark heading. The benchmark panel stays empty from about 1:30 to 1:38, then scales both 4/5 bars to full width.

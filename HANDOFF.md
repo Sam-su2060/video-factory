@@ -2,6 +2,8 @@
 
 ## Current Focus
 
+- **2026-12-20 — [Verified corrections plan](docs/superpowers/plans/2026-12-20-verified-corrections.md) (`td-adb3e4`).** Planned, not implemented. Root causes for `job_363183b0` are confirmed by replay. Main gap: Gate 1 can repair scripts but never runs the text checks, and research drops claims after the eighth. Three operator decisions are open: semantic review budget, speed 1.0 as normal pace, and render-then-hold. Next: step 1 after approval. No code, job or runtime change.
+
 - **2026-12-20 — [Post-deployment audit of `job_363183b0`](VIDEO_FACTORY_HANDOFF.md) (`td-ba5bd6`, execution 140).** The director validated and all 374 words aligned. The opening used generic workflow labels, the thumbnail missed the camera demonstration and “Zero-Delay” survived failed text checks. Keep publication on hold. Three recognizers returned 50 for the scripted 15 near 1:48. Investigate the opening, chart scale, source checks and speech review before another pilot. No job or runtime changes.
 
 - **2026-12-20 — Live Video Factory and Studio release `f84cf6a2f62f403cd8af90a2` from `f610b0f` (`td-6c41ef`).** Guarded deployment includes the counter removal, generation fixes and English Kokoro timing worker. All 131 mounted code files matched. Studio over Tailnet, plan preview, service health and admission passed with zero active jobs. Previous release `dffc4d2e5eccd75a83c740a0`. See [the video handoff](VIDEO_FACTORY_HANDOFF.md) for rollback and the worker switch. The original job remains unchanged and requires listening and source review. No provider generation, upload or push.

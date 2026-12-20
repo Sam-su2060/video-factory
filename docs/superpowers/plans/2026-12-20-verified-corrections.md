@@ -1,0 +1,111 @@
+# Correct known failures before the video is delivered
+
+20 December 2026 · Video Factory · td-adb3e4 · Planned, not implemented
+
+Follows the [generation reliability plan](2026-12-19-generation-reliability.md). Release `f84cf6a2f62f403cd8af90a2` detects most of the problems in `job_363183b0` and delivers the video anyway. This plan connects each check to a repair, then holds the job if the repair fails.
+
+## Why the last fixes did not hold
+
+| Symptom | Cause confirmed in code or by replay |
+| --- | --- |
+| Eight failed text checks shipped | Gate 1 is the only stage that can rewrite a script. It never runs the text checks. Replaying it on the saved script returns `pass` with zero anomalies, while `build_final_text_report` fails the same script. Later stages write the failures to a file and continue. |
+| “Zero-Delay” could not have been repaired | `apply_targeted_section_repairs` does not accept `section_title`. |
+| “Always active camera” contradicts OpenAI | Research held 11 claims. `server.py:4127` keeps the first eight. The dropped eleventh says the camera is only active when live video is turned on. `upload_qc.py:146` has the same cut. |
+| “41 voices” failed although true | The check compares against the claim sentence and ignores its source excerpt, which says “41 unique voices”. |
+| Meaning was never reviewed | `VIDEO_FACTORY_SEMANTIC_CRITIC` is off by default. Number checks cannot judge battery or privacy wording. |
+| “15” heard as “50” in two jobs | `am_liam` blurs “-teen” before “new” inside a long take. See the test below. The speech check runs after synthesis and only writes a report. |
+| The speech warning is easy to ignore | It flagged four of six sections. One was a real number error. The others were “1.2” heard as “1”, a stray “1” and a misspelled name. |
+| 172 words/min, 13s short | Section speeds were 0.95 to 1.0. The word budget used 2.78 words/s, or 167 words/min, so the script was written for a fast read. Nothing adjusts speed after measuring. |
+| Generic “Manual Steps” opening | The prompt says “plus kind-specific fields” without naming them. The model sent `items`. `VisualMetaphorCard.tsx:229` then filled in its own default text. |
+| Thumbnail missed the camera | `_demonstration` requires a listed opening type, and `metaphor` and `architecture` are not on it. Removing that condition alone selects a padlock, because the subject comes from keyword order. |
+| Empty chart for about eight seconds | Both bars stay at zero opacity until their spoken cue, at frame 2,944 of a section that starts at 2,692. |
+| 4 out of 5 drawn as a full bar | Bars scale to the largest value. The chart has no way to state “out of 5”. |
+
+## Number test
+
+Local Kokoro, no live service calls. Seven numbers from 13 to 19, three voices, the full text of section five. Three recognizers scored each take, and two had to agree.
+
+| Method | Correct | Notes |
+| --- | --- | --- |
+| Current full section | 20 of 21 | The miss is `am_liam` with 15, the shipped case. |
+| Changed stress on “-teen” | 19 of 21 | Fixes 15 and breaks 14, heard as “for teen”. Rejected. |
+| **Sentence synthesized on its own, then joined** | **21 of 21** | Recommended repair. |
+
+A narrow check that only looks for missing values from 13 to 19 and 30 to 90, using the recognizer already in production, caught every wrong take. It also raised a false alarm on three correct current takes and one correct repaired take. A false alarm costs one extra local synthesis or a short listen. These are recognizer results. A person still needs to listen.
+
+Kokoro speed is not proportional. On this script the voiced rate was 176 words/min at 1.0, 168 at 0.90, 161 at 0.85, 145 at 0.80 and 128 at 0.75. About 0.83 should reach 155 words/min and, with the existing pauses, land near 150s. Measure each take instead of calculating the speed.
+
+Takes, scores and scripts are in `~/Videos/number-repair-20261220/`.
+
+## Work, in order
+
+Each step starts with a failing test built from `job_363183b0`. Commit each verified step separately.
+
+### 1. Give the writer all the evidence and repair unsupported text
+
+- [ ] Replace both `[:8]` cuts with one shared limit of 16, below the existing maximum of 24. Put claims that match the request's key points first. Keep saved jobs valid against the catalog they were written with.
+- [ ] In `critic.py`, accept a number that appears in the linked claim or its cited excerpt.
+- [ ] Run the text checks inside Gate 1. Turn each failure into a `content_fixable` anomaly naming the field, the unsupported value and the linked claims. The existing limit of two repair attempts stays.
+- [ ] Allow repairs to change `section_title`. Recheck the whole script after every repair.
+- [ ] If an unsupported title remains, replace it with a plain title built from that section's claim. Apply the same rule to every SEO field, chapters included. `ground_thumbnail_copy` already does this for thumbnails.
+- [ ] Run the semantic review on the script before synthesis and pass its findings to the same repair. Review the final text once more before rendering. **Needs decision 1.**
+
+**Done when** the saved script fails Gate 1 on “Zero-Delay” and passes on 41 voices. With stubbed model replies, a repaired title passes, a refused repair gets the plain title, and the camera-control claim reaches the writer. The four unsupported versions in `job_b464e8b6` must still fail.
+
+### 2. Repair misread numbers before building the timeline
+
+- [ ] Move the recognition pass to directly after synthesis and before beat planning in `server.py`.
+- [ ] Separate the result into `number_mismatch`, which triggers a repair, and `spelling_difference`, which is only recorded.
+- [ ] On a mismatch, synthesize that sentence alone with the same voice, join it with a natural pause and check again. Record the joined parts in the speech receipt so cached audio still validates.
+- [ ] If the second check fails, mark the passage with its timestamp for listening. Never alter the script's number to match the audio.
+
+**Done when** section five of the archived job is repaired automatically, the other five sections are left alone, and all 21 test combinations end either correct or marked for listening. Run the same test for the 30 to 90 group.
+
+### 3. Control pace and length from measured audio
+
+- [ ] Set the word budget from the target pace of 155 words/min, not from recent fast takes.
+- [ ] Measure the first take. If the overall rate is outside 145 to 165, choose one speed for the whole video from the measured curve, synthesize again and recheck. Allow two corrections. Keep sections within 5% of each other so the voice does not change speed noticeably.
+- [ ] Combine this with step 2 so a section is synthesized again at most once per correction.
+- [ ] Treat a requested speed of 1.0 as normal pace. Any other requested speed stays fixed. **Needs decision 2.**
+
+**Done when** the archived script lands within 145 to 165 words/min and within 5% of 150s, with no section above 175. All captions stay at or below 21 characters/s. Three currently exceed it.
+
+### 4. Open on the actual demonstration
+
+- [ ] Name every required field for each metaphor type in the prompt. Map two `items` to the two labels. If a label is missing, drop the card and use the section's own points.
+- [ ] Remove default content text from `VisualMetaphorCard`, and replace the fixed “Legacy Workflow” and “Modern Workflow” headings with “Before” and “Now”. Make a missing label an error the Gate 1 render probe can catch. Review the same pattern in the thumbnail components, such as “CONTENDER A” and “BEFORE”.
+- [ ] Turn the director's one-sentence `visual_demonstration` into a small structure with subject, action, result and an icon from a fixed list. Pass it through to section one.
+- [ ] Add a `device_demo` scene for both formats. It shows a phone framing the subject, the voice and the reply, each appearing on its spoken cue. Build it from the existing camera signal in `SpokenWalkthrough.tsx` and the phone in `DemonstrationThumbnail.tsx`. Keep current scenes for topics without a physical or on-screen action.
+- [ ] Use that same subject for the thumbnail and remove the opening-type condition and keyword ordering.
+
+**Done when** a replay shows a phone camera on an espresso machine within three seconds, and the thumbnail shows the same subject at full size and 320×180. Check a router, a terminal and a benchmark topic too, so the fix is not specific to this video.
+
+### 5. Fix charts and empty scenes
+
+- [ ] Add an optional maximum to chart data and fill it from “N out of M”. Keep the largest-value scale when no maximum is stated.
+- [ ] Show labels and empty tracks from the first frame. Only the bar and its value wait for the cue.
+- [ ] Add a render check that fails when a section's main visual is blank for more than two seconds.
+
+**Done when** 4 out of 5 fills 80% in both formats, and the blank check fails on the archived job and passes on the replay.
+
+### 6. Say plainly when a video is not ready
+
+- [ ] Add one `delivery_state` of `ready` or `needs_review`, with short reasons and timestamps. Unrepaired facts, unrepaired numbers, pace or length outside limits, blank scenes and an incomplete review all mean `needs_review`.
+- [ ] Still render the video so it can be watched. In Studio and Telegram, replace “Video Ready” with “Needs review” and list the reasons.
+- [ ] Keep the separate upload qualification unchanged. `ready` never approves publishing.
+
+**Done when** the archived job reads “Needs review” with its real reasons, a clean fixture reads “Ready”, and neither can be uploaded through this status.
+
+## Proving it works
+
+1. **Offline.** Replay `job_363183b0` and `job_b464e8b6` from copies. Run the full suite, TypeScript, thumbnail and Studio checks. Render both formats and inspect the opening, chart, thumbnail and number sentence.
+2. **Deploy with approval.** Use the guarded release script and keep `f84cf6a2f62f403cd8af90a2` for rollback. Expected runtime changes are Video Factory and Studio. Kokoro and the n8n workflows should not change.
+3. **Fresh pilot with approval.** Generate four videos: this topic again, a different explainer, a comparison and a Short. Use `am_liam` for at least two. Record first results and final results separately.
+
+**The release passes only if** all four videos have no unsupported number, correct numbers confirmed by a listener, 145 to 165 words/min, length within 5%, a subject-led opening and thumbnail, and no blank scene. A video that stops at “Needs review” with the correct reason counts as a safe hold, not a success. If any defect ships as “Ready”, stop and fix that gate first. Four videos are a pilot, so keep recording the same measures afterward.
+
+## Decisions needed
+
+1. **Semantic review.** Recommended on. It adds paid model calls to each job, and current cost records show `unknown`. Set a per-job limit before enabling. If it stays off, meaning errors such as the battery wording can still pass, and every job must say “Needs review”.
+2. **Speed 1.0 means normal pace.** Recommended yes. The last job requested 1.0, which currently produces 172 words/min.
+3. **Failed repairs.** Recommended to render and label “Needs review”. The alternative is to stop before rendering, which saves render time but gives you nothing to watch.
