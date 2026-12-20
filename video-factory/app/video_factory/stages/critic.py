@@ -79,12 +79,22 @@ _COUNT = re.compile(
 )
 
 
+# "Zero-day" names a kind of flaw. "39 cents" and "$0.39" are the same price.
+_ZERO_DAY = re.compile(r"\bzero[-‑]days?\b", re.I)
+_CENTS = re.compile(r"(?<![\w.])(\d{1,2}|" + "|".join(SMALL_NUMBERS) + r")\s+cents?\b", re.I)
+
+
+def _dollars(match):
+    return "$" + str(Decimal(SMALL_NUMBERS.get(match[1].lower(), match[1])) / 100)
+
+
 def numeric_tokens(text, *, bind_context=False):
     # URLs and chapter timecodes are provenance/timing, not quantities. Chapter
     # titles and all other digits (including versions/code) are still inspected.
     text = re.sub(r"https?://\S+", " ", text)
     text = re.sub(r"(?m)^\d{1,2}:\d{2}(?::\d{2})?\s+", "", text)
     text = _normalize_spoken_decimals(text)
+    text = _CENTS.sub(_dollars, _ZERO_DAY.sub(" ", text))
     tokens = []
     for match in NUMBER_RE.finditer(text):
         raw = match.group().lower()
@@ -131,11 +141,25 @@ PROMISE_RE = re.compile(r"\b(?:(?:no|zero|0)\s*[- ]?(?:delay|lag|latency)|(?:del
                         r"guaranteed|unlimited|always private)\b", re.I)
 
 
+_NEGATED = re.compile(r"(?:\b(?:not|never|no|without)|n['’]t)\s+(?:(?:a|an|the|be|always)\s+)?$", re.I)
+
+
+def _promises(text):
+    """Promises the copy makes. "Not a guaranteed fix" makes none."""
+    return [m[0] for m in PROMISE_RE.finditer(text) if not _NEGATED.search(text[:m.start()])]
+
+
+def _excerpt_facts(excerpt):
+    # Page snapshots keep Markdown emphasis, which can split "over **5 million**".
+    return numeric_facts(re.sub(r"\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*", r"\1", excerpt))
+
+
 def claim_evidence(claims):
     """Facts stated by validated claims or the exact excerpts they cite."""
-    texts = [text for claim in claims for text in
-             (claim["text"], *(support["excerpt"] for support in claim.get("supports", [])))]
-    return {token for text in texts for token in numeric_facts(text)}, " ".join(texts).casefold()
+    excerpts = [support["excerpt"] for claim in claims for support in claim.get("supports", [])]
+    facts = {token for claim in claims for token in numeric_facts(claim["text"])}
+    facts.update(token for excerpt in excerpts for token in _excerpt_facts(excerpt))
+    return facts, " ".join([*(claim["text"] for claim in claims), *excerpts]).casefold()
 
 
 def material_unsupported(text, evidence):
@@ -146,7 +170,7 @@ def material_unsupported(text, evidence):
         count = re.fullmatch(r"(\d+)(?: (.+))?", token)
         if not count or int(count[1]) > 12 or count[2] in UNITS.values():
             unmatched.append(token)
-    promises = [m[0] for m in PROMISE_RE.finditer(text) if m[0].casefold() not in source]
+    promises = [p for p in _promises(text) if p.casefold() not in source]
     return sorted({*unmatched, *promises})
 
 
@@ -185,10 +209,72 @@ def script_text_findings(sections, claims):
     return findings
 
 
+# "The three models" and "the one used" point back to something. They do not count it.
+_BACK_REFERENCE = re.compile(r"\b(the|all|both|these|those)\s+(?:" + "|".join(SMALL_NUMBERS) + r")\b(?!\s*-?\s*(?:"
+                             + "|".join(u for u in UNITS if u != "%") + r")\b)", re.I)
+
+
 def unsupported_claim_numbers(text, supports):
     """Numbers, including model versions, must occur in the actual cited excerpts."""
-    supported = {token for support in supports for token in numeric_facts(support["excerpt"])}
+    supported = {token for support in supports for token in _excerpt_facts(support["excerpt"])}
+    text = _BACK_REFERENCE.sub(lambda m: m[0] if _COUNT.match(text, m.end()) else m[1], text)
     return sorted(numeric_facts(text) - supported)
+
+
+_NOT_A_NAME = {"in", "by", "since", "about", "over", "under", "from", "only", "nearly", "up", "to", "on", "for", "and", "at", "of",
+               "with", "between", "after", "before", "until", "the", "a", "an", "all", "than", "around", "jan", "january", "feb",
+               "february", "mar", "march", "apr", "april", "may", "jun", "june", "jul", "july", "aug", "august", "sep", "sept",
+               "september", "oct", "october", "nov", "november", "dec", "december"}
+_PRODUCT_NAME = re.compile(
+    r"(?<![\w$€£-])([A-Z]\w*(?:-[A-Za-z]\w*)*)[ -]v?\d+(?:\.\d+)*(?![\w%]|[.,]\d|\s*(?:" +
+    "|".join(u for u in UNITS if u != "%") + r")\b)")
+
+
+def _hyphens(text):
+    return text.replace("‑", "-").replace("‐", "-")
+
+
+def naming_passages(text, supports, documents):
+    """Passages from the cited pages that name the versioned products in a claim.
+
+    Pages say "the model" or put names in a table header, so the quoted line often lacks the version.
+    Returns (source_id, start, end) for each passage, or nothing unless every missing number is part
+    of a name found on a cited page. Any other missing number still rejects the claim.
+    """
+    text = _hyphens(text)
+    names = [m for m in _PRODUCT_NAME.finditer(text) if m[1].casefold() not in _NOT_A_NAME]
+    rest = text
+    for m in reversed(names):
+        rest = rest[:m.start()] + m[1] + rest[m.end():]
+    if not names or unsupported_claim_numbers(rest, supports):
+        return []
+    passages = []
+    for name in dict.fromkeys(m[0] for m in names):
+        pattern = re.compile(r"(?<![\w-])" + r"[ -]".join(map(re.escape, re.split(r"[ -]", name))) + r"(?![\w-]|\.\d)", re.I)
+        if any(pattern.search(_hyphens(support["excerpt"])) for support in supports):
+            continue
+        hits = []
+        for support in supports:
+            page = documents[support["source_id"]]["text"]
+            for m in pattern.finditer(_hyphens(page)):
+                # The nearest earlier mention is usually the antecedent or the table header.
+                hits.append((m.start() > support["start"], abs(support["start"] - m.start()), support["source_id"], m.start(), m.end()))
+        if not hits:
+            return []
+        _, _, source_id, start, end = min(hits)
+        if not any(sid == source_id and a <= start and end <= b for sid, a, b in passages):
+            page = documents[source_id]["text"]
+            left = page.rfind("\n", 0, start) + 1
+            stop = page.find("\n", end)
+            right = len(page) if stop < 0 else stop
+            if start - left > 160:  # Shorten long lines between words.
+                cut = page.find(" ", start - 160, start)
+                left = start if cut < 0 else cut + 1
+            if right - end > 160:
+                cut = page.rfind(" ", end, end + 160)
+                right = end if cut < 0 else cut
+            passages.append((source_id, left, right))
+    return passages
 
 
 def cited_claim_gaps(sections, claims):

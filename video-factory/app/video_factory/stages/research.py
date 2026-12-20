@@ -12,7 +12,7 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 from ..repository_sources import POLICY_VERSION as REPOSITORY_POLICY_VERSION
 from ..repository_sources import eligible_repository_publication, repository_publication
 from ..claims import claim_id_for_text, compact_claim_catalog, validate_claim_ids
-from .critic import unsupported_claim_numbers
+from .critic import naming_passages, unsupported_claim_numbers
 
 
 # Conservative editorial-owner groups. Unmapped sites remain review-only. Parent
@@ -288,6 +288,14 @@ def build_research_ledger(topic, query, documents, distilled, *, preferred_domai
             if identity not in seen:
                 supports.append(support)
                 seen.add(identity)
+        if require_numeric_support and supports and unsupported_claim_numbers(candidate["text"], supports):
+            for source_id, start, end in naming_passages(candidate["text"], supports, documents):
+                page = documents[source_id]
+                support = {"source_id": source_id, "content_sha256": page["content_sha256"], "excerpt": page["text"][start:end],
+                           "start": start, "end": end, "offset_unit": "unicode_codepoints"}
+                if len(supports) < MAX_SUPPORTS and len(support["excerpt"].strip()) >= 16 and (source_id, start, end) not in seen:
+                    supports.append(support)
+                    seen.add((source_id, start, end))
         supporting = [documents[support["source_id"]] for support in supports]
         owners = list(dict.fromkeys(doc["owner_id"] for doc in supporting if doc["owner_id"]))
         authoritative = any(doc["tier"] == "primary" for doc in supporting)

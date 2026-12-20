@@ -440,8 +440,9 @@ function main() {
     // Full-screen evidence overlay beats (kinetic-stat, quote-card, evidence-shot) temporarily replace the
     // panel with a non-progressive evidence card and are excluded from primary-panel reveal counting.
     const EVIDENCE_OVERLAY_SCENES = new Set(["kinetic-stat", "quote-card", "evidence-shot"]);
+    // Motion panels do not track revealed items, so following an opening card they are not a regression.
     const progressiveRenders = renderedByBeat.filter(
-      (r) => !EVIDENCE_OVERLAY_SCENES.has(String(r.beat?.scene || r.beat?.beat_type || "")),
+      (r) => !EVIDENCE_OVERLAY_SCENES.has(String(r.beat?.scene || r.beat?.beat_type || "")) && r.html.includes('data-revealed="'),
     );
     if (progressiveRenders.length >= 2) {
       const counts = progressiveRenders.map((r) => (r.html.match(/data-revealed="true"/g) || []).length);
