@@ -8,6 +8,7 @@ import { DataHeroThumbnail } from "../thumbnails/DataHeroThumbnail";
 import { DemonstrationThumbnail } from "../thumbnails/DemonstrationThumbnail";
 import { EditorialPosterThumbnail } from "../thumbnails/EditorialPosterThumbnail";
 import { MetricContrastThumbnail } from "../thumbnails/MetricContrastThumbnail";
+import { PictureThumbnail } from "../thumbnails/PictureThumbnail";
 import { SplitVsThumbnail } from "../thumbnails/SplitVsThumbnail";
 import { FRAME_PRESETS, safeAsciiChip, safeEyebrow, safeStaticImage } from "../thumbnails/themes";
 import type {
@@ -29,6 +30,7 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
   title,
   subtitle,
   background_image,
+  art_style,
   frame_color,
   theme_palette,
   request_category,
@@ -93,6 +95,10 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
     },
   };
 
+  if (bgAsset && art_style && ["ai_hybrid", "bold_banner", "split_vs"].includes(effectiveLayout)) {
+    return <PictureThumbnail {...layoutProps} title={heading.join(" ")} layout={effectiveLayout} artStyle={art_style}
+      frame={FRAME_PRESETS[rawFrame] ? rawFrame : ""} />;
+  }
   if (effectiveLayout === "demonstration" || effectiveLayout === "demo_detail") {
     return <DemonstrationThumbnail {...layoutProps} closeUp={effectiveLayout === "demo_detail"} />;
   }

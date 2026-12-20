@@ -50,6 +50,7 @@ export type TopicThumbnailStillProps = {
   title: string;
   subtitle: string;
   background_image?: string;
+  art_style?: { name?: string; scrim?: string; accent?: string };
   frame_color?: string;
   theme_palette?: string;
   design_system?: string;

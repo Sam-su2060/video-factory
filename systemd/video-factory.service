@@ -33,7 +33,7 @@ Environment=VIDEO_FACTORY_TTS_VOICE=en-US-ChristopherNeural
 Environment=VIDEO_FACTORY_RENDER_CONCURRENCY=3
 Environment=VIDEO_FACTORY_MIN_FREE_BYTES=5368709120
 Environment=VIDEO_FACTORY_RESEARCH=true
-Environment=VIDEO_FACTORY_THUMBNAIL_MODE=remotion_data
+Environment=VIDEO_FACTORY_THUMBNAIL_MODE=auto
 Environment=VIDEO_FACTORY_THUMBNAIL_IMAGE_MODEL=google/gemini-3.1-flash-image
 # Per-job limit for paid script corrections. List prices in USD per million tokens.
 Environment=VIDEO_FACTORY_CORRECTION_BUDGET_USD=0.10

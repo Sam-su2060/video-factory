@@ -5,6 +5,7 @@ import type { AgentVideoSection } from "../compositions/AgentSkillsVideo";
 import { toPascalCase } from "../sectionHelpers";
 import { DeviceDemo } from "./DeviceDemo";
 import type { DeviceDemoData } from "../demoSubjects";
+import { distinctSymbols, narrationSymbol } from "../narrationSymbols";
 import { FONT_SIZE_BODY, requireTextDensity } from "../theme/tokens";
 import { computeProgressiveReveal, type VisualBeat } from "../visualBeats";
 
@@ -55,30 +56,6 @@ export function conceptContinuity(sections: AgentVideoSection[]): (Continuity | 
   return result;
 }
 
-const symbols: [RegExp, LucideIcon][] = [
-  [/\b(camera|video|lens|webcam)\b/i, icons.Video],
-  [/\b(router|wifi|wi-fi)\b/i, icons.Router],
-  [/\b(audio|speech|listen|voice|microphone)\b/i, icons.AudioLines],
-  [/\b(phone|mobile|smartphone)\b/i, icons.Smartphone],
-  [/\b(screen|display|monitor)\b/i, icons.Monitor],
-  [/\b(browser|webpage|website|client)\b/i, icons.PanelsTopLeft],
-  [/\b(cache|disk|storage|ssd)\b/i, icons.HardDrive],
-  [/\b(server|servers|backend)\b/i, icons.Server],
-  [/\b(sql|database|databases|postgres|query)\b/i, icons.Database],
-  [/\b(git|commit|branch|merge|midpoint)\b/i, icons.GitBranch],
-  [/\b(files?|documents?|logs?)\b/i, icons.Files],
-  [/\b(api|code|function|sdk|script)\b/i, icons.CodeXml],
-  [/\b(test|tests|testing|verify|check)\b/i, icons.ListChecks],
-  [/\b(guidance|steps|instructions|checklist)\b/i, icons.ListChecks],
-  [/\b(model|cpu|gpu|chip|processor)\b/i, icons.Cpu],
-  [/\b(agent|bot|assistant)\b/i, icons.Bot],
-  [/\b(password|secret|key|auth|access|security)\b/i, icons.LockKeyhole],
-  [/\b(time|latency|delay|timeout)\b/i, icons.Timer],
-  [/\b(net|network|nodes?|routing)\b/i, icons.Network],
-  [/\b(bug|error|failure|errors)\b/i, icons.Bug],
-  [/\b(user|person|customer)\b/i, icons.UserRound],
-];
-export const narrationSymbol = (label: string) => symbols.find(([pattern]) => pattern.test(label))?.[1];
 export const narrationColors = ["#68eee3", "#c4a1ff", "#b1ef86", "#ffc374"];
 const ease = (age: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, age / 10)), 3);
 
@@ -114,6 +91,8 @@ export const NarratedConcept: React.FC<{
   const reveal = computeProgressiveReveal(beats, sectionStartFrame, "key_point_index", labels.length, true);
   const focus = beat?.focal_target?.key_point_index ?? continuity?.held ?? (reveal.progressive ? -1 : 0);
   const fallback = (icons as Record<string, LucideIcon>)[toPascalCase(iconName)] ?? icons.Layers;
+  // Objects held over from an earlier shot must keep the picture they had there.
+  const matched = continuity ? labels.map(narrationSymbol) : distinctSymbols(labels);
   const objects = labels.map((label, i) => {
     requireTextDensity(label, 560, FONT_SIZE_BODY, 2);
     const slot = continuity?.slots.indexOf(normalize(label)) ?? i;
@@ -121,7 +100,7 @@ export const NarratedConcept: React.FC<{
     const start = reveal.firstFrameByIndex.get(i) ?? 0;
     return {
       label, i, slot, start, color: narrationColors[slot],
-      Icon: narrationSymbol(label) ??
+      Icon: matched[i] ??
         (icons as Record<string, LucideIcon>)[toPascalCase(continuity?.iconsBySlot[slot] || iconName)] ?? fallback,
       retained, shown: retained || frame >= start,
     };

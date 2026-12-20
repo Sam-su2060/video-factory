@@ -44,3 +44,27 @@ assert(detail.includes('data-thumbnail-layout="demo_detail"') && detail.includes
 assert(detail.includes('CAMERA PRIVACY?') && !detail.includes('Unrelated metric'));
 assert(renderDemo('database','demo_detail').includes('lucide-database'));
 process.stdout.write(JSON.stringify({status:'pass',checks:18}));
+// Picture thumbnails: the headline keeps its column and the running time keeps its corner.
+const {fitHeadline} = req(path.resolve('src/thumbnails/PictureThumbnail.tsx'));
+assert.deepEqual(fitHeadline('STOP AT 80%?', 660, 460, 176).lines, ['STOP', 'AT 80%?']);
+for (const text of ['WHO APPROVED THIS?', 'A', 'CONTENDER INDEPENDENTLY TESTED', 'THE 80% TRAP']) {
+  const {lines, size} = fitHeadline(text, 660, 460, 176);
+  assert.equal(lines.join(' '), text);
+  assert(Math.max(...lines.map(l => l.length)) * .6 * size <= 660 && lines.length * 1.02 * size <= 460);
+}
+const picture = layout => renderToStaticMarkup(React.createElement(TopicThumbnailStill, {title:'STOP AT 80%?', subtitle:'', layout,
+  background_image:'generated/x/bg.png', art_style:{name:'cobalt', scrim:'#0a2fb0', accent:'red;}'}, frame_color:'theme',
+  left_label:'WI-FI 6E', right_label:'WI-FI 7'}));
+for (const layout of ['ai_hybrid', 'bold_banner', 'split_vs']) {
+  assert(picture(layout).includes('data-topic-thumbnail="picture-v1"') && picture(layout).includes(`data-thumbnail-layout="${layout}"`));
+  assert(!picture(layout).includes('red;}') && !picture(layout).includes('data-thumbnail-frame'));
+}
+assert(picture('split_vs').includes('WI-FI 6E') && picture('split_vs').includes('>VS<'));
+// Icons shown side by side differ, and a label without its own picture gets none.
+const {distinctSymbols, narrationSymbol} = req(path.resolve('src/narrationSymbols.ts'));
+const shown = distinctSymbols(['Voltage ceiling', 'Constant voltage', 'Current tapers']);
+assert(shown.every(Boolean) && new Set(shown).size === 3);
+const paired = distinctSymbols(['Charge limit setting', 'Keep charging']);
+assert(paired.every(Boolean) && paired[1] === narrationSymbol('charging') && paired[0] !== paired[1]);
+assert.equal(distinctSymbols(['Router', 'Another router'])[1], undefined);
+assert.equal(narrationSymbol('Quixotic'), undefined);

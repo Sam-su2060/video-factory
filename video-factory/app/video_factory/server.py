@@ -22,6 +22,7 @@ import urllib.request
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, Literal, Optional
 
 from .state import (
@@ -61,7 +62,7 @@ from .claims import (
     content_kind, script_claims,
 )
 from .stages.critic import (
-    RESEARCH_REMARK, build_final_text_report, cited_claim_gaps, claim_evidence, material_unsupported, plain_title,
+    RESEARCH_REMARK, build_final_text_report, cited_claim_gaps, claim_evidence, material_unsupported, numeric_facts, plain_title,
     research_remarks, script_text_findings,
 )
 from .stages.evidence import load_preview_receipts
@@ -148,7 +149,10 @@ from .stages.thumbnail import (
     DEFAULT_THUMBNAIL_IMAGE_MODEL,
     DEFAULT_THUMBNAIL_MODE,
     THUMBNAIL_MODES,
+    PICTURE_LAYOUTS,
+    THUMBNAIL_ART_STYLES,
     build_thumbnail_visual_prompt,
+    choose_art_style,
     clean_trailing_connectors,
     derive_subject_thumbnail_hook,
     derive_vs_labels,
@@ -1538,10 +1542,11 @@ def _llm_seo_overrides(
         + '{"youtube_title": "compelling, curiosity- or contrast-driven, keyword-front-loaded, max 70 chars (avoid dry templates like \'Architecture: Benchmarks & Systems Deep Dive\' unless explicitly requested for deep-tech engineers)", '
         + '"youtube_description": "2-3 sentence value hook, no chapter list", '
         + '"youtube_tags": ["8-15 lowercase search tags"], '
-        + '"thumbnail_text": "2-4 punchy uppercase-friendly ASCII words naming the specific subject or core contrast, max 36 chars, high CTR — NEVER emit generic filler like \'SYSTEMS BREAKDOWN\', \'DEEP DIVE\', \'TECH OVERVIEW\', or \'TECHNICAL GUIDE\'", '
+        + '"thumbnail_text": "2-4 ASCII words, max 24 chars, that make a browsing viewer need the answer. Name the real tension, mistake or surprise in plain words. It must make sense alone, add something the title does not say, and never repeat the title. Promise only what the outline covers: when the answer depends on the viewer, ask a question instead of giving a verdict, and never invent a fact, distance or result. Use a number only when it is in the topic. NEVER emit generic filler like \'SYSTEMS BREAKDOWN\', \'DEEP DIVE\', \'TECH OVERVIEW\', or \'TECHNICAL GUIDE\'", '
+        + '"thumbnail_text_alternates": ["two different replacements under the same rules, neither containing a number"], '
         + '"thumbnail_banner": "optional short question about the demonstrated task or tradeoff, max 22 ASCII chars. Avoid guarantees, unsupported figures, and restating the headline", '
         + '"pinned_comment": "1 concise, natural viewer discussion question grounded in this specific video topic (max 140 chars)", '
-        + '"thumbnail_visual_prompt": "1-2 concise sentences describing a dramatic, text-free 16:9 photoreal or tactile editorial visual metaphor with concrete recognizable domain objects — NO generic glowing crystal cubes, NO floating neon brains, NO words, letters, numbers, or logos"}'
+        + '"thumbnail_visual_prompt": "1-2 sentences naming one real object from this topic, large and caught at the exact moment the headline is about, with at most one supporting object. Describe the form it really has (a phone battery is a flat pouch, not a cylinder). It must be recognisable two centimetres wide. No split screens, collages, glowing cubes, brains, faces, words, letters, numbers or logos"}'
     )
     try:
         client = make_openrouter_client(api_key)
@@ -1584,14 +1589,14 @@ def build_seo_metadata(
     baseline = _build_seo_metadata(script_data, topic, duration_minutes)
     baseline.setdefault("seo_source", "template")
     if not use_llm:
-        return ground_thumbnail_copy(baseline, script_data)
+        return ground_thumbnail_copy(baseline, script_data, topic)
     seo_call_kwargs: dict[str, Any] = {}
     if audience:
         seo_call_kwargs["audience"] = audience
     if style_playbook:
         seo_call_kwargs["style_playbook"] = style_playbook
     llm_overrides = _llm_seo_overrides(script_data, topic, duration_minutes, api_key, **seo_call_kwargs)
-    return ground_thumbnail_copy(_merge_seo_metadata(baseline, llm_overrides), script_data)
+    return ground_thumbnail_copy(_merge_seo_metadata(baseline, llm_overrides), script_data, topic)
 
 
 def generate_subtitles(
@@ -1638,6 +1643,12 @@ def _run_remotion_still(composition_id: str, out_path: Path, props_path: Path) -
     return still_res.returncode == 0 and out_path.exists() and out_path.stat().st_size > 0
 
 
+def _recent_art_styles(data_dir: Path, jobs: list[dict[str, Any]]) -> list[str]:
+    """Newest first: the looks used by recent thumbnails, read from their own records."""
+    metas = [_read_json(data_dir / str(j.get("job_id") or "") / "thumbnail_meta.json", default={}) for j in jobs]
+    return [str(m["art_style"]) for m in metas if isinstance(m, dict) and m.get("art_style")]
+
+
 def generate_thumbnail(
     job_dir: Path,
     output_mp4: Path,
@@ -1664,6 +1675,7 @@ def generate_thumbnail(
     audience_profile: str = "",
     design_system: str = "",
     recent_thumbnail_layouts: Optional[list[str]] = None,
+    recent_art_styles: Optional[list[str]] = None,
     preferred_thumbnail_layouts: Optional[list[str]] = None,
     meta_out: Optional[dict[str, Any]] = None,
     remotion_still_fn: Optional[Callable[[str, Path, Path], bool]] = None,
@@ -1735,6 +1747,11 @@ def generate_thumbnail(
         if effective_mode != "remotion_template"
         else "remotion_template"
     )
+    automatic = effective_mode == "auto"
+    if automatic:
+        effective_mode = effective_layout if effective_layout in PICTURE_LAYOUTS else "remotion_data"
+    # A written picture brief sets its own colours, so it only gets neutral text colours.
+    art_style = "dramatic" if custom_prompt else choose_art_style(topic or title, recent_art_styles)
     final_left = ""
     final_right = ""
     if effective_layout == "split_vs":
@@ -1803,7 +1820,7 @@ def generate_thumbnail(
             needs_ai_art = (
                 effective_mode == "ai_hybrid"
                 or (effective_mode == "bold_banner" and has_art_provider)
-                or (effective_mode == "split_vs" and has_art_provider and bool(custom_prompt))
+                or (effective_mode == "split_vs" and has_art_provider and (automatic or bool(custom_prompt)))
             )
             if needs_ai_art:
                 visual_prompt = build_thumbnail_visual_prompt(
@@ -1816,21 +1833,30 @@ def generate_thumbnail(
                     llm_visual_prompt=thumbnail_visual_prompt,
                     custom_prompt=custom_prompt,
                     layout=effective_layout,
+                    art_style="" if custom_prompt else art_style,
+                    left_label=final_left,
+                    right_label=final_right,
                 )
                 meta["prompt"] = visual_prompt
                 try:
                     if reuse_background and bg_path.is_file() and bg_path.stat().st_size > 0:
                         meta["background_reused"] = True
+                        previous = _read_json(job_dir / "thumbnail_meta.json", default={})
+                        # Keep the text colours the saved picture was made for.
+                        if previous.get("art_style") in THUMBNAIL_ART_STYLES:
+                            art_style = previous["art_style"]
                     else:
                         meta["background_reused"] = False
                         fetch_art = art_fn or request_openrouter_thumbnail_art
-                        raw_bytes, raw_ext, _usage = fetch_art(
+                        raw_bytes, raw_ext, art_usage = fetch_art(
                             visual_prompt,
                             api_key=effective_api_key,
                             model=effective_model,
                             base_url=OPENROUTER_BASE_URL,
                             timeout=THUMBNAIL_IMAGE_TIMEOUT,
                         )
+                        _record_active_llm_call(stage="thumbnail", provider="openrouter", model=effective_model,
+                                                response=SimpleNamespace(usage=art_usage), prompt_text=visual_prompt)
                         normalize_background_to_png(
                             raw_bytes,
                             raw_ext,
@@ -1839,9 +1865,17 @@ def generate_thumbnail(
                             timeout_secs=min(FFMPEG_TIMEOUT_SECONDS, 60),
                         )
                     stage_dir, rel_bg = stage_background_for_remotion(bg_path, REMOTION_DIR, job_dir.name)
+                    meta["art_style"] = art_style
                 except Exception as art_exc:
-                    if effective_mode == "ai_hybrid":
+                    if effective_mode == "ai_hybrid" and not automatic:
                         raise
+                    if automatic and effective_mode != "split_vs":
+                        effective_mode = "remotion_data"
+                        effective_layout = resolve_thumbnail_layout(
+                            effective_mode, request_category=request_category, entities=entities,
+                            hero_data=hero_data, recent_layouts=recent_thumbnail_layouts,
+                            preferred_layouts=preferred_thumbnail_layouts)
+                        meta.update(mode=effective_mode, layout=effective_layout)
                     # bold_banner / split_vs have dedicated high-contrast programmatic backdrops;
                     # degrade gracefully to programmatic backdrop without abandoning the layout.
                     meta["model"] = None
@@ -1853,7 +1887,9 @@ def generate_thumbnail(
                 "title": thumb_props["title"],
                 "subtitle": thumb_props["subtitle"],
                 "background_image": rel_bg,
-                "frame_color": frame_color or "purple",
+                **({"art_style": {"name": art_style, **{k: THUMBNAIL_ART_STYLES[art_style][k] for k in ("scrim", "accent")}}}
+                   if rel_bg else {}),
+                "frame_color": frame_color or ("theme" if rel_bg else "purple"),
                 "theme_palette": theme_palette or "",
                 "design_system": design_system or "",
                 "request_category": request_category or "",
@@ -4276,9 +4312,13 @@ def _ground_seo_copy(seo, script, topic, duration_minutes, claims, spend, api_ke
     """Replace unsupported AI-written metadata with the plain version built from the checked script."""
     if seo.get("seo_source") != "llm" or not claims:
         return seo, {"status": "not_needed", "reverted": []}
-    plain = ground_thumbnail_copy(_build_seo_metadata(script, topic, duration_minutes), script)
-    evidence = claim_evidence(claims)
-    fields = {}
+    plain = ground_thumbnail_copy(_build_seo_metadata(script, topic, duration_minutes), script, topic)
+    facts, source = claim_evidence(claims)
+    evidence = facts | numeric_facts(topic), source
+    # Spare thumbnail headlines are checked with the rest, so a rejected one is replaced by a real headline.
+    spares = {f"spare_headline_{n}": text.upper() for n, text in enumerate(seo.get("thumbnail_text_alternates") or [])
+              if text.strip() and len(text) <= 36}
+    fields = dict(spares)
     for key in ("youtube_title", "youtube_description", "pinned_comment", "youtube_tags", "thumbnail_text", "thumbnail_banner"):
         value = seo.get(key)
         # Chapter times and hashtags are appended by code, not asserted by the writer.
@@ -4291,12 +4331,18 @@ def _ground_seo_copy(seo, script, topic, duration_minutes, claims, spend, api_ke
         claims, spend, api_key, stage="text_checks")
     rejected.update({f["section"]: f["reason"] for f in findings})
     result = dict(seo)
+    spares = [text for key, text in spares.items() if key not in rejected]
+    if "thumbnail_text_alternates" in seo:
+        result["thumbnail_text_alternates"] = spares
+    if spares:
+        plain["thumbnail_text"] = spares[0]
     for key in rejected:
         if plain.get(key):
             result[key] = plain[key]
         else:
             result.pop(key, None)
-    return result, {"status": status, "reverted": [{"field": k, "reason": v} for k, v in rejected.items()]}
+    return result, {"status": status, "reverted": [{"field": k, "reason": v} for k, v in rejected.items()
+                                                   if not k.startswith("spare_headline_")]}
 
 
 def _run_semantic_review(job_dir, script, prepared_tts, claims, report, composition, seo, api_key):
@@ -6402,7 +6448,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     thumb_title,
                     thumb_subtitle,
                     topic=topic,
-                    frame_color=requested_frame_color or "purple",
+                    frame_color=requested_frame_color,
                     theme_palette=effective_theme_palette,
                     presenter=requested_presenter,
                     thumbnail_visual_prompt=str(seo_metadata.get("thumbnail_visual_prompt") or ""),
@@ -6419,6 +6465,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         for j in recent_creative_history
                         if isinstance(j, dict) and j.get("thumbnail_layout")
                     ],
+                    recent_art_styles=_recent_art_styles(job_dir.parent, recent_creative_history),
                     meta_out=thumb_meta_result,
                     **thumb_extra_kwargs,
                 )
@@ -6890,7 +6937,7 @@ def _regenerate_job_thumbnail_locked(
         req_right = getattr(req, "right_label", None)
         previous_copy = ground_thumbnail_copy({
             "thumbnail_banner": prev_thumb_meta.get("banner_text") or seo_meta.get("thumbnail_banner")
-        }, props_meta)
+        }, props_meta, topic)
         banner_text = (
             str(req_banner).strip()
             if req_banner is not None
@@ -6912,6 +6959,8 @@ def _regenerate_job_thumbnail_locked(
             else str(prev_thumb_meta.get("right_label") or "").strip()
         )
         recent_thumb_layouts: list[str] = []
+        # Asking again for a new picture should give a visibly different one.
+        recent_art = [str(prev_thumb_meta.get("art_style") or "")]
         thumb_history_db = _creative_history_db_path(job_dir)
         if thumb_history_db is not None and mode in {"", "auto", "remotion_data"}:
             try:
@@ -6926,6 +6975,7 @@ def _regenerate_job_thumbnail_locked(
                     for j in recent_jobs_thumb
                     if isinstance(j, dict) and j.get("thumbnail_layout")
                 ]
+                recent_art += _recent_art_styles(DATA_DIR, recent_jobs_thumb)
             except Exception:
                 recent_thumb_layouts = []
         meta_result: dict[str, Any] = {}
@@ -6935,7 +6985,7 @@ def _regenerate_job_thumbnail_locked(
             thumb_title,
             thumb_subtitle,
             topic=topic,
-            frame_color=frame_color or "purple",
+            frame_color=frame_color,
             theme_palette=theme_palette,
             presenter=presenter,
             thumbnail_visual_prompt=str(seo_meta.get("thumbnail_visual_prompt") or ""),
@@ -6954,6 +7004,7 @@ def _regenerate_job_thumbnail_locked(
             audience_profile=_audience_profile(str(request_meta.get("audience") or "")),
             design_system=str(props_meta.get("design_system") or ""),
             recent_thumbnail_layouts=recent_thumb_layouts,
+            recent_art_styles=recent_art,
             meta_out=meta_result,
             remotion_still_fn=remotion_still_fn,
             art_fn=art_fn,

@@ -1,11 +1,13 @@
 import React from "react";
 import { icons, type LucideIcon } from "lucide-react";
 import type { NarrationCue } from "../visualBeats";
-import { FONT_SIZE_BODY, FONT_SIZE_SECONDARY, requireTextDensity } from "../theme/tokens";
+import { distinctSymbols, narrationSymbol } from "../narrationSymbols";
+import { FONT_SIZE_BODY, requireTextDensity } from "../theme/tokens";
 import type { MotionStage } from "./MotionArchitectureScene";
-import { narrationColors, narrationSymbol } from "./NarratedConcept";
+import { narrationColors } from "./NarratedConcept";
 
-const Signal: React.FC<{icon: LucideIcon; age: number; subject?: LucideIcon}> = ({icon: Icon, age, subject}) => {
+const Signal: React.FC<{icon?: LucideIcon; age: number; subject?: LucideIcon; step: number}> = ({icon: Icon, age, subject, step}) => {
+  if (!Icon) return <span data-signal="step" style={{fontSize: 150, fontWeight: 800, lineHeight: 1}}>{step}</span>;
   if (Icon === icons.AudioLines) {
     return <svg width="204" height="172" viewBox="0 0 204 172" data-signal="audio">
       {Array.from({length: 17}, (_,i) => {
@@ -25,14 +27,14 @@ const Signal: React.FC<{icon: LucideIcon; age: number; subject?: LucideIcon}> = 
       </svg>
     </div>;
   }
-  return <Icon size={158} strokeWidth={1.45}/>;
+  return <Icon size={196} strokeWidth={1.4}/>;
 };
 
 // Position the objects from the absolute cue times. Camera cuts must never
 // restart an earlier step or allow a later label to appear in advance.
 export const SpokenWalkthrough: React.FC<{
-  stages: MotionStage[]; cues: NarrationCue[]; now: number; narration: string; accent: string; illustrative: boolean;
-}> = ({stages, cues, now, narration, accent, illustrative}) => {
+  stages: MotionStage[]; cues: NarrationCue[]; now: number; narration: string; accent: string;
+}> = ({stages, cues, now, narration, accent}) => {
   const count = cues.filter(c => c.frame <= now).length;
   const active = count - 1;
   const age = active >= 0 ? now - cues[active].frame : 0;
@@ -42,40 +44,43 @@ export const SpokenWalkthrough: React.FC<{
   const lead = narration.trim().split(/\s+/).slice(0,cues[0].word_index).join(" ");
   const subject = narrationSymbol(lead);
   const Lead = subject ?? icons.Workflow;
+  const symbols = distinctSymbols(stages.map(stage => stage.label));
+  // Fill the stage: three steps get the full size, a fourth shrinks them all slightly.
+  const disc = Math.min(370, spacing - 70);
+  const mid = 380;
+  const labelSize = stages.every(stage => stage.label.length <= 24) ? 50 : FONT_SIZE_BODY;
   return <div data-scene="motion-request-flow" data-walkthrough="spoken" data-active-stage={stages[active]?.id ?? "none"}
-    style={{width: 1600, height: 620, position: "relative", color: accent}}>
-    {illustrative && <div style={{fontSize: FONT_SIZE_SECONDARY, fontWeight: 700}}>Illustrative example</div>}
+    style={{width: 1600, height: 800, position: "relative", color: accent}}>
     {!count && <div style={{position: "absolute", inset: 0, display: "grid", placeItems: "center",
       background: `radial-gradient(circle, ${accent}22, transparent 40%)`}}>
       <Lead size={190} strokeWidth={1.5}/>
     </div>}
-    <svg viewBox="0 0 1600 620" style={{position: "absolute", inset: 0}}>
+    <svg viewBox="0 0 1600 800" style={{position: "absolute", inset: 0}}>
       {stages.slice(1,count).map((stage,i) => {
-        const left = x(i)+144;
-        const right = x(i+1)-144;
+        const left = x(i)+disc/2+12;
+        const right = x(i+1)-disc/2-12;
         const t = ((now-cues[i+1].frame) % 55) / 55;
         return <g key={stage.id} fill={narrationColors[i+1]}>
-          <path d={`M${left} 235H${right}`} stroke={narrationColors[i+1]} strokeWidth={4} opacity={.46}/>
-          <path d={`M${right-18} 224l19 11-19 11z`}/>
-          <circle cx={left+(right-left)*t} cy={235} r={8}/>
+          <path d={`M${left} ${mid}H${right}`} stroke={narrationColors[i+1]} strokeWidth={4} opacity={.46}/>
+          <path d={`M${right-18} ${mid-11}l19 11-19 11z`}/>
+          <circle cx={left+(right-left)*t} cy={mid} r={8}/>
         </g>;
       })}
     </svg>
     {stages.slice(0,count).map((stage,i) => {
       const current = i === active;
       const color = narrationColors[i];
-      const Icon = narrationSymbol(stage.label) ?? icons.Layers;
       const width = Math.min(560, spacing - 42);
       requireTextDensity(stage.label, width, FONT_SIZE_BODY, 4);
-      return <div key={stage.id} data-motion-stage={stage.id} style={{position: "absolute", top: 95, left: x(i)-width/2,
+      return <div key={stage.id} data-motion-stage={stage.id} style={{position: "absolute", top: mid-disc/2, left: x(i)-width/2,
         width, textAlign: "center", color, opacity: current ? 1 : .73}}>
-        <div style={{width: 280, height: 280, margin: "auto", display: "grid", placeItems: "center",
+        <div style={{width: disc, height: disc, margin: "auto", display: "grid", placeItems: "center",
           background: `radial-gradient(circle, ${color}22, ${color}08)`, borderRadius: "50%",
           boxSizing: "border-box", border: `3px solid ${color}${current ? "c0" : "50"}`,
           boxShadow: current ? `0 0 74px ${color}26` : "none", transform: `scale(${current ? 1 + .08*(1-slide) : .9})`}}>
-          <Signal icon={Icon} age={now-cues[i].frame} subject={i===0 ? subject : undefined}/>
+          <Signal icon={symbols[i]} age={now-cues[i].frame} subject={i===0 ? subject : undefined} step={i+1}/>
         </div>
-        <div style={{fontSize: FONT_SIZE_BODY, fontWeight: 750, marginTop: 34, lineHeight: 1.15, textWrap: "balance",
+        <div style={{fontSize: labelSize, fontWeight: 750, marginTop: 38, lineHeight: 1.15, textWrap: "balance",
           color: current ? color : "#e2e8f0", overflowWrap: "anywhere"}}>{stage.label}</div>
       </div>;
     })}

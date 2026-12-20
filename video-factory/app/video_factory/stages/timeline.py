@@ -2366,6 +2366,10 @@ class JobTelemetry:
             "pricing_version": self.pricing_version,
         }
         cost_usd, cost_status = estimate_provider_call_cost(record, self.pricing_catalog)
+        billed = usage.get("cost") if isinstance(usage, dict) else getattr(usage, "cost", None)
+        if cost_status == "unknown" and type(billed) in (int, float) and 0 <= billed < 100:
+            # No list price for this model (images), but the provider states what it charged.
+            cost_usd, cost_status = str(Decimal(str(billed))), "estimated"
         record["estimated_cost_usd"] = cost_usd
         record["cost_status"] = cost_status
         self.provider_usage.append(record)

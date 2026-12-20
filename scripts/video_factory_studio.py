@@ -134,6 +134,7 @@ ALLOWED_MOTION_MODES = ("auto", "on", "off")
 ALLOWED_THREE_D_MODES = ("auto", "on", "off")
 ALLOWED_DIAGRAM_ENGINES = ("auto", "remotion_elk", "drawio", "off")
 ALLOWED_THUMBNAIL_MODES = (
+    "auto",
     "remotion_data",
     "metric_contrast",
     "blueprint_schematic",
@@ -142,7 +143,6 @@ ALLOWED_THUMBNAIL_MODES = (
     "bold_banner",
     "split_vs",
     "remotion_template",
-    "auto",
 )
 ALLOWED_ASPECT_RATIOS = ("16:9", "9:16")
 AUDIENCE_PRESETS: tuple[dict[str, str], ...] = (
@@ -212,7 +212,7 @@ FACTORY_DEFAULTS: dict[str, Any] = {
     "motion_mode": "auto",
     "three_d_mode": "auto",
     "diagram_engine": "auto",
-    "thumbnail_mode": "remotion_data",
+    "thumbnail_mode": "auto",
     "aspect_ratio": "16:9",
     "audience": "",
     "tone": "",
@@ -371,7 +371,7 @@ def validate_default_value(key: str, value: Any, *, aspect_ratio: str = "16:9") 
         elif key in {"motion_mode", "three_d_mode", "diagram_engine"} and normalized in {"", "default"}:
             normalized = "auto"
         elif key == "thumbnail_mode" and normalized in {"", "default"}:
-            normalized = "remotion_data"
+            normalized = "auto"
         if normalized not in enum_map[key]:
             raise RequestValidationError(HTTPStatus.BAD_REQUEST, f"invalid_default_value:{key}")
         return normalized
@@ -660,7 +660,7 @@ def build_start_payload(
         "motion_mode": motion_mode,
         "three_d_mode": three_d_mode,
         "diagram_engine": diagram_engine,
-        "thumbnail_mode": str(effective.get("thumbnail_mode", "remotion_data")).strip().lower() or "remotion_data",
+        "thumbnail_mode": str(effective.get("thumbnail_mode", "auto")).strip().lower() or "auto",
         "aspect_ratio": effective_aspect_ratio,
         **({"source_job_id": clean_source_job} if clean_source_job else {}),
         "audience": effective["audience"],

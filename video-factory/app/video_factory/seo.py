@@ -112,8 +112,8 @@ def _build_seo_metadata(script_data: dict[str, Any], topic: str, duration_minute
 def _merge_seo_metadata(baseline: dict[str, Any], llm: dict[str, Any]) -> dict[str, Any]:
     """Overlay LLM SEO fields on the deterministic baseline.
 
-    Timing-derived chapters and hashtags always come from the baseline (the LLM cannot
-    know exact section timings); the LLM contributes the hook, title, tags, thumbnail.
+    Timing-derived chapters always come from the baseline (the LLM cannot know exact
+    section timings); the LLM contributes the hook, title, tags, hashtags, thumbnail.
     """
     if not llm:
         return baseline
@@ -124,6 +124,9 @@ def _merge_seo_metadata(baseline: dict[str, Any], llm: dict[str, Any]) -> dict[s
     llm_thumb = strip_editorial_markup(llm.get("thumbnail_text") or "").strip()
     if llm_thumb and not is_generic_thumbnail_hook(llm_thumb):
         merged["thumbnail_text"] = llm_thumb[:48]
+    alternates = llm.get("thumbnail_text_alternates")
+    if isinstance(alternates, list):
+        merged["thumbnail_text_alternates"] = [strip_editorial_markup(str(a)).strip()[:48] for a in alternates[:3]]
     llm_banner = sanitize_thumbnail_banner(llm.get("thumbnail_banner"), max_chars=24)
     if llm_banner:
         merged["thumbnail_banner"] = llm_banner
@@ -135,16 +138,22 @@ def _merge_seo_metadata(baseline: dict[str, Any], llm: dict[str, Any]) -> dict[s
         merged["pinned_comment"] = llm_pinned[:180]
     llm_tags = llm.get("youtube_tags")
     if isinstance(llm_tags, list) and llm_tags:
-        merged["youtube_tags"] = _unique_preserve_order(
-            [str(t).strip() for t in llm_tags if str(t).strip()] + list(baseline.get("youtube_tags", []))
-        )[:15]
+        topic_tags = _unique_preserve_order([str(t).strip() for t in llm_tags if str(t).strip()])
+        # Single title words only pad a list that is too short to describe the video.
+        merged["youtube_tags"] = (topic_tags if len(topic_tags) >= 5 else
+                                  _unique_preserve_order(topic_tags + list(baseline.get("youtube_tags", []))))[:15]
+        phrases = [re.findall(r"[A-Za-z0-9]+", tag) for tag in topic_tags]
+        hashtags = ["#" + "".join(w[0].upper() + w[1:] for w in words) for words in phrases
+                    if 0 < len(words) <= 3 and not words[0][0].isdigit()]
+        if len(hashtags) >= 3:
+            merged["hashtags"] = _unique_preserve_order(hashtags)[:5]
     llm_desc = str(llm.get("youtube_description") or "").strip()
     if llm_desc:
         parts = [llm_desc]
         chapters = baseline.get("chapters") or []
         if chapters:
             parts.extend(["", "Chapters", *chapters])
-        hashtags = baseline.get("hashtags") or []
+        hashtags = merged.get("hashtags") or []
         if hashtags:
             parts.extend(["", " ".join(hashtags)])
         merged["youtube_description"] = "\n".join(parts).strip()
@@ -219,7 +228,7 @@ def coerce_thumbnail_props(title: str, subtitle: str) -> dict[str, str]:
     }
 
 
-def ground_thumbnail_copy(seo: dict[str, Any], composition: dict[str, Any]) -> dict[str, Any]:
+def ground_thumbnail_copy(seo: dict[str, Any], composition: dict[str, Any], topic: str = "") -> dict[str, Any]:
     """Reject unsupported automatic promises before SEO checks and still generation."""
     result = dict(seo)
     sections = [s for s in composition.get("sections") or [] if isinstance(s, dict)
@@ -227,7 +236,8 @@ def ground_thumbnail_copy(seo: dict[str, Any], composition: dict[str, Any]) -> d
     linked = {cid for s in sections for cid in s.get("claim_ids") or []}
     claims = [str(c.get("text") or "") for c in composition.get("claim_catalog") or []
               if isinstance(c, dict) and c.get("claim_id") in linked]
-    evidence = [numeric_facts(text) for text in claims]
+    # The question a video was asked to answer may quote its own figure ("stop at 80%?").
+    evidence = [numeric_facts(text) for text in [*claims, topic]]
     title = strip_editorial_markup(str(composition.get("title") or ""))
     # A legacy title may be the only record of the product name. Preserve
     # the exact hyphenated model identifier, never a detached number or claim.
@@ -247,7 +257,11 @@ def ground_thumbnail_copy(seo: dict[str, Any], composition: dict[str, Any]) -> d
     if not supported(str(result.get("thumbnail_text") or "")):
         # Prefer a complete subject phrase over a clipped possessive or leading verb.
         subject = re.split(r"['’]s\s+", title, maxsplit=1)[-1].split(":")[0]
-        candidates = [clean_trailing_connectors(" ".join(subject.split()[-3:]))]
+        tail = subject.split()[-3:]
+        candidates = [str(a) for a in result.get("thumbnail_text_alternates") or []]
+        # The end of a title is a usable name only when it is a phrase of its own.
+        if not any(re.sub(r"\W", "", word).lower() in SEO_STOP_WORDS for word in tail):
+            candidates.append(" ".join(tail))
         candidates.extend(str(point) for sec in sections for point in (sec.get("key_points") or []))
         candidates.append(" ".join(w for w in _seo_words(title) if not numeric_tokens(w))[:36])
         candidates.append("HOW IT WORKS")
@@ -264,7 +278,7 @@ def select_thumbnail_copy(
     """Select punchy thumbnail headline (preferring seo_metadata.thumbnail_text) and descriptor subtitle."""
     seo = seo_metadata if isinstance(seo_metadata, dict) else {}
     comp = composition_data if isinstance(composition_data, dict) else {}
-    seo = ground_thumbnail_copy(seo, comp)
+    seo = ground_thumbnail_copy(seo, comp, topic)
     comp_title = str(comp.get("title") or topic or "").strip()
     comp_sub = str(comp.get("subtitle") or "").strip()
     yt_title = str(seo.get("youtube_title") or "").strip()

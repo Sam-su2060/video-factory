@@ -132,6 +132,35 @@ _FRAME_MOODS: dict[str, str] = {
     "rose": "vivid rose-pink and violet studio accent lighting",
 }
 
+# Looks for picture thumbnails. Each names a backdrop for the image model and the
+# text colours that stay readable on it, so neighbouring videos differ at a glance.
+THUMBNAIL_ART_STYLES: dict[str, dict[str, str]] = {
+    "cobalt": {"backdrop": "a saturated cobalt-blue seamless studio backdrop with bright, even product lighting",
+               "scrim": "#0a2fb0", "accent": "#ffe14a"},
+    "daylight": {"backdrop": "a believable everyday setting in natural window light, its background softly blurred",
+                 "scrim": "#0b0f17", "accent": "#ffd23f"},
+    "crimson": {"backdrop": "a saturated crimson-red seamless studio backdrop with bright, even product lighting",
+                "scrim": "#8f0d1f", "accent": "#ffe14a"},
+    "emerald": {"backdrop": "a saturated emerald-green seamless studio backdrop with bright, even product lighting",
+                "scrim": "#04583a", "accent": "#ffe14a"},
+    "dramatic": {"backdrop": "a near-black studio with one hard spotlight and vivid coloured rim light",
+                 "scrim": "#05070d", "accent": "#ffd23f"},
+    "sunset": {"backdrop": "a saturated warm orange seamless studio backdrop with bright, even product lighting",
+               "scrim": "#a83408", "accent": "#fff0a6"},
+    "violet": {"backdrop": "a saturated violet seamless studio backdrop with bright, even product lighting",
+               "scrim": "#43188f", "accent": "#7df9ff"},
+}
+PICTURE_LAYOUTS = frozenset({"ai_hybrid", "bold_banner", "split_vs"})
+
+
+def choose_art_style(subject: str, recent_styles: list[str] | None = None) -> str:
+    """Pick a stable look for this subject that the last few thumbnails did not use."""
+    names = list(THUMBNAIL_ART_STYLES)
+    start = int(hashlib.sha256(subject.strip().lower().encode("utf-8")).hexdigest(), 16) % len(names)
+    recent = set((recent_styles or [])[:4])
+    return next(name for name in names[start:] + names[:start] if name not in recent)
+
+
 _DATA_URI_RE = re.compile(r"^data:image/([a-zA-Z0-9.+-]+);base64,(.+)$", re.DOTALL)
 
 
@@ -168,7 +197,10 @@ def resolve_effective_thumbnail_mode(requested_mode: str, *, env_default: str, h
     req = normalize_thumbnail_mode(requested_mode, default="")
     env_resolved = normalize_thumbnail_mode(env_default, default=DEFAULT_THUMBNAIL_MODE)
     mode = env_resolved if req in {"", "auto"} else req
-    if mode in {"", "auto"}:
+    if mode == "auto":
+        # A picture of the subject when one can be made, the drawn layouts otherwise.
+        return "auto" if has_api_key else DEFAULT_THUMBNAIL_MODE
+    if mode == "":
         mode = DEFAULT_THUMBNAIL_MODE
     if mode in {
         "remotion_data",
@@ -203,6 +235,15 @@ def resolve_thumbnail_layout(
         return eff
     cat = (request_category or "").strip().lower()
     clean_entities = [str(e).strip() for e in (entities or []) if str(e).strip()]
+    if eff == "auto":
+        hero = hero_data or {}
+        options = ["ai_hybrid", "bold_banner"]
+        if cat == "head_to_head_comparison" and hero.get("left_label") and hero.get("right_label"):
+            options.insert(0, "split_vs")
+        elif hero.get("kind") in {"bars", "metric_contrast"}:
+            # A measured result is a stronger hook than a picture of the product.
+            options.insert(0, "data_hero" if hero["kind"] == "bars" else "metric_contrast")
+        return choose_novel_thumbnail_layout(options, options[0], recent_layouts=recent_layouts)[0]
     if eff == "remotion_data":
         if (hero_data or {}).get("demonstration"):
             # Guidance can rotate relevant alternatives, never replace the
@@ -780,6 +821,9 @@ def build_thumbnail_visual_prompt(
     llm_visual_prompt: str = "",
     custom_prompt: str = "",
     layout: str = "ai_hybrid",
+    art_style: str = "",
+    left_label: str = "",
+    right_label: str = "",
 ) -> str:
     """Compose a text-free 16:9 YouTube thumbnail artwork prompt tailored to the topic."""
     subject_override = sanitize_visual_prompt(custom_prompt) or sanitize_visual_prompt(llm_visual_prompt)
@@ -810,6 +854,36 @@ def build_thumbnail_visual_prompt(
             f"A dramatic, tactile editorial tech photograph or photoreal 3D hero visual depicting concrete, "
             f"recognizable real-world objects and metaphors for '{clean_topic}'{sub_str}{cue_str}, "
             f"with dramatic studio key lighting, crisp depth of field, and zero generic glowing crystal cubes or cliché floating neon brains"
+        )
+
+    style = THUMBNAIL_ART_STYLES.get(art_style)
+    if style:
+        light = f"Setting and light: {style['backdrop']}. "
+        if clean_layout == "bold_banner":
+            space = ("Place the subject in the upper two thirds, right of centre. The bottom third shows only the plain "
+                     "backdrop, because a large headline covers it.")
+        elif clean_layout == "split_vs":
+            if not custom_prompt and left_label and right_label:
+                # A single-object brief would put a stand-in on one side, such as a phone opposite a router.
+                scene_core = (f"The two things compared in \u201c{clean_topic}\u201d, side by side: {left_label} on the left and "
+                              f"{right_label} on the right. If both are the same kind of product, show that product twice as two "
+                              "visibly different models, never an accessory or an unrelated device")
+            light = "Setting and light: bright, even product lighting. "
+            space = ("Two clearly different objects face each other, one centred in each half of the frame. The left half has a "
+                     "saturated blue seamless backdrop, the right half a saturated orange one. "
+                     "The top quarter and bottom quarter show only the plain backdrop.")
+        else:
+            space = ("Place the subject in the right half of the frame, filling most of its height. The left half shows only "
+                     "the plain backdrop, because a large headline covers it.")
+        return (
+            "Create the photographic picture for a 16:9 YouTube thumbnail. A viewer sees it two centimetres wide, so it must "
+            "read in half a second. "
+            f"Picture: {scene_core}. {light}Composition: {space} "
+            "Show one dominant subject, with at most one supporting object, large and sharp, with strong separation from the "
+            "background. Every object must look the way the real one does: correct shape, parts, ports and proportions. "
+            "Hands may appear when the action needs them, and no faces. Photorealistic, natural colours, crisp detail. "
+            "STRICT REQUIREMENT: Absolutely NO text, NO letters, NO numbers, NO words, NO logos, NO icons, NO watermarks, "
+            "and NO borders or frames. Any screen is blank or shows simple unlabelled shapes."
         )
 
     if clean_layout == "bold_banner":

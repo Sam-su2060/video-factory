@@ -1778,8 +1778,7 @@ export const SectionVisual: React.FC<{
           if (activeMotionScene === "motion-request-flow" && beat?.spoken_focus &&
               section.narration_cues?.length === stages.length && stages.every(s => s.id.startsWith("point_"))) {
             return <SpokenWalkthrough stages={stages} cues={section.narration_cues}
-              now={frame + sectionStartFrame} narration={section.text} accent={theme.accent}
-              illustrative={section.content_kind === "illustrative"} />;
+              now={frame + sectionStartFrame} narration={section.text} accent={theme.accent} />;
           }
           const linkedEvidence = evidence.find((e) => section.claim_ids?.includes(e.claim_id) && e.stat_values.length > 0);
           const formattedStat = linkedEvidence
