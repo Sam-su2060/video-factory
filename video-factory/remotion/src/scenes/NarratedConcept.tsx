@@ -58,6 +58,76 @@ export function conceptContinuity(sections: AgentVideoSection[]): (Continuity | 
 }
 
 export { narrationColors };
+
+export const METER_SHAPES = ["dial", "hexagon", "gauge", "viewfinder", "diamond"] as const;
+export type MeterShape = typeof METER_SHAPES[number];
+
+// A video shows several concept scenes. Each new one gets a different frame; a scene
+// that continues the previous one keeps it.
+export function conceptShapes(sections: AgentVideoSection[]): MeterShape[] {
+  const continuity = conceptContinuity(sections);
+  let count = -1;
+  return sections.map((s, i) => {
+    if (!continuity[i] && ["concept", "motion", "list"].includes(s.visual_hint ?? "concept")) count++;
+    return METER_SHAPES[Math.max(0, count) % METER_SHAPES.length];
+  });
+}
+
+const hexagon = (r: number) => Array.from({length: 6}, (_, k) =>
+  `${200 + r * Math.cos(Math.PI / 3 * k - Math.PI / 2)},${200 + r * Math.sin(Math.PI / 3 * k - Math.PI / 2)}`).join(" ");
+
+// The frame around the main picture, with a marker that moves to the active point's slot.
+const Meter: React.FC<{shape: MeterShape; slot: number; pop: number}> = ({shape, slot, pop}) => {
+  if (shape === "hexagon") return <>
+    <polygon points={hexagon(180)} strokeWidth="3" opacity=".5" strokeLinejoin="round"/>
+    <polygon points={hexagon(160)} strokeDasharray="2 7" opacity=".45"/>
+    <polygon points={hexagon(140)} strokeWidth="1.6" opacity=".72" strokeLinejoin="round"/>
+    <g transform={`rotate(${slot * 60 + 20 * (pop - 1)} 200 200)`}>
+      <path d="M 200 20 L 356 110" strokeWidth="7" strokeLinecap="round"/>
+      <circle cx="200" cy="20" r="9" fill="currentColor"/>
+    </g>
+  </>;
+  if (shape === "gauge") {
+    const angle = -120 + 80 * Math.min(3, slot) + 24 * (pop - 1);
+    return <>
+      <path d="M 60 285 A 160 160 0 1 1 340 285" strokeWidth="14" strokeLinecap="round" opacity=".18"/>
+      <path d="M 60 285 A 160 160 0 1 1 340 285" strokeWidth="3" strokeDasharray="2 10" opacity=".6"/>
+      {[0, 1, 2, 3].map(k => <path key={k} transform={`rotate(${-120 + 80 * k} 200 200)`} d="M 200 14 V 30"
+        strokeWidth="3" strokeLinecap="round" opacity=".55"/>)}
+      <g transform={`rotate(${angle} 200 200)`}>
+        <path d="M 200 30 L 200 62" strokeWidth="8" strokeLinecap="round"/>
+        <path d="M 190 66 H 210 L 200 80 Z" fill="currentColor"/>
+      </g>
+    </>;
+  }
+  if (shape === "viewfinder") {
+    const corner = ["M 40 110 V 40 H 110", "M 290 40 H 360 V 110", "M 360 290 V 360 H 290", "M 110 360 H 40 V 290"];
+    return <>
+      <rect x="62" y="62" width="276" height="276" rx="38" strokeWidth="1.6" opacity=".55"/>
+      <rect x="82" y="82" width="236" height="236" rx="28" strokeDasharray="2 7" opacity=".4"/>
+      {corner.map((d, k) => <path key={k} d={d} strokeWidth={k === slot % 4 ? 9 : 4} strokeLinecap="round"
+        strokeLinejoin="round" opacity={k === slot % 4 ? .5 + .5 * pop : .55}/>)}
+    </>;
+  }
+  if (shape === "diamond") return <>
+    <rect x="80" y="80" width="240" height="240" rx="26" transform="rotate(45 200 200)" strokeWidth="2.5" opacity=".6"/>
+    <rect x="98" y="98" width="204" height="204" rx="20" transform="rotate(45 200 200)" strokeDasharray="2 8" opacity=".45"/>
+    {[[200, 20], [380, 200], [200, 380], [20, 200]].map(([x, y], k) =>
+      <circle key={k} cx={x} cy={y} r={k === slot % 4 ? 13 * (.7 + .3 * pop) : 6}
+        fill={k === slot % 4 ? "currentColor" : "none"} strokeWidth="2.5" opacity={k === slot % 4 ? 1 : .6}/>)}
+  </>;
+  return <>
+    <circle cx="200" cy="200" r="185" strokeWidth="9" strokeDasharray="1.5 8.187" opacity=".38"/>
+    <circle cx="200" cy="200" r="171" opacity=".24"/>
+    <circle cx="200" cy="200" r="164" strokeDasharray="2 6" opacity=".42"/>
+    <circle cx="200" cy="200" r="144" opacity=".72" strokeWidth="1.6"/>
+    <g transform={`rotate(${slot * 90 + 24 * (pop - 1)} 200 200)`}>
+      <path d="M 115 52 A 171 171 0 0 1 285 52" strokeWidth="3" strokeLinecap="round"/>
+      <path d="M 193 7 H 207 L 200 18 Z" fill="currentColor"/>
+    </g>
+    {[0, 90, 180, 270].map(r => <path key={r} transform={`rotate(${r} 200 200)`} d="M200 21V37" strokeWidth="2"/>)}
+  </>;
+};
 const ease = (age: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, age / 10)), 3);
 
 // The noun brings the object into focus. A separate, frame-seekable gesture
@@ -84,8 +154,8 @@ export const NarratedConcept: React.FC<{
   points: string[]; iconName: string; mono: string; accent: string; compact?: boolean;
   beat?: VisualBeat; beats?: VisualBeat[]; sectionStartFrame: number;
   variant?: Continuity["variant"]; continuity?: Continuity; narration?: string;
-  demo?: DeviceDemoData; spokenBeats?: VisualBeat[];
-}> = ({points, iconName, mono, accent, compact = false, beat, beats, sectionStartFrame, variant, continuity, narration, demo, spokenBeats}) => {
+  demo?: DeviceDemoData; spokenBeats?: VisualBeat[]; shape?: MeterShape;
+}> = ({points, iconName, mono, accent, compact = false, beat, beats, sectionStartFrame, variant, continuity, narration, demo, spokenBeats, shape = "dial"}) => {
   const frame = useCurrentFrame();
   const labels = points.slice(0, 4);
   const layout = continuity?.variant ?? variant ?? "split-signals";
@@ -114,7 +184,7 @@ export const NarratedConcept: React.FC<{
     frame < reveal.minFirstFrame && !labels.some(label => normalize(question).includes(normalize(label)));
   const lead = demo || continuity || compact || !reveal.progressive || frame >= reveal.minFirstFrame || !narration ? undefined :
     leadIn(narration, spokenBeats, sectionStartFrame, reveal.minFirstFrame);
-  if (lead) return <LeadIn lead={lead} until={reveal.minFirstFrame}/>;
+  if (lead) return <LeadIn lead={lead} until={reveal.minFirstFrame} shape={shape}/>;
   const hue = active?.color ?? accent;
   const Icon = active?.Icon ?? fallback;
   const age = active && (!continuity || beat?.focal_target?.key_point_index !== undefined) ? frame - active.start : 20;
@@ -129,16 +199,8 @@ export const NarratedConcept: React.FC<{
       {demo ? <DeviceDemo demo={demo} now={sectionStartFrame + frame} accent={accent} compact={compact}/> :
       <div style={{position: "relative", width: diameter, height: diameter, flexShrink: 0, color: hue,
         display: "grid", placeItems: "center", background: `radial-gradient(circle, ${hue}23, ${hue}08 53%, transparent 70%)`}}>
-        <svg viewBox="0 0 400 400" width="100%" height="100%" style={{position: "absolute", inset: 0}} fill="none" stroke="currentColor">
-          <circle cx="200" cy="200" r="185" strokeWidth="9" strokeDasharray="1.5 8.187" opacity=".38"/>
-          <circle cx="200" cy="200" r="171" opacity=".24"/>
-          <circle cx="200" cy="200" r="164" strokeDasharray="2 6" opacity=".42"/>
-          <circle cx="200" cy="200" r="144" opacity=".72" strokeWidth="1.6"/>
-          <g transform={`rotate(${(active?.slot ?? 0) * 90 + 24 * (pop - 1)} 200 200)`}>
-            <path d="M 115 52 A 171 171 0 0 1 285 52" strokeWidth="3" strokeLinecap="round"/>
-            <path d="M 193 7 H 207 L 200 18 Z" fill="currentColor"/>
-          </g>
-          {[0, 90, 180, 270].map(r => <path key={r} transform={`rotate(${r} 200 200)`} d="M200 21V37" strokeWidth="2"/>)}
+        <svg data-meter-shape={shape} viewBox="0 0 400 400" width="100%" height="100%" style={{position: "absolute", inset: 0}} fill="none" stroke="currentColor">
+          <Meter shape={shape} slot={active?.slot ?? 0} pop={pop}/>
         </svg>
         <Icon size={diameter * .35} strokeWidth={1.3} style={{filter: `drop-shadow(0 0 18px ${hue}70)`,
           transform: `scale(${.86 + .14 * pop})`, opacity: .66 + .34 * pop}}/>

@@ -27,7 +27,7 @@ export const leadIn = (narration: string, beats: VisualBeat[] | undefined, secti
 
 // Large pictures of the things being named, arriving as they are named.
 // The portrait frame already carries a headline and captions, so it shows the pictures alone.
-export const LeadIn: React.FC<{ lead: NonNullable<ReturnType<typeof leadIn>>; until: number; compact?: boolean }> = ({ lead, until, compact = false }) => {
+export const LeadIn: React.FC<{ lead: NonNullable<ReturnType<typeof leadIn>>; until: number; compact?: boolean; shape?: string }> = ({ lead, until, compact = false, shape = "dial" }) => {
   const frame = useCurrentFrame();
   const shown = lead.objects.filter(o => frame >= o.frame);
   const size = (compact ? [0, 520, 390, 360] : [0, 420, 370, 330])[lead.objects.length];
@@ -37,7 +37,7 @@ export const LeadIn: React.FC<{ lead: NonNullable<ReturnType<typeof leadIn>>; un
       {shown.map(({ Icon, word, frame: at }, i) => {
         const p = at ? ease(frame - at) : 1;
         const color = narrationColors[i];
-        return <div key={word} data-spoken-object={word} style={{ width: size, height: size, borderRadius: "50%", display: "grid",
+        return <div key={word} data-spoken-object={word} style={{ width: size, height: size, borderRadius: ["viewfinder", "diamond"].includes(shape) ? "24%" : "50%", display: "grid",
           placeItems: "center", color, border: `4px solid ${color}b0`, boxSizing: "border-box", opacity: p,
           transform: `scale(${(.82 + .18 * p) * (1 + .012 * Math.sin(frame * .07 + i))})`,
           background: `radial-gradient(circle, ${color}33, ${color}0a)`, boxShadow: `0 0 90px ${color}2e` }}>

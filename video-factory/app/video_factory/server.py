@@ -434,6 +434,8 @@ MUSIC_VOLUME = float(os.environ.get("VIDEO_FACTORY_MUSIC_VOLUME", "0.08"))
 SUBTITLE_GENERATION = os.environ.get("VIDEO_FACTORY_SUBTITLES", "true").lower() in ("true", "1", "yes")
 SUBTITLE_MAX_CHARS_PER_SECOND = float(os.environ.get("VIDEO_FACTORY_SUBTITLE_MAX_CPS", "21"))
 THUMBNAIL_GENERATION = os.environ.get("VIDEO_FACTORY_THUMBNAILS", "true").lower() in ("true", "1", "yes")
+# The thumbnail picture also opens the video, at no extra cost.
+OPENING_PICTURE_ENABLED = os.environ.get("VIDEO_FACTORY_OPENING_PICTURE", "true").lower() in ("true", "1", "yes")
 THUMBNAIL_MODE = os.environ.get("VIDEO_FACTORY_THUMBNAIL_MODE", DEFAULT_THUMBNAIL_MODE).strip().lower() or DEFAULT_THUMBNAIL_MODE
 if THUMBNAIL_MODE not in THUMBNAIL_MODES:
     THUMBNAIL_MODE = DEFAULT_THUMBNAIL_MODE
@@ -1680,10 +1682,12 @@ def generate_thumbnail(
     meta_out: Optional[dict[str, Any]] = None,
     remotion_still_fn: Optional[Callable[[str, Path, Path], bool]] = None,
     art_fn: Optional[Callable[..., tuple[bytes, str, dict[str, Any]]]] = None,
+    picture_only: bool = False,
 ) -> Optional[Path]:
+    """Make the thumbnail. With picture_only, only fetch its picture, before the video is rendered."""
     if not THUMBNAIL_GENERATION:
         return None
-    if remotion_still_fn is None and not output_mp4.exists():
+    if remotion_still_fn is None and not output_mp4.exists() and not picture_only:
         return None
     thumb_path = job_dir / "thumbnail.png"
     thumb_props = coerce_thumbnail_props(title, subtitle)
@@ -1822,6 +1826,8 @@ def generate_thumbnail(
                 or (effective_mode == "bold_banner" and has_art_provider)
                 or (effective_mode == "split_vs" and has_art_provider and (automatic or bool(custom_prompt)))
             )
+            if picture_only and not needs_ai_art:
+                return None
             if needs_ai_art:
                 visual_prompt = build_thumbnail_visual_prompt(
                     topic=topic or title,
@@ -1864,9 +1870,15 @@ def generate_thumbnail(
                             run_subprocess_fn=run_subprocess,
                             timeout_secs=min(FFMPEG_TIMEOUT_SECONDS, 60),
                         )
-                    stage_dir, rel_bg = stage_background_for_remotion(bg_path, REMOTION_DIR, job_dir.name)
                     meta["art_style"] = art_style
+                    if picture_only:
+                        # The finished thumbnail reuses this picture and its text colours.
+                        _atomic_write_json(job_dir / "thumbnail_meta.json", meta)
+                        return bg_path
+                    stage_dir, rel_bg = stage_background_for_remotion(bg_path, REMOTION_DIR, job_dir.name)
                 except Exception as art_exc:
+                    if picture_only:
+                        return None
                     if effective_mode == "ai_hybrid" and not automatic:
                         raise
                     if automatic and effective_mode != "split_vs":
@@ -1913,6 +1925,8 @@ def generate_thumbnail(
         finally:
             if stage_dir and stage_dir.exists():
                 shutil.rmtree(stage_dir, ignore_errors=True)
+    if picture_only:
+        return None
 
     # 2. Deterministic Remotion ThumbnailStill fallback.
     try:
@@ -4227,6 +4241,7 @@ def _expand_underfilled_narration(
         f"claim_ids are immutable server-owned metadata: never add/remove/reassign them or narrate IDs. "
         f"Keep content_kind unchanged and preserve hypothetical disclosures; do not turn examples into real events. "
         f"Preserve evidence gaps and the problem/failure/remedy; deepen only supported mechanisms, not invented tool syntax, measurements or observed results. "
+        f"Never give a person a name; say 'you' or 'someone'. "
         f"Do not invent new factual claims. Catalog: {json.dumps(compact_claim_catalog(claim_catalog), ensure_ascii=True)}\n\n"
         f"Sections:\n{json.dumps({'sections': payload}, indent=2)}\n\n"
         f"Return ONLY valid JSON: {{\"sections\":[{{\"id\":\"...\",\"text\":\"...\"}}]}}"
@@ -6336,6 +6351,60 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     seo_metadata["youtube_description"] = (desc_str + "\n\n#Shorts").strip()
             _atomic_write_json(job_dir / "seo.json", seo_metadata)
 
+            # Thumbnail generation (topic-tailored AI/editorial archetypes + crisp Remotion typography).
+            # Its picture is made now, so the same picture can open the video.
+            thumb_title, thumb_subtitle = select_thumbnail_copy(seo_metadata, composition_data, topic)
+            thumb_meta_result: dict[str, Any] = {}
+            pref_thumb_layouts = (
+                (active_style_playbook.get("merged_bias") or {}).get("preferred_thumbnail_layouts")
+                if isinstance(active_style_playbook, dict)
+                else None
+            )
+            thumbnail_kwargs: dict[str, Any] = dict(
+                topic=topic,
+                frame_color=requested_frame_color,
+                theme_palette=effective_theme_palette,
+                presenter=requested_presenter,
+                thumbnail_visual_prompt=str(seo_metadata.get("thumbnail_visual_prompt") or ""),
+                sections=composition_data.get("sections", []),
+                api_key=openai_api_key,
+                thumbnail_mode="remotion_template" if fixed_showcase else requested_thumbnail_mode,
+                request_category=str((decision_plan or {}).get("request_category") or ""),
+                entities=(decision_plan or {}).get("entities") if isinstance(decision_plan, dict) else None,
+                banner_text=str(seo_metadata.get("thumbnail_banner") or ""),
+                audience_profile=_audience_profile(str(request_meta.get("audience") or "")),
+                design_system=effective_design_system,
+                recent_thumbnail_layouts=[
+                    str(j.get("thumbnail_layout") or "")
+                    for j in recent_creative_history
+                    if isinstance(j, dict) and j.get("thumbnail_layout")
+                ],
+                recent_art_styles=_recent_art_styles(job_dir.parent, recent_creative_history),
+            )
+            if pref_thumb_layouts:
+                thumbnail_kwargs["preferred_thumbnail_layouts"] = list(pref_thumb_layouts)
+            opening_picture: Optional[Path] = None
+            if OPENING_PICTURE_ENABLED and not draft and not fixed_showcase:
+                try:
+                    # A requeue reuses the picture it already paid for.
+                    opening_picture = generate_thumbnail(job_dir, job_dir / "output.mp4", thumb_title, thumb_subtitle,
+                                                         picture_only=True, reuse_background=True, **thumbnail_kwargs)
+                    if opening_picture is not None:
+                        public_dir = REMOTION_DIR / "public" / "generated" / job_id
+                        public_dir.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(opening_picture, public_dir / "opening.png")
+                        composition_data["opening_image"] = f"generated/{job_id}/opening.png"
+                        layout = _read_json(job_dir / "thumbnail_meta.json", default={}).get("layout")
+                        composition_data["opening_image_focus"] = "center" if layout == "split_vs" else "right"
+                        _atomic_write_json(props_file, composition_data)
+                except Exception as exc:
+                    opening_picture = None
+                    composition_data.pop("opening_image", None)
+                    composition_data.pop("opening_image_focus", None)
+                    _atomic_write_json(props_file, composition_data)
+                    log_job_event(job_dir, job_id, "opening_picture_skipped", level="WARNING", stage=stage,
+                                  message=f"{type(exc).__name__}: {str(exc)[:160]}")
+
             stage = _enter_stage("text_checks")
             _write_final_text_checks(job_dir, script_data, prepared_tts,
                                      composition=composition_data, seo=seo_metadata, api_key=openai_api_key, fit_policy=fit_policy)
@@ -6430,44 +6499,14 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     music_applied,
                 )
 
-                # Thumbnail generation (topic-tailored AI/editorial archetypes + crisp Remotion typography)
-                thumb_title, thumb_subtitle = select_thumbnail_copy(seo_metadata, composition_data, topic)
-                thumb_meta_result: dict[str, Any] = {}
-                effective_thumb_mode_arg = "remotion_template" if fixed_showcase else requested_thumbnail_mode
-                pref_thumb_layouts = (
-                    (active_style_playbook.get("merged_bias") or {}).get("preferred_thumbnail_layouts")
-                    if isinstance(active_style_playbook, dict)
-                    else None
-                )
-                thumb_extra_kwargs: dict[str, Any] = {}
-                if pref_thumb_layouts:
-                    thumb_extra_kwargs["preferred_thumbnail_layouts"] = list(pref_thumb_layouts)
                 thumbnail_path = generate_thumbnail(
                     job_dir,
                     selected_output,
                     thumb_title,
                     thumb_subtitle,
-                    topic=topic,
-                    frame_color=requested_frame_color,
-                    theme_palette=effective_theme_palette,
-                    presenter=requested_presenter,
-                    thumbnail_visual_prompt=str(seo_metadata.get("thumbnail_visual_prompt") or ""),
-                    sections=composition_data.get("sections", []),
-                    api_key=openai_api_key,
-                    thumbnail_mode=effective_thumb_mode_arg,
-                    request_category=str((decision_plan or {}).get("request_category") or ""),
-                    entities=(decision_plan or {}).get("entities") if isinstance(decision_plan, dict) else None,
-                    banner_text=str(seo_metadata.get("thumbnail_banner") or ""),
-                    audience_profile=_audience_profile(str(request_meta.get("audience") or "")),
-                    design_system=effective_design_system,
-                    recent_thumbnail_layouts=[
-                        str(j.get("thumbnail_layout") or "")
-                        for j in recent_creative_history
-                        if isinstance(j, dict) and j.get("thumbnail_layout")
-                    ],
-                    recent_art_styles=_recent_art_styles(job_dir.parent, recent_creative_history),
+                    reuse_background=opening_picture is not None,
                     meta_out=thumb_meta_result,
-                    **thumb_extra_kwargs,
+                    **thumbnail_kwargs,
                 )
 
                 # YouTube-specific export (higher quality, faststart, color grade, inline loudness + metadata)

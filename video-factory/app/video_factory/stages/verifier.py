@@ -89,6 +89,26 @@ def _build_grounded_entity_corpus(
     return _norm_entity_text(" ".join(parts))
 
 
+_NAMED_PERSON = re.compile(r"\b([A-Z][a-z]{2,13})(?:['\u2019]s\b|\s+(?:taps|buys|pays|opens|checks|scans|wants|needs|sees|tries|gets|uses|walks|stands|finds|notices|asks|says)\b)")
+_NOT_NAMES = {"The", "This", "That", "Then", "There", "Here", "Your", "Each", "Every", "One", "Someone", "What", "When",
+              "Today", "Now", "Its", "It", "She", "They", "You", "Who", "Let", "Our", "Their", "His", "Her", "And", "But", "Yet", "Monday", "Tuesday",
+              "Wednesday", "Thursday", "Friday", "Saturday", "Sunday", "English"}
+
+
+def invented_person_names(text: str, grounded_corpus: str) -> list[str]:
+    """Given names that the sources do not mention, such as "Maya taps" or "Nina’s laptop".
+
+    A capital at the start of a sentence proves nothing, so a name must also appear mid-sentence
+    or as a possessive.
+    """
+    text = text or ""
+    names = set()
+    for name in {m for m in _NAMED_PERSON.findall(text) if m not in _NOT_NAMES}:
+        if re.search(rf"(?:\b[a-z][a-z'\u2019]*,?\s+{name}\b|\b{name}['\u2019]s\b)", text):
+            names.add(name)
+    return sorted(n for n in names if not re.search(rf"\b{n.lower()}\b", grounded_corpus))
+
+
 def _comparison_entity_labels(section: dict[str, Any]) -> list[str]:
     labels: list[str] = []
     bench = section.get("benchmark_chart")
@@ -1203,6 +1223,17 @@ def verify_pre_tts_plan(
                 details={"estimated_seconds": round(est_total, 2), "target_seconds": round(float(target_duration_seconds), 2), "total_words": total_words},
             )
 
+    # The viewer is "you" or "someone". An invented name reads as a real person.
+    for idx, section in enumerate(sections):
+        if not isinstance(section, dict):
+            continue
+        names = invented_person_names(str(section.get("text") or ""), grounded_corpus)
+        if names:
+            add_anomaly("invented_person_name", "content_fixable", "error",
+                        f"Uses the invented name{'s' if len(names) > 1 else ''} {', '.join(names)}",
+                        section_index=idx, section_id=str(section.get("id") or f"section_{idx + 1}"),
+                        details={"names": names})
+
     ssr_status = "not_run"
     if run_ssr and remotion_dir is not None:
         probe_props = _build_ssr_probe_props(script, prepared_tts, beat_sheet, verified_claims=claims)
@@ -1490,6 +1521,8 @@ def build_section_repair_prompt(
         "7. PRESERVE NARRATION LENGTH: Unless fixing duration_budget_drift, keep each repaired section's 'text' within +-25% of its original_word_count (never collapse a full section down to a single short sentence when tightening visual card text).\n"
         "8. For unsupported_text: use the catalog's value or describe the point without that value. Never substitute another number, price, version or guarantee.\n"
         "9. For unsupported_meaning: correct the statement to match the catalog. If the catalog does not cover it, remove the assertion or say plainly that it is not documented. Fix matching on-screen copy too. A repaired 'section_title' is 2-5 words.\n"
+        "10. For invented_person_name: replace the name everywhere with 'you', 'someone' or a role such as 'a shopper', "
+        "and adjust the grammar. Keep real company and product names.\n"
         f"CLAIM CATALOG: {json.dumps(catalog, ensure_ascii=True)}\n"
         "Return ONLY valid JSON: {\"sections\": [{\"id\": \"...\", \"section_title\": \"...\", \"text\": \"...\", ...repaired optional fields...}]}\n"
         f"FAILING SECTIONS: {json.dumps(packets, ensure_ascii=True)}"

@@ -1,6 +1,7 @@
 import { ExplainerBackdrop } from "../components/ExplainerBackdrop";
-import { conceptContinuity, NarratedConcept } from "../scenes/NarratedConcept";
+import { conceptContinuity, conceptShapes, NarratedConcept, type MeterShape } from "../scenes/NarratedConcept";
 import { LeadIn, leadIn } from "../scenes/LeadIn";
+import { OpeningPicture, openingFrames } from "../scenes/OpeningPicture";
 import { narrationColors, thingSymbol } from "../narrationSymbols";
 import { CableDemo } from "../scenes/CableDemo";
 import { dmSansFontFamily, jetBrainsFontFamily, editorialSerifFontFamily } from "../fonts";
@@ -242,6 +243,7 @@ const ShortsKaraokeCaptions: React.FC<{
 export const ShortsSectionVisual: React.FC<{
   section: AgentVideoSection;
   continuity?: ReturnType<typeof conceptContinuity>[number];
+  shape?: MeterShape;
   theme: VideoTheme;
   sectionStartFrame: number;
   sectionIndex?: number;
@@ -250,6 +252,7 @@ export const ShortsSectionVisual: React.FC<{
 }> = ({
   section,
   continuity,
+  shape,
   theme,
   sectionStartFrame,
   sectionIndex = 0,
@@ -605,7 +608,7 @@ export const ShortsSectionVisual: React.FC<{
           ) : !lightCard || section.device_demo ? (
             <NarratedConcept compact demo={section.device_demo} narration={section.text} points={section.key_points?.length ? section.key_points : [stripEditorialMarkup(section.section_title)]}
               iconName={section.visual_icon} variant={section.layout_variant} beat={beat} beats={focusBeats}
-              sectionStartFrame={sectionStartFrame} accent={theme.accent} mono={jetBrainsFontFamily} continuity={continuity} />
+              sectionStartFrame={sectionStartFrame} accent={theme.accent} mono={jetBrainsFontFamily} continuity={continuity} shape={shape} />
           ) : (
             <div
               data-scene="shorts-concept-cards"
@@ -677,6 +680,8 @@ export const ShortsVideo: React.FC<ShortsVideoProps> = ({
   captions_enabled = true,
   caption_cues = [],
   caption_timing_mode = "estimated",
+  opening_image,
+  opening_image_focus,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -700,6 +705,7 @@ export const ShortsVideo: React.FC<ShortsVideoProps> = ({
 
   const timing = resolveRenderTiming(effective, render_timing);
   const continuity = conceptContinuity(effective);
+  const shapes = conceptShapes(effective);
   effective.forEach((section, index) => validateVisualBeats(section.beats, section, timing.sections[index]));
   const theme = getTheme(title, theme_palette || "editorial-obsidian");
 
@@ -776,6 +782,7 @@ export const ShortsVideo: React.FC<ShortsVideoProps> = ({
             ) : null}
             <ShortsSectionVisual
               continuity={continuity[index]}
+                  shape={shapes[index]}
               section={section}
               theme={theme}
               sectionStartFrame={range.start_frame}
@@ -815,6 +822,8 @@ export const ShortsVideo: React.FC<ShortsVideoProps> = ({
           </div>
         </AbsoluteFill>
       </Sequence>
+
+      {opening_image ? <OpeningPicture portrait src={opening_image} focus={opening_image_focus} frames={openingFrames(effective[0]?.narration_cues?.[0]?.frame)} /> : null}
 
       <ShortsKaraokeCaptions
         enabled={captions_enabled}

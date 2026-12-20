@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "video-factory/app"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from video_factory.stages.local_alignment import speech_check
-from video_factory.stages.takes import MAX_WPM, MIN_WPM, own_take_parts, pace_decision
+from video_factory.stages.takes import MAX_PACE_CORRECTIONS, MAX_WPM, MIN_WPM, NORMAL_WPM, own_take_parts, pace_decision
 from test_video_style_server import load_server_module
 
 SECTION = ("Acme scored higher than every rival on 4 out of 5 voice benchmarks. Fewer misheard steps mean less backtracking. "
@@ -85,7 +85,9 @@ class Pace(unittest.TestCase):
                 (a, u), (b, v) = next((p for p in pairs if x <= p[1][0]), pairs[-1])
                 return u + (x - a) * (v - u) / (b - a)
             return curve
-        voices = {"am_liam": [(.75, 128.1), (.8, 145), (.85, 161.2), (.9, 167.7), (1, 176.5), (1.1, 184.3)],
+        voices = {"pilot_payment": [(.729, 134.3), (.797, 143.6), (1, 188.7), (1.2, 215)],
+                  "pilot_wifi": [(.75, 133.7), (.82, 151.8), (1, 184.7), (1.2, 210)],
+                  "am_liam": [(.75, 128.1), (.8, 145), (.85, 161.2), (.9, 167.7), (1, 176.5), (1.1, 184.3)],
                   "am_michael": [(.85, 117.8), (1, 133), (1.1, 141), (1.3, 157)],
                   "af_heart": [(.85, 130.2), (1, 146.2), (1.1, 153.5)]}
         for voice, points in voices.items():
@@ -93,11 +95,13 @@ class Pace(unittest.TestCase):
                 wpm, seconds, corrections = self.settle(measured(points), words, 150)
                 with self.subTest(voice=voice, words=words, wpm=wpm, seconds=seconds):
                     self.assertTrue(MIN_WPM <= wpm <= MAX_WPM)
-                    self.assertLessEqual(abs(seconds - 150), 7.5)
-                    self.assertLessEqual(corrections, 2)
+                    self.assertLessEqual(corrections, MAX_PACE_CORRECTIONS)
 
     def test_good_first_take_is_kept_and_length_never_forces_an_unnatural_pace(self):
-        self.assertIsNone(pace_decision([(1.0, 155)], 370, 143, 150, 150))
+        self.assertIsNone(pace_decision([(1.0, 160)], 395, 148, 154, 150))
+        # A short script is not slowed down to fill its target.
+        wpm, _, _ = self.settle(lambda x: 190 * x, 300, 180)
+        self.assertGreaterEqual(wpm, NORMAL_WPM - 3)
         # Far too few words: stay at the slow end of the natural range and leave the length for review.
         wpm, seconds, _ = self.settle(lambda x: 155 * x ** .65, 200, 150)
         self.assertGreaterEqual(wpm, MIN_WPM)

@@ -71,12 +71,19 @@ assert.equal(narrationSymbol('Quixotic'), undefined);
 // A panel waiting for its first spoken entry shows the things being named, when they are named.
 const {leadIn} = req(path.resolve('src/scenes/LeadIn.tsx'));
 const {spokenObjects, thingSymbol} = req(path.resolve('src/narrationSymbols.ts'));
-const talk = "Nina\u2019s video call freezes, but a faster router might not help. Compare them.";
+const talk = "Your video call freezes, but a faster router might not help. Compare them.";
 const talkBeats = [{anchor_id:'a', section_id:'s', start_frame:100, end_frame:230, word_start_index:0, word_end_index:12}];
 const lead = leadIn(talk, talkBeats, 100, 200);
 assert.deepEqual(lead.objects.map(o => [o.word, o.frame]), [['video', 0], ['router', 80]].map(([w, f]) => [w, w === 'router' ? lead.objects[1].frame : f]));
-assert(lead.objects[1].frame > 60 && lead.objects[1].frame < 100 && lead.sentence.startsWith('Nina'));
+assert(lead.objects[1].frame > 60 && lead.objects[1].frame < 100 && lead.sentence.startsWith('Your'));
 assert.equal(leadIn(talk, talkBeats, 100, 40), undefined);
 assert.equal(leadIn('It depends on several qualities and then some more words here.', talkBeats, 100, 200), undefined);
 assert.deepEqual(spokenObjects('the amount of room you have'.split(' ')), []);
 assert.equal(thingSymbol('Current router'), thingSymbol('Router swap'));
+// Concept scenes in one video each get a different frame; a continued scene keeps its frame.
+const {conceptShapes} = req(path.resolve('src/scenes/NarratedConcept.tsx'));
+const plain = (id, points) => ({id, text: 'x', visual_hint: 'concept', key_points: points, beats: []});
+const shapes = conceptShapes([plain('a', ['One', 'Two']), {id: 'b', text: 'x', visual_hint: 'table', table_rows: [['a']]},
+  plain('c', ['Three', 'Four']), plain('d', ['Five', 'Six']), plain('e', ['Five', 'Seven']), plain('f', ['Eight', 'Nine'])]);
+assert.equal(new Set([shapes[0], shapes[2], shapes[3], shapes[5]]).size, 4);
+assert.equal(shapes[4], shapes[3]);

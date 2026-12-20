@@ -1,5 +1,5 @@
 import { ExplainerBackdrop } from "../components/ExplainerBackdrop";
-import { conceptContinuity, NarratedConcept } from "../scenes/NarratedConcept";
+import { conceptContinuity, conceptShapes, NarratedConcept, type MeterShape } from "../scenes/NarratedConcept";
 import { CableDemo, type CableTimes } from "../scenes/CableDemo";
 import { SpokenWalkthrough } from "../scenes/SpokenWalkthrough";
 import type { DeviceDemoData } from "../demoSubjects";
@@ -19,6 +19,7 @@ import { CaptionBar, type CaptionCue } from "../components/CaptionBar";
 import { InsightList } from "../components/InsightList";
 import { ProgressiveFocus } from "../components/ProgressiveFocus";
 import { BottomProgressBar, VideoFrameOverlay } from "../components/VideoChrome";
+import { OpeningPicture, openingFrames } from "../scenes/OpeningPicture";
 import { ComparisonPanel } from "../scenes/ComparisonPanel";
 import { TablePanel } from "../scenes/TablePanel";
 import { TerminalPanel } from "../scenes/TerminalPanel";
@@ -166,6 +167,10 @@ export type AgentSkillsVideoProps = {
   captions_enabled?: boolean;
   caption_cues?: CaptionCue[];
   caption_timing_mode?: string;
+  /** The thumbnail picture, shown as the opening shot. */
+  opening_image?: string;
+  /** Where the subject sits in the picture: "right" for a headline layout, "center" for two products. */
+  opening_image_focus?: string;
 };
 
 const FPS = 30;
@@ -1495,6 +1500,7 @@ const visualHintPillStyle = (accent: string): React.CSSProperties => ({
 export const SectionVisual: React.FC<{
   section: AgentVideoSection;
   continuity?: ReturnType<typeof conceptContinuity>[number];
+  shape?: MeterShape;
   theme: VideoTheme;
   topic: string;
   sectionStartFrame: number;
@@ -1508,6 +1514,7 @@ export const SectionVisual: React.FC<{
 }> = ({
   section,
   continuity,
+  shape,
   theme,
   topic,
   sectionStartFrame,
@@ -1827,7 +1834,7 @@ export const SectionVisual: React.FC<{
             />
           );
         })() : null}
-        {lead && !activeMotionScene && !stingerMode ? <LeadIn lead={lead} until={panelReveal.minFirstFrame} /> : null}
+        {lead && !activeMotionScene && !stingerMode ? <LeadIn lead={lead} until={panelReveal.minFirstFrame} shape={shape} /> : null}
         {!activeMotionScene && stingerMode && section.stinger_data ? (
           <ChapterStinger
             stinger={section.stinger_data}
@@ -1954,7 +1961,7 @@ export const SectionVisual: React.FC<{
             <ConceptPanel points={keyPoints} theme={theme} iconName={section.visual_icon} variant={conceptVariant} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} />
           ) : (
             <NarratedConcept narration={section.text} points={keyPoints} iconName={section.visual_icon} variant={conceptVariant} beat={beat}
-              beats={focusBeats} sectionStartFrame={sectionStartFrame} accent={theme.accent} mono={jetBrainsFontFamily} continuity={continuity} demo={section.device_demo} spokenBeats={section.beats} />
+              beats={focusBeats} sectionStartFrame={sectionStartFrame} accent={theme.accent} mono={jetBrainsFontFamily} continuity={continuity} shape={shape} demo={section.device_demo} spokenBeats={section.beats} />
           )}
           {section.logo_row?.length ? <LogoRow items={section.logo_row} accent={theme.accent} /> : null}</div> : null}
       </CameraFrame>
@@ -2106,6 +2113,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
   captions_enabled = false,
   caption_cues = [],
   caption_timing_mode = "estimated",
+  opening_image,
 }) => {
   const normalized = normalizeSections(sections, claim_catalog, claim_schema_version);
   validateVisualEvidence(visual_evidence, claim_catalog);
@@ -2127,6 +2135,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
 
   const timing = resolveRenderTiming(effective, render_timing);
   const continuity = conceptContinuity(effective);
+  const shapes = conceptShapes(effective);
   effective.forEach((section, index) => validateVisualBeats(section.beats, section, timing.sections[index]));
   const theme = getTheme(title, theme_palette);
   const paletteKey = (theme_palette || "").trim().toLowerCase();
@@ -2165,6 +2174,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
                 holdOut={!isLightCardTheme(theme) && !!continuity[index + 1]}>
                 <SectionVisual
                   continuity={continuity[index]}
+                  shape={shapes[index]}
                   section={section}
                   theme={theme}
                    topic={title}
@@ -2195,6 +2205,7 @@ export const AgentSkillsVideo: React.FC<AgentSkillsVideoProps> = ({
             <EndScreenWithSubscribe callToAction={callToAction} theme={theme} editorial={editorialStyle} paletteKey={paletteKey} designSystem={effectiveDesignSystem} />
           )}
         </Sequence>
+        {opening_image ? <OpeningPicture src={opening_image} frames={openingFrames(effective[0]?.narration_cues?.[0]?.frame)} /> : null}
         <VideoFrameOverlay frameColor={frame_color} themeAccent={theme.accent} surfaceMode={theme.surfaceMode} designSystem={effectiveDesignSystem} />
         <CaptionBar enabled={captions_enabled} cues={caption_cues} timingMode={caption_timing_mode} fontFamily={dmSansFontFamily} />
         <BottomProgressBar totalFrames={timing.total_duration_frames} accent={theme.accent} />

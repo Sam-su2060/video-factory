@@ -595,5 +595,14 @@ console.log('SMART_ARCH_SYNC_SSR_OK');
         self.assertIn("SMART_ARCH_SYNC_SSR_OK", res.stdout)
 
 
+class InventedNameTest(unittest.TestCase):
+    def test_invented_names_are_sent_for_rewriting_and_real_names_are_kept(self):
+        from video_factory.stages.verifier import invented_person_names
+        corpus = "stripe explains how card payments are authorised"
+        self.assertEqual(["Maya"], invented_person_names(
+            "Maya taps her card. The bank that issued Maya\u2019s card checks it. Stripe\u2019s docs explain why.", corpus))
+        self.assertEqual([], invented_person_names("Software uses rules. Who checks it? Fixing Hardware uses a camera.", corpus))
+        self.assertEqual([], invented_person_names("You tap your card and someone at the till waits.", corpus))
+
 if __name__ == "__main__":
     unittest.main()

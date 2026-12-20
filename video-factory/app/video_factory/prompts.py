@@ -133,9 +133,15 @@ def _short_section_range(minutes: Optional[float]) -> tuple[int, int]:
     return (4, 4) if seconds < 55 else (5, 6) if seconds > 75 else (4, 5)
 
 
+# Viewers took invented names such as "Maya" for real people.
+NO_NAMES = (
+    "PEOPLE IN EXAMPLES: Never give a person a name. Say 'you', 'someone', 'one' or a role such as 'a shopper' "
+    "or 'the cashier'. Real companies, products and named sources stay as they are. "
+)
+
 # A vertical video has no room for a story about an invented place or a tour of study figures.
 SHORT_VOICE = (
-    "SHORT VIDEO VOICE: Talk to the viewer as 'you' about the situation they will be in. Never name an invented person, "
+    "SHORT VIDEO VOICE: Talk to the viewer as 'you' about the situation they will be in. Never name an invented "
     "place or company. For advice, give each section one thing the viewer can do, in the order they would do it, and end "
     "on what to do when still unsure. Use a study or product figure only if it changes what the viewer does. "
 )
@@ -263,6 +269,7 @@ def build_architect_prompt(
     return (
         director_role
         + "Design the storyboard ONLY — no narration text. "
+        + NO_NAMES
         + "Follow one concrete example through the whole explanation. Carry the same named objects from a problem "
         + "into its mechanism and outcome. Choose one readable visual action per spoken idea. State what changes "
         + "and why in each objective. Keep labels and units stable when an object returns. "
@@ -553,6 +560,7 @@ def build_prompt(
     return (
         script_opener
         + "Sound natural and engaging, but never hyped, salesy, or theatrical. Avoid rhetorical padding, exaggerated reactions, and empty enthusiasm. "
+        + NO_NAMES
         + "Explain it to one person beside you. Ask a concrete question, show the step that answers it, and explain the consequence. "
         + "Use contractions and vary sentence length. Give a new number or surprising result a brief sentence of its own. "
         + "Keep one example alive across sections and use the same names for the same things. Avoid reading bullets verbatim. "

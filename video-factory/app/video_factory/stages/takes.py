@@ -3,11 +3,12 @@ import re
 
 from .local_alignment import easily_confused
 
-NORMAL_WPM = 155
+# Kokoro slowed far below its own speed drags, so the floor sits close to normal.
+NORMAL_WPM = 160
 NORMAL_WPS = round(NORMAL_WPM / 60, 4)
-MIN_WPM, MAX_WPM = 145, 165
+MIN_WPM, MAX_WPM = 152, 172
 LENGTH_TOLERANCE = .05
-MAX_PACE_CORRECTIONS = 2
+MAX_PACE_CORRECTIONS = 3
 START_FACTOR = 1.0
 PART_PAUSE_SECONDS = .15
 
@@ -37,15 +38,18 @@ def pace_decision(samples, words, spoken_seconds, total_seconds, target_seconds)
         return None
     desired = NORMAL_WPM
     if target_seconds:
-        # Pace may help the length only inside the natural range.
+        # Pace may help the length only inside the natural range, and never by slowing a short script down.
         speech = max(1.0, target_seconds - (total_seconds - spoken_seconds))
-        desired = max(MIN_WPM + 3, min(MAX_WPM - 3, 60 * words / speech))
+        desired = max(NORMAL_WPM, min(MAX_WPM - 3, 60 * words / speech))
     if len(samples) > MAX_PACE_CORRECTIONS or (in_band and abs(desired - wpm) < 3):
         return None
-    other = samples[-2] if len(samples) > 1 else None
-    if other and abs(other[1] - wpm) > 1 and (other[0] - factor) * (other[1] - wpm) > 0:
-        following = factor + (desired - wpm) * (other[0] - factor) / (other[1] - wpm)
+    # Interpolate between the nearest takes either side of the goal. Voices respond to speed
+    # differently, so a straight extrapolation from two takes can overshoot.
+    below = max((s for s in samples if s[1] < desired), key=lambda s: s[1], default=None)
+    above = min((s for s in samples if s[1] > desired), key=lambda s: s[1], default=None)
+    if below and above and above[1] - below[1] > 1:
+        following = below[0] + (desired - below[1]) * (above[0] - below[0]) / (above[1] - below[1])
     else:
-        following = factor * (desired / wpm) ** 1.3  # Measured on four Kokoro voices.
+        following = factor * (desired / wpm)  # About proportional on the pilot takes.
     following = round(max(.7, min(1.35, following)), 3)
     return following if abs(following - factor) >= .01 else None

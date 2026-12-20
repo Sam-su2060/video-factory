@@ -108,6 +108,37 @@ class Look(unittest.TestCase):
         self.assertNotEqual("emerald", meta["art_style"])
         self.assertEqual(stage.THUMBNAIL_ART_STYLES[meta["art_style"]]["accent"], props["art_style"]["accent"])
 
+    def test_one_paid_picture_opens_the_video_and_makes_the_thumbnail(self):
+        server = load_server_module()
+        art = Mock(return_value=(FAKE_PNG, "png", {"cost": 0.07}))
+        still = Mock(side_effect=lambda _, out, __: out.write_bytes(FAKE_PNG) or True)
+        with tempfile.TemporaryDirectory() as folder:
+            job = Path(folder) / "job_aa11bb22"
+            job.mkdir()
+            ffmpeg = Mock(side_effect=lambda cmd, *_, **__: Path(cmd[-1]).write_bytes(FAKE_PNG) and Mock(returncode=0))
+            with patch.object(server, "REMOTION_DIR", Path(folder)), patch.object(server, "run_subprocess", ffmpeg), \
+                 patch.object(server, "THUMBNAIL_MODE", "auto"), patch.object(server, "OPENROUTER_API_KEY", "fixture"):
+                kwargs = dict(topic=TOPIC, recent_art_styles=["emerald"], art_fn=art)
+                picture = server.generate_thumbnail(job, job / "missing.mp4", "STOP AT 80%?", "", picture_only=True,
+                                                    remotion_still_fn=still, **kwargs)
+                self.assertEqual(job / "thumbnail_bg.png", picture)
+                still.assert_not_called()
+                style = json.loads((job / "thumbnail_meta.json").read_text())["art_style"]
+                meta = {}
+                server.generate_thumbnail(job, job / "x.mp4", "STOP AT 80%?", "", reuse_background=True, meta_out=meta,
+                                          remotion_still_fn=still, **{**kwargs, "recent_art_styles": [style]})
+        self.assertEqual(1, art.call_count)
+        self.assertEqual((True, style), (meta["background_reused"], meta["art_style"]))
+
+    def test_a_drawn_layout_has_no_opening_picture(self):
+        server = load_server_module()
+        with tempfile.TemporaryDirectory() as folder:
+            job = Path(folder) / "job_aa11bb22"
+            job.mkdir()
+            with patch.object(server, "OPENROUTER_API_KEY", ""):
+                self.assertIsNone(server.generate_thumbnail(job, job / "x.mp4", "Title", "", topic=TOPIC,
+                                                            picture_only=True, remotion_still_fn=Mock()))
+
     def test_a_failed_picture_falls_back_to_a_drawn_layout(self):
         props, meta = self.generate(Mock(side_effect=RuntimeError("openrouter_image_http_503")))
         self.assertEqual(("remotion_data", "data_hero"), (meta["mode"], props["layout"]))

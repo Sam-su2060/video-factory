@@ -3,6 +3,7 @@
 This is advice for the person watching. It never grants or changes upload approval.
 """
 from .local_alignment import _numbers
+from .takes import MAX_WPM, MIN_WPM
 
 MAX_REASONS = 12
 LENGTH_TOLERANCE = 0.05
@@ -83,8 +84,8 @@ def delivery_review(*, timeline, av_review, alignment, verification, text_findin
             add("audio_match", f"The voice in section {index + 1} may be missing, late or hard to hear", start(index))
     narration = av_review.get("narration") or {}
     pace = narration.get("words_per_minute")
-    if pace is None or (not pace_requested and not 145 <= pace <= 165):
-        add("pace", f"The voice averages {pace:g} words/min, outside 145 to 165" if pace else "The speaking pace could not be measured")
+    if pace is None or (not pace_requested and not MIN_WPM <= pace <= MAX_WPM):
+        add("pace", f"The voice averages {pace:g} words/min, outside {MIN_WPM} to {MAX_WPM}" if pace else "The speaking pace could not be measured")
     for sid in [] if pace_requested else narration.get("fast_sections") or []:
         index = ids.index(sid)
         add("fast_section", f"Section {index + 1} is fast, {narration['section_wpm'][sid]:g} words/min", start(index))
