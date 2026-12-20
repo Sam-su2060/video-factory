@@ -62,7 +62,9 @@ export const DemonstrationThumbnail: React.FC<ThumbnailLayoutProps & {closeUp?: 
           {lines.map((line,i) => {
             const em = Array.from(line).reduce((n,c) => n + (/[MW@%]/.test(c) ? .94 : /[ I']/i.test(c) ? .34 : .69), 0);
             return <div key={i} style={{whiteSpace: "nowrap", color: i === lines.length-1 ? accent : "white",
-              fontSize: Math.min(lines.length > 2 ? 115 : 162, 635/em)}}>{line}</div>;
+              fontSize: Math.min(lines.length > 2 ? 115 : 162, 635/em),
+              // Keep g, p and y clear of the next line.
+              paddingBottom: i < lines.length-1 && /[gjpqy]/.test(line) ? ".12em" : 0}}>{line}</div>;
           })}
         </div>
         {bannerText && <div style={{background: "#ffd37a", color: "#13131f", padding: "8px 22px", borderRadius: 10,
