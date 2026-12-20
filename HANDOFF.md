@@ -2,7 +2,7 @@
 
 ## Current Focus
 
-- **2026-12-20 — Staged, not active: `37da3c4e8962b0eef7ff213b` from `d11ed3d` (`td-e013fd`).** Adds the whole-word filler-opener fix (`e6f3dd6`) and the QR code icon fix. Activation needs operator approval. The QR Short remake `job_1a444184` came out ready with no review reasons. Its opening picture was skipped because OpenRouter returned HTTP 402 (credit almost used up); top up before the next run. See [results](VIDEO_FACTORY_HANDOFF.md).
+- **2026-12-20 — Live `2ff15b832a33fcdaac6499cf` from `1dd999f` (`td-e013fd`).** Operator approved it. It adds the whole-word filler-opener fix, the QR code icon fix and natural example disclosures ("Imagine…", "Say you…"). Previous release `818fcfdf848c8d9fd740098b`; snapshot `/var/lib/video-factory/backups/20261220-212343-236931`. OpenRouter was topped up; tap-to-pay remake `job_0252963a`. The QR Short remake `job_1a444184` came out ready with no review reasons. Its opening picture was skipped because OpenRouter returned HTTP 402 (credit almost used up); top up before the next run. See [results](VIDEO_FACTORY_HANDOFF.md).
 
 - **2026-12-20 — Live release `818fcfdf848c8d9fd740098b` from `57a2344` (`td-e013fd`).** Operator approved deploying the pilot fixes and making the thumbnail picture the opening shot. Includes caption timing for spoken numbers, the planned length, larger vertical panels, a natural 160 words/min pace, a different frame per concept scene, no invented names (Gate 1 repairs them) and the opening picture. 1,759 tests passed with 13 skipped. Previous release `ee314198e11d7c0dc4cdbb99`; deploy snapshot `/var/lib/video-factory/backups/20261220-205355-193567`. Re-run of the QR code Short: `job_1a444184`. See [results](VIDEO_FACTORY_HANDOFF.md). No push or upload.
 

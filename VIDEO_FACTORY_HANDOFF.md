@@ -1,12 +1,20 @@
 # Video Factory Optimization — Session Handoff
 
-**2026-12-20 — Staged, not active: `37da3c4e8962b0eef7ff213b` from `d11ed3d` (`td-e013fd`).** It supersedes the staged `c8f6cf446cf081c2267a9795`. Activation needs operator approval: `sudo -n env RELEASE=/var/lib/video-factory/releases/37da3c4e8962b0eef7ff213b bash scripts/deploy_video_factory_overrides.sh`. 1,761 tests passed, 13 skipped.
+**2026-12-20 — Staged, not active: `b5123cb5e20b447327a20ef9` from `e53f614` (`td-e013fd`).** It holds fixes from the tap-to-pay remake. Activation needs operator approval: `sudo -n env RELEASE=/var/lib/video-factory/releases/b5123cb5e20b447327a20ef9 bash scripts/deploy_video_factory_overrides.sh`. Full suite OK (13 skipped).
+
+- **Tap-to-pay remake `job_0252963a` on `2ff15b832a33fcdaac6499cf`.** 179.0 s for a 180 s target. The opening picture worked: the thumbnail photo plays first and fades into section 1, and the thumbnail reuses it. The example opens with "Say you tap…". There were no names. The concept frames were a timer ring, a hexagon and a gauge. Cost was about $0.19 for text plus the picture. One review reason: `fast_section` on s1.
+- **Pace settled too slow.** Takes were 1.0 at 201.8 and 0.793 at 152.6 words/min. 152.6 was accepted because it was inside 152 to 172 and the length was on target. Takes now settle only at 156 or faster (`SETTLED_SLOWEST`).
+- **`fast_section` was a false alarm.** s1 measured 179.7 words/min, but every section ran 3.7 to 4.0 syllables a second; s1 is mostly one-syllable words. `narration_review` now flags a section by a syllable-based rate (`section_pace`, 1.5 syllables a word).
+- **Broken title.** `_ground_video_title` turned "the Two Seconds After" into "the Two After", because "two seconds" came from the operator's topic, not the claims. Topic numbers now count for the video title, as they already did for SEO copy.
+- **Still strict.** The final text report fails numbers from the topic and from the made-up example ("2 seconds", "$4"). It is a report only, not a delivery reason. Not changed.
+
+**2026-12-20 — Live `2ff15b832a33fcdaac6499cf` from `1dd999f` (`td-e013fd`).** Operator approved it. It supersedes the staged `37da3c4e8962b0eef7ff213b` and `c8f6cf446cf081c2267a9795`; the previous live release was `818fcfdf848c8d9fd740098b`. Snapshot `/var/lib/video-factory/backups/20261220-212343-236931`. It adds the filler, QR icon and natural-disclosure fixes. 1,762 tests passed, 13 skipped. OpenRouter was topped up ($10.75 left). Tap-to-pay remake: `job_0252963a`.
 
 - **QR Short remake `job_1a444184` on the live release.** Ready with no review reasons, the first video to have none: 43.6 s for a 45 s target, 160.2 words/min after three takes (1.0, 0.884, 0.85). Every section was word-aligned. There were no names. The frames were dial, hexagon and gauge. Text cost $0.09.
 - **Opening picture skipped: OpenRouter HTTP 402.** The account had about $0.75 left, so the picture request was refused and the job logged `opening_picture_skipped`. The drawn fallback thumbnail was used. A top-up is needed before pictures work again.
 - **Fixed in `e6f3dd6`.** The filler-opener rule removed "So" from "Some", which produced "Me scanners". It now removes whole words only.
 - **Fixed in `d11ed3d`.** Bare "code" no longer selects the `</>` narration icon. "QR code" now has its own `qr` subject (`QrCode`) instead of `code`.
-- **Open.** The disclosure rule produced awkward wording ("This hypothetical", "In this hypothetical, check the edge"). Not changed yet.
+- **Fixed in `1dd999f`.** The disclosure rule produced "In this hypothetical, check the edge". The prompt suggested "for example", but the check never accepted it. "Imagine", "Suppose", "Picture this", "Say you" and "Let's say" now count as disclosure, and the prompts ask for them. Key points that only say "hypothetical" are dropped.
 
 **2026-12-20 — Live `818fcfdf848c8d9fd740098b` from `57a2344` (`td-e013fd`).** Same image and service unit. It supersedes the staged `e7d6b8b9f17b7b2e910784bf`. Snapshot `/var/lib/video-factory/backups/20261220-205355-193567`; roll back with `ROLLBACK=1 sudo -E bash scripts/deploy_video_factory_overrides.sh`.
 
