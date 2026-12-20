@@ -1,6 +1,12 @@
 # Video Factory Optimization — Session Handoff
 
-**2026-12-20 — Live `b81c9aad39ba646053ddfcfb` from `c6a31a0` (`td-e013fd`).** Same image and dependency locks. Kokoro unchanged. No video has been generated on this release yet.
+**2026-12-20 — Staged, not live: `ee314198e11d7c0dc4cdbb99` from `7827228` (`td-e013fd`).** Same image. The unit changes one line, `VIDEO_FACTORY_THUMBNAIL_MODE=auto`. Back up and install it before the deploy script. The saved Studio default is already `auto`.
+
+- `auto` uses an AI picture of the subject with a rotating colour look (`THUMBNAIL_ART_STYLES`), a versus layout for comparisons, and a drawn data layout for measured results. It falls back to the drawn layouts when the picture fails. `remotion_data` still never calls the image model.
+- The image model usually charges about $0.07. One of four test pictures cost $0.20. The charge is now in job telemetry.
+- Pilot video 1, `job_5a63ef2a`: $0.08 for text, 149.0s against 150s, 143.9 words/min, marked `needs_review` (`facts_not_checked`, `pace`). Its thumbnail was regenerated through the official endpoint. Test thumbnails are in `~/Videos/pilot-thumbnails-20261220/`.
+
+**2026-12-20 — Live `b81c9aad39ba646053ddfcfb` from `c6a31a0` (`td-e013fd`).** Same image and dependency locks. Kokoro unchanged. One pilot video was generated on it.
 
 - Old unit, Studio defaults and n8n Production workflow are in root-only `/var/lib/video-factory/backups/pre-sol-20261220-180722/`. The workflow copy contains the live token.
 - Rollback: restore that `video-factory.service`, reload systemd, then `sudo env ROLLBACK=1 bash scripts/deploy_video_factory_overrides.sh`. Also set the saved Studio writing model back, since the old release has no price for Sol and refuses its repairs.
