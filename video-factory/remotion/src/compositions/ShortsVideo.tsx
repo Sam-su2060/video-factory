@@ -1,5 +1,7 @@
 import { ExplainerBackdrop } from "../components/ExplainerBackdrop";
 import { conceptContinuity, NarratedConcept } from "../scenes/NarratedConcept";
+import { LeadIn, leadIn } from "../scenes/LeadIn";
+import { narrationColors, thingSymbol } from "../narrationSymbols";
 import { CableDemo } from "../scenes/CableDemo";
 import { dmSansFontFamily, jetBrainsFontFamily, editorialSerifFontFamily } from "../fonts";
 import { EditorialHeadline, stripEditorialMarkup } from "../components/EditorialHeadline";
@@ -163,7 +165,6 @@ const ShortsKaraokeCaptions: React.FC<{
   const activeWordIdx = onsets && onsets.length === cueWords.length
     ? Math.max(0, onsets.filter(t => t <= currentSeconds).length - 1)
     : Math.min(cueWords.length - 1, Math.floor(progress * cueWords.length));
-  const modeLabel = resolvedMode === "word_aligned" ? "Word-aligned captions" : "Estimated captions";
 
   return (
     <div
@@ -220,7 +221,7 @@ const ShortsKaraokeCaptions: React.FC<{
           );
         })}
       </div>
-      <div
+      {resolvedMode === "word_aligned" ? null : <div
         data-caption-disclosure="true"
         style={{
           padding: "3px 12px",
@@ -232,8 +233,8 @@ const ShortsKaraokeCaptions: React.FC<{
           color: "#cbd5e1",
         }}
       >
-        {modeLabel}
-      </div>
+        Estimated captions
+      </div>}
     </div>
   );
 };
@@ -297,7 +298,17 @@ export const ShortsSectionVisual: React.FC<{
   const count = comparisonMode ? section.comparison_items!.length : tableMode ? section.table_rows!.length : section.key_points?.length ?? 0;
   const reveal = computeProgressiveReveal(focusBeats, sectionStartFrame,
     comparisonMode || tableMode ? "focus_index" : "key_point_index", count);
+  // Two or three items can use the size a phone needs; four must share the height.
+  const roomy = count <= 3;
+  const pictures = comparisonMode ? section.comparison_items!.map(item => thingSymbol(`${item.value} ${item.label}`)) : [];
+  const pictured = roomy && pictures.every(Boolean);
   const visible = (i: number) => frame >= (reveal.firstFrameByIndex.get(i) ?? 0);
+  // Until the first entry is spoken, show the things being named instead of an empty panel.
+  const ownReveal = stingerMode || quoteWallMode || scoreboardMode || metaphorMode || benchmarkMode || leaderboardMode ||
+    scorecardMode || Boolean(flow) || Boolean(section.device_demo) || Boolean(section.cable_demo) || Boolean(continuity);
+  const opening = statContrastMode ? computeProgressiveReveal(focusBeats, sectionStartFrame, "focus_index", 2) : reveal;
+  const lead = !ownReveal && opening.progressive && frame < opening.minFirstFrame
+    ? leadIn(section.text, section.beats, sectionStartFrame, opening.minFirstFrame) : undefined;
 
   return (
     <AbsoluteFill
@@ -399,7 +410,7 @@ export const ShortsSectionVisual: React.FC<{
           safeFrame={SHORTS_SAFE_FRAME}
           visualFrame={SHORTS_PRIMARY_VISUAL}
         >
-          {stingerMode && section.stinger_data ? (
+          {lead ? <LeadIn compact lead={lead} until={opening.minFirstFrame} /> : stingerMode && section.stinger_data ? (
             <ChapterStinger
               stinger={section.stinger_data}
               accent={theme.accent}
@@ -499,7 +510,7 @@ export const ShortsSectionVisual: React.FC<{
             <div
               data-scene="shorts-stacked-comparison"
               data-card-surface={lightCard ? "light" : "dark"}
-              style={{ width: "100%", display: "flex", flexDirection: "column", gap: 14, boxSizing: "border-box" }}
+              style={{ width: "100%", display: "flex", flexDirection: "column", gap: roomy ? 28 : 14, boxSizing: "border-box" }}
             >
               {section.comparison_items.slice(0, 4).map((item, idx) => {
                 const isFocused = beat?.focal_target?.focus_index === idx;
@@ -511,25 +522,33 @@ export const ShortsSectionVisual: React.FC<{
                     style={{
                       opacity: rowOpacity(reveal, visible(idx), 1),
                       borderRadius: 20,
-                      padding: "20px 24px",
+                      padding: roomy ? "32px 34px" : "20px 24px",
                       background: cardBg,
                       border: `2px solid ${isFocused ? theme.accent : (lightCard ? "#cbd5e1" : "rgba(148,163,184,0.22)")}`,
                       boxShadow: "0 18px 40px rgba(0, 0, 0, 0.25)",
                       boxSizing: "border-box",
                       overflowWrap: "break-word",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 32,
                     }}
                   >
+                    {pictured ? <div data-comparison-picture style={{ ...onCue(visible(idx)), flexShrink: 0, color: narrationColors[idx] }}>
+                      {React.createElement(pictures[idx]!, { size: 150, strokeWidth: 1.4 })}
+                    </div> : null}
+                    <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, color: theme.accent, textTransform: "uppercase" }}>
                       {item.label}
                     </div>
-                    <div style={{ ...onCue(visible(idx)), fontSize: 38, fontWeight: 900, color: ink, marginTop: 4 }}>
+                    <div style={{ ...onCue(visible(idx)), fontSize: roomy ? 56 : 38, lineHeight: 1.12, fontWeight: 900, color: ink, marginTop: roomy ? 12 : 4 }}>
                       {item.value}
                     </div>
                     {item.detail ? (
-                      <div style={{ ...onCue(visible(idx)), fontSize: FONT_SIZE_SECONDARY, color: mutedInk, marginTop: 4 }}>
+                      <div style={{ ...onCue(visible(idx)), fontSize: roomy ? 36 : FONT_SIZE_SECONDARY, lineHeight: 1.25, color: mutedInk, marginTop: roomy ? 14 : 4 }}>
                         {item.detail}
                       </div>
                     ) : null}
+                    </div>
                   </div>
                 );
               })}
@@ -560,7 +579,7 @@ export const ShortsSectionVisual: React.FC<{
                     style={{
                       opacity: rowOpacity(reveal, visible(rIdx), 1),
                       borderRadius: 14,
-                      padding: "14px 16px",
+                      padding: roomy ? "30px 26px" : "20px 18px",
                       background: lightCard ? "#f8fafc" : "rgba(15, 23, 42, 0.72)",
                       border: `1.5px solid ${isFocused ? theme.accent : "transparent"}`,
                       display: "flex",
@@ -570,8 +589,8 @@ export const ShortsSectionVisual: React.FC<{
                       boxSizing: "border-box",
                     }}
                   >
-                    <span style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, color: ink, minWidth: 0, overflowWrap: "break-word" }}>{row[0] || ""}</span>
-                    <span style={{ ...onCue(visible(rIdx)), fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: theme.accent, minWidth: 0, textAlign: "right", overflowWrap: "break-word" }}>{row.slice(1).join(" · ")}</span>
+                    <span style={{ fontSize: roomy ? 42 : 34, fontWeight: 800, color: ink, minWidth: 0, overflowWrap: "break-word" }}>{row[0] || ""}</span>
+                    <span style={{ ...onCue(visible(rIdx)), fontSize: roomy ? 42 : 34, fontWeight: 700, color: theme.accent, minWidth: 0, textAlign: "right", overflowWrap: "break-word" }}>{row.slice(1).join(" · ")}</span>
                   </div>
                 );
               })}

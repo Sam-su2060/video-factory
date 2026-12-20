@@ -43,7 +43,7 @@ from .stages.beats import (
     validate_diagram_topology,
     validate_logo_badges,
 )
-from .stages.narration import fit_narration, sentence_prefix
+from .stages.narration import fit_narration, narration_seconds, sentence_prefix
 
 
 def _clear_visual_payload(section: dict) -> None:
@@ -240,7 +240,7 @@ def _editorial_section_range(target_minutes: float) -> tuple[int, int]:
 
 
 def _target_narration_seconds(target_minutes: float) -> int:
-    return max(35, int(round(float(target_minutes) * 60)) - 10)
+    return narration_seconds(int(round(float(target_minutes) * 60)))
 
 
 def _max_words_for_section(section_seconds: float) -> int:

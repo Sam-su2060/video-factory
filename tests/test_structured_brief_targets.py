@@ -45,10 +45,10 @@ class StructuredTargetsTest(unittest.TestCase):
         self.assertIsNone(self.server.validate_request(request)[1])
 
     def test_fractional_minutes_keep_second_based_budgets(self):
-        self.assertEqual(140, self.server._target_narration_seconds(2.5))
-        self.assertEqual(171, self.server._target_narration_seconds(181 / 60))
+        self.assertEqual(144, self.server._target_narration_seconds(2.5))
+        self.assertEqual(175, self.server._target_narration_seconds(181 / 60))
         self.assertEqual(5, self.server._target_section_count(2.5))
-        self.assertEqual(230, self.server._target_narration_seconds(4))
+        self.assertEqual(233, self.server._target_narration_seconds(4))
         self.assertEqual(8, self.server._target_section_count(4))
 
     def test_every_supported_second_target_round_trips_without_integer_minute_truncation(self):

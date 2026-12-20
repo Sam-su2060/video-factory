@@ -102,6 +102,11 @@ def sentence_prefix(text, max_words):
     return text[:end].rstrip(), "sentence_prefix_trimmed"
 
 
+def narration_seconds(total):
+    """Speaking time in a video: the pauses around sections grow with it and the automatic ending is short."""
+    return max(35, total - round(min(10, 3 + total / 60)))
+
+
 def fit_narration(sections, target_seconds, words_per_second):
     fitted = deepcopy(sections)
     budget = max(24, int(target_seconds * words_per_second / max(1, len(sections))))

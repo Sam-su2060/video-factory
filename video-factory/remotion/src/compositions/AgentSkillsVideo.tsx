@@ -1784,7 +1784,8 @@ export const SectionVisual: React.FC<{
           if (activeMotionScene === "motion-request-flow" && beat?.spoken_focus &&
               section.narration_cues?.length === stages.length && stages.every(s => s.id.startsWith("point_"))) {
             return <SpokenWalkthrough stages={stages} cues={section.narration_cues}
-              now={frame + sectionStartFrame} narration={section.text} accent={theme.accent} />;
+              now={frame + sectionStartFrame} narration={section.text} accent={theme.accent}
+              beats={section.beats} sectionStartFrame={sectionStartFrame} />;
           }
           const linkedEvidence = evidence.find((e) => section.claim_ids?.includes(e.claim_id) && e.stat_values.length > 0);
           const formattedStat = linkedEvidence
@@ -1953,7 +1954,7 @@ export const SectionVisual: React.FC<{
             <ConceptPanel points={keyPoints} theme={theme} iconName={section.visual_icon} variant={conceptVariant} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} />
           ) : (
             <NarratedConcept narration={section.text} points={keyPoints} iconName={section.visual_icon} variant={conceptVariant} beat={beat}
-              beats={focusBeats} sectionStartFrame={sectionStartFrame} accent={theme.accent} mono={jetBrainsFontFamily} continuity={continuity} demo={section.device_demo} />
+              beats={focusBeats} sectionStartFrame={sectionStartFrame} accent={theme.accent} mono={jetBrainsFontFamily} continuity={continuity} demo={section.device_demo} spokenBeats={section.beats} />
           )}
           {section.logo_row?.length ? <LogoRow items={section.logo_row} accent={theme.accent} /> : null}</div> : null}
       </CameraFrame>

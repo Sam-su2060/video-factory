@@ -1080,8 +1080,8 @@ class HighValueOverridesTest(unittest.TestCase):
         self.assertNotIn("15m", balanced_default[3].get("config_snippet", ""))
 
         # Prompt word bounds stay <= fit_narration() per-section ceiling.
-        min_w, max_w = server._section_word_range(44)
-        self.assertLessEqual(max_w, 44)
+        min_w, max_w = server._section_word_range(47)
+        self.assertLessEqual(max_w, 47)
         self.assertGreaterEqual(min_w, 24)
         prompt = server.build_prompt("AI Agents", 1.5, three_pilot_enabled=True)
         self.assertIn("3D ARCHITECTURE PILOT ENABLED", prompt)

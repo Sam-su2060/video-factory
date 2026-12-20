@@ -4,8 +4,9 @@ import { useCurrentFrame } from "remotion";
 import type { AgentVideoSection } from "../compositions/AgentSkillsVideo";
 import { toPascalCase } from "../sectionHelpers";
 import { DeviceDemo } from "./DeviceDemo";
+import { LeadIn, leadIn } from "./LeadIn";
 import type { DeviceDemoData } from "../demoSubjects";
-import { distinctSymbols, narrationSymbol } from "../narrationSymbols";
+import { distinctSymbols, narrationColors, narrationSymbol } from "../narrationSymbols";
 import { FONT_SIZE_BODY, requireTextDensity } from "../theme/tokens";
 import { computeProgressiveReveal, type VisualBeat } from "../visualBeats";
 
@@ -56,7 +57,7 @@ export function conceptContinuity(sections: AgentVideoSection[]): (Continuity | 
   return result;
 }
 
-export const narrationColors = ["#68eee3", "#c4a1ff", "#b1ef86", "#ffc374"];
+export { narrationColors };
 const ease = (age: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, age / 10)), 3);
 
 // The noun brings the object into focus. A separate, frame-seekable gesture
@@ -83,8 +84,8 @@ export const NarratedConcept: React.FC<{
   points: string[]; iconName: string; mono: string; accent: string; compact?: boolean;
   beat?: VisualBeat; beats?: VisualBeat[]; sectionStartFrame: number;
   variant?: Continuity["variant"]; continuity?: Continuity; narration?: string;
-  demo?: DeviceDemoData;
-}> = ({points, iconName, mono, accent, compact = false, beat, beats, sectionStartFrame, variant, continuity, narration, demo}) => {
+  demo?: DeviceDemoData; spokenBeats?: VisualBeat[];
+}> = ({points, iconName, mono, accent, compact = false, beat, beats, sectionStartFrame, variant, continuity, narration, demo, spokenBeats}) => {
   const frame = useCurrentFrame();
   const labels = points.slice(0, 4);
   const layout = continuity?.variant ?? variant ?? "split-signals";
@@ -111,6 +112,9 @@ export const NarratedConcept: React.FC<{
   const question = narration?.trim().match(/^[^.!?\n]{8,88}\?/)?.[0];
   const showQuestion = question && !continuity && beat?.spoken_focus && reveal.minFirstFrame >= 60 &&
     frame < reveal.minFirstFrame && !labels.some(label => normalize(question).includes(normalize(label)));
+  const lead = demo || continuity || compact || !reveal.progressive || frame >= reveal.minFirstFrame || !narration ? undefined :
+    leadIn(narration, spokenBeats, sectionStartFrame, reveal.minFirstFrame);
+  if (lead) return <LeadIn lead={lead} until={reveal.minFirstFrame}/>;
   const hue = active?.color ?? accent;
   const Icon = active?.Icon ?? fallback;
   const age = active && (!continuity || beat?.focal_target?.key_point_index !== undefined) ? frame - active.start : 20;

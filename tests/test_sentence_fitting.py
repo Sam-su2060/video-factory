@@ -115,9 +115,9 @@ class SentenceFitTest(unittest.TestCase):
         history = []
         sections = [{"id": "s1", "text": "A complete sentence. " * 200, "duration_seconds": 3}]
         fitted = server._fit_sections_to_duration_budget(sections, 181 / 60, fit_history=history, phase="polish")
-        self.assertEqual(171, history[0]["target_narration_seconds"])
+        self.assertEqual(175, history[0]["target_narration_seconds"])
         self.assertEqual("polish", history[0]["phase"])
-        self.assertTrue(len(fitted[0]["text"].split()) <= int(171 * server.effective_narration_wps()))
+        self.assertTrue(len(fitted[0]["text"].split()) <= int(175 * server.effective_narration_wps()))
 
     def test_stale_or_missing_audit_never_borrows_sentence_fit_approval(self):
         sections = [{"id": "s1", "text": "A sentence."}]

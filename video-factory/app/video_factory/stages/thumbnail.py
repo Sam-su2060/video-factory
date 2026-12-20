@@ -876,7 +876,7 @@ def build_thumbnail_visual_prompt(
             space = ("Place the subject in the right half of the frame, filling most of its height. The left half shows only "
                      "the plain backdrop, because a large headline covers it.")
         return (
-            "Create the photographic picture for a 16:9 YouTube thumbnail. A viewer sees it two centimetres wide, so it must "
+            "Create exactly one photographic picture for a 16:9 YouTube thumbnail, with no drafts or variations. A viewer sees it two centimetres wide, so it must "
             "read in half a second. "
             f"Picture: {scene_core}. {light}Composition: {space} "
             "Show one dominant subject, with at most one supporting object, large and sharp, with strong separation from the "

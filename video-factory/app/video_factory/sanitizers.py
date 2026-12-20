@@ -659,8 +659,10 @@ def _sanitize_benchmark_chart(value: Any) -> Optional[dict[str, Any]]:
         entry: dict[str, Any] = {"label": label, "value": num_val}
         if raw.get("display_value") is not None and str(raw.get("display_value")).strip():
             entry["display_value"] = str(raw["display_value"]).strip()[:24]
-        if raw.get("tag") is not None and str(raw.get("tag")).strip():
-            entry["tag"] = str(raw["tag"]).strip()[:36]
+        # A note too long for its space is left out: half a sentence can say the opposite.
+        tag = " ".join(str(raw.get("tag") or "").split())
+        if 0 < len(tag) <= 36:
+            entry["tag"] = tag
         if raw.get("delta") is not None and str(raw.get("delta")).strip():
             entry["delta"] = str(raw["delta"]).strip()[:18]
         if raw.get("highlight") is True:
@@ -698,8 +700,9 @@ def _sanitize_leaderboard_items(value: Any) -> list[dict[str, Any]]:
             rank = idx
         rank = max(1, min(99, rank))
         entry: dict[str, Any] = {"rank": rank, "name": name, "score": score}
-        if raw.get("tag") and str(raw["tag"]).strip():
-            entry["tag"] = str(raw["tag"]).strip()[:32]
+        tag = " ".join(str(raw.get("tag") or "").split())
+        if 0 < len(tag) <= 32:
+            entry["tag"] = tag
         if raw.get("highlight") is True:
             entry["highlight"] = True
         items.append(entry)

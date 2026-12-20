@@ -1,8 +1,7 @@
 import React from "react";
 import { useCurrentFrame } from "remotion";
-import { spokenObjects } from "../narrationSymbols";
+import { narrationColors, spokenObjects } from "../narrationSymbols";
 import type { VisualBeat } from "../visualBeats";
-import { narrationColors } from "./NarratedConcept";
 
 const ease = (age: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, age / 12)), 3);
 
@@ -27,13 +26,14 @@ export const leadIn = (narration: string, beats: VisualBeat[] | undefined, secti
 };
 
 // Large pictures of the things being named, arriving as they are named.
-export const LeadIn: React.FC<{ lead: NonNullable<ReturnType<typeof leadIn>>; until: number }> = ({ lead, until }) => {
+// The portrait frame already carries a headline and captions, so it shows the pictures alone.
+export const LeadIn: React.FC<{ lead: NonNullable<ReturnType<typeof leadIn>>; until: number; compact?: boolean }> = ({ lead, until, compact = false }) => {
   const frame = useCurrentFrame();
   const shown = lead.objects.filter(o => frame >= o.frame);
-  const size = [0, 420, 370, 330][lead.objects.length];
-  return <div data-scene="spoken-lead-in" data-revealed="true" style={{ width: 1600, display: "flex", flexDirection: "column",
+  const size = (compact ? [0, 520, 390, 360] : [0, 420, 370, 330])[lead.objects.length];
+  return <div data-scene="spoken-lead-in" data-revealed="true" style={{ width: compact ? "100%" : 1600, display: "flex", flexDirection: "column",
     alignItems: "center", gap: 64, opacity: Math.min(1, (until - frame) / 8) }}>
-    <div style={{ display: "flex", justifyContent: "center", gap: 90, height: size }}>
+    <div style={{ display: "flex", justifyContent: "center", flexWrap: compact ? "wrap" : "nowrap", gap: compact ? 48 : 90, minHeight: size }}>
       {shown.map(({ Icon, word, frame: at }, i) => {
         const p = at ? ease(frame - at) : 1;
         const color = narrationColors[i];
@@ -45,7 +45,7 @@ export const LeadIn: React.FC<{ lead: NonNullable<ReturnType<typeof leadIn>>; un
         </div>;
       })}
     </div>
-    {lead.sentence ? <div style={{ fontSize: 58, lineHeight: 1.18, fontWeight: 750, letterSpacing: -1.2, color: "#f1f5f9",
+    {lead.sentence && !compact ? <div style={{ fontSize: 58, lineHeight: 1.18, fontWeight: 750, letterSpacing: -1.2, color: "#f1f5f9",
       textAlign: "center", maxWidth: 1440, textWrap: "balance" }}>{lead.sentence}</div> : null}
   </div>;
 };

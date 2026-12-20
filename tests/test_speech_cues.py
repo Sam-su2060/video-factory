@@ -173,3 +173,13 @@ class SpeechCueTest(unittest.TestCase):
         a = build_timeline([{**self.section, "speech_pauses": []}])["sections"][0]
         b = build_timeline([{**self.section, "speech_pauses": [(0.4, 0.7), (5.4, 5.8)]}])["sections"][0]
         self.assertEqual(a["words"], b["words"])
+
+    def test_chart_entries_follow_their_spoken_figures(self):
+        chart = {"title": "Codes", "items": [
+            {"label": "Caught", "value": 98.5, "display_value": "98.5%"},
+            {"label": "False alarms", "value": 1.1, "display_value": "1.1%"}]}
+        section = {"id": "s", "duration_seconds": 8, "benchmark_chart": chart,
+                   "text": "It found 98.5% of the bad codes. It wrongly flagged only 1.1% of the good ones."}
+        cues = build_timeline([section])["sections"][0]["narration_cues"]
+        self.assertEqual([("focus_index", 0, 2), ("focus_index", 1, 11)],
+                         [(c["field"], c["index"], c["word_index"]) for c in cues])

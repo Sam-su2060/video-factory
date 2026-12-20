@@ -1,5 +1,7 @@
 import { icons, type LucideIcon } from "lucide-react";
 
+export const narrationColors = ["#68eee3", "#c4a1ff", "#b1ef86", "#ffc374"];
+
 // Things a viewer would recognise. These may also stand alone as a picture.
 const things: [RegExp, LucideIcon][] = [
   [/\b(ethernet|cables?|cords?)\b/i, icons.Cable],
@@ -8,14 +10,16 @@ const things: [RegExp, LucideIcon][] = [
   [/\b(audio|speech|listen(ing)?|voices?|microphones?)\b/i, icons.AudioLines],
   [/\b(qr|qr[- ]codes?)\b/i, icons.QrCode],
   [/\b(tap|taps|tapped|tapping|contactless|nfc)\b/i, icons.Nfc],
-  [/\b(cards?|chip and pin)\b/i, icons.CreditCard],
-  [/\b(terminals?|readers?|checkout|tills?)\b/i, icons.Calculator],
+  [/\b(cards?|credit|debit|chip and pin)\b/i, icons.CreditCard],
+  [/\b(coffees?|teas?|espresso)\b/i, icons.Coffee],
+  [/\b(checkouts?|tills?|basket|shopping)\b/i, icons.ShoppingCart],
   [/\b(banks?|issuers?|acquirers?|bank'?s)\b/i, icons.Landmark],
   [/\b(shops?|stores?|merchants?|retailers?|caf[eé]s?)\b/i, icons.Store],
   [/\b(receipts?|invoices?|bills?)\b/i, icons.Receipt],
-  [/\b(money|prices?|pricing|costs?|fees?|payments?|pay|paid|cash|dollars?|pounds?|euros?|budget|cheap(er|est)?)\b/i, icons.Banknote],
+  [/\b(money|prices?|pricing|costs?|fees?|payments?|pay|paid|cash|dollars?|pounds?|euros?|budget|cheap(er|est)?|purchases?|refunds?|pending charges?)\b/i, icons.Banknote],
   [/\b(charger|chargers|outlets?|sockets?|plugs?|plugged|unplug(ged)?)\b/i, icons.Plug],
-  [/\b(charging|charge|charges|recharge|top[- ]?up)\b/i, icons.BatteryCharging],
+  // "Charge" alone may be a bill, so it needs a word that settles which one is meant.
+  [/\b(charging|recharg(e|es|ing)|top[- ]?up|charge (limits?|levels?|speeds?|cycles?)|(fast|slow|wireless) charge)\b/i, icons.BatteryCharging],
   [/\b(runtime|battery life|eighty percent|full charge|full battery|capacity)\b/i, icons.BatteryFull],
   [/\b(batter(y|ies)|cells?|lithium)\b/i, icons.BatteryMedium],
   [/\b(heat|hot|warm|temperatures?|thermal|overheat(ing)?)\b/i, icons.Thermometer],
@@ -57,7 +61,7 @@ const ideas: [RegExp, LucideIcon][] = [
   [/\b(speeds?|faster|fastest|fast|quick(er)?|bandwidth|performance|throughput)\b/i, icons.Gauge],
   [/\b(slow(s|er|ing|down)?|taper(s|ed|ing)?|drops?|decline[sd]?|falls?|lower|reduced?|less|fewer)\b/i, icons.TrendingDown],
   [/\b(rise[sn]?|rising|higher|increase[sd]?|grows?|growth|more)\b/i, icons.TrendingUp],
-  [/\b(scams?|fakes?|fraud|phishing|thie(f|ves)|tamper(ed|ing)?|danger|risks?|warnings?)\b/i, icons.TriangleAlert],
+  [/\b(scams?|fakes?|fraud|phishing|thie(f|ves)|tamper(ed|ing)?|danger|risks?|warnings?|lost|stolen)\b/i, icons.TriangleAlert],
   [/\b(tokens?|one-time|keys?)\b/i, icons.KeyRound],
   [/\b(approv(e|es|ed|al)|accept(s|ed)?|confirm(s|ed|ation)?|authori[sz](e|ed|ation)|yes)\b/i, icons.CircleCheck],
   [/\b(declin(e|es|ed)|refus(e|es|ed|al)|reject(s|ed)?|block(s|ed)?|denied|stop(s|ped)?|never|avoid)\b/i, icons.Ban],
@@ -76,7 +80,9 @@ const ideas: [RegExp, LucideIcon][] = [
   [/\b(bugs?|errors?|failures?|faults?|broken)\b/i, icons.Bug],
   [/\b(repairs?|fix(es|ed)?|tools?|maintenance)\b/i, icons.Wrench],
   [/\b(chemicals?|chemistry|reactions?|lab|stud(y|ies)|research)\b/i, icons.FlaskConical],
-  [/\b(constant|steady|same|equal|stable|holds?)\b/i, icons.Equal],
+  [/\b(constant|steady|same|equal|stable)\b/i, icons.Equal],
+  [/\b(on hold|holds?|pending)\b/i, icons.Hourglass],
+  [/\b(settle(s|d|ment)?|transfers?|moves?|captures?)\b/i, icons.ArrowLeftRight],
   [/\b(health|wear|stress|strain)\b/i, icons.HeartPulse],
   [/\b(compar(e|es|ed|ison)|trade-?offs?|versus|vs|balance|choices?|choose|decide|decisions?)\b/i, icons.Scale],
   [/\b(look|looks|see|inspect|watch|spot|notice|preview)\b/i, icons.Eye],

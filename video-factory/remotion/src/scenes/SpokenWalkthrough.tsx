@@ -1,8 +1,9 @@
 import React from "react";
 import { icons, type LucideIcon } from "lucide-react";
-import type { NarrationCue } from "../visualBeats";
+import type { NarrationCue, VisualBeat } from "../visualBeats";
 import { distinctSymbols, narrationSymbol } from "../narrationSymbols";
 import { FONT_SIZE_BODY, requireTextDensity } from "../theme/tokens";
+import { LeadIn, leadIn } from "./LeadIn";
 import type { MotionStage } from "./MotionArchitectureScene";
 import { narrationColors } from "./NarratedConcept";
 
@@ -34,7 +35,8 @@ const Signal: React.FC<{icon?: LucideIcon; age: number; subject?: LucideIcon; st
 // restart an earlier step or allow a later label to appear in advance.
 export const SpokenWalkthrough: React.FC<{
   stages: MotionStage[]; cues: NarrationCue[]; now: number; narration: string; accent: string;
-}> = ({stages, cues, now, narration, accent}) => {
+  beats?: VisualBeat[]; sectionStartFrame: number;
+}> = ({stages, cues, now, narration, accent, beats, sectionStartFrame}) => {
   const count = cues.filter(c => c.frame <= now).length;
   const active = count - 1;
   const age = active >= 0 ? now - cues[active].frame : 0;
@@ -43,6 +45,7 @@ export const SpokenWalkthrough: React.FC<{
   const x = (i: number) => 800 + (i-active/2) * spacing + (i === active ? 20 : -16)*(1-slide);
   const lead = narration.trim().split(/\s+/).slice(0,cues[0].word_index).join(" ");
   const subject = narrationSymbol(lead);
+  const opening = count ? undefined : leadIn(narration, beats, sectionStartFrame, cues[0].frame - sectionStartFrame);
   const Lead = subject ?? icons.Workflow;
   const symbols = distinctSymbols(stages.map(stage => stage.label));
   // Fill the stage: three steps get the full size, a fourth shrinks them all slightly.
@@ -51,7 +54,10 @@ export const SpokenWalkthrough: React.FC<{
   const labelSize = stages.every(stage => stage.label.length <= 24) ? 50 : FONT_SIZE_BODY;
   return <div data-scene="motion-request-flow" data-walkthrough="spoken" data-active-stage={stages[active]?.id ?? "none"}
     style={{width: 1600, height: 800, position: "relative", color: accent}}>
-    {!count && <div style={{position: "absolute", inset: 0, display: "grid", placeItems: "center",
+    {opening && <div style={{position: "absolute", inset: 0, display: "grid", placeItems: "center"}}>
+      <LeadIn lead={opening} until={cues[0].frame - sectionStartFrame}/>
+    </div>}
+    {!count && !opening && <div style={{position: "absolute", inset: 0, display: "grid", placeItems: "center",
       background: `radial-gradient(circle, ${accent}22, transparent 40%)`}}>
       <Lead size={190} strokeWidth={1.5}/>
     </div>}

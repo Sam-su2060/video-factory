@@ -85,6 +85,29 @@ class AlignmentTest(unittest.TestCase):
                 self.assertNotIn("normalized_alignment", self.sections[0])
                 self.assertIn(status[1]["status"], ("aligned", "provider"))
 
+    def test_written_numbers_are_aligned_as_they_are_said(self):
+        from video_factory.stages.local_alignment import joined_words, spoken_token
+        self.assertEqual("ninety eight point five percent".split(), spoken_token("98.5%,"))
+        self.assertEqual("four dollars and fifty cents".split(), spoken_token("$4.50"))
+        self.assertEqual(["ten", "thousand"], spoken_token("10,000"))
+        self.assertEqual("twenty twenty six".split(), spoken_token("2026"))
+        self.assertEqual(["six", "E"], spoken_token("6E"))
+        self.assertEqual(["caught"], spoken_token("caught"))
+        groups = [["caught"], ["fifteen", "percent"]]
+        words = [dict(word=w, start=i, end=i + .5, score=s) for i, (w, s) in
+                 enumerate([("caught", 1), ("fifteen", .8), ("percent", .6)])]
+        joined = joined_words(["caught", "15%"], groups, words)
+        self.assertEqual([("caught", 0, .5), ("15%", 1, 2.5)], [(w["word"], w["start"], w["end"]) for w in joined])
+        self.assertAlmostEqual(.7, joined[1]["score"])
+        self.assertEqual(words[:2], joined_words(["caught", "15%"], groups, words[:2]))
+
+    def test_words_finishing_long_before_the_voice_are_refused(self):
+        def early(result):
+            result["words"][0].update(start=.05, end=.2)
+            result["words"][1].update(start=.25, end=.45)
+        self.sections[0]["audio_duration_seconds"] = 4
+        self.assertEqual("rejected_alignment", self.align(early)[0]["reason"])
+
     def test_input_changes_and_unavailable_worker(self):
         self.assertEqual("unsupported_language", self.align(lang="es")[0]["reason"])
         self.assertEqual("worker_unavailable", self.align(rc=124)[0]["reason"])

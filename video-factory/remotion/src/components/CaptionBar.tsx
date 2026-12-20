@@ -52,7 +52,6 @@ export const CaptionBar: React.FC<{
   }
 
   const normalizedMode = (cue.timing || timingMode || "estimated").trim().toLowerCase();
-  const modeLabel = normalizedMode === "word_aligned" ? "Word-aligned captions" : "Estimated captions";
 
   return (
     <div
@@ -90,7 +89,7 @@ export const CaptionBar: React.FC<{
       >
         {cue.text}
       </div>
-      <div
+      {normalizedMode === "word_aligned" ? null : <div
         data-caption-disclosure
         style={{
           padding: "2px 12px",
@@ -101,8 +100,8 @@ export const CaptionBar: React.FC<{
           color: "#94a3b8",
         }}
       >
-        {modeLabel}
-      </div>
+        Estimated captions
+      </div>}
     </div>
   );
 };

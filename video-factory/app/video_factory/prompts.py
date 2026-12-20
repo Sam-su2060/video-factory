@@ -133,6 +133,14 @@ def _short_section_range(minutes: Optional[float]) -> tuple[int, int]:
     return (4, 4) if seconds < 55 else (5, 6) if seconds > 75 else (4, 5)
 
 
+# A vertical video has no room for a story about an invented place or a tour of study figures.
+SHORT_VOICE = (
+    "SHORT VIDEO VOICE: Talk to the viewer as 'you' about the situation they will be in. Never name an invented person, "
+    "place or company. For advice, give each section one thing the viewer can do, in the order they would do it, and end "
+    "on what to do when still unsure. Use a study or product figure only if it changes what the viewer does. "
+)
+
+
 def build_architect_prompt(
     topic: str,
     duration_minutes: Optional[float],
@@ -170,6 +178,7 @@ def build_architect_prompt(
             "Open with the strongest contrast or hook in the first 2 seconds. Favor 'stat_contrast', 'metaphor', "
             "'scoreboard', 'quote_wall', 'scorecard', 'benchmark', and 'comparison' — avoid wide multi-column tables "
             "or dense multi-node architecture diagrams. "
+            + SHORT_VOICE
         )
     category_key = ""
     if isinstance(intake_plan, dict) and intake_plan.get("request_category"):
@@ -461,6 +470,8 @@ def build_prompt(
             "VERTICAL SHORTS MODE (9:16): Keep every section punchy (8-14s), hook the viewer in the first 2 seconds, "
             "and use mobile-friendly vertical scenes ('stat_contrast', 'metaphor', 'scoreboard', 'quote_wall', "
             "'scorecard', 'benchmark', 'comparison', or crisp 'concept' cards). Avoid wide multi-column tables or dense diagrams. "
+            + SHORT_VOICE
+            + "Write whole, natural sentences the way a person speaks, never clipped notes. "
         )
     single_pass_history = ""
     if not planned_sections and recent_creative_history:

@@ -28,6 +28,12 @@ import video_factory_studio as studio  # noqa: E402
 
 
 class Wave2EditorialSystemTest(unittest.TestCase):
+    def test_chart_notes_that_do_not_fit_are_left_out(self):
+        chart = load_server_module()._sanitize_benchmark_chart({"title": "Codes", "items": [
+            {"label": "Caught", "value": 98.5, "tag": "Share of phishing codes"},
+            {"label": "Benign", "value": 15, "tag": "Not proof that the parking meter sticker is safe"}]})
+        self.assertEqual(["Share of phishing codes", None], [item.get("tag") for item in chart["items"]])
+
     def test_vendored_instrument_serif_fonts_and_manifest(self) -> None:
         fonts_dir = REMOTION / "src" / "fonts"
         manifest = json.loads((fonts_dir / "manifest.json").read_text(encoding="utf-8"))

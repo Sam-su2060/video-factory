@@ -403,6 +403,9 @@ process.stdout.write('OK\n');
         script_prompt = server.build_prompt("Quick Topic", 1, aspect_ratio="9:16")
         self.assertIn("VERTICAL SHORTS FORMAT (9:16", arch_prompt)
         self.assertIn("VERTICAL SHORTS MODE (9:16", script_prompt)
+        for prompt in (arch_prompt, script_prompt):
+            self.assertIn("Never name an invented person", prompt)
+        self.assertNotIn("SHORT VIDEO VOICE", server.build_prompt("Quick Topic", 3))
 
         # Full mocked _run_pipeline_locked execution for a 9:16 Short.
         with tempfile.TemporaryDirectory() as tmp:

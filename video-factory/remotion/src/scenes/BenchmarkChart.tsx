@@ -37,10 +37,11 @@ export const BenchmarkChart: React.FC<{
   const { fps } = useVideoConfig();
   const items = chart.items.slice(0, compact ? 4 : 6);
   const orientation = chart.orientation === "vertical" ? "vertical" : "horizontal";
-  const maxWidth = compact ? 760 : 1540;
+  const maxWidth = compact ? 852 : 1540;
+  const labelSize = compact && orientation === "horizontal" ? 36 : FONT_SIZE_SECONDARY;
   requireTextDensity(chart.title, maxWidth - 48, FONT_SIZE_BODY, compact ? 3 : 2);
   items.forEach((item) => {
-    requireTextDensity(item.label, compact ? 380 : 420, FONT_SIZE_SECONDARY, 2);
+    requireTextDensity(item.label, compact ? 480 : 420, labelSize, 2);
   });
 
   const maxValue = Math.max(
@@ -175,7 +176,7 @@ export const BenchmarkChart: React.FC<{
           })}
         </div>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: compact ? 16 : 20 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: compact ? 26 : 20 }}>
           {items.map((item, index) => {
             const firstFrame = revealState.progressive ? (revealState.firstFrameByIndex.get(index) ?? 0) : 0;
             const isRevealed = !revealState.progressive || frame >= firstFrame;
@@ -197,8 +198,8 @@ export const BenchmarkChart: React.FC<{
                 style={{ display: "flex", flexDirection: "column", gap: 8, opacity: rowOpacity(revealState, isRevealed, 1, dimmed ? 0.56 : 1) }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12 }}>
-                  <div style={{ display: "flex", alignItems: "baseline", gap: 12, minWidth: 0 }}>
-                    <span style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: isHero ? 700 : 500, color: isHero ? heroLabelColor : normalLabelColor }}>
+                  <div style={{ display: "flex", flexDirection: compact ? "column" : "row", alignItems: "baseline", gap: compact ? 2 : 12, minWidth: 0 }}>
+                    <span style={{ fontSize: labelSize, fontWeight: isHero ? 700 : 500, color: isHero ? heroLabelColor : normalLabelColor }}>
                       {item.label}
                     </span>
                     {item.tag ? (
@@ -213,12 +214,12 @@ export const BenchmarkChart: React.FC<{
                         {item.delta}
                       </span>
                     ) : null}
-                    <span style={{ fontSize: FONT_SIZE_BODY, fontWeight: 800, color: isHero ? heroLabelColor : normalLabelColor, fontFamily: monoFontFamily }}>
+                    <span style={{ fontSize: compact ? 48 : FONT_SIZE_BODY, fontWeight: 800, color: isHero ? heroLabelColor : normalLabelColor, fontFamily: monoFontFamily }}>
                       {valueText}
                     </span>
                   </div>
                 </div>
-                <div style={{ width: "100%", height: compact ? 26 : 34, borderRadius: 10, background: trackBg, overflow: "hidden" }}>
+                <div style={{ width: "100%", height: 34, borderRadius: 10, background: trackBg, overflow: "hidden" }}>
                   <div
                     style={{
                       width: `${Math.round(ratio * grow * 100)}%`,

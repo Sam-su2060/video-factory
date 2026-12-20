@@ -45,6 +45,55 @@ def _numbers(text):
     return values
 
 
+def _cardinal(n):
+    if n < 20:
+        return [_ONES[n]]
+    if n < 100:
+        return [_TENS[n // 10 - 2]] + ([_ONES[n % 10]] if n % 10 else [])
+    for size, name in ((1_000_000, "million"), (1000, "thousand"), (100, "hundred")):
+        if n >= size:
+            return _cardinal(n // size) + [name] + (_cardinal(n % size) if n % size else [])
+
+
+def spoken_token(token):
+    """The words heard for one written token. The aligner's alphabet has no digits, so it would skip them."""
+    if not re.search(r"[0-9]", token):
+        return [token]
+    unit = next((name for sign, name in (("$", "dollars"), ("\u00a3", "pounds"), ("\u20ac", "euros")) if sign in token), "")
+    said = []
+    for number, other in re.findall(r"([0-9][0-9,]*(?:\.[0-9]+)?)|([^\W\d_]+|%)", token):
+        if other:
+            said.append("percent" if other == "%" else other)
+            continue
+        whole, _, decimals = number.replace(",", "").partition(".")
+        if len(whole) > 9 or (whole[0] == "0" and len(whole) > 1):
+            said.extend(_ONES[int(d)] for d in whole)
+        elif not decimals and "," not in number and re.fullmatch(r"(?:1[1-9]|20[1-9])[0-9]{1,2}", whole) and len(whole) == 4:
+            said.extend(_cardinal(int(whole[:2])) + (_cardinal(int(whole[2:])) if whole[2:] != "00" else ["hundred"]))
+        else:
+            said.extend(_cardinal(int(whole)))
+        if len(decimals) == 2 and unit and decimals != "00":
+            said.extend([unit, "and"] + _cardinal(int(decimals)) + ["cents" if unit != "pounds" else "pence"])
+            unit = ""
+        elif decimals:
+            said.append("point")
+            said.extend(_ONES[int(d)] for d in decimals)
+    return said + ([unit] if unit else [])
+
+
+def joined_words(tokens, groups, words):
+    """Fold the timings of the spoken words back onto the written tokens they came from."""
+    if len(words) != sum(len(g) for g in groups):
+        return words
+    at, result = 0, []
+    for token, group in zip(tokens, groups):
+        part = words[at:at + len(group)]
+        at += len(group)
+        result.append(dict(word=token, start=part[0]["start"], end=part[-1]["end"],
+                           score=sum(w["score"] for w in part) / len(part)))
+    return result
+
+
 def easily_confused(text):
     """Values that differ only by -teen or -ty. Other recognizer differences are mostly spelling."""
     return Counter(v for v in _numbers(text) if v.isdigit() and (13 <= int(v) <= 19 or int(v) in range(30, 100, 10)))
@@ -90,6 +139,9 @@ def _validated(prep, result, duration):
     # Conservative section guard. A high score alone cannot certify pronunciation.
     if sum(scores) / len(scores) < 0.5:
         raise ValueError("low_confidence")
+    # Narration is trimmed, so speech left over after the last word means the words were placed too early.
+    if duration - words[-1]["end_seconds"] > 2:
+        raise ValueError("unplaced_speech")
     alignment = {k: prep[k] for k in ("display_text_sha256", "spoken_text_sha256",
                                       "glossary_version", "glossary_sha256")}
     alignment.update(schema_version=ALIGNMENT_SCHEMA_VERSION, section_id=prep["id"], words=words,
@@ -191,9 +243,12 @@ def _worker(root):
             if digest != task["sha256"]:
                 raise ValueError("audio_hash")
             pcm = load_audio(str(path))
-            segment = {"text": task["text"], "start": 0, "end": len(pcm) / 16000}
+            tokens = task["text"].split()
+            groups = [spoken_token(token) for token in tokens]
+            segment = {"text": " ".join(w for g in groups for w in g), "start": 0, "end": len(pcm) / 16000}
             with torch.inference_mode():
                 words = align([segment], model, metadata, pcm, "cpu")["word_segments"]
+            words = joined_words(tokens, groups, words)
             # Decode the take without the script. Keep timing if recognition fails.
             transcript = None
             try:

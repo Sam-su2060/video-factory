@@ -28,6 +28,8 @@ from test_bridge_job_upload import load_bridge_module
 
 
 class UploadQCFixture(unittest.TestCase):
+    narration_target = 56
+
     def setUp(self):
         self.tmp = self.enterContext(tempfile.TemporaryDirectory(dir="/tmp/opencode"))
         case = claim_fixtures.ServerClaimFlowTest()
@@ -49,21 +51,22 @@ class UploadQCFixture(unittest.TestCase):
         atomic_write_json(self.job / "request.json", {"topic": "Synthetic", "duration_minutes": 1,
                           "target_duration_seconds": 60, "draft": False, "delivery_targets": []})
         sections, history = [{**claim_fixtures.sections()[0], "content_kind": "factual"}], []
-        for phase in ("normalization", "expansion", "polish"):
-            sections = self.server._fit_sections_to_duration_budget(sections, 1, fit_history=history, phase=phase)
+        with patch("video_factory.section_normalization.narration_seconds", return_value=self.narration_target):
+            for phase in ("normalization", "expansion", "polish"):
+                sections = self.server._fit_sections_to_duration_budget(sections, 1, fit_history=history, phase=phase)
         self.script = {"title": "Synthetic", "claim_schema_version": 1, "claim_catalog": claim_fixtures.CATALOG, "sections": sections}
         self.props = deepcopy(self.script)
         self.prepared = {"schema_version": 1, "sections": [{"id": "s1", "text": sections[0]["text"]}]}
         self.seo = {"youtube_title": "Synthetic", "youtube_description": "Explanation", "youtube_tags": ["synthetic"]}
         self.fit = {"schema_version": 1, "fitter_version": FITTER_VERSION, "passes": history,
-                    "target_narration_seconds": 50, "words_per_second": self.profile["narration_words_per_second"],
+                    "target_narration_seconds": self.narration_target, "words_per_second": self.profile["narration_words_per_second"],
                     "final_digest": digest(narration_projection(sections))}
         for name, data in (("script.json", self.script), ("props.json", self.props), ("prepared_tts.json", self.prepared),
                            ("seo.json", self.seo), ("narration_fit.json", self.fit)):
             atomic_write_json(self.job / name, data)
         ledger = json.loads((self.job / "research.json").read_text())
         claims = validated_claims(ledger, **self.policy)[:8]
-        fit_policy = narration_policy(sections, 50, self.profile["narration_words_per_second"], self.fit)
+        fit_policy = narration_policy(sections, self.narration_target, self.profile["narration_words_per_second"], self.fit)
         fresh = build_final_text_report(self.script, self.prepared, claims, composition=self.props, seo=self.seo, narration_policy=fit_policy)
         packet = prepare_semantic_packet(self.script, self.prepared, claims, fresh, composition=self.props, seo=self.seo)
         self.review = {"schema_version": 1, "prompt_version": PROMPT_VERSION, "input_digest": fresh["input_digest"],
@@ -102,6 +105,14 @@ class UploadQCFixture(unittest.TestCase):
         data = json.loads(path.read_text())
         change(data)
         atomic_write_json(path, data)
+
+
+class EarlierVideoTest(UploadQCFixture):
+    """Videos made while the ending was still given ten seconds."""
+    narration_target = 50
+
+    def test_the_length_rule_of_the_time_still_passes(self):
+        self.assertTrue(qc.require_upload_qc(self.job, self.media, self.metadata)["binding_digest"])
 
 
 class UploadQCGateTest(UploadQCFixture):
@@ -188,7 +199,7 @@ class UploadQCGateTest(UploadQCFixture):
             atomic_write_json(self.job / name, data)
         ledger = json.loads((self.job / "research.json").read_text())
         claims = validated_claims(ledger, **self.policy)[:8]
-        fit_policy = narration_policy(self.script["sections"], 50, self.profile["narration_words_per_second"], self.fit)
+        fit_policy = narration_policy(self.script["sections"], self.narration_target, self.profile["narration_words_per_second"], self.fit)
         fresh = build_final_text_report(self.script, self.prepared, claims, composition=self.props, seo=self.seo, narration_policy=fit_policy)
         self.assertGreaterEqual(len(fresh["surfaces"]), 113)
         semantic_input, batches = prepare_semantic_plan(self.script, self.prepared, claims, fresh, composition=self.props, seo=self.seo)

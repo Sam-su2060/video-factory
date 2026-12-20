@@ -89,6 +89,15 @@ def _labels(section: dict) -> tuple[str, list]:
     return "key_point_index", section.get("key_points") or []
 
 
+def _figures(section: dict) -> list:
+    """The number drawn for each entry, for narration that says the figure and not the label."""
+    for items, key in (((section.get("benchmark_chart") or {}).get("items"), "display_value"),
+                       (section.get("leaderboard_items"), "score"), (section.get("metric_cards"), "value")):
+        if items:
+            return [item.get(key) for item in items if isinstance(item, dict)]
+    return []
+
+
 _VERBS = {"asks": "request", "requests": "request", "sends": "send", "returns": "send",
           "checks": "inspect", "scans": "inspect", "saves": "store", "stores": "store"}
 
@@ -158,7 +167,11 @@ def narration_cues(section: dict, words: list[dict], previous: dict | None = Non
     """Only supersede the semantic beat fallback for a complete, ordered spoken series."""
     field, labels = _labels(section)
     cues = []
-    for index, (word_index, last) in enumerate(spoken_label_ranges(labels, words)):
+    ranges = spoken_label_ranges(labels, words)
+    if not ranges and field == "focus_index" and not any(section.get(k) for k in ("stat_contrast", "quote_wall", "scoreboard")):
+        labels = _figures(section)
+        ranges = spoken_label_ranges(labels, words)
+    for index, (word_index, last) in enumerate(ranges):
         frame = math.floor(words[word_index]["timeline_start_seconds"] * FPS + 0.5)
         if cues and frame - cues[-1]["frame"] < 10:
             return []

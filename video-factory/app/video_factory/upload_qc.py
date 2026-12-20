@@ -16,7 +16,7 @@ from .state import atomic_write_json, digest
 from .claims import compact_claim_catalog, script_claims, validate_script_claims
 from .stages.research import validated_claims
 from .stages.critic import CHECKER_VERSION, build_final_text_report
-from .stages.narration import narration_policy
+from .stages.narration import narration_policy, narration_seconds
 from .stages.semantic import prepare_semantic_plan, validate_semantic_plan_responses, PROMPT_VERSION
 
 POLICY_VERSION = "upload-qc-v1"
@@ -157,7 +157,11 @@ def _assess(root, record, metadata, video_path=None):
         raise UploadQCError("duration_target_not_bound")
     if request.get("draft") is not None and request["draft"] is not False:
         raise UploadQCError("draft_request_not_uploadable")
-    fit_policy = narration_policy(data["script.json"]["sections"], max(45, seconds - 10), profile["narration_words_per_second"], data["narration_fit.json"])
+    # Videos made before December 2026 set aside a fixed ten seconds.
+    fit = data["narration_fit.json"]
+    earlier = isinstance(fit, dict) and fit.get("target_narration_seconds") == seconds - 10
+    fit_target = seconds - 10 if earlier else narration_seconds(seconds)
+    fit_policy = narration_policy(data["script.json"]["sections"], fit_target, profile["narration_words_per_second"], fit)
     if fit_policy["fit_history_status"] != "tracked":
         raise UploadQCError("sentence_fit_not_current")
     fresh = build_final_text_report(data["script.json"], data["prepared_tts.json"], claims,
