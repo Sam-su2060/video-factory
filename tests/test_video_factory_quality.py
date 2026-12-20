@@ -1138,5 +1138,16 @@ class NaturalDisclosureTest(unittest.TestCase):
                          _sanitize_key_points(["Parking meter code", "This hypothetical", "Hypothetical example"]))
 
 
+class TopicTitleTest(unittest.TestCase):
+    def test_numbers_from_the_topic_stay_in_the_title(self):
+        server = load_server_module()
+        from video_factory.stages.critic import claim_evidence
+        script, actions = {"title": "What Happens in the Two Seconds After You Tap to Pay?"}, []
+        server._ground_video_title(script, "What actually happens in the two seconds after you tap your card to pay",
+                                   claim_evidence([]), [], actions)
+        self.assertEqual("What Happens in the Two Seconds After You Tap to Pay?", script["title"])
+        self.assertEqual([], actions)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,8 @@ from .local_alignment import easily_confused
 NORMAL_WPM = 160
 NORMAL_WPS = round(NORMAL_WPM / 60, 4)
 MIN_WPM, MAX_WPM = 152, 172
+# A take this close to the slow edge still sounds slow; keep correcting toward normal.
+SETTLED_SLOWEST = NORMAL_WPM - 4
 LENGTH_TOLERANCE = .05
 MAX_PACE_CORRECTIONS = 3
 START_FACTOR = 1.0
@@ -34,7 +36,7 @@ def pace_decision(samples, words, spoken_seconds, total_seconds, target_seconds)
     """
     factor, wpm = samples[-1]
     in_band = MIN_WPM <= wpm <= MAX_WPM
-    if in_band and (not target_seconds or abs(total_seconds - target_seconds) <= LENGTH_TOLERANCE * target_seconds):
+    if in_band and wpm >= SETTLED_SLOWEST and (not target_seconds or abs(total_seconds - target_seconds) <= LENGTH_TOLERANCE * target_seconds):
         return None
     desired = NORMAL_WPM
     if target_seconds:

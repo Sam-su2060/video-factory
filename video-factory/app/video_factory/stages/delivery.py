@@ -88,7 +88,8 @@ def delivery_review(*, timeline, av_review, alignment, verification, text_findin
         add("pace", f"The voice averages {pace:g} words/min, outside {MIN_WPM} to {MAX_WPM}" if pace else "The speaking pace could not be measured")
     for sid in [] if pace_requested else narration.get("fast_sections") or []:
         index = ids.index(sid)
-        add("fast_section", f"Section {index + 1} is fast, {narration['section_wpm'][sid]:g} words/min", start(index))
+        rate = (narration.get("section_pace") or narration["section_wpm"]).get(sid, narration["section_wpm"][sid])
+        add("fast_section", f"Section {index + 1} is fast, about {rate:g} words/min", start(index))
     target, duration = narration.get("target_seconds"), narration.get("duration_seconds")
     if target and duration and abs(duration - target) > target * LENGTH_TOLERANCE:
         add("length", f"The video is {_clock(round(duration))} long, not {_clock(target)}")

@@ -97,6 +97,13 @@ class Pace(unittest.TestCase):
                     self.assertTrue(MIN_WPM <= wpm <= MAX_WPM)
                     self.assertLessEqual(corrections, MAX_PACE_CORRECTIONS)
 
+    def test_slow_edge_take_is_corrected_toward_normal(self):
+        # job_0252963a: 1.0 read 201.8 words/min, 0.793 read 152.6, on target length.
+        following = pace_decision([(1.0, 201.8), (0.793, 152.6)], 438, 172.2, 179, 180)
+        self.assertIsNotNone(following)
+        self.assertTrue(0.8 < following < 0.86)
+        self.assertIsNone(pace_decision([(1.0, 201.8), (0.82, 159.0)], 438, 165.3, 172, 180))
+
     def test_good_first_take_is_kept_and_length_never_forces_an_unnatural_pace(self):
         self.assertIsNone(pace_decision([(1.0, 160)], 395, 148, 154, 150))
         # A short script is not slowed down to fill its target.

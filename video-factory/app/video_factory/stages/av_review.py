@@ -1,5 +1,6 @@
 """Review render instructions, then compare decoded programme audio to the exact takes."""
 import math
+import re
 import subprocess
 
 from .beats import cable_demo_frames
@@ -109,6 +110,21 @@ def compare_envelopes(master, source, start):
     return {"audio": result, "offset_ms": best * 50, "correlation": round(scores[best], 3)}
 
 
+# Narration averages about 1.5 syllables a word. Sections of short words read more words a
+# minute at the same speaking speed, so a section is judged by syllables, not words.
+SYLLABLES_PER_WORD = 1.5
+
+
+def _syllables(word):
+    letters = re.sub(r"[^a-z]", "", word.casefold())
+    if not letters:
+        return 2 if re.search(r"\d", word) else 0
+    count = len(re.findall(r"[aeiouy]+", letters))
+    if letters.endswith("e") and not letters.endswith(("le", "ee")) and count > 1:
+        count -= 1
+    return max(1, count)
+
+
 def narration_review(timeline, master, target_seconds=None):
     """Measure delivered takes, excluding visual padding from the speech rate."""
     counts = [(s["id"], len(s["spoken_text"].split()), s["audio_duration_seconds"])
@@ -116,12 +132,14 @@ def narration_review(timeline, master, target_seconds=None):
     seconds = sum(seconds for _, _, seconds in counts)
     wpm = round(60 * sum(n for _, n, _ in counts) / seconds, 1) if seconds else None
     rates = {sid: round(60 * n / duration, 1) for sid, n, duration in counts}
-    fast = [sid for sid, rate in rates.items() if rate > 175]
+    syllables = {s["id"]: sum(map(_syllables, s["spoken_text"].split())) for s in timeline["sections"]}
+    pace = {sid: round(60 * syllables[sid] / SYLLABLES_PER_WORD / duration, 1) for sid, _, duration in counts}
+    fast = [sid for sid, rate in pace.items() if rate > 175]
     # Report silence only when we found audible material in the encoded master.
     tail = next((i / 20 for i, db in enumerate(reversed(master)) if db >= -36), None)
     duration = timeline.get("total_duration_seconds")
     off_target = bool(target_seconds and duration and abs(duration - target_seconds) > target_seconds * .1)
-    return {"words_per_minute": wpm, "section_wpm": rates, "fast_sections": fast,
+    return {"words_per_minute": wpm, "section_wpm": rates, "section_pace": pace, "fast_sections": fast,
             "target_seconds": target_seconds, "duration_seconds": duration, "outside_target": off_target,
             "trailing_silence_seconds": tail,
             "status": "review" if off_target or fast or tail is None or tail > 2 or wpm is None or not 145 <= wpm <= 165

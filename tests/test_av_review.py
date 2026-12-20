@@ -24,11 +24,16 @@ class ReviewTest(unittest.TestCase):
     def test_actual_pace_and_trailing_silence_are_distinct_from_audio_sync(self):
         from video_factory.stages.av_review import narration_review
         entry = dict(self.timeline["sections"][0], audio_duration_seconds=10,
-                     spoken_text="word " * 30)
+                     spoken_text="payment " * 30)
         timeline = dict(self.timeline, sections=[entry])
         check = narration_review(timeline, [-21]*200 + [-55]*116)
         self.assertEqual(check["words_per_minute"], 180)
         self.assertEqual(check["fast_sections"], ["one"])
+        # The same word rate in one-syllable words is a normal speaking speed.
+        short = dict(entry, spoken_text="the tap is done " * 7 + "so pay")
+        check_short = narration_review(dict(self.timeline, sections=[short]), [-21]*200)
+        self.assertEqual(check_short["words_per_minute"], 180)
+        self.assertEqual(check_short["fast_sections"], [])
         self.assertEqual(check["trailing_silence_seconds"], 5.8)
         self.assertEqual(check["status"], "review")
         self.assertIsNone(narration_review(timeline, [])["trailing_silence_seconds"])

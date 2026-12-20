@@ -4538,6 +4538,10 @@ def _style_playbook_db_path(job_dir: Optional[Path] = None) -> Optional[Path]:
 def _ground_video_title(script_data, topic, evidence, findings, actions) -> None:
     """Replace an unsupported video title or subtitle with plain wording."""
     title, subtitle = str(script_data.get("title") or ""), str(script_data.get("subtitle") or "")
+    # Values the operator wrote in the topic frame the title; they are the request, not a new claim.
+    # Dropping them breaks the sentence ("the two seconds after" became "the Two After").
+    facts, source = evidence
+    evidence = (facts | numeric_facts(str(topic or "")), source)
     quotes = [f["quote"].casefold() for f in findings]
 
     def supported(text):
