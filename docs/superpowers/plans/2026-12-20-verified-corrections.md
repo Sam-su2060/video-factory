@@ -128,6 +128,7 @@ A length more than 5% from the target, a missing meaning review, unchecked spoke
 ## Proving it works
 
 1. **Offline.** Replay `job_363183b0` and `job_b464e8b6` from copies. Run the full suite, TypeScript, thumbnail and Studio checks. Render both formats and inspect the opening, chart, thumbnail and number sentence.
+   **Done, 20 December.** The complete pipeline ran locally on the archived script with real voice, alignment and rendering, without paid calls. The 16:9 pace was 155 words/min and the length was 153.7s with the old 5s ending, or 149.7s with the 1s ending fresh jobs use. A three-section 9:16 version ran at 157 words/min and 74.7s against 75s. Neither had a blank scene. The only open reason in both was the meaning review, which needs the paid pilot. Overlapping arrow labels in a five-step 16:9 diagram are an older layout fault outside this plan.
 2. **Deploy with approval.** Use the guarded release script and keep `f84cf6a2f62f403cd8af90a2` for rollback. Expected runtime changes are Video Factory and Studio. Kokoro and the n8n workflows should not change.
 3. **Fresh pilot with approval.** Generate four videos: this topic again, a different explainer, a comparison and a Short. Use `am_liam` for at least two. Record first results and final results separately.
 

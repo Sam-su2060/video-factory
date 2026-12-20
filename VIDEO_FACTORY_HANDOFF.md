@@ -4,7 +4,8 @@
 
 - `am_liam` blurs “fifteen new” in full-section takes. Synthesizing that sentence alone gave 21 of 21 correct by recognizer majority, against 20 of 21 for current takes. Changing the stress broke 14, so do not use it. Listening is still required.
 - Kokoro pace is not proportional to the speed setting. This script measured 176 words/min at 1.0, 161 at 0.85 and 145 at 0.80.
-- Private takes and scripts are in `~/Videos/number-repair-20261220/`.
+- Private takes, scripts and both full replay videos are in `~/Videos/number-repair-20261220/`.
+- Finished jobs now store `delivery_review` (`ready` or `needs_review`) in `status.json`. It is advice only. Upload approval does not read it.
 
 **2026-12-20 — Fresh explainer `job_363183b0` on `f84cf6a2f62f403cd8af90a2` (`td-ba5bd6`, execution 140).** Read-only audit. The director produced a validated plan without reuse. Two animated ELK graphs rendered. The counter was absent. All 4,100 frames decoded, the original and YouTube AAC packet payload hashes matched, and the video and thumbnail matched their stored hashes.
 

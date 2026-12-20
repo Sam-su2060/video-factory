@@ -5453,6 +5453,11 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 and not (job_dir / "checkpoint_manifest.json").exists()
             )
 
+            # New automatic endings use a brief hold. Preserve explicit calls to action
+            # and saved jobs that predate the compact layout.
+            compact_outro = (not requested_cta and not fixed_showcase
+                             and fit_policy["fit_history_status"] == "tracked"
+                             and fit_record.get("automatic_outro") == "compact")
             takes_path = job_dir / "narration_takes.json"
             takes = _read_json(takes_path, default={})
             # Saved audio from before measured pace keeps the speeds it was made with.
@@ -5764,7 +5769,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
 
             if measured_pace and first_tts_provider == "kokoro" and not allow_synthetic_audio:
                 words = sum(len(sec["text"].split()) for sec in prepared_tts["sections"])
-                outro_seconds = 1.0 if not requested_cta else OUTRO_SECONDS
+                outro_seconds = 1.0 if compact_outro else OUTRO_SECONDS
                 samples: list[tuple[float, float]] = []
                 while True:
                     spoken = sum(sec["audio_duration_seconds"] for sec in composition_data["sections"])
@@ -5949,11 +5954,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 prepare_fn=_prepare_tts_text,
                 beat_sheet=beat_sheet,
                 subtitle_max_chars_per_second=SUBTITLE_MAX_CHARS_PER_SECOND,
-                # New automatic endings use a brief hold. Preserve explicit calls to action
-                # and saved jobs that predate the compact layout.
-                compact_outro=(not requested_cta and not fixed_showcase
-                               and fit_policy["fit_history_status"] == "tracked"
-                               and fit_record.get("automatic_outro") == "compact"),
+                compact_outro=compact_outro,
             )
             frames = timeline["total_duration_frames"]
             if frames > MAX_RENDER_SECONDS * FPS:
