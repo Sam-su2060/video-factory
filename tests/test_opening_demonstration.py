@@ -25,7 +25,7 @@ class Opening(unittest.TestCase):
     def test_spoken_object_replaces_a_generic_card(self):
         sections = [opening(metaphor={"kind": "replaces_crossing", "headline": "x"}, motion_scene="motion-request-flow")]
         attach_opening_demonstration(sections)
-        self.assertEqual({"surface": "phone", "subject": "Blinking espresso machine", "icon": "coffee"}, sections[0]["device_demo"])
+        self.assertEqual({"surface": "phone", "subject": "Blinking espresso machine", "icon": "espresso"}, sections[0]["device_demo"])
         self.assertEqual("demo", sections[0]["visual_hint"])
         self.assertNotIn("metaphor", sections[0])
         self.assertNotIn("motion_scene", sections[0])
@@ -64,7 +64,7 @@ class Opening(unittest.TestCase):
         attach_opening_demonstration([section])
         for category in ("technical_explainer", "model_release"):
             hero = extract_thumbnail_hero_data([section], title="Live video", request_category=category)
-            self.assertEqual({"subject": "coffee", "context": "camera"}, hero["demonstration"])
+            self.assertEqual({"subject": "espresso", "context": "camera"}, hero["demonstration"])
 
     def test_renderer_knows_every_subject(self):
         source = (ROOT / "video-factory/remotion/src/demoSubjects.ts").read_text()

@@ -6,7 +6,8 @@ from ..timing import FPS
 
 # Names match remotion/src/demoSubjects.ts.
 SUBJECTS = {
-    "coffee": r"espresso|coffee|kettle",
+    "espresso": r"espresso(?: machine| maker)?|coffee (?:machine|maker)",
+    "coffee": r"coffee|kettle",
     "router": r"routers?|modem",
     "furniture": r"chairs?|furniture|desks?|shel(?:f|ves)|sofa|cabinet",
     "appliance": r"dishwasher|washing machine|washer|fridge|refrigerator|oven|boiler|thermostat",
