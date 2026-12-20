@@ -96,7 +96,7 @@ Model quality is untested until the approved pilot. The tests use fixed replies.
 **Result, 20 December.** On the archived script the opening shows a phone camera on an espresso machine by frame 60. The name and voice appear on their spoken words, and the thumbnail shows the same subject at full size and 320×180. Router, terminal and benchmark topics are covered by tests. Differences from the plan:
 
 - The object comes from the words of section one, not from the director's sentence. A suggested object is used only if it is spoken, so a rewrite that removes it also removes the picture.
-- The fixed icon list has no espresso machine, so a coffee cup stands in. Objects outside the list get a plain box with their name.
+- An espresso machine now has its own icon. Objects outside the list get a plain box with their name.
 - In vertical videos the phone lies sideways, which keeps it clear of the captions.
 
 ### 5. Fix charts and empty scenes
@@ -141,3 +141,10 @@ A length more than 5% from the target, a missing meaning review, unchecked spoke
 3. **Failed repairs still render** and are labelled “Needs review”.
 
 Deployment, the paid pilot, pushing and publishing still need separate approval.
+
+## Follow-up before deployment, 20 December
+
+- **Diagram layout.** The archived job already held a clean layout for its section two diagram. The renderer rejected it because its text estimate was stricter than the layout step. This affected 7 of 100 archived diagrams with a computed layout. Both sides now read measured DM Sans widths, and all 99 computed layouts are accepted. Ten archived diagrams still get no computed layout. The three with invalid node names still draw nothing.
+- **Writing model.** Open decision. Jobs on Hydrogen ran at high effort and wrote about 38,700 tokens each, against 4,900 for Flash at low effort. The selected model writes the plan, source summary, blueprint and script. SEO copy and the meaning review stay on the polish model.
+- **If Gemini Helium is adopted:** add it to `VIDEO_FACTORY_REWRITE_MODEL_PRICES`, the Studio list and the n8n form. Without a price, script repair is refused as `model_not_priced`. Raise script repair from `minimal` to `low`. `VIDEO_FACTORY_CRITIC_MODEL` is not passed into the container yet.
+- A paid side-by-side test needs approval before any default changes.
