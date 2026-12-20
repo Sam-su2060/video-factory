@@ -8,7 +8,7 @@ Canonical pre-render and release review checklist for the Video Factory pipeline
 2. **Research, Claims & Disclosure**
    - Require domain/corroborated `research.json` sources and versioned `claim_catalog` references (`claim_schema_version = 1`).
    - Disclose illustrative examples explicitly in narration, headers (`Illustrative example`), and diagrams/motion panels.
-   - Keep `final-text-v3` lint passing with zero literal fabrication or invented shell examples.
+   - Check `final-text-v5` for unsupported versions, quantities and bounds in the script, captions and thumbnail. Inspect the cited passages for meaning. Never invent commands or results.
 3. **Offline Precomputation & Determinism**
    - Precompute Shiki syntax tokens (`precompute-shiki-tokens.mjs`) and ELK diagram layouts (`precompute-elk-layout.mjs`) once before render.
    - Attach only reviewed sandboxed `APPROVED_TERMINAL_FIXTURES` recordings (`terminal-recording-v1`); disclose static `command_list` snippets as unexecuted.
@@ -20,4 +20,5 @@ Canonical pre-render and release review checklist for the Video Factory pipeline
 5. **Representative Preview Gate (E3) & Final Export (C3 / C4)**
    - Before long full-quality renders or image upgrades, render stills plus a bounded moving excerpt covering text, transitions, and sound.
    - Generate and hash-bind `thumbnail_props.json` + `thumbnail.png`; validate `subtitles.srt`/`subtitles.json` and multi-deliverable loudnorm/faststart parity.
+   - Check Studio for director fallback, repeated openings, fast sections, caption timing and silent endings. Listen to flagged counts, product names and closing words against the script before release.
    - Keep upload gates fail-closed (`upload_eligible = False`) unless independent Phase D semantic, visual/OCR, audio, and human review checks pass.

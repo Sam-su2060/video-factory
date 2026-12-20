@@ -2,7 +2,7 @@
 
 ## Current Focus
 
-- **2026-12-19 — [Generation reliability plan](docs/superpowers/plans/2026-12-19-generation-reliability.md) (`208e663`, `td-d8445f`).** Planning only. Start with source support and the spoken number at 1:28. The baseline passed 158 Python tests, TypeScript and 15 thumbnail checks. Implementation and approved fresh tests remain open. No runtime changes.
+- **2026-12-20 — [Generation reliability and narration](docs/superpowers/plans/2026-12-19-generation-reliability.md) (`td-9ce91e`, plan `208e663`).** Local checkpoints cover evidence (`366b3df`, `ffe93bf`), narration (`b4bfdb9`), director and Studio (`58f15ea`), opening and thumbnail variety (`f64173b`), captions (`9df9621`) and the cable demonstration (`412f112`). Python passed 1,658 with 13 skipped. TypeScript, Studio, fonts, 18 thumbnail checks and local HD decode passed. See `VIDEO_FACTORY_HANDOFF.md` for the replay, four unsupported versions and 1:28 voice check. Human review and an approved fresh pilot remain open. No push, deployment or publishing.
 
 - **2026-12-19 — Counter removal and generation review (`td-2292f3`).** Local `0a6191e` removes the top-right section count in both formats. All 94 focused tests, TypeScript, fonts and 18 cues per format passed. The original job used estimated timing. Review the spoken number near 1:28 and four version references before any publication. Local previews and timing results are in `VIDEO_FACTORY_HANDOFF.md`. Production is unchanged.
 
