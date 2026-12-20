@@ -1,5 +1,13 @@
 # Video Factory Optimization — Session Handoff
 
+**2026-12-20 — Staged, not active: `37da3c4e8962b0eef7ff213b` from `d11ed3d` (`td-e013fd`).** It supersedes the staged `c8f6cf446cf081c2267a9795`. Activation needs operator approval: `sudo -n env RELEASE=/var/lib/video-factory/releases/37da3c4e8962b0eef7ff213b bash scripts/deploy_video_factory_overrides.sh`. 1,761 tests passed, 13 skipped.
+
+- **QR Short remake `job_1a444184` on the live release.** Ready with no review reasons, the first video to have none: 43.6 s for a 45 s target, 160.2 words/min after three takes (1.0, 0.884, 0.85). Every section was word-aligned. There were no names. The frames were dial, hexagon and gauge. Text cost $0.09.
+- **Opening picture skipped: OpenRouter HTTP 402.** The account had about $0.75 left, so the picture request was refused and the job logged `opening_picture_skipped`. The drawn fallback thumbnail was used. A top-up is needed before pictures work again.
+- **Fixed in `e6f3dd6`.** The filler-opener rule removed "So" from "Some", which produced "Me scanners". It now removes whole words only.
+- **Fixed in `d11ed3d`.** Bare "code" no longer selects the `</>` narration icon. "QR code" now has its own `qr` subject (`QrCode`) instead of `code`.
+- **Open.** The disclosure rule produced awkward wording ("This hypothetical", "In this hypothetical, check the edge"). Not changed yet.
+
 **2026-12-20 — Live `818fcfdf848c8d9fd740098b` from `57a2344` (`td-e013fd`).** Same image and service unit. It supersedes the staged `e7d6b8b9f17b7b2e910784bf`. Snapshot `/var/lib/video-factory/backups/20261220-205355-193567`; roll back with `ROLLBACK=1 sudo -E bash scripts/deploy_video_factory_overrides.sh`.
 
 - **Pace.** At speed 1.0 `am_liam` measured 185 to 196 words/min. The old correction slowed takes to 0.73 to 0.80 to fill short scripts, which the operator heard as slow. The goal is now 160 (accepted 152 to 172), never below normal for length, with up to three interpolated corrections.

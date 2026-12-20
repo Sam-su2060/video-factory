@@ -2,6 +2,8 @@
 
 ## Current Focus
 
+- **2026-12-20 — Staged, not active: `37da3c4e8962b0eef7ff213b` from `d11ed3d` (`td-e013fd`).** Adds the whole-word filler-opener fix (`e6f3dd6`) and the QR code icon fix. Activation needs operator approval. The QR Short remake `job_1a444184` came out ready with no review reasons. Its opening picture was skipped because OpenRouter returned HTTP 402 (credit almost used up); top up before the next run. See [results](VIDEO_FACTORY_HANDOFF.md).
+
 - **2026-12-20 — Live release `818fcfdf848c8d9fd740098b` from `57a2344` (`td-e013fd`).** Operator approved deploying the pilot fixes and making the thumbnail picture the opening shot. Includes caption timing for spoken numbers, the planned length, larger vertical panels, a natural 160 words/min pace, a different frame per concept scene, no invented names (Gate 1 repairs them) and the opening picture. 1,759 tests passed with 13 skipped. Previous release `ee314198e11d7c0dc4cdbb99`; deploy snapshot `/var/lib/video-factory/backups/20261220-205355-193567`. Re-run of the QR code Short: `job_1a444184`. See [results](VIDEO_FACTORY_HANDOFF.md). No push or upload.
 
 - **2026-12-20 — Four-video pilot finished (`td-e013fd`).** Videos 1 to 4 completed and all were marked Needs review (pace or length). The operator found the payment video's voice slow, its circle frame repetitive and invented names unwanted; all three are fixed in the live release above.
