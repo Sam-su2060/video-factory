@@ -82,6 +82,7 @@ from .stages.semantic import (
     prepare_meaning_packet, validate_meaning_response,
 )
 from .stages.spend import CorrectionSpend
+from .stages.takes import NORMAL_WPS, PART_PAUSE_SECONDS, START_FACTOR, own_take_parts, pace_decision
 from .stages.precompute import precompute_shiki_tokens_for_sections, precompute_elk_layouts_for_sections
 from .stages.terminal_capture import attach_terminal_recordings_for_sections
 from .stages.feature_showcase import SHOWCASE_PRESET, build_showcase_script
@@ -2746,8 +2747,43 @@ def _uses_kokoro(required_provider: str) -> bool:
     )
 
 
+def _normal_pace(provider, speed):
+    """No requested speed, or 1.0, means a measured natural pace. Kokoro retakes are free and local."""
+    return (_uses_kokoro(provider) and speed in (None, 1.0)
+            and not any(os.environ.get(name, "").strip()
+                        for name in ("VIDEO_FACTORY_NARRATION_WPS", "VIDEO_FACTORY_TTS_SPEED_MULTIPLIER")))
+
+
+def _synthesize_parts(parts, path, synthesize):
+    """Speak each part as its own take, then join them with a short natural pause."""
+    pieces, speech = [], None
+    try:
+        for number, part in enumerate(parts):
+            piece = path.with_name(f"{path.stem}.part{number}.mp3")
+            pieces.append(piece)
+            speech = synthesize(part, piece)
+        last = len(parts) - 1
+        chains = [f"[{i}:a]{TTS_SILENCE_TRIM_FILTER}" + (f",apad=pad_dur={PART_PAUSE_SECONDS}" if i < last else "") + f"[p{i}]"
+                  for i in range(len(parts))]
+        joined = "".join(f"[p{i}]" for i in range(len(parts)))
+        command = ["ffmpeg", "-nostdin", "-y", "-v", "error", *(arg for piece in pieces for arg in ("-i", str(piece))),
+                   "-filter_complex", ";".join(chains) + f";{joined}concat=n={len(parts)}:v=0:a=1[out]",
+                   "-map", "[out]", "-codec:a", "libmp3lame", "-b:a", "192k", str(path)]
+        result = run_subprocess(command, FFMPEG_TIMEOUT_SECONDS)
+        if result.returncode or not path.is_file():
+            raise RuntimeError("Narration parts could not be joined")
+    finally:
+        for piece in pieces:
+            piece.unlink(missing_ok=True)
+    return speech_result(" ".join(parts), path, provider=speech["provider"], model=speech["model"],
+                         voice=speech["voice"], settings=speech["settings"])
+
+
 def _script_narration_pace(job_dir, recent_jobs, provider, voice, speed, *, cached, showcase):
     """Keep one estimate across all fitting passes, including requeues."""
+    if _normal_pace(provider, speed) and not showcase and (
+            not cached or _read_json(job_dir / "narration_fit.json").get("words_per_second") == NORMAL_WPS):
+        return NORMAL_WPS, None
     speed = speed or tts_speed_multiplier()
     default = _narration_wps_base() * speed
     if showcase or not _uses_kokoro(provider) or os.environ.get("VIDEO_FACTORY_NARRATION_WPS", "").strip():
@@ -5402,6 +5438,22 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 and not (job_dir / "checkpoint_manifest.json").exists()
             )
 
+            takes_path = job_dir / "narration_takes.json"
+            takes = _read_json(takes_path, default={})
+            # Saved audio from before measured pace keeps the speeds it was made with.
+            measured_pace = bool(_normal_pace(requested_tts_provider, requested_tts_speed) and not fixed_showcase
+                                 and not legacy_preview_only and (takes.get("speed_factor") or not has_any_receipt))
+            if measured_pace and not takes.get("speed_factor"):
+                takes = {"schema_version": 1, "speed_factor": START_FACTOR}
+                _atomic_write_json(takes_path, takes)
+
+            def section_speed_for(section: dict[str, Any]) -> float:
+                if not measured_pace:
+                    return tts_speed_for_section(section, speed_multiplier=requested_tts_speed)
+                # Small differences between sections sound directed. Larger ones sound like another take.
+                variation = max(.975, min(1.02, tts_speed_for_section(section, speed_multiplier=1.0)))
+                return round(takes["speed_factor"] * variation * takes.get("section_factors", {}).get(section["id"], 1.0), 4)
+
             section_validations: list[dict[str, Any]] = []
             if not legacy_preview_only:
                 for idx, section in enumerate(script_sections):
@@ -5410,7 +5462,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                             job_dir,
                             idx,
                             prepared_tts["sections"][idx],
-                            expected_speed=tts_speed_for_section(section, speed_multiplier=requested_tts_speed),
+                            expected_speed=section_speed_for(section),
                             processing_filter=processing_filter,
                             run_subprocess_fn=run_subprocess,
                             ffprobe_timeout=FFPROBE_TIMEOUT_SECONDS,
@@ -5467,73 +5519,11 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 },
             )
 
-            cursor = 0.0
-            for idx, section in enumerate(script_sections):
+            def take_section(idx: int, start: float, parts: Optional[list[str]] = None) -> tuple[dict[str, Any], dict[str, Any], str]:
+                """Synthesize, normalize, check and record one section. Returns its payload, speech and decode status."""
+                nonlocal first_tts_provider, first_speech_identity
+                section = script_sections[idx]
                 audio_path = audio_dir / f"section_{idx}.mp3"
-
-                if legacy_preview_only:
-                    measured_duration = audio_duration_seconds(audio_path)
-                    duration = composition_section_duration(section, measured_duration)
-                    sec_data = _build_composition_section_payload(
-                        section,
-                        job_id=job_id,
-                        section_index=idx,
-                        duration=duration,
-                        cursor=cursor,
-                        measured_duration=measured_duration,
-                        claim_catalog=context,
-                    )
-                    composition_data["sections"].append(sec_data)
-                    cursor += duration
-                    public_audio_path = public_audio_dir / f"section_{idx}.mp3"
-                    if not public_audio_path.exists():
-                        shutil.copy2(audio_path, public_audio_path)
-                    audio_section_decisions.append({
-                        "section_index": idx,
-                        "section_id": section["id"],
-                        "action": "legacy_draft_preview",
-                        "reason": "legacy_untracked",
-                        "decode_status": "not_run",
-                    })
-                    continue
-
-                val = section_validations[idx]
-                if val.get("valid") is True:
-                    if _is_mock_callable(audio_duration_seconds) or val.get("duration_seconds") is None:
-                        measured_duration = audio_duration_seconds(audio_path)
-                    else:
-                        measured_duration = float(val["duration_seconds"])
-                    duration = composition_section_duration(section, measured_duration)
-                    sec_data = _build_composition_section_payload(
-                        section,
-                        job_id=job_id,
-                        section_index=idx,
-                        duration=duration,
-                        cursor=cursor,
-                        measured_duration=measured_duration,
-                        claim_catalog=context,
-                    )
-                    if val.get("normalized_alignment") is not None:
-                        sec_data["normalized_alignment"] = val["normalized_alignment"]
-                    if val.get("timing_transform") is not None:
-                        sec_data["timing_transform"] = val["timing_transform"]
-                    if val.get("normalization_outcome") is not None:
-                        sec_data["normalization_outcome"] = val["normalization_outcome"]
-                    sec_data["tts_speed"] = tts_speed_for_section(section, speed_multiplier=requested_tts_speed)
-                    composition_data["sections"].append(sec_data)
-                    cursor += duration
-                    public_audio_path = public_audio_dir / f"section_{idx}.mp3"
-                    shutil.copy2(audio_path, public_audio_path)
-                    audio_section_decisions.append({
-                        "section_index": idx,
-                        "section_id": section["id"],
-                        "action": "reused",
-                        "reason": val["reason"],
-                        "decode_status": val.get("decode_status", "not_run"),
-                    })
-                    continue
-
-                any_audio_regenerated = True
 
                 def record_tts_error(error: dict[str, Any]) -> None:
                     entry = dict(error)
@@ -5543,7 +5533,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     update_status(job_dir, status="running", stage=stage, extra={"tts_errors": tts_errors})
 
                 spoken_text = prepared_tts["sections"][idx]["text"]
-                section_speed = tts_speed_for_section(section, speed_multiplier=requested_tts_speed)
+                section_speed = section_speed_for(section)
                 synth_kwargs: dict[str, Any] = {
                     "speed": section_speed,
                     "required_provider": first_tts_provider or requested_tts_provider,
@@ -5551,13 +5541,12 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 }
                 if requested_tts_voice:
                     synth_kwargs["voice"] = requested_tts_voice
+
+                def synthesize(text: str, path: Path) -> dict[str, Any]:
+                    return synthesize_speech(text, path, openai_api_key, **synth_kwargs)
+
                 speech = validate_speech_result(
-                    synthesize_speech(
-                        spoken_text,
-                        audio_path,
-                        openai_api_key,
-                        **synth_kwargs,
-                    ),
+                    _synthesize_parts(parts, audio_path, synthesize) if parts else synthesize(spoken_text, audio_path),
                     spoken_text,
                     audio_path,
                     prepared_section=prepared_tts["sections"][idx],
@@ -5641,7 +5630,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     job_id=job_id,
                     section_index=idx,
                     duration=duration,
-                    cursor=cursor,
+                    cursor=start,
                     measured_duration=measured_duration,
                     claim_catalog=context,
                 )
@@ -5649,8 +5638,79 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     sec_data["normalized_alignment"] = archived_speech["normalized_alignment"]
                 sec_data["normalization_outcome"] = normalization_outcome
                 sec_data["tts_speed"] = section_speed
+                return sec_data, archived_speech, decode_status
+
+            cursor = 0.0
+            for idx, section in enumerate(script_sections):
+                audio_path = audio_dir / f"section_{idx}.mp3"
+
+                if legacy_preview_only:
+                    measured_duration = audio_duration_seconds(audio_path)
+                    duration = composition_section_duration(section, measured_duration)
+                    sec_data = _build_composition_section_payload(
+                        section,
+                        job_id=job_id,
+                        section_index=idx,
+                        duration=duration,
+                        cursor=cursor,
+                        measured_duration=measured_duration,
+                        claim_catalog=context,
+                    )
+                    composition_data["sections"].append(sec_data)
+                    cursor += duration
+                    public_audio_path = public_audio_dir / f"section_{idx}.mp3"
+                    if not public_audio_path.exists():
+                        shutil.copy2(audio_path, public_audio_path)
+                    audio_section_decisions.append({
+                        "section_index": idx,
+                        "section_id": section["id"],
+                        "action": "legacy_draft_preview",
+                        "reason": "legacy_untracked",
+                        "decode_status": "not_run",
+                    })
+                    continue
+
+                val = section_validations[idx]
+                if val.get("valid") is True:
+                    if _is_mock_callable(audio_duration_seconds) or val.get("duration_seconds") is None:
+                        measured_duration = audio_duration_seconds(audio_path)
+                    else:
+                        measured_duration = float(val["duration_seconds"])
+                    duration = composition_section_duration(section, measured_duration)
+                    sec_data = _build_composition_section_payload(
+                        section,
+                        job_id=job_id,
+                        section_index=idx,
+                        duration=duration,
+                        cursor=cursor,
+                        measured_duration=measured_duration,
+                        claim_catalog=context,
+                    )
+                    if val.get("normalized_alignment") is not None:
+                        sec_data["normalized_alignment"] = val["normalized_alignment"]
+                    if val.get("timing_transform") is not None:
+                        sec_data["timing_transform"] = val["timing_transform"]
+                    if val.get("normalization_outcome") is not None:
+                        sec_data["normalization_outcome"] = val["normalization_outcome"]
+                    sec_data["tts_speed"] = section_speed_for(section)
+                    composition_data["sections"].append(sec_data)
+                    cursor += duration
+                    public_audio_path = public_audio_dir / f"section_{idx}.mp3"
+                    shutil.copy2(audio_path, public_audio_path)
+                    audio_section_decisions.append({
+                        "section_index": idx,
+                        "section_id": section["id"],
+                        "action": "reused",
+                        "reason": val["reason"],
+                        "decode_status": val.get("decode_status", "not_run"),
+                    })
+                    continue
+
+                any_audio_regenerated = True
+                sec_data, archived_speech, decode_status = take_section(idx, cursor)
+                tts_provider, tts_model, tts_voice = first_speech_identity
                 composition_data["sections"].append(sec_data)
-                cursor += duration
+                cursor += sec_data["duration_seconds"]
                 audio_section_decisions.append({
                     "section_index": idx,
                     "section_id": section["id"],
@@ -5673,6 +5733,37 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     },
                 )
 
+            def retake(indexes, parts_by_index=None) -> None:
+                nonlocal any_audio_regenerated, audio_cached
+                any_audio_regenerated, audio_cached = True, False
+                for idx in indexes:
+                    payload, _, decoded = take_section(idx, 0.0, (parts_by_index or {}).get(idx))
+                    composition_data["sections"][idx] = payload
+                    audio_section_decisions.append({
+                        "section_index": idx, "section_id": payload["id"], "action": "regenerated",
+                        "reason": "misread_number" if parts_by_index else "measured_pace", "decode_status": decoded})
+                at = 0.0
+                for payload in composition_data["sections"]:
+                    payload["start_time"] = round(at, 2)
+                    at += payload["duration_seconds"]
+
+            if measured_pace and first_tts_provider == "kokoro" and not allow_synthetic_audio:
+                words = sum(len(sec["text"].split()) for sec in prepared_tts["sections"])
+                outro_seconds = 1.0 if not requested_cta else OUTRO_SECONDS
+                samples: list[tuple[float, float]] = []
+                while True:
+                    spoken = sum(sec["audio_duration_seconds"] for sec in composition_data["sections"])
+                    total = sum(sec["duration_seconds"] for sec in composition_data["sections"]) + outro_seconds
+                    samples.append((takes["speed_factor"], 60 * words / max(.1, spoken)))
+                    following = pace_decision(samples, words, spoken, total, duration_minutes * 60)
+                    if following is None:
+                        break
+                    takes["speed_factor"] = following
+                    _atomic_write_json(takes_path, takes)
+                    retake(range(len(script_sections)))
+                takes["pace"] = [{"speed_factor": f, "words_per_minute": round(wpm, 1)} for f, wpm in samples]
+                _atomic_write_json(takes_path, takes)
+
             if any_audio_regenerated and not any(r.get("trigger") == "audio" for r in invalidated_records):
                 invalidated_records.extend(
                     invalidate_downstream_for_change(
@@ -5682,22 +5773,63 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     )
                 )
 
-            audio_loudness_parity = _verify_and_repair_section_audio_loudness(
-                audio_dir=audio_dir,
-                public_audio_dir=public_audio_dir,
-                job_dir=job_dir,
-                script_sections=script_sections,
-                comp_sections=composition_data["sections"],
-                processing_filter=processing_filter,
-                allow_synthetic_audio=allow_synthetic_audio,
-            )
+            def level_loudness() -> dict[str, Any]:
+                return _verify_and_repair_section_audio_loudness(
+                    audio_dir=audio_dir,
+                    public_audio_dir=public_audio_dir,
+                    job_dir=job_dir,
+                    script_sections=script_sections,
+                    comp_sections=composition_data["sections"],
+                    processing_filter=processing_filter,
+                    allow_synthetic_audio=allow_synthetic_audio,
+                )
+
+            def align(only=None) -> Optional[dict[str, Any]]:
+                if not aligner_home or legacy_preview_only:
+                    return None
+                provider, _, voice = first_speech_identity or ("", None, "")
+                return align_sections(
+                    composition_data["sections"], prepared_tts["sections"], audio_dir, home=aligner_home,
+                    runner=run_subprocess, language=_kokoro_lang_for_voice(voice) if provider == "kokoro" else "unknown", only=only,
+                )
+
+            audio_loudness_parity = level_loudness()
+            # Listen before planning visuals, while a wrong take can still be replaced.
+            aligner_home = os.environ.get("VIDEO_FACTORY_ALIGNER_HOME", "").strip()
+            alignment_report = align()
+            misread = {i: entry["speech_check"]["misheard_numbers"]
+                       for i, entry in enumerate((alignment_report or {}).get("sections", []))
+                       if entry.get("speech_check", {}).get("misheard_numbers")}
+            if misread:
+                parts = {i: own_take_parts(prepared_tts["sections"][i]["text"], values) for i, values in misread.items()}
+                parts = {i: value for i, value in parts.items() if value and first_tts_provider == "kokoro"}
+                if parts:
+                    before = {i: composition_data["sections"][i]["audio_duration_seconds"] for i in parts}
+                    retake(parts, parts)
+                    # Kokoro reads short takes more slowly. Bring the joined section back to its measured length.
+                    slow = {i: composition_data["sections"][i]["audio_duration_seconds"] / max(.1, before[i]) for i in parts}
+                    slow = {i: ratio for i, ratio in slow.items() if measured_pace and ratio > 1.05}
+                    if slow:
+                        takes.setdefault("section_factors", {}).update(
+                            {script_sections[i]["id"]: round(min(1.2, ratio ** 1.3), 3) for i, ratio in slow.items()})
+                        _atomic_write_json(takes_path, takes)
+                        retake(slow, parts)
+                    audio_loudness_parity = level_loudness()
+                    again = align(only=set(parts))
+                    for i in parts:
+                        alignment_report["sections"][i] = again["sections"][i]
+                for i, values in misread.items():
+                    left = alignment_report["sections"][i].get("speech_check", {}).get("misheard_numbers")
+                    alignment_report["sections"][i]["number_check"] = {
+                        "first_take": values, "retaken": i in parts,
+                        "status": "repaired" if i in parts and left == [] else "listen"}
 
             speech_provenance = summarize_speech_provenance(
                 job_dir,
                 prepared_tts["sections"],
                 processing_filter,
                 audio_cached=audio_cached,
-                expected_speeds=[tts_speed_for_section(sec, speed_multiplier=requested_tts_speed) for sec in script_sections],
+                expected_speeds=[section_speed_for(sec) for sec in script_sections],
             )
             _atomic_write_json(job_dir / "speech_provenance.json", speech_provenance)
             if not legacy_preview_only and speech_provenance["provenance_status"] != "byte_bound":
@@ -5794,16 +5926,6 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 composition_data["sections"][0], beat_sheet["sections"][0],
                 fit_record.get("opening_history", []) if fit_policy["fit_history_status"] == "tracked" else [])
             _atomic_write_json(job_dir / "beats.json", beat_sheet)
-
-            aligner_home = os.environ.get("VIDEO_FACTORY_ALIGNER_HOME", "").strip()
-            alignment_report = None
-            if aligner_home and not legacy_preview_only:
-                language = (_kokoro_lang_for_voice(speech_provenance["voice"])
-                            if speech_provenance["provider"] == "kokoro" else "unknown")
-                alignment_report = align_sections(
-                    composition_data["sections"], prepared_tts["sections"], audio_dir,
-                    home=aligner_home, runner=run_subprocess, language=language,
-                )
 
             timeline = build_timeline(
                 composition_data["sections"],

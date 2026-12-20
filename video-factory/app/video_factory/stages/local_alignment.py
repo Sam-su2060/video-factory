@@ -1,4 +1,5 @@
 """Optional English forced alignment on final section audio. Heavy imports stay in the worker."""
+from collections import Counter
 import hashlib
 import json
 import math
@@ -44,6 +45,11 @@ def _numbers(text):
     return values
 
 
+def easily_confused(text):
+    """Values that differ only by -teen or -ty. Other recognizer differences are mostly spelling."""
+    return Counter(v for v in _numbers(text) if v.isdigit() and (13 <= int(v) <= 19 or int(v) in range(30, 100, 10)))
+
+
 def speech_check(text, transcript):
     """Advisory comparison against blind recognition. Never certify pronunciation."""
     if not isinstance(transcript, str) or not transcript.strip() or len(transcript) > 16000:
@@ -57,8 +63,9 @@ def speech_check(text, transcript):
     letters = re.sub("[^a-z]", "", transcript.casefold())
     missing = [n for n in names if n.casefold() not in letters]
     if expected != heard or missing:
-        return {"status": "review", "expected": expected, "recognized": heard, "missing_names": missing}
-    return {"status": "no_discrepancy"}
+        return {"status": "review", "expected": expected, "recognized": heard, "missing_names": missing,
+                "misheard_numbers": sorted((easily_confused(text) - easily_confused(transcript)).elements())}
+    return {"status": "no_discrepancy", "misheard_numbers": []}
 
 
 def _validated(prep, result, duration):
@@ -91,7 +98,7 @@ def _validated(prep, result, duration):
     return validate_normalized_alignment(alignment, prep, max_duration_seconds=duration)
 
 
-def align_sections(sections, prepared, audio_dir, *, home, runner, language):
+def align_sections(sections, prepared, audio_dir, *, home, runner, language, only=None):
     """Apply accepted sections independently. Provider timing and speech receipts stay intact."""
     from ..providers.tts import file_artifact, SpeechContractError
 
@@ -101,6 +108,9 @@ def align_sections(sections, prepared, audio_dir, *, home, runner, language):
         entry = {"id": section["id"], "status": "estimated"}
         report["sections"].append(entry)
         prep = prepared[index]
+        if only is not None and index not in only:
+            entry["reason"] = "not_requested"
+            continue
         if section.get("normalized_alignment") or prep.get("normalized_alignment"):
             entry["status"] = "provider"
             continue

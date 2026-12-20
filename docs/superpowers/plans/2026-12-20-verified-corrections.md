@@ -1,6 +1,6 @@
 # Correct known failures before the video is delivered
 
-20 December 2026 · Video Factory · td-adb3e4, td-e013fd · Step 1 implemented locally, not deployed
+20 December 2026 · Video Factory · td-adb3e4, td-e013fd · Steps 1 to 3 implemented locally, not deployed
 
 Follows the [generation reliability plan](2026-12-19-generation-reliability.md). Release `f84cf6a2f62f403cd8af90a2` detects most of the problems in `job_363183b0` and delivers the video anyway. This plan connects each check to a repair, then holds the job if the repair fails.
 
@@ -63,21 +63,25 @@ Model quality is untested until the approved pilot. The tests use fixed replies.
 
 ### 2. Repair misread numbers before building the timeline
 
-- [ ] Move the recognition pass to directly after synthesis and before beat planning in `server.py`.
-- [ ] Separate the result into `number_mismatch`, which triggers a repair, and `spelling_difference`, which is only recorded.
-- [ ] On a mismatch, synthesize that sentence alone with the same voice, join it with a natural pause and check again. Record the joined parts in the speech receipt so cached audio still validates.
-- [ ] If the second check fails, mark the passage with its timestamp for listening. Never alter the script's number to match the audio.
+- [x] Move the recognition pass to directly after synthesis and before beat planning in `server.py`.
+- [x] Separate the result into `number_mismatch`, which triggers a repair, and `spelling_difference`, which is only recorded.
+- [x] On a mismatch, synthesize that sentence alone with the same voice, join it with a natural pause and check again. Record the joined parts in the speech receipt so cached audio still validates.
+- [x] If the second check fails, mark the passage with its timestamp for listening. Never alter the script's number to match the audio.
 
 **Done when** section five of the archived job is repaired automatically, the other five sections are left alone, and all 21 test combinations end either correct or marked for listening. Run the same test for the 30 to 90 group.
 
+**Result, 20 December.** A run of the real audio stages on the archived script flagged only section five, spoke “OpenAI also added 15 new multilingual voices” on its own and cleared the check. Two separate Whisper models also heard 15. Short takes read about 11% slower, so the joined section is measured and sped up once if it is more than 5% longer. Anything still misheard is marked `listen` in `local_alignment.json`. A person still needs to listen.
+
 ### 3. Control pace and length from measured audio
 
-- [ ] Set the word budget from the target pace of 155 words/min, not from recent fast takes.
-- [ ] Measure the first take. If the overall rate is outside 145 to 165, choose one speed for the whole video from the measured curve, synthesize again and recheck. Allow two corrections. Keep sections within 5% of each other so the voice does not change speed noticeably.
-- [ ] Combine this with step 2 so a section is synthesized again at most once per correction.
-- [ ] Treat a requested speed of 1.0 as normal pace. Any other requested speed stays fixed.
+- [x] Set the word budget from the target pace of 155 words/min, not from recent fast takes.
+- [x] Measure the first take. If the overall rate is outside 145 to 165, choose one speed for the whole video from the measured curve, synthesize again and recheck. Allow two corrections. Keep sections within 5% of each other so the voice does not change speed noticeably.
+- [x] Combine this with step 2 so a section is synthesized again at most once per correction.
+- [x] Treat a requested speed of 1.0 as normal pace. Any other requested speed stays fixed.
 
 **Done when** the archived script lands within 145 to 165 words/min and within 5% of 150s, with no section above 175. All captions stay at or below 21 characters/s. Three currently exceed it.
+
+**Result, 20 December.** On the archived script, one correction moved the pace from 174 to 155 words/min. The video came to 153.7s against 150s, sections ranged from 146 to 161 and all 46 captions were at or below 21 characters/s. The whole audio stage, including listening, took 72s. Measurements of four voices gave the first correction, and at most two corrections run. `am_michael` reads at 133 words/min at speed 1.0, so it needs speeding up, not slowing. Only Kokoro is corrected because other voices cost money. Saved audio keeps its original speeds.
 
 ### 4. Open on the actual demonstration
 
