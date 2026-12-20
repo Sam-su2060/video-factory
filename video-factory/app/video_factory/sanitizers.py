@@ -559,13 +559,17 @@ def _sanitize_diagram_edges(value: Any, valid_node_ids: set[str]) -> list[dict[s
     return cleaned
 
 
+# "This hypothetical" names no idea; the narration already discloses the example.
+_BARE_DISCLOSURE_RE = re.compile(r"(?:(?:this|the|a|our)\s+)?hypothetical[.!]?", re.IGNORECASE)
+
+
 def _sanitize_key_points(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
     cleaned: list[str] = []
     for item in value:
         text = str(item).strip()
-        if not text:
+        if not text or _BARE_DISCLOSURE_RE.fullmatch(text):
             continue
         cleaned.append(text[:48])
         if len(cleaned) >= 4:

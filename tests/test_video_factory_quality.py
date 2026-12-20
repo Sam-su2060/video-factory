@@ -1127,5 +1127,16 @@ class FillerOpenerTest(unittest.TestCase):
         self.assertEqual("Nowadays most codes work.", server._sanitize_tts_text("Nowadays most codes work."))
         self.assertEqual("The code is safe.", server._sanitize_tts_text("So, the code is safe."))
 
+class NaturalDisclosureTest(unittest.TestCase):
+    def test_natural_lead_ins_disclose_and_bare_labels_are_dropped(self):
+        from video_factory.sanitizers import _sanitize_key_points
+        from video_factory.stages.critic import EXAMPLE_CUE
+        for text in ("Imagine a sticker on the meter.", "Say you scan it.", "Picture this: a sticker.", "Let’s say it redirects."):
+            self.assertRegex(text, EXAMPLE_CUE)
+        self.assertNotRegex("The picture shows a meter.", EXAMPLE_CUE)
+        self.assertEqual(["Parking meter code", "Hypothetical example"],
+                         _sanitize_key_points(["Parking meter code", "This hypothetical", "Hypothetical example"]))
+
+
 if __name__ == "__main__":
     unittest.main()

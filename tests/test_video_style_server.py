@@ -212,7 +212,7 @@ class VideoStyleServerTest(unittest.TestCase):
         self.assertNotIn("production-grade content", prompt)
         self.assertNotIn("copy-paste executable commands", prompt)
         architect = server.build_architect_prompt("Infrastructure recovery", 2)
-        for text in ("EVIDENCE FIRST", "COLD OPEN", "explicitly hypothetical", "non-executable pseudocode"):
+        for text in ("EVIDENCE FIRST", "COLD OPEN", "clearly made-up scenario", "non-executable pseudocode"):
             self.assertIn(text, architect)
 
     def test_validate_request_accepts_long_descriptive_prompts(self):

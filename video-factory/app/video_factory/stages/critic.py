@@ -39,7 +39,9 @@ NUMBER_RE = re.compile(
     r"(?<![\w.])(?:v\d+(?:\.\d+)*|\d+(?:\.\d+){2,}|[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|(?:"
     + "|".join(SMALL_NUMBERS) + r")\b)(?!\d)", re.IGNORECASE,
 )
-EXAMPLE_CUE = re.compile(r"\b(?:hypothetical|fictional|synthetic|suppose|imagine|illustrative|pseudocode|non-executable)\b", re.IGNORECASE)
+# Natural lead-ins ("Imagine…", "Say you…", "Picture this…") disclose a made-up example as well as "hypothetical".
+EXAMPLE_CUE = re.compile(r"\b(?:hypothetical|fictional|synthetic|suppose|imagine|illustrative|pseudocode|non-executable|"
+                         r"picture (?:this|yourself)|say you|let['’]s say|pretend)\b", re.IGNORECASE)
 # Narrow regression diagnostic, NOT an executable/flag allowlist or tool audit.
 PLACEHOLDER_COMMAND_RE = re.compile(
     r"(?m)^\s*(?:[$#>]\s*)?(?:sudo\s+)?(monitoring-tool|dashboard)(?=\s|$)", re.IGNORECASE,
