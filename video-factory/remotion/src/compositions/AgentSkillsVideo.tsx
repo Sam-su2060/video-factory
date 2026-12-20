@@ -2,6 +2,7 @@ import { ExplainerBackdrop } from "../components/ExplainerBackdrop";
 import { conceptContinuity, NarratedConcept } from "../scenes/NarratedConcept";
 import { CableDemo, type CableTimes } from "../scenes/CableDemo";
 import { SpokenWalkthrough } from "../scenes/SpokenWalkthrough";
+import type { DeviceDemoData } from "../demoSubjects";
 import { dmSansFontFamily, jetBrainsFontFamily, editorialSerifFontFamily } from "../fonts";
 import { EditorialHeadline, stripEditorialMarkup } from "../components/EditorialHeadline";
 import { validatePrecomputedCodeTokens, type PrecomputedCodeTokens } from "../codeTokens";
@@ -119,6 +120,7 @@ export type AgentVideoSection = {
   diagram_mode?: "animated_graph" | "static_asset";
   diagram_layout?: PrecomputedElkLayout;
   cable_demo?: CableTimes;
+  device_demo?: DeviceDemoData;
   layout_variant?: "split-signals" | "step-timeline" | "spotlight-grid";
   layout_automatic?: boolean;
   motion_scene?: MotionSceneName;
@@ -250,6 +252,7 @@ export const normalizeSections = (sections: AgentVideoSection[], claimCatalog: C
       diagram_mode: s.diagram_mode,
       diagram_layout: s.diagram_layout,
       cable_demo: s.cable_demo,
+      device_demo: s.device_demo,
       layout_variant: s.layout_variant,
       layout_automatic: s.layout_automatic,
       motion_scene: s.motion_scene,
@@ -1592,7 +1595,8 @@ export const SectionVisual: React.FC<{
   const headlineAccent = theme.headlineItalicColor || theme.secondaryAccent || theme.accent;
   const citationColor = theme.surfaceMode === "cobalt_studio" ? "rgba(241, 245, 249, 0.88)" : "#94a3b8";
   const scene = beat?.scene ?? beat?.beat_type;
-  const activeMotionScene: MotionSceneName | undefined =
+  // The opening object stays in view. A generic flow must not replace it.
+  const activeMotionScene: MotionSceneName | undefined = section.device_demo ? undefined :
     (scene && (MOTION_SCENES as readonly string[]).includes(scene) ? (scene as MotionSceneName) : undefined) ??
     (!beat && conceptMode && section.motion_scene && (MOTION_SCENES as readonly string[]).includes(section.motion_scene)
       ? section.motion_scene
@@ -1942,11 +1946,11 @@ export const SectionVisual: React.FC<{
         ) : null}
         {!activeMotionScene && conceptMode ? <div style={{ width: "100%" }}>
           {["diagram", "architecture", "workflow"].includes(visualHint) && !hasDiagramAsset ? <div style={{ fontSize: FONT_SIZE_SECONDARY, marginBottom: 16 }}>No vetted topology · concept preview</div> : null}
-          {lightCard ? (
+          {lightCard && !section.device_demo ? (
             <ConceptPanel points={keyPoints} theme={theme} iconName={section.visual_icon} variant={conceptVariant} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame} />
           ) : (
             <NarratedConcept narration={section.text} points={keyPoints} iconName={section.visual_icon} variant={conceptVariant} beat={beat}
-              beats={focusBeats} sectionStartFrame={sectionStartFrame} accent={theme.accent} mono={jetBrainsFontFamily} continuity={continuity} />
+              beats={focusBeats} sectionStartFrame={sectionStartFrame} accent={theme.accent} mono={jetBrainsFontFamily} continuity={continuity} demo={section.device_demo} />
           )}
           {section.logo_row?.length ? <LogoRow items={section.logo_row} accent={theme.accent} /> : null}</div> : null}
       </CameraFrame>

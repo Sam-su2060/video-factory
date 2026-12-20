@@ -3,6 +3,8 @@ import { icons, type LucideIcon } from "lucide-react";
 import { useCurrentFrame } from "remotion";
 import type { AgentVideoSection } from "../compositions/AgentSkillsVideo";
 import { toPascalCase } from "../sectionHelpers";
+import { DeviceDemo } from "./DeviceDemo";
+import type { DeviceDemoData } from "../demoSubjects";
 import { FONT_SIZE_BODY, requireTextDensity } from "../theme/tokens";
 import { computeProgressiveReveal, type VisualBeat } from "../visualBeats";
 
@@ -104,7 +106,8 @@ export const NarratedConcept: React.FC<{
   points: string[]; iconName: string; mono: string; accent: string; compact?: boolean;
   beat?: VisualBeat; beats?: VisualBeat[]; sectionStartFrame: number;
   variant?: Continuity["variant"]; continuity?: Continuity; narration?: string;
-}> = ({points, iconName, mono, accent, compact = false, beat, beats, sectionStartFrame, variant, continuity, narration}) => {
+  demo?: DeviceDemoData;
+}> = ({points, iconName, mono, accent, compact = false, beat, beats, sectionStartFrame, variant, continuity, narration, demo}) => {
   const frame = useCurrentFrame();
   const labels = points.slice(0, 4);
   const layout = continuity?.variant ?? variant ?? "split-signals";
@@ -140,6 +143,7 @@ export const NarratedConcept: React.FC<{
       data-continuity={continuity ? "held" : "new"}
       style={{display: "flex", width: "100%", alignItems: "center", justifyContent: "center",
         flexDirection: compact ? "column" : layout === "spotlight-grid" ? "row-reverse" : "row", gap: compact ? 32 : 116}}>
+      {demo ? <DeviceDemo demo={demo} now={sectionStartFrame + frame} accent={accent} compact={compact}/> :
       <div style={{position: "relative", width: diameter, height: diameter, flexShrink: 0, color: hue,
         display: "grid", placeItems: "center", background: `radial-gradient(circle, ${hue}23, ${hue}08 53%, transparent 70%)`}}>
         <svg viewBox="0 0 400 400" width="100%" height="100%" style={{position: "absolute", inset: 0}} fill="none" stroke="currentColor">
@@ -157,7 +161,7 @@ export const NarratedConcept: React.FC<{
           transform: `scale(${.86 + .14 * pop})`, opacity: .66 + .34 * pop}}/>
         {active && <svg viewBox="0 0 400 400" width="100%" height="100%" style={{position: "absolute", inset: 0}}
           fill="none" stroke="currentColor"><Gesture action={beat?.action} now={sectionStartFrame + frame}/></svg>}
-      </div>
+      </div>}
       <div style={{display: "grid", gridTemplateRows: compact ? "repeat(4, 122px)" : "repeat(4, 132px)",
         width: compact ? 804 : 800, alignItems: "center"}}>
         {showQuestion ? <div data-opening-question style={{gridRow: "1 / -1", fontSize: 56, fontWeight: 700,

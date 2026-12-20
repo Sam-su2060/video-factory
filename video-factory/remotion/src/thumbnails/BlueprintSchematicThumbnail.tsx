@@ -163,7 +163,7 @@ export const BlueprintSchematicThumbnail: React.FC<ThumbnailLayoutProps> = ({
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: "1px solid rgba(148, 163, 184, 0.18)", paddingBottom: 10 }}>
             <span style={{ fontFamily: jetBrainsFontFamily, fontSize: 16, fontWeight: 800, color: bpTheme.kickerColor, letterSpacing: "0.08em", textTransform: "uppercase" }}>
-              {safeAsciiChip(hero_data?.kicker || "SYSTEM PIPELINE", 28)}
+              {safeAsciiChip(hero_data?.schematic_title || "SYSTEM PIPELINE", 28)}
             </span>
             <span style={{ fontFamily: jetBrainsFontFamily, fontSize: 14, color: "#94a3b8" }}>
               {nodes.length} STAGES

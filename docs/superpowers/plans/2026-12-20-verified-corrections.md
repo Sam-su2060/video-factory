@@ -85,13 +85,19 @@ Model quality is untested until the approved pilot. The tests use fixed replies.
 
 ### 4. Open on the actual demonstration
 
-- [ ] Name every required field for each metaphor type in the prompt. Map two `items` to the two labels. If a label is missing, drop the card and use the section's own points.
-- [ ] Remove default content text from `VisualMetaphorCard`, and replace the fixed “Legacy Workflow” and “Modern Workflow” headings with “Before” and “Now”. Make a missing label an error the Gate 1 render probe can catch. Review the same pattern in the thumbnail components, such as “CONTENDER A” and “BEFORE”.
-- [ ] Turn the director's one-sentence `visual_demonstration` into a small structure with subject, action, result and an icon from a fixed list. Pass it through to section one.
-- [ ] Add a `device_demo` scene for both formats. It shows a phone framing the subject, the voice and the reply, each appearing on its spoken cue. Build it from the existing camera signal in `SpokenWalkthrough.tsx` and the phone in `DemonstrationThumbnail.tsx`. Keep current scenes for topics without a physical or on-screen action.
-- [ ] Use that same subject for the thumbnail and remove the opening-type condition and keyword ordering.
+- [x] Name every required field for each metaphor type in the prompt. Map two `items` to the two labels. If a label is missing, drop the card and use the section's own points.
+- [x] Remove default content text from `VisualMetaphorCard`, and replace the fixed “Legacy Workflow” and “Modern Workflow” headings with “Before” and “Now”. Make a missing label an error the Gate 1 render probe can catch. Review the same pattern in the thumbnail components, such as “CONTENDER A” and “BEFORE”.
+- [x] Turn the director's one-sentence `visual_demonstration` into a small structure with subject, action, result and an icon from a fixed list. Pass it through to section one.
+- [x] Add a `device_demo` scene for both formats. It shows a phone framing the subject, the voice and the reply, each appearing on its spoken cue. Build it from the existing camera signal in `SpokenWalkthrough.tsx` and the phone in `DemonstrationThumbnail.tsx`. Keep current scenes for topics without a physical or on-screen action.
+- [x] Use that same subject for the thumbnail and remove the opening-type condition and keyword ordering.
 
 **Done when** a replay shows a phone camera on an espresso machine within three seconds, and the thumbnail shows the same subject at full size and 320×180. Check a router, a terminal and a benchmark topic too, so the fix is not specific to this video.
+
+**Result, 20 December.** On the archived script the opening shows a phone camera on an espresso machine by frame 60. The name and voice appear on their spoken words, and the thumbnail shows the same subject at full size and 320×180. Router, terminal and benchmark topics are covered by tests. Differences from the plan:
+
+- The object comes from the words of section one, not from the director's sentence. A suggested object is used only if it is spoken, so a rewrite that removes it also removes the picture.
+- The fixed icon list has no espresso machine, so a coffee cup stands in. Objects outside the list get a plain box with their name.
+- In vertical videos the phone lies sideways, which keeps it clear of the captions.
 
 ### 5. Fix charts and empty scenes
 

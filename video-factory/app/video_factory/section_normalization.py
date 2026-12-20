@@ -380,6 +380,8 @@ def normalize_sections(
         metaphor = _sanitize_metaphor(section.get("metaphor"))
         if metaphor:
             sec_data["metaphor"] = metaphor
+        if isinstance(section.get("device_demo"), dict):
+            sec_data["device_demo"] = section["device_demo"]  # Checked against the final narration later.
         stinger_data = _sanitize_stinger_data(section.get("stinger_data"))
         if stinger_data:
             sec_data["stinger_data"] = stinger_data

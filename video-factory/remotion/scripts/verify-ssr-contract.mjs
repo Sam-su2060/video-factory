@@ -287,6 +287,14 @@ function main() {
               section_index: secIdx, section_id: section.id, message: "Missing cable state at frame " + globalFrame});
           }
         }
+        const evidenceBeat = ["quote-card", "kinetic-stat", "evidence-shot"].includes(beat?.scene ?? beat?.beat_type);
+        if (section.device_demo && !evidenceBeat) {
+          demonstrationChecks++;
+          if (!html.includes('data-device-demo="' + section.device_demo.icon + '"')) {
+            anomalies.push({code: "demonstration_not_visible", owner: "plan_fixable", severity: "error",
+              section_index: secIdx, section_id: section.id, message: "Missing opening object at frame " + globalFrame});
+          }
+        }
         const cue = cueFrames.get(globalFrame);
         if (cue) {
           const visible = cueVisible(html, cue, section);

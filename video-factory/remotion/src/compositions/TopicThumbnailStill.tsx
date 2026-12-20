@@ -51,7 +51,12 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
   const palette = FRAME_PRESETS[frameKey];
   const bgAsset = safeStaticImage(background_image);
   const badgeText = safeEyebrow(eyebrow);
-  const effectiveLayout: TopicThumbnailLayout =
+  const vsLeft = safeAsciiChip(left_label || hero_data?.left_label, 18).toUpperCase();
+  const vsRight = safeAsciiChip(right_label || hero_data?.right_label, 18).toUpperCase();
+  // Without its own labels a layout would show stock words. Use the title instead.
+  const incomplete = (layout === "split_vs" && !(vsLeft && vsRight)) ||
+    (layout === "metric_contrast" && !(hero_data?.before_value && hero_data?.after_value));
+  const effectiveLayout: TopicThumbnailLayout = incomplete ? "bold_banner" :
     ((layout === "demonstration" || layout === "demo_detail") && !!hero_data?.demonstration) ||
     layout === "data_hero" ||
     layout === "metric_contrast" ||
@@ -63,8 +68,6 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
       : "ai_hybrid";
   const bannerText = safeAsciiChip(banner_text || hero_data?.auto_banner, 24).toUpperCase();
   const calloutText = safeAsciiChip(badge_callout, 20).toUpperCase();
-  const vsLeft = safeAsciiChip(left_label || hero_data?.left_label, 18).toUpperCase() || "CONTENDER A";
-  const vsRight = safeAsciiChip(right_label || hero_data?.right_label, 18).toUpperCase() || "CONTENDER B";
 
   const layoutProps: ThumbnailLayoutProps = {
     heading,

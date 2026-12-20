@@ -163,6 +163,24 @@ _OFFICIAL_SOURCE_CLAIM_RE = re.compile(
 )
 
 
+def complete_metaphor(metaphor: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Drop a card whose own labels are missing. The renderer must never fill in example text."""
+    items = metaphor.get("items") or []
+    if metaphor["kind"] == "replaces_crossing":
+        if len(items) == 2:
+            metaphor.setdefault("legacy_label", items[0])
+            metaphor.setdefault("modern_label", items[1])
+        return metaphor if metaphor.get("legacy_label") and metaphor.get("modern_label") else None
+    if metaphor["kind"] == "radial_timer":
+        return metaphor if metaphor.get("timer_value") else None
+    if metaphor.get("ratio_total") is None or metaphor.get("ratio_filled") is None:
+        if len(items) < 2:
+            return None
+        metaphor.setdefault("ratio_total", len(items))
+        metaphor.setdefault("ratio_filled", metaphor["ratio_total"])
+    return metaphor
+
+
 def infer_stat_contrast_tone(delta_badge: Any, kicker: Any) -> str:
     """Infer 'warning' vs 'positive' tone when a stat_contrast badge/kicker signals regression."""
     delta = str(delta_badge or "").strip()
@@ -1694,7 +1712,9 @@ def apply_targeted_section_repairs(
                     m_items = [" ".join(str(x).split()).strip()[:48] for x in raw_m["items"] if str(x or "").strip()][:6]
                     if m_items:
                         m_out["items"] = m_items
-                merged["metaphor"] = m_out
+                complete = complete_metaphor(m_out)
+                if complete:
+                    merged["metaphor"] = complete
         if isinstance(cand.get("stinger_data"), dict):
             raw_st = cand["stinger_data"]
             ct = " ".join(str(raw_st.get("chapter_title") or "").split()).strip()[:60]

@@ -1,13 +1,9 @@
 import React from "react";
-import { Camera, CodeXml, Database, FileText, FolderOpen, LockKeyhole, Mic, Server, Terminal, Wifi } from "lucide-react";
+import { Camera, Wifi } from "lucide-react";
+import { demoSubjects } from "../demoSubjects";
 import { AbsoluteFill } from "remotion";
 import { resolveDataHeroTheme } from "./themes";
 import type { ThumbnailLayoutProps } from "./types";
-
-const subjects = {
-  document: FileText, files: FolderOpen, database: Database, server: Server, terminal: Terminal,
-  code: CodeXml, lock: LockKeyhole, audio: Mic, camera: Camera,
-};
 
 const Router: React.FC = () => (
   <svg viewBox="0 0 480 410" width="100%" style={{filter: "drop-shadow(0 26px 16px #020914aa)"}}>
@@ -51,7 +47,7 @@ export const DemonstrationThumbnail: React.FC<ThumbnailLayoutProps & {closeUp?: 
   const theme = resolveDataHeroTheme(theme_palette, request_category, hero_data?.tone);
   const accent = theme.heroValueColor;
   const camera = demo.context === "camera";
-  const Subject = demo.subject === "router" ? Router : subjects[demo.subject] ?? Camera;
+  const Subject = demo.subject === "router" ? Router : demoSubjects[demo.subject] ?? Camera;
   const lines = headlineLines(heading);
   return (
     <AbsoluteFill data-thumbnail-layout={closeUp ? "demo_detail" : "demonstration"} data-subject={demo.subject}

@@ -1,3 +1,4 @@
+import type { DemoSubject } from "../demoSubjects";
 export type TopicThumbnailLayout =
   | "demonstration"
   | "demo_detail"
@@ -18,7 +19,7 @@ export type ThumbnailHeroItem = {
 
 export type ThumbnailHeroData = {
   demonstration?: {
-    subject: "router" | "document" | "files" | "database" | "server" | "terminal" | "code" | "lock" | "audio" | "camera";
+    subject: DemoSubject;
     context: "camera" | "detail";
   };
   kind?: "bars" | "metric_contrast" | "vs" | "points";
@@ -37,6 +38,7 @@ export type ThumbnailHeroData = {
   left_stat?: string;
   right_stat?: string;
   auto_banner?: string;
+  schematic_title?: string;
   schematic_nodes?: Array<{ label: string; kind?: string }>;
   schematic_edges?: Array<{ from_idx: number; to_idx: number; label?: string }>;
   editorial_quote?: string;

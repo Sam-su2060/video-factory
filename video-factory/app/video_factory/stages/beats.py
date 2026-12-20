@@ -1392,7 +1392,7 @@ def _resolve_motion_scene_for_section(
     motion_enabled: Optional[bool] = None,
 ) -> Optional[str]:
     """Return an explicit or warranted motion scene name, keeping 3D strictly opt-in."""
-    if motion_enabled is False:
+    if motion_enabled is False or section.get("device_demo"):
         return None
     hint = str(section.get("visual_hint", "concept")).strip().lower()
     explicit = str(section.get("motion_scene") or "").strip().lower()
@@ -1925,7 +1925,7 @@ def _select_beat_type_and_focus(
         section, section_index=section_index, beat_index=beat_index, beat_count=beat_count,
         three_enabled=three_enabled, motion_enabled=motion_enabled,
     )
-    allow_card = not motion_scene and not sync.get("spoken_series")
+    allow_card = not motion_scene and not sync.get("spoken_series") and not section.get("device_demo")
     beat_numbers = visual_stat_tokens(beat_text) if allow_card else []
     if beat_numbers and claim_ids:
         matched_stat: Optional[tuple[str, str]] = None

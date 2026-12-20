@@ -40,6 +40,11 @@ export const VisualMetaphorCard: React.FC<{
   lightCard = false,
 }) => {
   const frame = useCurrentFrame();
+  // Example text must never stand in for missing content.
+  if ((metaphor.kind === "replaces_crossing" && !(metaphor.legacy_label?.trim() && metaphor.modern_label?.trim())) ||
+      (metaphor.kind === "radial_timer" && !metaphor.timer_value?.trim())) {
+    throw new Error("Incomplete metaphor: required label missing");
+  }
   requireTextDensity(metaphor.headline, compact ? 760 : 1240, compact ? 32 : FONT_SIZE_BODY, compact ? 3 : 2);
   if (metaphor.sublabel) {
     requireTextDensity(metaphor.sublabel, compact ? 760 : 1240, FONT_SIZE_SECONDARY, compact ? 3 : 2);
@@ -163,7 +168,7 @@ export const VisualMetaphorCard: React.FC<{
         const circ = 2 * Math.PI * radius;
         const progress = interpolate(frame, [0, 26], [0, 0.78], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
         const dashOffset = circ * (1 - progress);
-        const timerVal = (metaphor.timer_value || "26h").trim();
+        const timerVal = (metaphor.timer_value ?? "").trim();
         return (
           <div
             data-focused={focusedIdx === 0 ? "true" : "false"}
@@ -223,10 +228,10 @@ export const VisualMetaphorCard: React.FC<{
               }}
             >
               <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 700, color: secondaryAccent, textTransform: "uppercase", marginBottom: 6 }}>
-                Legacy Workflow
+                Before
               </div>
               <div style={{ fontSize: compact ? 30 : 38, fontWeight: 800, color: mutedInk }}>
-                {metaphor.legacy_label || "Manual Steps"}
+                {metaphor.legacy_label}
               </div>
               <div
                 style={{
@@ -255,10 +260,10 @@ export const VisualMetaphorCard: React.FC<{
               }}
             >
               <div style={{ fontSize: FONT_SIZE_SECONDARY, fontWeight: 800, color: accent, textTransform: "uppercase", marginBottom: 6 }}>
-                Modern Workflow
+                Now
               </div>
               <div style={{ fontSize: compact ? 30 : 38, fontWeight: 900, color: ink, fontFamily: serifFontFamily, fontStyle: "italic" }}>
-                {metaphor.modern_label || "Automated Workflow"}
+                {metaphor.modern_label}
               </div>
             </div>
           </div>

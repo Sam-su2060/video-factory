@@ -582,8 +582,8 @@ export const ShortsSectionVisual: React.FC<{
               section.diagram_mode !== "static_asset" && section.diagram_nodes?.length && section.diagram_edges?.length ? (
             <PortraitNetwork section={section} beat={beat} beats={focusBeats} sectionStartFrame={sectionStartFrame}
               accent={lightCard ? "#6de8df" : theme.accent} />
-          ) : !lightCard ? (
-            <NarratedConcept compact narration={section.text} points={section.key_points?.length ? section.key_points : [stripEditorialMarkup(section.section_title)]}
+          ) : !lightCard || section.device_demo ? (
+            <NarratedConcept compact demo={section.device_demo} narration={section.text} points={section.key_points?.length ? section.key_points : [stripEditorialMarkup(section.section_title)]}
               iconName={section.visual_icon} variant={section.layout_variant} beat={beat} beats={focusBeats}
               sectionStartFrame={sectionStartFrame} accent={theme.accent} mono={jetBrainsFontFamily} continuity={continuity} />
           ) : (

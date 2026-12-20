@@ -82,6 +82,7 @@ from .stages.semantic import (
     prepare_meaning_packet, validate_meaning_response,
 )
 from .stages.spend import CorrectionSpend
+from .stages.demonstration import attach_opening_demonstration, device_demo_frames
 from .stages.takes import NORMAL_WPS, PART_PAUSE_SECONDS, START_FACTOR, own_take_parts, pace_decision
 from .stages.precompute import precompute_shiki_tokens_for_sections, precompute_elk_layouts_for_sections
 from .stages.terminal_capture import attach_terminal_recordings_for_sections
@@ -4015,6 +4016,7 @@ def _build_composition_section_payload(
         "quote_wall",
         "scoreboard",
         "metaphor",
+        "device_demo",
         "stinger_data",
         "code_callouts",
         "source_citation",
@@ -4023,6 +4025,11 @@ def _build_composition_section_payload(
     ):
         if key in section:
             sec_data[key] = section[key]
+    if "metaphor" in sec_data:
+        # Saved scripts may hold a card whose labels were never supplied.
+        metaphor = _sanitize_metaphor(sec_data.pop("metaphor"))
+        if metaphor:
+            sec_data["metaphor"] = metaphor
     for key, choices in (("layout_variant", ("split-signals", "spotlight-grid", "step-timeline")),
                          ("diagram_mode", ("animated_graph", "static_asset"))):
         value = str(section.get(key, "")).strip().lower()
@@ -5233,6 +5240,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 )
                 script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes,
                     fit_history=fit_history, phase="expansion", words_per_second=script_wps)
+                attach_opening_demonstration(script_sections)
                 script_data["sections"] = script_sections
 
                 if VERIFIER_ENABLED:
@@ -5328,6 +5336,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 script_sections = _apply_bounded_prose_cleanup(script_sections, claim_catalog)
                 script_sections = _fit_sections_to_duration_budget(script_sections, duration_minutes,
                     fit_history=fit_history, phase="polish", words_per_second=script_wps)
+                attach_opening_demonstration(script_sections)
                 script_data["sections"] = script_sections
                 script_data.update(claim_schema_version=CLAIM_SCHEMA_VERSION, claim_catalog=claim_catalog)
                 validate_script_claims(script_data, claim_catalog)
@@ -6047,6 +6056,9 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 demo = cable_demo_frames(sec_payload, timeline["sections"][sec_idx]["words"])
                 if demo:
                     sec_payload["cable_demo"] = demo
+                device = device_demo_frames(sec_payload, timeline["sections"][sec_idx]["words"])
+                if device:
+                    sec_payload["device_demo"] = device
             shiki_warnings = precompute_shiki_tokens_for_sections(
                 composition_data["sections"], remotion_dir=REMOTION_DIR
             )

@@ -12,7 +12,7 @@ from .constants import (
 from .seo import _unique_preserve_order
 from .stages.beats import is_placeholder_diagram_label
 from .stages.thumbnail import clean_trailing_connectors
-from .stages.verifier import infer_stat_contrast_tone
+from .stages.verifier import complete_metaphor, infer_stat_contrast_tone
 
 
 def normalize_key_points(value: Any) -> list[str]:
@@ -935,7 +935,7 @@ def _sanitize_metaphor(value: Any) -> Optional[dict[str, Any]]:
         items = [" ".join(str(x).split()).strip()[:48] for x in raw_items if str(x or "").strip()][:6]
         if items:
             out["items"] = items
-    return out
+    return complete_metaphor(out)
 
 
 def _sanitize_stinger_data(value: Any) -> Optional[dict[str, str]]:

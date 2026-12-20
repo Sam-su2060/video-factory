@@ -3,6 +3,7 @@ import math
 import subprocess
 
 from .beats import cable_demo_frames
+from .demonstration import device_demo_frames
 from .speech_cues import narration_cues
 from .timeline import timeline_subtitles, validate_timeline, TimelineContractError
 
@@ -37,6 +38,8 @@ def review_picture(timeline, props):
             findings.append("action_target_or_timing")
         if section.get("cable_demo") != cable_demo_frames(section, entry["words"]):
             findings.append("cable_timing")
+        if section.get("device_demo") and section["device_demo"] != device_demo_frames(section, entry["words"]):
+            findings.append("demonstration_timing")
         if props.get("aspect_ratio") != "9:16" and any(
             beat.get("scene") in {"kinetic-stat", "quote-card"}
             and any(beat["start_frame"] <= frame < beat["end_frame"] for cue in cues

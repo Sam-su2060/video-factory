@@ -21,6 +21,7 @@ import urllib.error
 import urllib.request
 
 from .creative_history import choose_novel_thumbnail_layout
+from .demonstration import SUBJECTS
 
 THUMBNAIL_MODES = (
     "auto",
@@ -336,44 +337,33 @@ def _scan_thumbnail_candidates(secs: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-_DEMO_OBJECTS = {
-    "router": r"routers?",
-    "document": r"documents?|forms?|pdfs?|invoices?",
-    "files": r"files?|folders?|backups?",
-    "database": r"databases?|sql|postgres(?:ql)?",
-    "server": r"servers?|containers?|clusters?",
-    "terminal": r"terminal|shell|cli|commands?",
-    "code": r"code|scripts?|functions?|debugger",
-    "lock": r"passwords?|privacy|authentication|permissions?",
-    "audio": r"voices?|audio|microphone|speech",
-    "camera": r"cameras?|webcams?|live video",
-}
-
-
 def _demonstration(sections: list[dict[str, Any]], subject: str, category: str) -> dict[str, str] | None:
-    """A concrete opening walkthrough can outrank incidental numbers in later chapters."""
-    if category not in {"technical_explainer", "tool_or_framework"} or not sections:
+    """Show the object the video opens on. It can outrank incidental numbers in later chapters."""
+    if category not in {"technical_explainer", "tool_or_framework", "model_release"} or not sections:
         return None
     if re.search(r"\b(benchmarks?|rankings?|leaderboard|scores?|pricing|costs?|vs|versus|comparison)\b", subject, re.I):
         return None
+    shown = sections[0].get("device_demo")
+    if isinstance(shown, dict) and shown.get("icon"):
+        return {"subject": shown["icon"], "context": "camera" if shown.get("surface") == "phone" else "detail"}
     opening = sections[:2]
-    if not any(s.get("visual_hint") in {"motion", "diagram", "workflow", "demo", "terminal", "code", "concept"}
-               for s in opening):
-        return None
-    if any(s.get("benchmark_chart") or s.get("stat_contrast") or s.get("leaderboard_items") for s in opening):
+    if category == "model_release" or any(
+            s.get("benchmark_chart") or s.get("stat_contrast") or s.get("leaderboard_items") for s in opening):
         return None
     narration = " ".join(str(s.get("text") or "") for s in opening)
-    if not narration.strip():
-        return None
     # Prefer nouns the author chose to show. Never introduce an object from a
     # search brief, an illustration, or a keyword mentioned only in the SEO.
     labels = " ".join(str(point) for s in opening for point in s.get("key_points") or [])
     for source in (labels, subject):
-        for name, pattern in _DEMO_OBJECTS.items():
-            noun = re.compile(r"\b(?:" + pattern + r")\b", re.I)
-            if noun.search(source) and noun.search(narration):
-                camera = re.search(r"\b(camera|webcam|live video)\b", narration, re.I)
-                return {"subject": name, "context": "camera" if camera else "detail"}
+        # Follow the narration's order, so a later aside cannot become the subject.
+        spoken = sorted((match.start(), name) for name, pattern in SUBJECTS.items()
+                        if re.search(r"\b(?:" + pattern + r")\b", source, re.I)
+                        and (match := re.search(r"\b(?:" + pattern + r")\b", narration, re.I)))
+        # The device is the frame. Name the object inside it when there is one.
+        objects = [name for _, name in spoken if name not in {"camera", "audio"}] or [name for _, name in spoken]
+        if objects:
+            camera = re.search(r"\b(camera|webcam|live video)\b", narration, re.I)
+            return {"subject": objects[0], "context": "camera" if camera else "detail"}
     return None
 
 
@@ -525,6 +515,7 @@ def extract_thumbnail_hero_data(
         "left_stat": vs_left_stat,
         "right_stat": vs_right_stat,
         "auto_banner": auto_banner,
+        "schematic_title": _ascii_clean_label((first_diagram or {}).get("section_title") or "", 28).upper(),
         "schematic_nodes": schematic_nodes,
         "schematic_edges": schematic_edges,
         "editorial_quote": editorial_quote,
