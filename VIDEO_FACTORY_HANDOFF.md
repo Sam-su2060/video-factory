@@ -1,12 +1,26 @@
 # Video Factory Optimization — Session Handoff
 
-**2026-12-20 — Staged, not live: `ee314198e11d7c0dc4cdbb99` from `7827228` (`td-e013fd`).** Same image. The unit changes one line, `VIDEO_FACTORY_THUMBNAIL_MODE=auto`. Back up and install it before the deploy script. The saved Studio default is already `auto`.
+**2026-12-20 — Pilot results and staged release `e7d6b8b9f17b7b2e910784bf` from `00a395f` (`td-e013fd`).** Same image and service unit as the live release. Activate with `RELEASE=/var/lib/video-factory/releases/e7d6b8b9f17b7b2e910784bf` and `scripts/deploy_video_factory_overrides.sh`.
+
+| Video | Length / target | Words per minute | Cost | Review reason |
+|---|---|---|---|---|
+| `job_5a63ef2a` phone charging | 149.0s / 150s | 143.9 | $0.08 text | unchecked facts, pace |
+| `job_f9ab2e5d` Wi-Fi 6E and 7 | 170.6s / 180s | 151.8 | $0.21 | length |
+| `job_a2e8aec4` tap to pay | 172.1s / 180s | 143.6 | $0.26 | pace |
+| `job_8a986f2f` fake QR code, 9:16 | 36.7s / 45s | 150.8 | $0.37 | length, two fast sections |
+
+- **Caption timing.** The aligner has no digits. In `job_8a986f2f` section 4 the last word was placed at 5.5s and is spoken at 11.6s. Aligning the spoken form fixed it in a run of the real worker on the original audio. 31 other aligned sections ended within 0.7s of their audio. Alignments ending more than two seconds early are now refused.
+- **Length.** Planning reserved ten seconds; the measured overhead was 4.5 to 7.4 seconds. `narration_seconds` is shared with the upload check, which still accepts the old value.
+- **Picture price.** One picture is about 1,120 output tokens ($0.07). The three pictures used 1,430, 3,012 and 4,622 tokens ($0.07, $0.14, $0.27), which suggests two and four pictures were billed. The prompt now asks for exactly one. This is untested without a paid call.
+- The upload check only accepts 60 to 600 second videos, so a 45 second Short cannot be uploaded through it.
+
+**2026-12-20 — Live `ee314198e11d7c0dc4cdbb99` from `7827228` (`td-e013fd`).** Deployed with the updated unit; 140 mounted files matched. Deploy snapshot `/var/lib/video-factory/backups/20261220-192829-114656`, earlier unit and Studio defaults in `/var/lib/video-factory/backups/pre-thumb-20261220-192826`. Original staging note: Same image. The unit changes one line, `VIDEO_FACTORY_THUMBNAIL_MODE=auto`. Back up and install it before the deploy script. The saved Studio default is already `auto`.
 
 - `auto` uses an AI picture of the subject with a rotating colour look (`THUMBNAIL_ART_STYLES`), a versus layout for comparisons, and a drawn data layout for measured results. It falls back to the drawn layouts when the picture fails. `remotion_data` still never calls the image model.
 - The image model usually charges about $0.07. One of four test pictures cost $0.20. The charge is now in job telemetry.
 - Pilot video 1, `job_5a63ef2a`: $0.08 for text, 149.0s against 150s, 143.9 words/min, marked `needs_review` (`facts_not_checked`, `pace`). Its thumbnail was regenerated through the official endpoint. Test thumbnails are in `~/Videos/pilot-thumbnails-20261220/`.
 
-**2026-12-20 — Live `b81c9aad39ba646053ddfcfb` from `c6a31a0` (`td-e013fd`).** Same image and dependency locks. Kokoro unchanged. One pilot video was generated on it.
+**2026-12-20 — Previously live `b81c9aad39ba646053ddfcfb` from `c6a31a0` (`td-e013fd`).** Same image and dependency locks. Kokoro unchanged. One pilot video was generated on it.
 
 - Old unit, Studio defaults and n8n Production workflow are in root-only `/var/lib/video-factory/backups/pre-sol-20261220-180722/`. The workflow copy contains the live token.
 - Rollback: restore that `video-factory.service`, reload systemd, then `sudo env ROLLBACK=1 bash scripts/deploy_video_factory_overrides.sh`. Also set the saved Studio writing model back, since the old release has no price for Sol and refuses its repairs.

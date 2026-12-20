@@ -165,3 +165,5 @@ Each writer produced the source summary, blueprint and script for three archived
 - `VIDEO_FACTORY_DECISION_MODEL` keeps the 15-second decision call on Flash, since Sol has no `minimal` effort. Script repair now uses `low`. The writer timeout is 180s.
 
 **Deployed 20 December** as `b81c9aad39ba646053ddfcfb`, with the updated service unit, n8n Production form and saved Studio default. The four-video pilot paused after video 1 exposed weak sources, a meaningless thumbnail headline and repeated icons. Those fixes are staged and await approval to deploy.
+
+**Pilot finished 20 December.** All four videos completed and need review. The fixes found along the way are in `7c80a72`, `7827228` (live), `491bf20` and `00a395f` (staged as `e7d6b8b9f17b7b2e910784bf`). Results are in `VIDEO_FACTORY_HANDOFF.md`. Listening review and a re-run of the Short remain.
