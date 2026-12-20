@@ -331,11 +331,20 @@
               "fieldName": "script_model",
               "fieldLabel": "Script LLM Model",
               "fieldType": "dropdown",
-              "defaultValue": "default (Server default - Gemini 3.8 Flash)",
+              "defaultValue": "default (Server default - GPT-6.2 Sol)",
               "fieldOptions": {
                 "values": [
                   {
-                    "option": "default (Server default - Gemini 3.8 Flash)"
+                    "option": "default (Server default - GPT-6.2 Sol)"
+                  },
+                  {
+                    "option": "openai/gpt-6.2-sol"
+                  },
+                  {
+                    "option": "google/gemini-helium"
+                  },
+                  {
+                    "option": "openai/gpt-6.1-terra"
                   },
                   {
                     "option": "google/gemini-3.8-flash"
@@ -381,20 +390,20 @@
               "fieldName": "reasoning_effort",
               "fieldLabel": "LLM Reasoning Effort",
               "fieldType": "dropdown",
-              "defaultValue": "default (Server default - low)",
+              "defaultValue": "default (Server default - medium)",
               "fieldOptions": {
                 "values": [
                   {
-                    "option": "default (Server default - low)"
+                    "option": "default (Server default - medium)"
                   },
                   {
                     "option": "minimal (Lowest thinking cost)"
                   },
                   {
-                    "option": "low (Recommended - fast & low cost)"
+                    "option": "low (Fast & low cost)"
                   },
                   {
-                    "option": "medium (Balanced reasoning)"
+                    "option": "medium (Recommended - most reliable)"
                   },
                   {
                     "option": "high (Deep reasoning)"

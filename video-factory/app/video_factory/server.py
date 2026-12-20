@@ -404,12 +404,12 @@ app.add_middleware(AuthMiddleware)
 DATA_DIR = Path(os.environ.get("VIDEO_FACTORY_DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(exist_ok=True)
 REMOTION_DIR = Path(os.environ.get("VIDEO_FACTORY_REMOTION_DIR", "/app/remotion"))
-REQUEST_TIMEOUT = 90.0
+REQUEST_TIMEOUT = 180.0  # A four-minute script took up to 50 seconds in the model comparison. Leave room for longer ones.
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
-OPENROUTER_SCRIPT_MODEL = os.environ.get("VIDEO_FACTORY_OPENROUTER_MODEL", "google/gemini-3.8-flash")
+OPENROUTER_SCRIPT_MODEL = os.environ.get("VIDEO_FACTORY_OPENROUTER_MODEL", "openai/gpt-6.2-sol")
 OPENROUTER_POLISH_MODEL = os.environ.get("VIDEO_FACTORY_POLISH_MODEL", "google/gemini-3.8-flash")
-OPENROUTER_REASONING_EFFORT = os.environ.get("VIDEO_FACTORY_OPENROUTER_REASONING_EFFORT", "low").strip().lower()
+OPENROUTER_REASONING_EFFORT = os.environ.get("VIDEO_FACTORY_OPENROUTER_REASONING_EFFORT", "medium").strip().lower()
 OPENROUTER_POLISH_REASONING_EFFORT = os.environ.get("VIDEO_FACTORY_POLISH_REASONING_EFFORT", "minimal").strip().lower()
 OPENROUTER_ALLOW_CUSTOM_MODELS = os.environ.get("VIDEO_FACTORY_ALLOW_CUSTOM_MODELS", "true").strip().lower() in ("1", "true", "yes")
 RENDER_CONCURRENCY = os.environ.get("VIDEO_FACTORY_RENDER_CONCURRENCY", "2")
@@ -4628,8 +4628,8 @@ def _run_gate1_verification_loop(
                             messages=[{"role": "user", "content": repair_prompt}],
                             max_tokens=MAX_REPAIR_OUTPUT_TOKENS,
                             timeout=REWRITE_TIMEOUT_SECONDS,
-                            # Reasoning shares the output limit. High effort left no room for the reply.
-                            reasoning_effort=OPENROUTER_POLISH_REASONING_EFFORT,
+                            # Reasoning shares the output limit, so keep it low. Not every writer accepts "minimal".
+                            reasoning_effort="low",
                         )
                         if call is not None:
                             spend.settle(call, resp)

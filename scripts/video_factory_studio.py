@@ -111,6 +111,9 @@ ALLOWED_THEME_PALETTES = (
 OPENROUTER_MODEL_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,40}/[a-z0-9][a-z0-9._:-]{0,80}")
 ALLOWED_SCRIPT_MODELS = (
     "",
+    "openai/gpt-6.2-sol",
+    "google/gemini-helium",
+    "openai/gpt-6.1-terra",
     "google/gemini-3.8-flash",
     "google/gemini-4-hydrogen",
     "google/gemini-4-argon",
@@ -203,8 +206,8 @@ FACTORY_DEFAULTS: dict[str, Any] = {
     "visual_focus": "",
     "theme_palette": "",
     "frame_color": "theme",
-    "script_model": "google/gemini-3.8-flash",
-    "reasoning_effort": "low",
+    "script_model": "openai/gpt-6.2-sol",
+    "reasoning_effort": "medium",
     "research_mode": "auto",
     "motion_mode": "auto",
     "three_d_mode": "auto",

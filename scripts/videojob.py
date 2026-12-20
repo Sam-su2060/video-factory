@@ -36,6 +36,7 @@ THEME_PALETTES = {
 }
 _OPENROUTER_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}/[a-z0-9][a-z0-9._:-]{0,80}$")
 ALLOWED_SCRIPT_MODELS = {
+    "openai/gpt-6.2-sol", "google/gemini-helium", "openai/gpt-6.1-terra",
     "google/gemini-3.8-flash", "google/gemini-4-hydrogen", "google/gemini-4-argon",
     "google/gemini-4-neon", "google/gemini-2.5-flash", "google/gemini-2.5-pro",
     "anthropic/claude-sonnet-4.5", "anthropic/claude-sonnet-4",

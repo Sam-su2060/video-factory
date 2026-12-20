@@ -163,6 +163,9 @@ THEME_PALETTES = (
 )
 
 ALLOWED_SCRIPT_MODELS = (
+    "openai/gpt-6.2-sol",
+    "google/gemini-helium",
+    "openai/gpt-6.1-terra",
     "google/gemini-3.8-flash",
     "google/gemini-4-hydrogen",
     "google/gemini-4-argon",
