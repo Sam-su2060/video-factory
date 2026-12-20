@@ -35,6 +35,7 @@ THUMBNAIL_MODES = (
 )
 THUMBNAIL_LAYOUTS = (
     "demonstration",
+    "demo_detail",
     "data_hero",
     "metric_contrast",
     "blueprint_schematic",
@@ -204,12 +205,8 @@ def resolve_thumbnail_layout(
         if (hero_data or {}).get("demonstration"):
             # Guidance can rotate relevant alternatives, never replace the
             # central example with an unrelated benchmark or excerpt.
-            alternatives = ["bold_banner"]
-            if (hero_data or {}).get("schematic_edges"):
-                alternatives.append("blueprint_schematic")
-            preferred = [p for p in (preferred_layouts or []) if p in alternatives]
             return choose_novel_thumbnail_layout(
-                ["demonstration", *preferred, *alternatives], "demonstration", recent_layouts=recent_layouts,
+                ["demonstration", "demo_detail"], "demonstration", recent_layouts=recent_layouts,
             )[0]
         hero_kind = str((hero_data or {}).get("kind") or "").strip().lower()
         if hero_kind == "bars":
@@ -225,7 +222,7 @@ def resolve_thumbnail_layout(
         if isinstance(raw_avail, list):
             for cand in raw_avail:
                 c = str(cand or "").strip().lower()
-                if c in THUMBNAIL_LAYOUTS and c != "ai_hybrid" and c not in eligible:
+                if c in THUMBNAIL_LAYOUTS and c not in ("ai_hybrid", "demonstration", "demo_detail") and c not in eligible:
                     eligible.append(c)
         for universal in ("editorial_poster", "bold_banner"):
             if universal not in eligible:
@@ -498,7 +495,7 @@ def extract_thumbnail_hero_data(
 
     avail_layouts: list[str] = []
     if demo:
-        avail_layouts.append("demonstration")
+        avail_layouts.extend(["demonstration", "demo_detail"])
     if contrast_aux is not None:
         avail_layouts.append("metric_contrast")
     if len(schematic_nodes) >= 2:

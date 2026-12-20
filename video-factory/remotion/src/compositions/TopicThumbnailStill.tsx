@@ -52,7 +52,7 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
   const bgAsset = safeStaticImage(background_image);
   const badgeText = safeEyebrow(eyebrow);
   const effectiveLayout: TopicThumbnailLayout =
-    (layout === "demonstration" && !!hero_data?.demonstration) ||
+    ((layout === "demonstration" || layout === "demo_detail") && !!hero_data?.demonstration) ||
     layout === "data_hero" ||
     layout === "metric_contrast" ||
     layout === "blueprint_schematic" ||
@@ -90,8 +90,8 @@ export const TopicThumbnailStill: React.FC<TopicThumbnailStillProps> = ({
     },
   };
 
-  if (effectiveLayout === "demonstration") {
-    return <DemonstrationThumbnail {...layoutProps} />;
+  if (effectiveLayout === "demonstration" || effectiveLayout === "demo_detail") {
+    return <DemonstrationThumbnail {...layoutProps} closeUp={effectiveLayout === "demo_detail"} />;
   }
   if (effectiveLayout === "data_hero") {
     return <DataHeroThumbnail {...layoutProps} />;

@@ -1054,6 +1054,15 @@ class JobReader:
                 summary["av_review_status"] = review["status"]
             if review.get("speech_check_status") in {"review", "unmeasured", "no_discrepancy", "not_applicable"}:
                 summary["speech_check_status"] = review["speech_check_status"]
+            variety = review.get("variety")
+            if isinstance(variety, dict):
+                choices = ("rotated", "pinned", "content_specific", "no_history", "distinct", "repeated", "unmeasured")
+                summary["variety"] = {
+                    key: variety[key] for key in ("opening_layout", "opening_action", "thumbnail", "palette", "design")
+                    if variety.get(key) in choices
+                }
+                summary["variety"]["sequence_similarity"] = _bounded_nonneg_number(
+                    variety.get("sequence_similarity"), max_val=1)
             narration = review.get("narration")
             if isinstance(narration, dict):
                 fast = narration.get("fast_sections")

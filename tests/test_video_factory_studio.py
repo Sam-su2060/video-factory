@@ -532,6 +532,8 @@ class VideoFactoryStudioTest(unittest.TestCase):
             "triage_status": "validated", "matched_style_scopes": ["title"], "raw_prompt": "private",
         })
         _write_json(directory / "av_review.json", {
+            "variety": {"opening_layout": "rotated", "sequence_similarity": 0.84, "palette": "private",
+                        "opening_action": ["invalid"], "thumbnail": "pinned", "raw": "never forward"},
             "status": "review", "speech_check_status": "review", "narration": {
                 "words_per_minute": 161.2, "fast_sections": ["s3", "s4"],
                 "trailing_silence_seconds": 5.8, "private": "never forward"}})
@@ -543,6 +545,8 @@ class VideoFactoryStudioTest(unittest.TestCase):
         self.assertEqual({"total": 2, "aligned": 1}, detail["local_alignment"])
         self.assertEqual("review", detail["av_review_status"])
         self.assertEqual("review", detail["speech_check_status"])
+        self.assertEqual({"opening_layout": "rotated", "sequence_similarity": 0.84, "thumbnail": "pinned"},
+                         detail["variety"])
         self.assertEqual({"words_per_minute": 161.2, "fast_sections": 2,
                           "trailing_silence_seconds": 5.8}, detail["narration"])
 

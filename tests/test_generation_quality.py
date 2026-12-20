@@ -123,8 +123,11 @@ class ThumbnailDirectionTest(unittest.TestCase):
             self.assertEqual("demonstration", resolve_thumbnail_layout(
                 "remotion_data", hero_data=hero, preferred_layouts=prefs,
                 recent_layouts=["metric_contrast", "bold_banner", "data_hero"]))
-        self.assertNotEqual("demonstration", resolve_thumbnail_layout(
-            "remotion_data", hero_data=hero, recent_layouts=["demonstration"]))
+        self.assertEqual("demo_detail", resolve_thumbnail_layout(
+            "remotion_data", hero_data=dict(hero, schematic_edges=[{"from": "a", "to": "b"}]),
+            preferred_layouts=["blueprint_schematic"], recent_layouts=["demonstration"]))
+        self.assertEqual("data_hero", resolve_thumbnail_layout(
+            "remotion_data", hero_data={"available_layouts": ["demo_detail"]}, preferred_layouts=["demo_detail"]))
         self.assertEqual("editorial_poster", resolve_thumbnail_layout("editorial_poster", hero_data=hero))
         benchmark = extract_thumbnail_hero_data(self.sections, title="Router benchmarks", request_category="technical_explainer")
         self.assertEqual("data_hero", resolve_thumbnail_layout("remotion_data", hero_data=benchmark))

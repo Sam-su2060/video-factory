@@ -184,6 +184,56 @@ class CreativeHistoryAndVarietyTests(unittest.TestCase):
                 0.20,
             )
 
+    def test_four_auto_openings_keep_the_demo_and_respect_manual_choices(self):
+        recent = []
+        choices = set()
+        opening = {"visual_hint":"concept", "text":"Which cable is loose?", "key_points":["Cable", "Signal"]}
+        for _ in range(4):
+            plan = {"layout_variant":"split-signals"}
+            ch.vary_opening(opening, plan, recent)
+            layout = thumb_stage.resolve_thumbnail_layout("remotion_data",
+                hero_data={"demonstration":{"subject":"router", "context":"camera"}},
+                recent_layouts=[row["thumbnail_layout"] for row in recent])
+            self.assertIn(layout, ("demonstration", "demo_detail"))
+            choices.add((plan["layout_variant"], layout))
+            recent.insert(0, {"opening_layout":plan["layout_variant"], "thumbnail_layout":layout,
+                              "opening_action":"question", "section_sequence":["concept","motion"]})
+        self.assertEqual(4, len(choices))
+        for change in ({"layout_variant":"split-signals"}, {"visual_hint":"diagram"}, {"table_rows":[{}]}):
+            plan = {"layout_variant":"split-signals"}
+            ch.vary_opening(dict(opening, **change), plan, recent)
+            self.assertEqual("split-signals", plan["layout_variant"])
+        self.assertIn("question", ch.build_creative_constraints(recent, request_category="technical_explainer")["recent_summary_lines"][0])
+
+    def test_variety_compares_rendered_choices_independently(self):
+        recent = [{"opening_action": "question", "theme_palette": "teal", "design_system": "board",
+                   "section_sequence": ["concept", "diagram"], "thumbnail_layout": "demonstration"}]
+        props = {"sections": [{"visual_hint": "concept", "text": "Open the lid."}, {"visual_hint": "diagram"}],
+                 "theme_palette": "teal", "design_system": "board"}
+        result = ch.variety_review(props, recent, "demo_detail", opening_reason="rotated",
+                                   overrides={"theme_palette": True}, thumbnail_pinned=False)
+        self.assertEqual({"opening_action": "distinct", "opening_layout": "rotated", "palette": "pinned",
+                          "design": "repeated", "sequence_similarity": 1, "thumbnail": "distinct"}, result)
+        result = ch.variety_review(props, [], "editorial_poster", opening_reason="no_history",
+                                   overrides={}, thumbnail_pinned=True)
+        self.assertEqual("pinned", result["thumbnail"])
+        self.assertIsNone(result["sequence_similarity"])
+        self.assertEqual("no_history", result["palette"])
+
+    def test_opening_history_handles_old_exports_and_skips_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            job = root / "job_aa11bb22"
+            job.mkdir()
+            (job / "props.json").write_text(json.dumps({"sections":[{"text":"What changes?",
+                "visual_hint":"concept", "layout_variant":"spotlight-grid"}]}))
+            (root / "job_00000000").symlink_to(job)
+            rows = [{"job_id": key} for key in (job.name,"job_00000000","../job_aa11bb22","missing")]
+            ch.add_opening_history(root, rows)
+            self.assertEqual("question", rows[0]["opening_action"])
+            self.assertEqual("spotlight-grid", rows[0]["opening_layout"])
+            self.assertTrue(all("opening_layout" not in row for row in rows[1:]))
+
     def test_stage0_cross_job_anti_repetition_and_user_override_respect(self) -> None:
         # 1. Without history -> preserves baseline defaults
         base_plan = decide_video_plan(

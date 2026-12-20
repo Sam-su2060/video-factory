@@ -106,6 +106,9 @@ from .stages.creative_history import (
     build_creative_constraints,
     default_design_system_for_category,
     extract_job_creative_record,
+    add_opening_history,
+    vary_opening,
+    variety_review,
     format_creative_history_for_prompt,
     get_recent_creative_history,
     record_job_creative_history,
@@ -4635,6 +4638,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                             exclude_job_id=job_id,
                             aspect_ratio=requested_aspect_ratio,
                         )
+                        add_opening_history(job_dir.parent, recent_creative_history)
                     except Exception:
                         recent_creative_history = []
                 style_db = _style_playbook_db_path(job_dir)
@@ -5150,6 +5154,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "target_narration_seconds": _target_narration_seconds(duration_minutes),
                     "words_per_second": script_wps, "passes": fit_history,
                     "automatic_outro": "compact",
+                    "opening_history": [{"opening_layout": row.get("opening_layout")}
+                                        for row in recent_creative_history[:3]],
                     **({"voice_pace": voice_pace} if voice_pace else {}),
                     "final_digest": digest(narration_projection(script_sections)),
                     "rewrite_budget_status": rewrite_budget.denial or "reserved_operations_complete",
@@ -5637,6 +5643,9 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                             os.chmod(ver_file, 0o600)
                         except OSError:
                             pass
+            opening_reason = vary_opening(
+                composition_data["sections"][0], beat_sheet["sections"][0],
+                fit_record.get("opening_history", []) if fit_policy["fit_history_status"] == "tracked" else [])
             _atomic_write_json(job_dir / "beats.json", beat_sheet)
 
             aligner_home = os.environ.get("VIDEO_FACTORY_ALIGNER_HOME", "").strip()
@@ -6139,6 +6148,10 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 allow_synthetic_fixture=allow_synthetic_media,
             )
             _atomic_write_json(job_dir / "media_verification.json", media_verification)
+            av_review["variety"] = variety_review(
+                composition_data, recent_creative_history, None if draft else thumb_meta_result.get("layout"),
+                opening_reason=opening_reason, overrides=(decision_plan or {}).get("overridden_by_user", {}),
+                thumbnail_pinned=bool(not draft and requested_thumbnail_mode not in ("", "auto", "remotion_data")))
             review_master(av_review, timeline, output_mp4, audio_dir, run_subprocess,
                           synthetic=media_verification.get("reason") == "synthetic_fixture_media")
             _atomic_write_json(job_dir / "av_review.json", av_review)

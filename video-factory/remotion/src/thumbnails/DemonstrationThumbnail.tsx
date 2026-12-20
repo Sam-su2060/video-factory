@@ -44,8 +44,8 @@ const headlineLines = (heading: string[]) => {
   return width(best) <= 12 ? best : heading;
 };
 
-export const DemonstrationThumbnail: React.FC<ThumbnailLayoutProps> = ({
-  heading, badgeText, bannerText, theme_palette, request_category, hero_data, fonts,
+export const DemonstrationThumbnail: React.FC<ThumbnailLayoutProps & {closeUp?: boolean}> = ({
+  closeUp = false, heading, badgeText, bannerText, theme_palette, request_category, hero_data, fonts,
 }) => {
   const demo = hero_data!.demonstration!;
   const theme = resolveDataHeroTheme(theme_palette, request_category, hero_data?.tone);
@@ -54,10 +54,10 @@ export const DemonstrationThumbnail: React.FC<ThumbnailLayoutProps> = ({
   const Subject = demo.subject === "router" ? Router : subjects[demo.subject] ?? Camera;
   const lines = headlineLines(heading);
   return (
-    <AbsoluteFill data-thumbnail-layout="demonstration" data-subject={demo.subject}
+    <AbsoluteFill data-thumbnail-layout={closeUp ? "demo_detail" : "demonstration"} data-subject={demo.subject}
       style={{background: theme.bgGradient, fontFamily: fonts.dmSansFontFamily, color: "#fff", overflow: "hidden"}}>
-      <div style={{position: "absolute", inset: 0, background: `radial-gradient(circle at 77% 46%, ${accent}99, transparent 41%)`}}/>
-      <div style={{position: "absolute", left: 68, width: 642, insetBlock: 54, display: "flex",
+      <div style={{position: "absolute", inset: 0, background: `radial-gradient(circle at ${closeUp ? 22 : 77}% 46%, ${accent}99, transparent 41%)`}}/>
+      <div style={{position: "absolute", left: closeUp ? 595 : 68, width: 642, insetBlock: 54, display: "flex",
         flexDirection: "column", justifyContent: "center", alignItems: "flex-start", gap: 35}}>
         {badgeText && <div style={{fontSize: 32, fontWeight: 800, letterSpacing: 1, borderLeft: `7px solid ${accent}`, paddingLeft: 16}}>
           {badgeText}
@@ -72,7 +72,18 @@ export const DemonstrationThumbnail: React.FC<ThumbnailLayoutProps> = ({
         {bannerText && <div style={{background: "#ffd37a", color: "#13131f", padding: "8px 22px", borderRadius: 10,
           fontSize: Math.min(51, 800/bannerText.length), fontWeight: 900, letterSpacing: "-.025em"}}>{bannerText}</div>}
       </div>
-      {!camera ? (
+      {closeUp ? (
+        <div style={{position: "absolute", left: 48, top: 101, height: 518, width: 500,
+          color: accent, display: "grid", placeItems: "center"}}>
+          <div style={{position: "absolute", inset: "50px 8px", borderRadius: 45, transform: "rotate(-7deg)",
+            background: theme.bgBase, boxShadow: "0 25px 52px #02081399", border: "3px solid " + accent + "77"}}/>
+          <div style={{position: "relative", display: "grid", placeItems: "center", width: "91%"}}>
+            <Subject size={310} strokeWidth={1.6}/>
+          </div>
+          {camera && <div style={{position: "absolute", top: 39, left: 12, padding: 14, borderRadius: 22,
+            backgroundColor: accent, color: theme.bgBase, display: "flex"}}><Camera size={52} strokeWidth={2.5}/></div>}
+        </div>
+      ) : !camera ? (
         <div style={{position: "absolute", right: 48, top: 100, width: 520, height: 520, color: accent,
           borderRadius: "50%", border: `2px solid ${accent}77`, boxShadow: `0 0 0 38px ${accent}16, 0 0 0 80px ${accent}0d`,
           display: "grid", placeItems: "center", background: theme.bgBase}}>

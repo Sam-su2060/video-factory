@@ -220,6 +220,85 @@ def _safe_read_json(path: Path) -> dict[str, Any]:
         return {}
 
 
+_CONCEPT_LAYOUTS = ("split-signals", "spotlight-grid", "step-timeline")
+
+
+def _opening_action(section):
+    # Keep previous spoken text private. Only pass the type of opening to writers.
+    text = str(section.get("text") or "").strip()
+    if re.match(r"^[^.!?\n]{1,120}\?", text):
+        return "question"
+    if re.match(r"^(open|point|tap|try|start|check|watch|connect|select|run|click)\b", text, re.I):
+        return "instruction"
+    if re.match(r"^(imagine|suppose|picture)\b", text, re.I):
+        return "scenario"
+    return "statement" if text else ""
+
+
+def add_opening_history(root, recent):
+    """Read the actual rendered opening without changing the existing history database."""
+    for record in recent[:3]:
+        job_id = str(record.get("job_id") or "")
+        if not _SAFE_JOB_RE.fullmatch(job_id) or not job_id.startswith("job_"):
+            continue
+        job = root / job_id
+        if job.is_symlink():
+            continue
+        sections = _safe_read_json(job / "props.json").get("sections")
+        if not isinstance(sections, list) or not sections or not isinstance(sections[0], dict):
+            continue
+        first = sections[0]
+        record["opening_action"] = _opening_action(first)
+        if first.get("visual_hint") == "concept" and first.get("layout_variant") in _CONCEPT_LAYOUTS:
+            record["opening_layout"] = first["layout_variant"]
+
+
+def vary_opening(section, plan, recent):
+    """Only rotate compatible automatic concept layouts. Preserve spoken order and item identity."""
+    if section.get("layout_variant"):
+        return "pinned"
+    if (section.get("visual_hint") != "concept" or len(section.get("key_points") or []) < 2
+            or plan.get("motion_scene") or any(section.get(k) for k in (
+                "diagram_nodes", "diagram_asset_path", "code", "command_list", "config_snippet", "table_rows",
+                "comparison_items", "stat_contrast", "benchmark_chart", "metric_cards", "editorial_clipping",
+                "leaderboard_items", "quote_wall", "stinger_data", "scoreboard", "logo_row", "metaphor"))):
+        return "content_specific"
+    previous = [r["opening_layout"] for r in recent[:3]
+                if isinstance(r, dict) and r.get("opening_layout") in _CONCEPT_LAYOUTS] if isinstance(recent, list) else []
+    if not previous:
+        return "no_history"
+    if plan.get("layout_variant") not in previous[:2]:
+        return "distinct"
+    plan["layout_variant"] = next(layout for layout in _CONCEPT_LAYOUTS if layout not in previous[:2])
+    return "rotated"
+
+
+def variety_review(props, recent, thumbnail, *, opening_reason, overrides, thumbnail_pinned):
+    """Report the actual results independently of the director's palette rotation flag."""
+    sections = props["sections"]
+    sequence = [s.get("visual_hint") or "concept" for s in sections]
+    similarities = [sequence_similarity(sequence, r["section_sequence"]) for r in recent[:3] if r.get("section_sequence")]
+
+    def compare(key, value, pinned=False):
+        previous = [r[key] for r in recent[:3] if r.get(key)]
+        if pinned:
+            return "pinned"
+        if not value:
+            return "unmeasured"
+        if not previous:
+            return "no_history"
+        return "repeated" if value in previous else "distinct"
+
+    return {
+        "opening_layout": opening_reason,
+        "opening_action": compare("opening_action", _opening_action(sections[0])),
+        "sequence_similarity": max(similarities, default=None),
+        "palette": compare("theme_palette", props.get("theme_palette"), overrides.get("theme_palette")),
+        "design": compare("design_system", props.get("design_system"), overrides.get("design_system")),
+        "thumbnail": compare("thumbnail_layout", thumbnail, thumbnail_pinned),
+    }
+
+
 def extract_job_creative_record(
     job_dir: Path,
     *,
@@ -630,7 +709,7 @@ def build_creative_constraints(
         summaries.append(
             f"- [{j.get('job_id', '?')}] topic=\"{_clean_short_str(j.get('topic') or '', 52)}\" | "
             f"palette={j.get('theme_palette') or '-'} | design={j.get('design_system') or '-'} | "
-            f"thumb={j.get('thumbnail_layout') or '-'} | flow=[{seq}]"
+            f"opening={j.get('opening_action') or '-'} | thumb={j.get('thumbnail_layout') or '-'} | flow=[{seq}]"
         )
 
     return {
@@ -770,6 +849,8 @@ def format_creative_history_for_prompt(constraints: dict[str, Any], *, target: s
         "RECENT CHANNEL HISTORY — AVOID REPEATING THE SAME TEMPLATE OR OPENING:\n"
         + "\n".join(lines[:4])
         + f"\nANTI-REPETITION RULES: Do NOT open Section 1 with [{avoid_open}] (choose a fresh opening visual such as [{pref_open}]). "
+        + "Vary how the explanation begins. For a walkthrough, show the object, action and visible result. "
+        + "After a question opening, try a direct instruction or a concrete scenario. Use tables only for real comparisons. "
         + "Do NOT mirror the same section sequence (>50% overlap) as the recent videos above; vary section count organically (6-9 sections) and mix visual families deliberately. "
         + (
             f"Do NOT reuse any recent exact chapter title (especially banned verbatim repeats like {banned_titles_preview} or 'Where It Doesn\\'t Win'). "

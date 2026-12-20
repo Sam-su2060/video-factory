@@ -31,12 +31,16 @@ assert(still && still.type === remotion.Still);
 assert.equal(still.props.width,1280); assert.equal(still.props.height,720);
 assert.equal(still.props.component,ThumbnailStill);
 const {TopicThumbnailStill} = req(path.resolve('src/compositions/TopicThumbnailStill.tsx'));
-const renderDemo = subject => renderToStaticMarkup(React.createElement(TopicThumbnailStill, {
-  title:'LIVE VIDEO MODE', subtitle:'', layout:'demonstration', banner_text:'Camera privacy?',
+const renderDemo = (subject, layout = 'demonstration') => renderToStaticMarkup(React.createElement(TopicThumbnailStill, {
+  title:'LIVE VIDEO MODE', subtitle:'', layout, banner_text:'Camera privacy?',
   hero_data:{demonstration:{subject, context:'camera'},items:[{label:'Unrelated metric'}]},
 }));
 const demo = renderDemo('router');
 assert(demo.includes('data-thumbnail-layout="demonstration"') && demo.includes('data-subject="router"'));
 assert(demo.includes('CAMERA PRIVACY?') && !demo.includes('Unrelated metric'));
 assert(renderDemo('files').includes('lucide-folder-open'));
-process.stdout.write(JSON.stringify({status:'pass',checks:15}));
+const detail = renderDemo('router', 'demo_detail');
+assert(detail.includes('data-thumbnail-layout="demo_detail"') && detail.includes('data-subject="router"'));
+assert(detail.includes('CAMERA PRIVACY?') && !detail.includes('Unrelated metric'));
+assert(renderDemo('database','demo_detail').includes('lucide-database'));
+process.stdout.write(JSON.stringify({status:'pass',checks:18}));

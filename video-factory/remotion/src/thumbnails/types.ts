@@ -1,5 +1,6 @@
 export type TopicThumbnailLayout =
   | "demonstration"
+  | "demo_detail"
   | "data_hero"
   | "metric_contrast"
   | "blueprint_schematic"

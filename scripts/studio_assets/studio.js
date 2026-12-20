@@ -565,6 +565,17 @@ async function selectJob(jobId, updateUrl = true) {
   const speech = {review: "Check spoken values", unmeasured: "Speech unverified",
     no_discrepancy: "No speech mismatch detected", not_applicable: "No speech targets"};
   if (speech[job.speech_check_status]) qcPills.appendChild(el("span", {className: "pill"}, speech[job.speech_check_status]));
+  if (job.variety) {
+    const labels = {opening_layout: "Opening layout", opening_action: "Opening line", thumbnail: "Thumbnail",
+      palette: "Palette", design: "Design"};
+    for (const [key, label] of Object.entries(labels)) {
+      const choice = job.variety[key];
+      if (choice) qcPills.appendChild(el("span", {className: "pill"}, label + " · " + choice.replaceAll("_", " ")));
+    }
+    const similarity = job.variety.sequence_similarity;
+    if (similarity != null) qcPills.appendChild(el("span", {className: "pill"},
+      "Closest scene order · " + Math.round(similarity * 100) + "%"));
+  }
   const take = job.narration;
   if (take?.words_per_minute) qcPills.appendChild(el("span", {className: "pill"}, take.words_per_minute + " words/min"));
   if (take?.fast_sections) qcPills.appendChild(el("span", {className: "pill"}, "Fast sections · " + take.fast_sections));
