@@ -255,6 +255,8 @@ class SpeechPipelineProvenanceTest(unittest.TestCase):
         self.assertEqual("none", status["tts_timing_capability"])
         self.assertEqual("byte_bound", status["speech_provenance_status"])
         self.assertEqual("blocked", status["upload_qc_status"])
+        self.assertEqual("needs_review", status["delivery_review"]["state"])
+        self.assertIn("meaning_not_reviewed", [r["code"] for r in status["delivery_review"]["reasons"]])
         self.assertFalse(status["upload_eligible"])
 
         raw_file = job / "audio/raw/section_0.mp3"

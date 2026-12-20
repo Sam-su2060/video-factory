@@ -113,11 +113,17 @@ A blank scene is reported in `av_review.json` and marks the video “Needs revie
 
 ### 6. Say plainly when a video is not ready
 
-- [ ] Add one `delivery_state` of `ready` or `needs_review`, with short reasons and timestamps. Unrepaired facts, unrepaired numbers, pace or length outside limits, blank scenes and an incomplete review all mean `needs_review`.
-- [ ] Still render the video so it can be watched. In Studio and Telegram, replace “Video Ready” with “Needs review” and list the reasons.
-- [ ] Keep the separate upload qualification unchanged. `ready` never approves publishing.
+- [x] Add one `delivery_state` of `ready` or `needs_review`, with short reasons and timestamps. Unrepaired facts, unrepaired numbers, pace or length outside limits, blank scenes and an incomplete review all mean `needs_review`.
+- [x] Still render the video so it can be watched. In Studio and Telegram, replace “Video Ready” with “Needs review” and list the reasons.
+- [x] Keep the separate upload qualification unchanged. `ready` never approves publishing.
 
 **Done when** the archived job reads “Needs review” with its real reasons, a clean fixture reads “Ready”, and neither can be uploaded through this status.
+
+**Result, 20 December.** Each finished job stores `delivery_review` with `ready` or `needs_review`, up to 12 reasons and their times. Studio shows it on the video list and above the player. Telegram says “Video Ready” or “Video Needs Review” with up to four reasons. Jobs made before this change read “Video Rendered, Not Checked”. Upload approval does not read it.
+
+On the archived `job_363183b0` it lists the Zero-Delay title, 172 words/min, two fast sections and the short length. `job_b464e8b6` lists the four claims whose quoted source text never mentions GPT-Live-1.2. That check was added after the replay showed the status missing them.
+
+A length more than 5% from the target, a missing meaning review, unchecked spoken numbers and a video with no verified sources all mean “Needs review”. A speed the user chose is not treated as a fault.
 
 ## Proving it works
 

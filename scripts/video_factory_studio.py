@@ -763,6 +763,21 @@ def _bounded_nonneg_number(val: Any, *, max_val: float) -> int | float | None:
     return val
 
 
+def _delivery_review(value: Any) -> dict[str, Any] | None:
+    """Whether a finished video is ready to use. Advice only, never upload approval."""
+    if not isinstance(value, dict) or value.get("state") not in {"ready", "needs_review"}:
+        return None
+    reasons = [
+        {"message": " ".join(str(item["message"]).split())[:200], "seconds": _bounded_nonneg_number(item.get("seconds"), max_val=3600)}
+        for item in (value.get("reasons") if isinstance(value.get("reasons"), list) else [])[:12]
+        if isinstance(item, dict) and isinstance(item.get("message"), str) and item["message"].strip()
+    ]
+    count = _bounded_nonneg_number(value.get("reason_count"), max_val=1000)
+    # A listed reason always wins over the recorded state.
+    state = "needs_review" if reasons or value["state"] != "ready" else "ready"
+    return {"state": state, "reasons": reasons, "reason_count": max(len(reasons), int(count or 0))}
+
+
 def _decision_summary(plan: dict[str, Any]) -> dict[str, Any]:
     """Expose choices and explanations without raw prompts, source material or provider responses."""
     result = {key: str(plan.get(key) or "")[:320] for key in (
@@ -980,6 +995,7 @@ class JobReader:
                 "subtitles_ready": srt_file is not None,
             },
             "delivery": {"youtube": youtube_info},
+            "delivery_review": _delivery_review(status_data.get("delivery_review")) if status_val == "completed" else None,
             "preview_url": f"{self.public_url}/jobs/{job_id}",
         }
         if include_detail:
@@ -1297,6 +1313,7 @@ def _build_telegram_caption(
 
     preview_url = f"{public_url.rstrip('/')}/jobs/{job_id}" if job_id else public_url.rstrip("/")
     title = ""
+    detail: dict[str, Any] = {}
     if job_id:
         try:
             detail = job_reader.get_job(job_id)
@@ -1325,7 +1342,10 @@ def _build_telegram_caption(
     txt = str(qc.get("final_text_check_status") or "unknown")
     uqc = str(qc.get("upload_qc_status") or "unknown")
 
-    lines = ["<b>Video Ready for Tailnet Preview</b>"]
+    review = detail.get("delivery_review")
+    heading = {"ready": "Video Ready", "needs_review": "Video Needs Review"}.get(
+        (review or {}).get("state"), "Video Rendered, Not Checked")
+    lines = [f"<b>{heading}</b>"]
     if title:
         lines.append(f"<b>Title:</b> {html.escape(title[:200])}")
     if job_id:
@@ -1338,7 +1358,21 @@ def _build_telegram_caption(
         f"text={html.escape(txt[:16])}, "
         f"upload_qc={html.escape(uqc[:16])}"
     )
-    lines.append(f'<a href="{html.escape(preview_url, quote=True)}">Open Tailnet Preview</a>')
+    link = f'<a href="{html.escape(preview_url, quote=True)}">Open Tailnet Preview</a>'
+    if review and review["state"] == "needs_review":
+        # Whole lines only: a cut inside a tag would make Telegram reject the message.
+        room = 900 - len("\n".join([*lines, link])) - 40
+        shown = 0
+        for reason in review["reasons"][:4]:
+            line = "• " + html.escape(reason["message"])
+            if len(line) + 1 > room:
+                break
+            lines.append(line)
+            room -= len(line) + 1
+            shown += 1
+        if review["reason_count"] > shown:
+            lines.append(f"{review['reason_count'] - shown} more in Studio")
+    lines.append(link)
     return "\n".join(lines)[:900], preview_url
 
 

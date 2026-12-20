@@ -191,6 +191,13 @@ def unsupported_claim_numbers(text, supports):
     return sorted(numeric_facts(text) - supported)
 
 
+def cited_claim_gaps(sections, claims):
+    """Values a cited claim states but its quoted source text does not. Rewriting the script cannot fix these."""
+    cited = {cid for section in sections for cid in section.get("claim_ids") or []}
+    gaps = [unsupported_claim_numbers(claim["text"], claim.get("supports", [])) for claim in claims if claim["claim_id"] in cited]
+    return [values for values in gaps if values]
+
+
 def _strings(value, path):
     if isinstance(value, str):
         if value.strip():

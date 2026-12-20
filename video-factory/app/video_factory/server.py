@@ -59,7 +59,7 @@ from .claims import (
     validate_claim_ids, validate_sections, validate_script_claims, apply_text_rewrites,
     content_kind, script_claims,
 )
-from .stages.critic import build_final_text_report, claim_evidence, material_unsupported, plain_title, script_text_findings
+from .stages.critic import build_final_text_report, cited_claim_gaps, claim_evidence, material_unsupported, plain_title, script_text_findings
 from .stages.evidence import load_preview_receipts
 from .stages.qc import write_quality_report
 from .stages.mix import parse_loudnorm_record, write_mix_diagnostics, attach_mix_summary
@@ -83,6 +83,7 @@ from .stages.semantic import (
 )
 from .stages.spend import CorrectionSpend
 from .stages.chart_scale import stated_maximum
+from .stages.delivery import delivery_review
 from .stages.demonstration import attach_opening_demonstration, device_demo_frames
 from .stages.takes import NORMAL_WPS, PART_PAUSE_SECONDS, START_FACTOR, own_take_parts, pace_decision
 from .stages.precompute import precompute_shiki_tokens_for_sections, precompute_elk_layouts_for_sections
@@ -6485,6 +6486,16 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "min_corroboration": RESEARCH_MIN_CORROBORATION,
                     "required_network_policy": "public-pinned-v1" if RESEARCH_STRICT_FETCH else None,
                 })
+            evidence_claims = _verified_claims_for_job(job_dir) if claim_linkage == "tracked" else []
+            delivery = delivery_review(
+                timeline=timeline, av_review=av_review, alignment=alignment_report,
+                verification=_read_json(job_dir / "verification.json", default={}),
+                text_findings=script_text_findings(script_sections, evidence_claims) if evidence_claims else [],
+                claim_gaps=cited_claim_gaps(script_sections, evidence_claims),
+                seo_review=seo_review, claims_checked=bool(evidence_claims),
+                media_ok=media_verification["status"] == "pass" and quality_report["diagnostic_status"] != "fail",
+                pace_requested=requested_tts_speed not in (None, 1.0),
+                probe_expected=probe_expected)
             selected_size = selected_output.stat().st_size if selected_output.exists() else 0
             telemetry.finish_current_stage()
             telemetry.save()
@@ -6533,6 +6544,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                     "av_review_status": av_review["status"],
                     "speech_check_status": av_review["speech_check_status"],
                     "narration_review_status": av_review["narration"]["status"],
+                    "delivery_review": delivery,
                     "upload_qc_status": qc_record["status"],
                     "upload_eligible": qc_record["upload_eligible"],
                     "upload_qc_reason": qc_record["reason"],

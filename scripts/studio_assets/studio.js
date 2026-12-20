@@ -417,9 +417,16 @@ async function loadDefaults() {
   renderDefaults();
 }
 
+function jobState(job) {
+  if (job.status === "failed") return ["err", "failed"];
+  if (job.status !== "completed") return ["warn", job.status];
+  const review = job.delivery_review?.state;
+  return review === "needs_review" ? ["warn", "needs review"] : review === "ready" ? ["ok", "ready"] : ["ok", "completed"];
+}
+
 function filterRecentJobs(jobs, query) {
   const term = query.trim().toLowerCase();
-  return jobs.filter(job => [job.topic, job.job_id, job.status].some(value =>
+  return jobs.filter(job => [job.topic, job.job_id, job.status, jobState(job)[1]].some(value =>
     String(value || "").toLowerCase().includes(term)));
 }
 
@@ -437,9 +444,9 @@ function renderJobList() {
     const row = el("button", { type: "button", className: "job-item" });
     row.dataset.job = job.job_id;
     if (job.job_id === selectedJobId) row.setAttribute("aria-current", "true");
-    const state = job.status === "completed" ? "ok" : job.status === "failed" ? "err" : "warn";
+    const [state, stateLabel] = jobState(job);
     const info = el("span", { className: "row" });
-    info.append(el("span", { className: "badge " + state }, job.status),
+    info.append(el("span", { className: "badge " + state }, stateLabel),
                 el("span", { className: "subtitle" }, job.aspect_ratio === "9:16" ? "9:16 Short" : "16:9"));
     row.append(el("strong", null, job.topic || "(Untitled)"), info, el("span", { className: "job-id" }, job.job_id));
     row.onclick = () => selectJob(job.job_id);
@@ -520,9 +527,11 @@ async function selectJob(jobId, updateUrl = true) {
     job.av_review_status ? "AV review · " + job.av_review_status : "";
 
   const badges = document.getElementById("preview-badges");
-  badges.replaceChildren(el("span", {
-    className: "badge " + (job.status === "completed" ? "ok" : (job.status === "failed" ? "err" : "warn"))
-  }, job.status));
+  const [state, stateLabel] = jobState(job);
+  badges.replaceChildren(el("span", { className: "badge " + state }, stateLabel));
+  const reasons = job.delivery_review?.state === "needs_review" ? job.delivery_review.reasons : [];
+  document.getElementById("delivery-banner").classList.toggle("hidden", !reasons.length);
+  document.getElementById("delivery-reasons").replaceChildren(...reasons.map(reason => el("li", null, reason.message)));
   if (job.aspect_ratio === "9:16") {
     badges.appendChild(el("span", { className: "badge short" }, "9:16 Short"));
   }
