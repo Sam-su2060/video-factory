@@ -498,7 +498,9 @@ def build_prompt(
         "Disclose illustrative examples as hypothetical in spoken text; do not label real-world allegations "
         "illustrative to avoid evidence. Labels never waive evidence or semantic review. "
         "EVIDENCE FIRST: Link substantive factual assertions to applicable catalog claims. If none apply, "
-        "keep claim_ids empty and explicitly state the evidence gap; do not imply verification or observed results. "
+        "keep claim_ids empty and leave that fact out, or explain the general mechanism without figures. "
+        "Do not imply verification or observed results. The viewer never sees this research: never mention sources, claims, "
+        "data or measurements that were supplied, missing or unavailable to you, in narration, title, subtitle or labels. "
         "An empty catalog does not authorize invented facts, sources, commands or benchmarks. "
         "Grounding and honest disclosure take priority over storyboard, word-count and visual-density demands. "
     )

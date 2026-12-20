@@ -205,7 +205,7 @@ class VideoStyleServerTest(unittest.TestCase):
         schema, _ = json.JSONDecoder().raw_decode(prompt.split("Return ONLY valid JSON with schema: ", 1)[1])
         self.assertEqual("unknown", schema["sections"][0]["content_kind"])
         self.assertEqual([], schema["sections"][0]["claim_ids"])
-        for text in ("EVIDENCE FIRST", "COLD OPEN", "explicitly state the evidence gap",
+        for text in ("EVIDENCE FIRST", "COLD OPEN", "never mention sources, claims",
                      "non-executable pseudocode", "Never claim generated commands were executed",
                      "illustrative literals remain subject to numeric/evidence checks"):
             self.assertIn(text, prompt)

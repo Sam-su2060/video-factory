@@ -2,6 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import hashlib
 import hmac
+from itertools import zip_longest
 import json
 import math
 import os
@@ -59,7 +60,10 @@ from .claims import (
     validate_claim_ids, validate_sections, validate_script_claims, apply_text_rewrites,
     content_kind, script_claims,
 )
-from .stages.critic import build_final_text_report, cited_claim_gaps, claim_evidence, material_unsupported, plain_title, script_text_findings
+from .stages.critic import (
+    RESEARCH_REMARK, build_final_text_report, cited_claim_gaps, claim_evidence, material_unsupported, plain_title,
+    research_remarks, script_text_findings,
+)
 from .stages.evidence import load_preview_receipts
 from .stages.qc import write_quality_report
 from .stages.mix import parse_loudnorm_record, write_mix_diagnostics, attach_mix_summary
@@ -523,6 +527,10 @@ DEFAULT_RESEARCH_PREFERRED = [
     "artificialanalysis.ai", "lmarena.ai", "redwoodresearch.org", "wiz.io",
     "cisa.gov", "nvd.nist.gov",
     "modelcontextprotocol.io", "langchain.com",
+    # Official makers, standards bodies and references for everyday topics
+    "apple.com", "support.google.com", "android.com", "samsung.com", "intel.com", "qualcomm.com",
+    "wi-fi.org", "bluetooth.com", "usb.org", "ieee.org", "batteryuniversity.com", "emvco.com", "visa.com", "mastercard.com",
+    "gov", "ncsc.gov.uk", "nhs.uk", "who.int", "nature.com",
     # Ranking only: hosting-platform authority requires a curated project,
     # immutable revision, selected raw path and controlled plain-text acquisition.
     "github.com", "raw.githubusercontent.com", "gitlab.com",
@@ -534,20 +542,25 @@ RESEARCH_SOURCE_OWNERS = dict(DEFAULT_SOURCE_OWNERS)
 DEFAULT_RESEARCH_EXCLUDE = [
     "w3schools.com", "tutorialspoint.com", "javatpoint.com", "geeksforgeeks.org",
     "pinterest.com", "quora.com",
+    # Personal posts are not evidence. One explainer was given five Facebook posts as its sources.
+    "facebook.com", "instagram.com", "threads.net", "threads.com", "tiktok.com", "x.com", "twitter.com",
+    "linkedin.com", "reddit.com", "youtube.com", "youtu.be",
 ]
 RESEARCH_EXCLUDE_DOMAINS = _domains_from_env("VIDEO_FACTORY_RESEARCH_EXCLUDE", DEFAULT_RESEARCH_EXCLUDE)
 RESEARCH_MAX_RESULTS = int(os.environ.get("VIDEO_FACTORY_RESEARCH_MAX_RESULTS", "6"))
-RESEARCH_MAX_EXTRACT = int(os.environ.get("VIDEO_FACTORY_RESEARCH_MAX_EXTRACT", "5"))
+RESEARCH_MAX_EXTRACT = int(os.environ.get("VIDEO_FACTORY_RESEARCH_MAX_EXTRACT", "8"))
 # 0 = no recency filter; otherwise restrict search to the last N days (fresh material).
 RESEARCH_RECENCY_DAYS = int(os.environ.get("VIDEO_FACTORY_RESEARCH_RECENCY_DAYS", "0"))
 # Secondary claims need known independent owners and distinct document snapshots.
 RESEARCH_MIN_CORROBORATION = int(os.environ.get("VIDEO_FACTORY_RESEARCH_MIN_CORROBORATION", "2"))
+# One publisher should not supply most of the evidence.
+RESEARCH_MAX_PER_OWNER = 3
 RESEARCH_TIMEOUT = float(os.environ.get("VIDEO_FACTORY_RESEARCH_TIMEOUT", "30"))
 RESEARCH_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 RESEARCH_STRICT_FETCH = os.environ.get("VIDEO_FACTORY_RESEARCH_STRICT_FETCH", "false").lower() in ("true", "1", "yes")
 RESEARCH_SOURCE_FETCH_TIMEOUT = 35
 # Cap per-source text fed to the distiller so the prompt stays bounded.
-RESEARCH_DOC_CHARS = int(os.environ.get("VIDEO_FACTORY_RESEARCH_DOC_CHARS", "4000"))
+RESEARCH_DOC_CHARS = int(os.environ.get("VIDEO_FACTORY_RESEARCH_DOC_CHARS", "6000"))
 OPENAI_TTS_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
 OPENAI_TTS_MODEL = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_MODEL", "tts-1")
 OPENAI_TTS_VOICE = os.environ.get("VIDEO_FACTORY_OPENAI_TTS_VOICE", "alloy")
@@ -3408,7 +3421,8 @@ def _tavily_search(query: str, *, max_results: int, include_domains: list[str], 
         payload["include_domains"] = include_domains
     if RESEARCH_EXCLUDE_DOMAINS:
         payload["exclude_domains"] = RESEARCH_EXCLUDE_DOMAINS
-    if recency_days > 0:
+    if 0 < recency_days <= 90:
+        # News mode hides the reference pages that explainers need, so it is only for recent events.
         payload["topic"] = "news"
         payload["days"] = recency_days
     data = _research_post_json(TAVILY_SEARCH_URL, payload, headers={}, timeout=RESEARCH_TIMEOUT)
@@ -3427,6 +3441,16 @@ def _tavily_search(query: str, *, max_results: int, include_domains: list[str], 
             }
         )
     return results
+
+
+def _page_prose(text: str) -> str:
+    """Drop menu lines, which are only links or images, so the length limit keeps the article. Table rows stay."""
+    kept = []
+    for line in text.splitlines():
+        plain = re.sub(r"!?\[[^\[\]]*\]\([^)]*\)", " ", re.sub(r"!\[[^\[\]]*\]\([^)]*\)", " ", line))
+        if line.lstrip().startswith("|") or plain == line or len(re.findall(r"[^\W\d_]", plain)) >= 20:
+            kept.append(line)
+    return "\n".join(kept)
 
 
 def extract_source_text(url: str) -> str:
@@ -3485,7 +3509,7 @@ def _distill_research(
     """
     corpus = "\n\n".join(
         json.dumps({"source_id": d["source_id"], "title": d.get("title", ""),
-                    "url": d["url"], "text": d["text"],
+                    "url": d["url"], "tier": d.get("tier"), "text": d["text"],
                     "repository_publication": d.get("repository_publication")}, ensure_ascii=True)
         for d in documents
     )
@@ -3507,6 +3531,8 @@ def _distill_research(
         "not an individual's statement or current support status. Never infer 'latest' from an approved revision. "
         "Prefer claims supported by more than one source, and prefer primary/official "
         "documentation over secondary commentary. "
+        "One source is enough when its tier is primary. A fact found only in a single secondary source is discarded, "
+        "so look for the same fact from a second publisher and cite both. "
         "Return ONLY valid JSON: "
         "{\"claims\":[{\"text\":\"one concise factual sentence\",\"supports\":["
         "{\"source_id\":\"src_...\",\"excerpt\":\"exact text from that source\"}]}]}."
@@ -3622,28 +3648,35 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
                     queries.append(cleaned_q)
                 if len(queries) >= 4:
                     break
-        results = []
-        seen_urls: set[str] = set()
-        succeeded_queries = 0
-        for q_text in queries:
+        # The topic searches the open web. The director's focused queries go to known publishers.
+        searches = [(text, domains) for text in queries]
+        if not domains:
+            known = sorted({d for d in (*RESEARCH_SOURCE_OWNERS, *RESEARCH_PREFERRED_DOMAINS) if "." in d})[:300]
+            searches = [(query, domains), *((text, known) for text in queries[1:] or queries)]
+        batches = []
+        for q_text, limit_to in searches:
             try:
-                batch = search_sources(q_text, max_results=RESEARCH_MAX_RESULTS, include_domains=domains, recency_days=days)
-                if not isinstance(batch, list):
-                    continue
-                succeeded_queries += 1
-                for item in batch:
-                    if not isinstance(item, dict):
-                        continue
-                    raw_url = str(item.get("url") or "").strip()
-                    if raw_url and raw_url not in seen_urls:
-                        seen_urls.add(raw_url)
-                        results.append(item)
+                batch = search_sources(q_text, max_results=RESEARCH_MAX_RESULTS, include_domains=limit_to, recency_days=days)
+                if isinstance(batch, list):
+                    batches.append([item for item in batch if isinstance(item, dict)])
             except Exception:
                 continue
-        if succeeded_queries == 0:
+        if not batches:
             return finish([], {}, ["search_failed"])
+        # Take the best result of every search before the second best of any.
+        results = []
+        seen_urls: set[str] = set()
+        for item in (item for rank in zip_longest(*batches) for item in rank if item):
+            page = re.sub(r"^https?://", "", str(item.get("url") or "").strip()).rstrip("/")
+            # Regional copies and revisions of one article share a site and a last path part.
+            host, _, path = page.partition("/")
+            article = ".".join(host.split(".")[-2:]) + "/" + re.sub(r"v\d+$", "", path.rsplit("/", 1)[-1])
+            keys = {page, article} if len(path.rsplit("/", 1)[-1]) >= 8 else {page}
+            if page and not keys & seen_urls:
+                seen_urls |= keys
+                results.append(item)
     eligible, errors = [], []
-    for item in results[:max(0, min(RESEARCH_MAX_RESULTS, 20))]:
+    for item in results[:40]:
         if not isinstance(item, dict):
             continue
         try:
@@ -3657,10 +3690,26 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
             errors.append("excluded_source")
             continue
         eligible.append({**item, "url": url, "final_url": final})
-    ordered = sorted(eligible, key=lambda item: 0 if _domain_matches(item["final_url"] or item["url"], RESEARCH_PREFERRED_DOMAINS) else 1)
+    def publisher(item):
+        page = item["final_url"] or item["url"]
+        return next((RESEARCH_SOURCE_OWNERS[d] for d in sorted(RESEARCH_SOURCE_OWNERS, key=len, reverse=True)
+                     if _domain_matches(page, [d])), "")
+
+    def rank(item):
+        return 0 if _domain_matches(item["final_url"] or item["url"], RESEARCH_PREFERRED_DOMAINS) else 1 if publisher(item) else 2
+
+    ordered, overflow, per_owner = [], [], {}
+    for item in sorted(eligible, key=rank):
+        owner = publisher(item)
+        per_owner[owner] = per_owner.get(owner, 0) + 1
+        (overflow if owner and per_owner[owner] > RESEARCH_MAX_PER_OWNER else ordered).append(item)
+    limit = max(0, min(RESEARCH_MAX_EXTRACT, 20))
     documents: list[dict[str, Any]] = []
     seen = set()
-    for item in ordered[:max(0, min(RESEARCH_MAX_EXTRACT, 20))]:
+    # Try spare pages when one cannot be read, within a fixed number of attempts.
+    for item in (ordered + overflow)[:limit + limit // 2]:
+        if len(documents) >= limit:
+            break
         text = item.get("raw_content")
         method = "tavily_raw_content"
         if RESEARCH_STRICT_FETCH:
@@ -3681,6 +3730,11 @@ def gather_research(topic: str, openai_api_key: str, *, allowlist: Optional[list
             except Exception:
                 errors.append("source_extraction_failed")
                 continue
+        if method != "public_http_text":
+            text = _page_prose(text) or text
+        if "just a moment..." in text[:300].casefold():
+            errors.append("source_extraction_failed")  # A bot check, not the article.
+            continue
         try:
             document = make_source_document(item, text, retrieval_method=method, retrieved_at=_utc_now(),
                                             preferred_domains=RESEARCH_PREFERRED_DOMAINS,
@@ -4470,6 +4524,10 @@ def _run_gate1_verification_loop(
     evidence_claims = evidence_claims or []
     repaired_actions: list[str] = []
     meaning: dict[str, Any] = {"status": "", "findings": []}
+    subtitle = str(script_data.get("subtitle") or "")
+    if RESEARCH_REMARK.search(subtitle):
+        script_data["subtitle"] = " ".join(RESEARCH_REMARK.sub(" ", subtitle).split())
+        repaired_actions.append("removed_research_remark")
     if evidence_claims:
         evidence = claim_evidence(evidence_claims)
         # Titles are fixed without a paid call: drop the unsupported words, keep the rest.
@@ -4497,12 +4555,14 @@ def _run_gate1_verification_loop(
         meaning["findings"] = [f for f in meaning["findings"] if f["section"] not in changed or status != "reviewed"] + found
 
     def _text_findings(secs):
+        remarks = [{"section_index": i, "quote": quote, "reason": "viewers never see the research. Remove this remark"}
+                   for i, s in enumerate(secs) for quote in research_remarks(s)]
         if not evidence_claims:
-            return []
+            return remarks
         index = {str(s.get("id")): i for i, s in enumerate(secs)}
         # A quote that a repair removed is resolved even when the re-review was unavailable.
         copy = {sid: " ".join(json.dumps(secs[i], ensure_ascii=False).replace("==", "").split()).casefold() for sid, i in index.items()}
-        return script_text_findings(secs, evidence_claims) + [
+        return remarks + script_text_findings(secs, evidence_claims) + [
             {"section_index": index[f["section"]], "quote": f["quote"], "reason": f["reason"]}
             for f in meaning["findings"] if f["section"] in index
             and json.dumps(f["quote"], ensure_ascii=False)[1:-1].casefold() in copy[f["section"]]]

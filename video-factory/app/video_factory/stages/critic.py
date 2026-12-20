@@ -174,6 +174,20 @@ def material_unsupported(text, evidence):
     return sorted({*unmatched, *promises})
 
 
+# Remarks about the research itself, such as "no source claims were supplied". Viewers never see that research.
+_RESEARCH_NOUN = r"(?:sources?|claims?|evidence|measurements?|source material|research notes?)"
+RESEARCH_REMARK = re.compile(
+    r"[^.!?]*(?:\b" + _RESEARCH_NOUN + r"\b[^.!?]{0,40}\b(?:supplied|provided)\b|"
+    r"\b(?:supplied|provided)\s+(?:\w+\s+)?" + _RESEARCH_NOUN + r"\b|"
+    r"\b(?:sources?|evidence|claims?) here\b|\bclaim catalog\b)[^.!?]*[.!?]?", re.I)
+
+
+def research_remarks(section):
+    """Quotes from narration, title or points that talk about the research instead of the topic."""
+    texts = [section.get("text"), section.get("section_title"), *(section.get("key_points") or [])]
+    return [m[0].strip() for text in texts if isinstance(text, str) for m in RESEARCH_REMARK.finditer(text)]
+
+
 def plain_title(section, evidence):
     """Drop only the unsupported words. Otherwise use the section's own wording, never a new claim."""
     title = str(section.get("section_title") or "")
