@@ -17,7 +17,7 @@ from ..providers.tts import SpeechContractError, validate_prepared_spoken_sectio
 from .narration import duration_checks
 
 SCHEMA_VERSION = 1
-CHECKER_VERSION = "final-text-v5"
+CHECKER_VERSION = "final-text-v6"
 VISIBLE_FIELDS = ("section_title", "key_points", "code", "config_snippet", "command_list",
                   "table_headers", "table_rows", "comparison_items", "diagram_nodes", "diagram_edges", "beats", "logo_row",
                   "benchmark_chart", "leaderboard_items", "metric_cards", "editorial_clipping",
@@ -126,6 +126,65 @@ def numeric_facts(text):
     return set(numeric_tokens(text, bind_context=True)) | _model_versions(text)
 
 
+# A zero elsewhere in a release cannot substantiate a zero-latency promise.
+PROMISE_RE = re.compile(r"\b(?:(?:no|zero|0)\s*[- ]?(?:delay|lag|latency)|(?:delay|lag|latency)[- ]free|"
+                        r"guaranteed|unlimited|always private)\b", re.I)
+
+
+def claim_evidence(claims):
+    """Facts stated by validated claims or the exact excerpts they cite."""
+    texts = [text for claim in claims for text in
+             (claim["text"], *(support["excerpt"] for support in claim.get("supports", [])))]
+    return {token for text in texts for token in numeric_facts(text)}, " ".join(texts).casefold()
+
+
+def material_unsupported(text, evidence):
+    """Values worth a rewrite. Bare counts up to twelve ("four steps", "zero-day") are prose, not claims."""
+    facts, source = evidence
+    unmatched = []
+    for token in numeric_facts(text) - facts:
+        count = re.fullmatch(r"(\d+)(?: (.+))?", token)
+        if not count or int(count[1]) > 12 or count[2] in UNITS.values():
+            unmatched.append(token)
+    promises = [m[0] for m in PROMISE_RE.finditer(text) if m[0].casefold() not in source]
+    return sorted({*unmatched, *promises})
+
+
+def plain_title(section, evidence):
+    """Drop only the unsupported words. Otherwise use the section's own wording, never a new claim."""
+    title = str(section.get("section_title") or "")
+    values = {w for v in material_unsupported(title, evidence) for w in v.casefold().split()}
+    kept = " ".join(w for w in title.split() if not material_unsupported(w.strip("="), evidence)
+                    and w.strip("=").casefold() not in values)
+    if kept.count("==") % 2:
+        kept = kept.replace("==", "")
+    for text in (kept, *(str(p) for p in section.get("key_points") or [])):
+        if 2 <= len(text.split()) and len(text) <= 60 and not material_unsupported(text, evidence):
+            return text
+    return ""
+
+
+def script_text_findings(sections, claims):
+    """Unsupported values in narrated or visible copy, checked against every claim the writer had.
+
+    A value linked to the wrong claim stays with the strict final report, since
+    repairs cannot change claim links. Code payloads are examples, not assertions.
+    """
+    evidence = claim_evidence(claims)
+    findings = []
+    for index, section in enumerate(sections):
+        if content_kind(section) == "illustrative" and EXAMPLE_CUE.search(str(section.get("text") or "")):
+            continue
+        for key in ("text", *VISIBLE_FIELDS):
+            if key in {"code", "config_snippet", "command_list", "beats", "source_citation"}:
+                continue
+            for path, text in _strings(section.get(key), key):
+                values = material_unsupported(text, evidence)
+                if values:
+                    findings.append({"section_index": index, "path": path, "values": values})
+    return findings
+
+
 def unsupported_claim_numbers(text, supports):
     """Numbers, including model versions, must occur in the actual cited excerpts."""
     supported = {token for support in supports for token in numeric_facts(support["excerpt"])}
@@ -186,12 +245,13 @@ def build_final_text_report(
         catalog, linkage = [], "invalid"
         check("claim_references", "script", "fail")
     by_id = {claim["claim_id"]: claim for claim in catalog}
+    evidence_by_id = {claim.get("claim_id"): claim for claim in verified_claims}
     selected = list(dict.fromkeys(cid for section in script["sections"] for cid in section.get("claim_ids", [])
                                  if cid in by_id)) if linkage == "tracked" else []
 
     def surface(path, text, ids, kind):
         literal_payload = bool(re.search(r"\.(?:code|config_snippet|command_list)(?:\[|$)", path))
-        allowed = {token for cid in ids if cid in by_id for token in numeric_facts(by_id[cid]["text"])}
+        allowed, _ = claim_evidence([evidence_by_id[cid] for cid in ids if cid in by_id])
         numbers = numeric_tokens(text)
         unmatched = sorted(numeric_facts(text) - allowed)
         numeric_status = "fail" if unmatched else "pass" if numbers else "not_run"

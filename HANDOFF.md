@@ -2,7 +2,7 @@
 
 ## Current Focus
 
-- **2026-12-20 — [Verified corrections plan](docs/superpowers/plans/2026-12-20-verified-corrections.md) (`td-adb3e4`).** Planned, not implemented. Root causes for `job_363183b0` are confirmed by replay. Main gap: Gate 1 can repair scripts but never runs the text checks, and research drops claims after the eighth. Three operator decisions are open: semantic review budget, speed 1.0 as normal pace, and render-then-hold. Next: step 1 after approval. No code, job or runtime change.
+- **2026-12-20 — [Verified corrections](docs/superpowers/plans/2026-12-20-verified-corrections.md) (`td-adb3e4`, `td-e013fd`).** Operator approved the meaning review with a $0.10 limit per video, speed 1.0 as normal pace, and rendering failed repairs as “Needs review”. Step 1 is implemented locally: up to 16 claims reach the writer, Gate 1 repairs unsupported text and meaning, and unsupported titles and metadata return to plain wording. Next: step 2, misread numbers. Not deployed. Deployment also needs the updated `video-factory.service`. The paid pilot needs separate approval.
 
 - **2026-12-20 — [Post-deployment audit of `job_363183b0`](VIDEO_FACTORY_HANDOFF.md) (`td-ba5bd6`, execution 140).** The director validated and all 374 words aligned. The opening used generic workflow labels, the thumbnail missed the camera demonstration and “Zero-Delay” survived failed text checks. Keep publication on hold. Three recognizers returned 50 for the scripted 15 near 1:48. Investigate the opening, chart scale, source checks and speech review before another pilot. No job or runtime changes.
 

@@ -13,7 +13,7 @@ import re
 import stat
 
 from .state import atomic_write_json, digest
-from .claims import compact_claim_catalog, validate_script_claims
+from .claims import compact_claim_catalog, script_claims, validate_script_claims
 from .stages.research import validated_claims
 from .stages.critic import CHECKER_VERSION, build_final_text_report
 from .stages.narration import narration_policy
@@ -143,7 +143,7 @@ def _assess(root, record, metadata, video_path=None):
     policy = profile["research_policy"]
     if record.get("research_policy") != policy:
         raise UploadQCError("research_policy_not_qualified")
-    claims = validated_claims(data["research.json"], **policy)[:8]
+    claims = script_claims(validated_claims(data["research.json"], **policy), data["script.json"])
     if not claims:
         raise UploadQCError("research_not_verified")
     catalog, linkage = validate_script_claims(data["script.json"], compact_claim_catalog(claims))

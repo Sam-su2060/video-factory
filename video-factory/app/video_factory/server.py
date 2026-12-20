@@ -57,9 +57,9 @@ from .stages.decision_engine import (
 from .claims import (
     CLAIM_SCHEMA_VERSION, ClaimReferenceError, INTERNAL_REFERENCE_RE, compact_claim_catalog,
     validate_claim_ids, validate_sections, validate_script_claims, apply_text_rewrites,
-    content_kind,
+    content_kind, script_claims,
 )
-from .stages.critic import build_final_text_report
+from .stages.critic import build_final_text_report, claim_evidence, material_unsupported, plain_title, script_text_findings
 from .stages.evidence import load_preview_receipts
 from .stages.qc import write_quality_report
 from .stages.mix import parse_loudnorm_record, write_mix_diagnostics, attach_mix_summary
@@ -78,7 +78,10 @@ from .stages.semantic import (
     MAX_OUTPUT_TOKENS as SEMANTIC_MAX_OUTPUT_TOKENS, TIMEOUT_SECONDS as SEMANTIC_TIMEOUT_SECONDS,
     SemanticReviewError, prepare_semantic_packet, prepare_semantic_plan, parse_semantic_response,
     validate_semantic_response, validate_semantic_plan_responses, attach_semantic_review,
+    MEANING_PROMPT_VERSION, MEANING_SYSTEM_PROMPT, MEANING_MAX_OUTPUT_TOKENS,
+    prepare_meaning_packet, validate_meaning_response,
 )
+from .stages.spend import CorrectionSpend
 from .stages.precompute import precompute_shiki_tokens_for_sections, precompute_elk_layouts_for_sections
 from .stages.terminal_capture import attach_terminal_recordings_for_sections
 from .stages.feature_showcase import SHOWCASE_PRESET, build_showcase_script
@@ -4124,11 +4127,73 @@ def _verified_claims_for_job(job_dir: Path) -> list[dict]:
                                source_owners=RESEARCH_SOURCE_OWNERS,
                                min_corroboration=RESEARCH_MIN_CORROBORATION,
                                required_network_policy="public-pinned-v1" if RESEARCH_STRICT_FETCH else None)
-    return claims[:8]
+    return script_claims(claims, _read_json(job_dir / "script.json", default={}),
+                         normalize_key_points(_read_json(job_dir / "request.json", default={}).get("key_points")))
 
 
 def _claim_catalog_for_job(job_dir: Path) -> list[dict[str, str]]:
     return compact_claim_catalog(_verified_claims_for_job(job_dir))
+
+
+def _correction_spend(job_dir: Path) -> CorrectionSpend:
+    return CorrectionSpend(job_dir, os.environ.get("VIDEO_FACTORY_CORRECTION_BUDGET_USD", "0"),
+                           os.environ.get("VIDEO_FACTORY_REWRITE_MODEL_PRICES", "{}"))
+
+
+def _review_meaning(sections, claims, spend, api_key, *, stage) -> tuple[str, list[dict[str, str]]]:
+    """One paid review of script meaning. Returns (status, findings) and never blocks a job."""
+    if spend is None or not spend.enabled or not api_key:
+        return "not_enabled", []
+    try:
+        packet = prepare_meaning_packet(sections, claims)
+        prompt = json.dumps(packet, ensure_ascii=True)
+        call = spend.reserve("meaning_review", SEMANTIC_CRITIC_MODEL, MEANING_SYSTEM_PROMPT + prompt, MEANING_MAX_OUTPUT_TOKENS)
+        if call is None:
+            return spend.denial, []
+        client = make_openrouter_client(api_key).with_options(max_retries=0, timeout=SEMANTIC_TIMEOUT_SECONDS)
+        result = _create_openrouter_completion(
+            client, model=SEMANTIC_CRITIC_MODEL, response_format={"type": "json_object"},
+            messages=[{"role": "system", "content": MEANING_SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
+            max_tokens=MEANING_MAX_OUTPUT_TOKENS, temperature=0, timeout=SEMANTIC_TIMEOUT_SECONDS,
+            reasoning_effort="low",
+        )
+        spend.settle(call, result)
+        _record_active_llm_call(stage=stage, provider="openrouter", model=SEMANTIC_CRITIC_MODEL,
+                                response=result, prompt_text=prompt)
+        if len(result.choices) != 1 or result.choices[0].finish_reason != "stop":
+            return "incomplete_or_refused_response", []
+        return "reviewed", validate_meaning_response(parse_semantic_response(result.choices[0].message.content), packet)
+    except SemanticReviewError as exc:
+        return str(exc), []
+    except Exception:
+        return "review_provider_failure", []  # Exceptions may hold request text or credentials.
+
+
+def _ground_seo_copy(seo, script, topic, duration_minutes, claims, spend, api_key):
+    """Replace unsupported AI-written metadata with the plain version built from the checked script."""
+    if seo.get("seo_source") != "llm" or not claims:
+        return seo, {"status": "not_needed", "reverted": []}
+    plain = ground_thumbnail_copy(_build_seo_metadata(script, topic, duration_minutes), script)
+    evidence = claim_evidence(claims)
+    fields = {}
+    for key in ("youtube_title", "youtube_description", "pinned_comment", "youtube_tags", "thumbnail_text", "thumbnail_banner"):
+        value = seo.get(key)
+        # Chapter times and hashtags are appended by code, not asserted by the writer.
+        copy = ", ".join(map(str, value)) if isinstance(value, list) else re.split(r"\n+Chapters\n|\n+#", str(value or ""))[0]
+        if copy.strip():
+            fields[key] = copy
+    rejected = {key: "unsupported_value" for key, copy in fields.items() if material_unsupported(copy, evidence)}
+    status, findings = _review_meaning(
+        [{"id": key, "content_kind": "factual", "text": copy} for key, copy in fields.items() if key not in rejected],
+        claims, spend, api_key, stage="text_checks")
+    rejected.update({f["section"]: f["reason"] for f in findings})
+    result = dict(seo)
+    for key in rejected:
+        if plain.get(key):
+            result[key] = plain[key]
+        else:
+            result.pop(key, None)
+    return result, {"status": status, "reverted": [{"field": k, "reason": v} for k, v in rejected.items()]}
 
 
 def _run_semantic_review(job_dir, script, prepared_tts, claims, report, composition, seo, api_key):
@@ -4306,6 +4371,28 @@ def _style_playbook_db_path(job_dir: Optional[Path] = None) -> Optional[Path]:
     return None
 
 
+def _ground_video_title(script_data, topic, evidence, findings, actions) -> None:
+    """Replace an unsupported video title or subtitle with plain wording."""
+    title, subtitle = str(script_data.get("title") or ""), str(script_data.get("subtitle") or "")
+    quotes = [f["quote"].casefold() for f in findings]
+
+    def supported(text):
+        return (not material_unsupported(text, evidence)
+                and not any(q in " ".join(text.split()).casefold() for q in quotes))
+
+    if title and not supported(title):
+        for option in (plain_title({"section_title": title}, evidence), str(topic or "").strip()):
+            if option and len(option) <= 90 and supported(option):
+                script_data["title"] = option
+                actions.append("plain_video_title")
+                break
+        else:
+            actions.append("video_title_needs_review")
+    if subtitle and not supported(subtitle):
+        script_data["subtitle"] = ""
+        actions.append("removed_unsupported_subtitle")
+
+
 def _run_gate1_verification_loop(
     job_id: str,
     job_dir: Path,
@@ -4326,9 +4413,53 @@ def _run_gate1_verification_loop(
     run_ssr: bool,
     aspect_ratio: str = "16:9",
     words_per_second: Optional[float] = None,
+    evidence_claims: Optional[list[dict[str, Any]]] = None,
+    spend: Optional[CorrectionSpend] = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run Gate 1 pre-TTS verification with bounded deterministic/LLM repair and lesson recording."""
     current_sections = list(script_sections)
+    evidence_claims = evidence_claims or []
+    repaired_actions: list[str] = []
+    meaning: dict[str, Any] = {"status": "", "findings": []}
+    if evidence_claims:
+        evidence = claim_evidence(evidence_claims)
+        # Titles are fixed without a paid call: drop the unsupported words, keep the rest.
+        for finding in script_text_findings(current_sections, evidence_claims):
+            if finding["path"] == "section_title":
+                index = finding["section_index"]
+                current_sections[index] = {**current_sections[index], "section_title":
+                                           plain_title(current_sections[index], evidence) or f"Part {index + 1}"}
+                repaired_actions.append(f"plain_title:{current_sections[index].get('id', index)}")
+        _ground_video_title(script_data, topic, evidence, [], repaired_actions)
+
+    def _review(secs, *, include_title):
+        """Review the given sections and keep earlier findings for the others."""
+        changed = {str(s.get("id")) for s in secs}
+        packet = list(secs)
+        if include_title:
+            packet.insert(0, {"id": "video_title", "content_kind": "factual", "section_title": script_data.get("title", topic),
+                              "text": script_data.get("subtitle", "")})
+        status, found = _review_meaning(packet, evidence_claims, spend, openai_api_key, stage="verify")
+        if include_title:
+            _ground_video_title(script_data, topic, claim_evidence(evidence_claims),
+                                [f for f in found if f["section"] == "video_title"], repaired_actions)
+            found = [f for f in found if f["section"] != "video_title"]
+        meaning["status"] = status
+        meaning["findings"] = [f for f in meaning["findings"] if f["section"] not in changed or status != "reviewed"] + found
+
+    def _text_findings(secs):
+        if not evidence_claims:
+            return []
+        index = {str(s.get("id")): i for i, s in enumerate(secs)}
+        # A quote that a repair removed is resolved even when the re-review was unavailable.
+        copy = {sid: " ".join(json.dumps(secs[i], ensure_ascii=False).replace("==", "").split()).casefold() for sid, i in index.items()}
+        return script_text_findings(secs, evidence_claims) + [
+            {"section_index": index[f["section"]], "quote": f["quote"], "reason": f["reason"]}
+            for f in meaning["findings"] if f["section"] in index
+            and json.dumps(f["quote"], ensure_ascii=False)[1:-1].casefold() in copy[f["section"]]]
+
+    if evidence_claims:
+        _review(current_sections, include_title=True)
     target_seconds = _target_narration_seconds(duration_minutes)
     wps = words_per_second or effective_narration_wps()
 
@@ -4365,6 +4496,7 @@ def _run_gate1_verification_loop(
             topic=topic,
             run_ssr=allow_ssr,
             remotion_dir=REMOTION_DIR,
+            text_findings=_text_findings(secs),
         )
         return prep, sheet, rep
 
@@ -4382,7 +4514,6 @@ def _run_gate1_verification_loop(
             "anomaly_codes": [a["code"] for a in initial_report["anomalies"]],
         }
     ]
-    repaired_actions: list[str] = []
 
     for retry_idx in range(1, VERIFIER_MAX_RETRIES + 1):
         if current_report["code_defects"] or current_report["error_count"] == 0:
@@ -4434,6 +4565,12 @@ def _run_gate1_verification_loop(
                 except Exception:
                     candidates = []
                 for repair_client, repair_model, repair_provider in candidates:
+                    call = None
+                    if spend is not None and spend.enabled:
+                        call = spend.reserve("script_repair", repair_model, repair_prompt, MAX_REPAIR_OUTPUT_TOKENS)
+                        if call is None:
+                            repaired_actions.append(f"repair_not_run:{spend.denial}")
+                            break
                     try:
                         resp = _create_openrouter_completion(
                             repair_client,
@@ -4442,8 +4579,11 @@ def _run_gate1_verification_loop(
                             messages=[{"role": "user", "content": repair_prompt}],
                             max_tokens=MAX_REPAIR_OUTPUT_TOKENS,
                             timeout=REWRITE_TIMEOUT_SECONDS,
-                            reasoning_effort=effective_reasoning_effort,
+                            # Reasoning shares the output limit. High effort left no room for the reply.
+                            reasoning_effort=OPENROUTER_POLISH_REASONING_EFFORT,
                         )
+                        if call is not None:
+                            spend.settle(call, resp)
                         _record_active_llm_call(
                             stage="verify",
                             provider=repair_provider,
@@ -4474,6 +4614,8 @@ def _run_gate1_verification_loop(
                             current_sections = updated_secs
                             repaired_actions.extend(f"llm_repaired:{sid}" for sid in repaired_ids)
                             sections_changed = True
+                            if evidence_claims:
+                                _review([s for s in current_sections if s.get("id") in repaired_ids], include_title=False)
                         if rejected:
                             repaired_actions.extend(f"rejected:{r}" for r in rejected[:4])
                         break
@@ -4497,6 +4639,7 @@ def _run_gate1_verification_loop(
                 topic=topic,
                 run_ssr=run_ssr,
                 remotion_dir=REMOTION_DIR,
+                text_findings=_text_findings(current_sections),
             )
         attempts.append({
             "attempt": retry_idx,
@@ -4527,6 +4670,8 @@ def _run_gate1_verification_loop(
         "initial_anomalies": initial_report["anomalies"],
         "code_defects": current_report["code_defects"],
         "final_report": current_report,
+        "meaning_review": {"version": MEANING_PROMPT_VERSION, "status": meaning["status"] or "no_claims"},
+        "correction_spend_usd": str(spend.total) if spend is not None else "0",
     }
     return current_sections, verification_artifact
 
@@ -5076,6 +5221,8 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                         telemetry=telemetry,
                         run_ssr=VERIFIER_SSR_ENABLED and not _is_mock_callable(run_command),
                         aspect_ratio=requested_aspect_ratio,
+                        evidence_claims=_verified_claims_for_job(job_dir),
+                        spend=_correction_spend(job_dir),
                     )
                     script_data["sections"] = script_sections
                     verification_artifact["lessons_applied_count"] = len(script_lessons)
@@ -5905,6 +6052,11 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
             seo_metadata = build_seo_metadata(
                 composition_data, topic, duration_minutes, **seo_kwargs,
             )
+            seo_metadata, seo_review = _ground_seo_copy(
+                seo_metadata, composition_data, topic, duration_minutes,
+                _verified_claims_for_job(job_dir) if claim_linkage == "tracked" else [],
+                _correction_spend(job_dir), openai_api_key)
+            update_status(job_dir, extra={"seo_copy_check": seo_review})
             # Attribute the grounding sources in the description (credibility + reach).
             research_data = _read_json(job_dir / "research.json", default={})
             research_sources = cited_source_urls(research_data, preferred_domains=RESEARCH_PREFERRED_DOMAINS,

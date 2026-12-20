@@ -18,7 +18,7 @@ import shutil
 import subprocess
 from typing import Any, Optional
 
-from ..claims import ClaimReferenceError, compact_claim_catalog, content_kind, validate_claim_ids
+from ..claims import ClaimReferenceError, INTERNAL_REFERENCE_RE, compact_claim_catalog, content_kind, validate_claim_ids
 from .beats import (
     _compute_diagram_beat_targets,
     _score_beats_against_items,
@@ -548,6 +548,7 @@ def verify_pre_tts_plan(
     run_ssr: bool = False,
     remotion_dir: Optional[Path] = None,
     ssr_timeout: int = 20,
+    text_findings: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Run deterministic Gate 1 checks (+ optional Node SSR focus-reactivity check) on pre-TTS artifacts."""
     anomalies: list[dict[str, Any]] = []
@@ -1204,6 +1205,15 @@ def verify_pre_tts_plan(
                 scene_type="ssr",
             )
 
+    for finding in text_findings or []:
+        idx = finding["section_index"]
+        if "values" in finding:
+            code, message = "unsupported_text", f"{finding['path']} states {finding['values'][:6]} without support in the claim catalog"
+        else:
+            code, message = "unsupported_meaning", f"\"{finding['quote']}\" is not supported: {finding['reason']}"
+        add_anomaly(code, "content_fixable", "error", message, section_index=idx,
+                    section_id=str(sections[idx].get("id") or f"section_{idx + 1}"))
+
     error_count = sum(1 for a in anomalies if a["severity"] == "error")
     warning_count = sum(1 for a in anomalies if a["severity"] == "warning")
     counts_by_owner = {
@@ -1459,8 +1469,10 @@ def build_section_repair_prompt(
         "5. For placeholder_or_banned_prose: remove banned marketing buzzwords and replace placeholder diagram labels ('Node A', 'Service 1') or generic commands ('monitoring-tool').\n"
         "6. For duration_budget_drift: expand or trim narration word counts cleanly to match the target duration.\n"
         "7. PRESERVE NARRATION LENGTH: Unless fixing duration_budget_drift, keep each repaired section's 'text' within +-25% of its original_word_count (never collapse a full section down to a single short sentence when tightening visual card text).\n"
+        "8. For unsupported_text: use the catalog's value or describe the point without that value. Never substitute another number, price, version or guarantee.\n"
+        "9. For unsupported_meaning: correct the statement to match the catalog. If the catalog does not cover it, remove the assertion or say plainly that it is not documented. Fix matching on-screen copy too. A repaired 'section_title' is 2-5 words.\n"
         f"CLAIM CATALOG: {json.dumps(catalog, ensure_ascii=True)}\n"
-        "Return ONLY valid JSON: {\"sections\": [{\"id\": \"...\", \"text\": \"...\", ...repaired optional fields...}]}\n"
+        "Return ONLY valid JSON: {\"sections\": [{\"id\": \"...\", \"section_title\": \"...\", \"text\": \"...\", ...repaired optional fields...}]}\n"
         f"FAILING SECTIONS: {json.dumps(packets, ensure_ascii=True)}"
     )
     if len(prompt.encode("utf-8")) > MAX_REPAIR_INPUT_BYTES:
@@ -1527,6 +1539,9 @@ def apply_targeted_section_repairs(
 
         merged = deepcopy(sec)
         merged["text"] = " ".join(new_text.strip().split())
+        new_title = " ".join(str(cand.get("section_title") or "").split())
+        if new_title and len(new_title) <= 60 and not INTERNAL_REFERENCE_RE.search(new_title):
+            merged["section_title"] = new_title
         if isinstance(cand.get("key_points"), list) and all(isinstance(k, str) and k.strip() for k in cand["key_points"]):
             merged["key_points"] = [k.strip()[:120] for k in cand["key_points"][:4]]
         if isinstance(cand.get("comparison_items"), list) and len(cand["comparison_items"]) >= 2:

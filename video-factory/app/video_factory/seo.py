@@ -8,7 +8,7 @@ import textwrap
 from typing import Any, Optional
 
 from .constants import parse_description_footer
-from .stages.critic import numeric_facts, numeric_tokens
+from .stages.critic import PROMISE_RE, numeric_facts, numeric_tokens
 from .stages.thumbnail import (
     clean_trailing_connectors,
     derive_subject_thumbnail_hook,
@@ -235,9 +235,7 @@ def ground_thumbnail_copy(seo: dict[str, Any], composition: dict[str, Any]) -> d
     legacy_models = {m.casefold() for m in product.findall(title)} if "claim_catalog" not in composition else set()
 
     def supported(copy: str) -> bool:
-        # A zero elsewhere in a release cannot substantiate a zero-latency promise.
-        if re.search(r"\b(?:(?:no|zero|0)\s*[- ]?(?:delay|lag|latency)|(?:delay|lag|latency)[- ]free|"
-                     r"guaranteed|unlimited|always private)\b", copy, re.I):
+        if PROMISE_RE.search(copy):
             return False
         if legacy_models:
             copy = product.sub(lambda m: "" if m[0].casefold() in legacy_models else m[0], copy)

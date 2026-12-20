@@ -45,6 +45,14 @@ ANOMALY_LESSON_TEMPLATES: dict[str, tuple[str, str]] = {
         "content_fixable",
         "Avoid banned marketing buzzwords, placeholder diagram labels (Node A/B), and generic monitoring-tool/dashboard commands.",
     ),
+    "unsupported_text": (
+        "content_fixable",
+        "Use only prices, percentages, versions, counts and guarantees stated in the claim catalog, in titles and cards as well as narration.",
+    ),
+    "unsupported_meaning": (
+        "content_fixable",
+        "Check every statement about the product against the claim catalog. Say plainly when something is not documented.",
+    ),
     "insight_list_unfocused": (
         "plan_fixable",
         "Write 2-3 concise key_points per section and mention each point distinctly across sentences so sub-pills highlight sequentially.",

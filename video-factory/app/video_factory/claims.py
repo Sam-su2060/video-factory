@@ -6,6 +6,7 @@ CLAIM_SCHEMA_VERSION = 1
 CLAIM_ID_RE = re.compile(r"^claim_[0-9a-f]{24}$")
 INTERNAL_REFERENCE_RE = re.compile(r"(?:claim|src)_[0-9a-f]{24}")
 MAX_CLAIMS = 24
+SCRIPT_CLAIM_LIMIT = 16
 CONTENT_KINDS = {"factual", "explanatory", "illustrative", "unknown"}
 
 
@@ -42,6 +43,25 @@ def compact_claim_catalog(claims=None):
         seen.add(identifier)
         catalog.append({"claim_id": identifier, "text": text.strip()})
     return catalog
+
+
+def script_claims(claims, script=None, key_points=()):
+    """The validated claims a script may use. A saved script keeps the catalog it was written with."""
+    saved = script.get("claim_catalog") if isinstance(script, dict) else None
+    if isinstance(saved, list):
+        ids = {c.get("claim_id") for c in saved if isinstance(c, dict)}
+        kept = [claim for claim in claims if claim["claim_id"] in ids]
+        # Only a full selection counts: the current limit, or the first eight used by older jobs.
+        # Anything else is a damaged catalog and must fail the caller's stale check.
+        if len(kept) == min(len(claims), SCRIPT_CLAIM_LIMIT) or kept == claims[:8]:
+            return kept
+    if len(claims) <= SCRIPT_CLAIM_LIMIT:
+        return list(claims)
+    # Over the limit, keep what the requester asked about. Ties keep research order.
+    wanted = {w for point in key_points or () for w in re.findall(r"[a-z]{4,}", str(point).casefold())}
+    ranked = sorted(claims, key=lambda c: -len(wanted & set(re.findall(r"[a-z]{4,}", c["text"].casefold()))))
+    kept = {claim["claim_id"] for claim in ranked[:SCRIPT_CLAIM_LIMIT]}
+    return [claim for claim in claims if claim["claim_id"] in kept]
 
 
 def validate_claim_ids(value, claim_catalog=None):

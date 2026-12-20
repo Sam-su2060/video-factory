@@ -1,6 +1,6 @@
 # Correct known failures before the video is delivered
 
-20 December 2026 · Video Factory · td-adb3e4 · Planned, not implemented
+20 December 2026 · Video Factory · td-adb3e4, td-e013fd · Step 1 implemented locally, not deployed
 
 Follows the [generation reliability plan](2026-12-19-generation-reliability.md). Release `f84cf6a2f62f403cd8af90a2` detects most of the problems in `job_363183b0` and delivers the video anyway. This plan connects each check to a repair, then holds the job if the repair fails.
 
@@ -43,14 +43,23 @@ Each step starts with a failing test built from `job_363183b0`. Commit each veri
 
 ### 1. Give the writer all the evidence and repair unsupported text
 
-- [ ] Replace both `[:8]` cuts with one shared limit of 16, below the existing maximum of 24. Put claims that match the request's key points first. Keep saved jobs valid against the catalog they were written with.
-- [ ] In `critic.py`, accept a number that appears in the linked claim or its cited excerpt.
-- [ ] Run the text checks inside Gate 1. Turn each failure into a `content_fixable` anomaly naming the field, the unsupported value and the linked claims. The existing limit of two repair attempts stays.
-- [ ] Allow repairs to change `section_title`. Recheck the whole script after every repair.
-- [ ] If an unsupported title remains, replace it with a plain title built from that section's claim. Apply the same rule to every SEO field, chapters included. `ground_thumbnail_copy` already does this for thumbnails.
-- [ ] Run the semantic review on the script before synthesis and pass its findings to the same repair. Review the final text once more before rendering. **Needs decision 1.**
+- [x] Replace both `[:8]` cuts with one shared limit of 16, below the existing maximum of 24. Put claims that match the request's key points first. Keep saved jobs valid against the catalog they were written with.
+- [x] In `critic.py`, accept a number that appears in the linked claim or its cited excerpt.
+- [x] Run the text checks inside Gate 1. Turn each failure into a `content_fixable` anomaly naming the field, the unsupported value and the linked claims. The existing limit of two repair attempts stays.
+- [x] Allow repairs to change `section_title`. Recheck the whole script after every repair.
+- [x] If an unsupported title remains, replace it with a plain title built from that section's claim. Apply the same rule to every SEO field, chapters included. `ground_thumbnail_copy` already does this for thumbnails.
+- [x] Run the semantic review on the script before synthesis and pass its findings to the same repair. Review the final text once more before rendering.
 
 **Done when** the saved script fails Gate 1 on “Zero-Delay” and passes on 41 voices. With stubbed model replies, a repaired title passes, a refused repair gets the plain title, and the camera-control claim reaches the writer. The four unsupported versions in `job_b464e8b6` must still fail.
+
+**Result, 20 December.** The archived script fails only on “Zero-Delay”, which becomes “==Split-Screen== Help” without a paid call. “41 voices” passes and all 11 claims reach the writer. Differences from the plan:
+
+- Gate 1 reports only material values: prices, percentages, versions, units, counts above 12 and zero-delay promises. The raw check also flagged phrases such as “four steps” and “zero-day”. The strict final report is unchanged.
+- The existing semantic review stays off. It must return a hash and verdict for every screen text, which needs about 31 to 39 KB per reply and exceeds its own output limit. A shorter review returns only problems with exact quotes, then rechecks the sections that changed.
+- Repairs now use minimal reasoning. High reasoning shares the 4,096-token reply limit and could cut the answer off.
+- Spending is reserved before each call and stored in `correction_spend.json`, so a requeued job shares one limit. `VIDEO_FACTORY_CORRECTION_BUDGET_USD` is off by default in code and 0.10 in the service file.
+
+Model quality is untested until the approved pilot. The tests use fixed replies.
 
 ### 2. Repair misread numbers before building the timeline
 
@@ -66,7 +75,7 @@ Each step starts with a failing test built from `job_363183b0`. Commit each veri
 - [ ] Set the word budget from the target pace of 155 words/min, not from recent fast takes.
 - [ ] Measure the first take. If the overall rate is outside 145 to 165, choose one speed for the whole video from the measured curve, synthesize again and recheck. Allow two corrections. Keep sections within 5% of each other so the voice does not change speed noticeably.
 - [ ] Combine this with step 2 so a section is synthesized again at most once per correction.
-- [ ] Treat a requested speed of 1.0 as normal pace. Any other requested speed stays fixed. **Needs decision 2.**
+- [ ] Treat a requested speed of 1.0 as normal pace. Any other requested speed stays fixed.
 
 **Done when** the archived script lands within 145 to 165 words/min and within 5% of 150s, with no section above 175. All captions stay at or below 21 characters/s. Three currently exceed it.
 
@@ -104,8 +113,10 @@ Each step starts with a failing test built from `job_363183b0`. Commit each veri
 
 **The release passes only if** all four videos have no unsupported number, correct numbers confirmed by a listener, 145 to 165 words/min, length within 5%, a subject-led opening and thumbnail, and no blank scene. A video that stops at “Needs review” with the correct reason counts as a safe hold, not a success. If any defect ships as “Ready”, stop and fix that gate first. Four videos are a pilot, so keep recording the same measures afterward.
 
-## Decisions needed
+## Decisions, approved 20 December
 
-1. **Semantic review.** Recommended on. It adds paid model calls to each job, and current cost records show `unknown`. Set a per-job limit before enabling. If it stays off, meaning errors such as the battery wording can still pass, and every job must say “Needs review”.
-2. **Speed 1.0 means normal pace.** Recommended yes. The last job requested 1.0, which currently produces 172 words/min.
-3. **Failed repairs.** Recommended to render and label “Needs review”. The alternative is to stop before rendering, which saves render time but gives you nothing to watch.
+1. **Meaning review is on**, with all paid corrections capped at $0.10 per video. The expected average is about $0.05, estimated from recorded tokens and list prices.
+2. **Speed 1.0 means normal pace**, about 155 words/min.
+3. **Failed repairs still render** and are labelled “Needs review”.
+
+Deployment, the paid pilot, pushing and publishing still need separate approval.
