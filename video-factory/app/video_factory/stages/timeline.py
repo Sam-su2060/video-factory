@@ -766,33 +766,54 @@ def _subtitle_chunks(text: str, duration: float) -> list[str]:
 def timeline_subtitles(
     timeline: dict[str, Any],
     *,
-    max_chars_per_second: float = 21.0,
+    max_chars_per_second: Optional[float] = None,
 ) -> tuple[str, dict[str, Any]]:
     """Generate SRT text and subtitles.json payload from an authoritative timeline."""
     validate_timeline(timeline)
+    # Saved timelines without this field must reproduce their original sidecars.
+    reflow = "subtitle_max_chars_per_second" in timeline or max_chars_per_second is not None
+    if max_chars_per_second is None:
+        max_chars_per_second = timeline.get("subtitle_max_chars_per_second", 21.0)
+    max_chars_per_second = _finite_positive(max_chars_per_second, "invalid_subtitle_rate")
     srt_lines: list[str] = []
     cues: list[dict[str, Any]] = []
     timing_modes: list[str] = []
 
+    def finish_section(first_cue, limit):
+        for i in range(first_cue, len(cues)):
+            cue = cues[i]
+            start = cue["start_seconds"]
+            if reflow:
+                # Use the pause only as needed. Keep both SRT millisecond rounding
+                # and the full precision embedded cues within the reading limit.
+                until = cues[i+1]["start_seconds"] if i+1 < len(cues) else limit
+                needed = max(1.0, len(cue["text"]) / max_chars_per_second + .001)
+                hold = min(until, start + min(6.0, needed))
+                cue["end_seconds"] = max(cue["end_seconds"], hold)
+                cue["chars_per_second"] = len(cue["text"]) / (cue["end_seconds"] - start)
+            srt_lines.extend([
+                str(i + 1),
+                f"{format_srt_timestamp(start)} --> {format_srt_timestamp(cue['end_seconds'])}",
+                cue["text"],
+                "",
+            ])
+
     for entry in timeline["sections"]:
+        first_cue = len(cues)
         start = entry["audio_start_frame"] / FPS
         duration = min(entry["audio_duration_seconds"], entry["end_frame"] / FPS - start)
         if entry["timing_mode"] == "word_aligned" and entry.get("normalized_alignment") is not None:
             section_cues = build_aligned_subtitle_cues(
                 entry["normalized_alignment"],
                 audio_start_seconds=start,
+                max_chars_per_second=max_chars_per_second if reflow else None,
             )
             timing_modes.append("word_aligned")
             word_starts = {w["word_id"]: w["timeline_start_seconds"] for w in entry["words"]}
             for cue in section_cues:
                 cues.append({**cue, "timing": "word_aligned",
                              "word_starts": [word_starts[key] for key in cue["word_ids"]]})
-                srt_lines.extend([
-                    str(len(cues)),
-                    f"{format_srt_timestamp(cue['start_seconds'])} --> {format_srt_timestamp(cue['end_seconds'])}",
-                    cue["text"],
-                    "",
-                ])
+            finish_section(first_cue, entry["end_frame"] / FPS)
             continue
 
         timing_modes.append("estimated")
@@ -834,12 +855,7 @@ def timeline_subtitles(
                 "end_seconds": cue_end,
                 "chars_per_second": cps,
             })
-            srt_lines.extend([
-                str(len(cues)),
-                f"{format_srt_timestamp(cue_start)} --> {format_srt_timestamp(cue_end)}",
-                chunk,
-                "",
-            ])
+        finish_section(first_cue, start + duration)
 
     timing_label = (
         "word_aligned"
@@ -868,6 +884,7 @@ def build_timeline(
     stinger_duration_seconds: Optional[float] = None,
     cold_open: bool = False,
     compact_outro: bool = False,
+    subtitle_max_chars_per_second: float = 21.0,
     prepare_fn=None,
 ) -> dict[str, Any]:
     """Build and validate the authoritative timeline.json structure."""
@@ -1130,6 +1147,7 @@ def build_timeline(
         "rounding_rule": ROUNDING_RULE,
         "end_frame_convention": END_FRAME_CONVENTION,
         "timing_mode": overall_timing_mode,
+        "subtitle_max_chars_per_second": subtitle_max_chars_per_second,
         "prepared_tts_sha256": prepared_tts_hash,
         "speech_provenance_sha256": speech_provenance_hash,
         "intro": intro,
@@ -1179,7 +1197,7 @@ def validate_timeline(timeline: Any) -> dict[str, Any]:
         "render_frame_range",
         "chapters",
     }
-    optional_top = {"stinger", "beats_sha256"}
+    optional_top = {"stinger", "beats_sha256", "subtitle_max_chars_per_second"}
     if (
         not isinstance(timeline, dict)
         or not required_top.issubset(set(timeline))
@@ -1196,6 +1214,8 @@ def validate_timeline(timeline: Any) -> dict[str, Any]:
     ):
         raise TimelineContractError("invalid_timeline_schema")
 
+    if "subtitle_max_chars_per_second" in timeline:
+        _finite_positive(timeline["subtitle_max_chars_per_second"], "invalid_subtitle_rate")
     stinger = timeline.get("stinger")
     has_cold_open_or_stinger = stinger is not None
     intro = timeline["intro"]
@@ -1890,6 +1910,8 @@ def compute_alignment_fingerprint(speech_provenance: Optional[dict[str, Any]], t
     # A local worker can change cue or subtitle timing without changing a
     # provider receipt. Bind its processed clock even when receipts exist.
     if isinstance(timeline, dict):
+        if "subtitle_max_chars_per_second" in timeline:
+            entries.append({"subtitle_max_chars_per_second": timeline["subtitle_max_chars_per_second"]})
         for sec in timeline.get("sections", []):
             if isinstance(sec, dict) and sec.get("normalized_alignment"):
                 entries.append({"processed_section": sec.get("id"), "alignment": sec["normalized_alignment"]})

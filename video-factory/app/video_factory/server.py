@@ -1588,11 +1588,9 @@ def generate_subtitles(
             sections,
             prepared_tts=prepared_tts,
             prepare_fn=_prepare_tts_text,
+            subtitle_max_chars_per_second=SUBTITLE_MAX_CHARS_PER_SECOND,
         )
-    srt_text, payload = timeline_subtitles(
-        timeline,
-        max_chars_per_second=SUBTITLE_MAX_CHARS_PER_SECOND,
-    )
+    srt_text, payload = timeline_subtitles(timeline)
     return _write_subtitle_files(job_dir, srt_text, payload)
 
 
@@ -5664,6 +5662,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
                 speech_provenance=speech_provenance,
                 prepare_fn=_prepare_tts_text,
                 beat_sheet=beat_sheet,
+                subtitle_max_chars_per_second=SUBTITLE_MAX_CHARS_PER_SECOND,
                 # New automatic endings use a brief hold. Preserve explicit calls to action
                 # and saved jobs that predate the compact layout.
                 compact_outro=(not requested_cta and not fixed_showcase
@@ -5840,10 +5839,7 @@ def _run_pipeline_locked(job_id: str, job_dir: Path, topic: str, duration_minute
 
             caption_output = None
             if bool(request_meta.get("captions_enabled")) or (shorts_mode and request_meta.get("captions_enabled") is not False):
-                caption_output = timeline_subtitles(
-                    timeline,
-                    max_chars_per_second=SUBTITLE_MAX_CHARS_PER_SECOND,
-                )
+                caption_output = timeline_subtitles(timeline)
                 _, caption_payload = caption_output
                 composition_data["captions_enabled"] = True
                 composition_data["caption_cues"] = caption_payload.get("cues", [])

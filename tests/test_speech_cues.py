@@ -38,6 +38,65 @@ class SpeechCueTest(unittest.TestCase):
         with self.assertRaisesRegex(TimelineContractError, "invalid_narration_cues"):
             validate_timeline(timeline)
 
+    def test_caption_holds_use_pauses_and_preserve_old_exports(self):
+        section = {"id": "x", "text": "Browser. Server.", "duration_seconds": 4}
+        prep = build_prepared_tts([section])
+        from video_factory.stages.local_alignment import _validated
+        section["normalized_alignment"] = _validated(prep["sections"][0], {"words": [
+            dict(word="Browser.", start=.1, end=.38, score=.95),
+            dict(word="Server.", start=1.8, end=2.4, score=.95)]}, 4)
+        timeline = build_timeline([section], prepared_tts=prep, subtitle_max_chars_per_second=6)
+        srt, info = timeline_subtitles(timeline)
+        a, b = info["cues"]
+        self.assertFalse(info["reading_speed_exceeded"])
+        self.assertEqual(6, info["max_chars_per_second"])
+        self.assertLess(a["end_seconds"], b["start_seconds"])
+        self.assertEqual(b["word_starts"][0], b["start_seconds"])
+        self.assertIn("00:00:02,533", srt)
+        self.assertTrue(timeline_subtitles(timeline, max_chars_per_second=2)[1]["reading_speed_exceeded"])
+        for value in (0, -1, float("nan"), True):
+            with self.assertRaises(TimelineContractError):
+                timeline_subtitles(timeline, max_chars_per_second=value)
+        timeline.pop("subtitle_max_chars_per_second")
+        self.assertTrue(timeline_subtitles(timeline)[1]["reading_speed_exceeded"])
+        self.assertAlmostEqual(.38 + 22/30, timeline_subtitles(timeline)[1]["cues"][0]["end_seconds"], places=6)
+
+    def test_estimated_fast_phrase_uses_only_the_available_pause(self):
+        section = dict(self.section, speech_pauses=[(2.5, 3.5)])
+        timeline = build_timeline([section], subtitle_max_chars_per_second=10)
+        _, captions = timeline_subtitles(timeline)
+        a, b = captions["cues"]
+        self.assertEqual("estimated", captions["timing"])
+        self.assertGreater(a["end_seconds"], timeline["sections"][0]["words"][4]["timeline_end_seconds"])
+        self.assertLessEqual(a["end_seconds"], b["start_seconds"])
+        self.assertLessEqual(a["chars_per_second"], 10)
+        self.assertEqual(b["start_seconds"], b["word_starts"][0])
+
+    def test_reflow_keeps_fast_words_and_never_previews_a_later_phrase(self):
+        text = "Pointing your phone at the blinking router keeps live camera frames streaming even while people talk nearby."
+        section = {"id": "fast", "text": text, "duration_seconds": 6}
+        prep = build_prepared_tts([section])
+        starts = [0, .34, .5, .74, .84, .94, 1.3, 1.62, 1.88, 2.14, 2.52, 2.88, 3.42, 3.6, 3.78, 4.08, 4.32, 4.75]
+        from video_factory.stages.local_alignment import _validated
+        section["normalized_alignment"] = _validated(prep["sections"][0], {"words": [
+            dict(word=w, start=s, end=e-.02, score=.95)
+            for w, s, e in zip(text.split(), starts, starts[1:])]}, 6)
+        timeline = build_timeline([section], prepared_tts=prep)
+        words = timeline["sections"][0]["words"]
+        srt, info = timeline_subtitles(timeline)
+        self.assertFalse(info["reading_speed_exceeded"])
+        self.assertEqual(text.split(), [w for c in info["cues"] for w in c["text"].split()])
+        self.assertEqual([w["timeline_start_seconds"] for w in words],
+                         [t for c in info["cues"] for t in c["word_starts"]])
+        a, b = info["cues"]
+        self.assertLessEqual(a["end_seconds"], b["start_seconds"])
+        self.assertGreaterEqual(b["start_seconds"], b["word_starts"][0])
+        self.assertLess(b["start_seconds"], words[len(a["word_ids"])]["timeline_end_seconds"])
+        for cue in (a, b):
+            self.assertIn(cue["text"], srt)
+            self.assertLessEqual(len(cue["text"].splitlines()), 2)
+            self.assertTrue(all(len(line) <= 42 for line in cue["text"].splitlines()))
+
     def test_ambiguous_incomplete_or_reversed_labels_keep_beat_fallback(self):
         for points in (["browser", "reply", "unknown"], ["server", "browser"], ["sends", "server"],
                        ["browser", "browser"], ["brow", "server"]):

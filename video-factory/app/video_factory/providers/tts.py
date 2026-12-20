@@ -856,6 +856,7 @@ def build_aligned_subtitle_cues(
     max_cue_seconds=6.0,
     max_line_chars=42,
     max_lines=2,
+    max_chars_per_second=None,
 ):
     offset = _finite_nonnegative_seconds(audio_start_seconds)
     words = normalized_alignment["words"] if isinstance(normalized_alignment, dict) else None
@@ -876,12 +877,12 @@ def build_aligned_subtitle_cues(
                 lines.append(token)
         return lines
 
-    def _flush(items):
+    def _flush(items, display_start):
         if not items:
             return
         lines = _wrap_words(items)
         text = "\n".join(lines)
-        start = round(offset + items[0]["start_seconds"], 6)
+        start = round(offset + display_start, 6)
         end = round(offset + items[-1]["end_seconds"], 6)
         duration = max(1e-6, end - start)
         char_count = len(text.replace("\n", " "))
@@ -893,6 +894,7 @@ def build_aligned_subtitle_cues(
             "word_ids": [w["word_id"] for w in items],
         })
 
+    display_start = words[0]["start_seconds"]
     for word in words:
         start = _finite_nonnegative_seconds(word["start_seconds"])
         end = _finite_nonnegative_seconds(word["end_seconds"])
@@ -901,13 +903,30 @@ def build_aligned_subtitle_cues(
         candidate = [*current_words, word]
         lines = _wrap_words(candidate)
         duration = candidate[-1]["end_seconds"] - candidate[0]["start_seconds"]
-        if current_words and (len(lines) > max_lines or duration > max_cue_seconds
-                              or start - current_words[-1]["end_seconds"] >= 0.18):
-            _flush(current_words)
-            current_words = [word]
+        pause = bool(current_words) and start - current_words[-1]["end_seconds"] >= 0.18
+        if current_words and (len(lines) > max_lines or duration > max_cue_seconds or pause):
+            split, next_start = len(current_words), start
+            if max_chars_per_second and not pause and len(lines) > max_lines:
+                # Rewrap a fast run at a word that leaves enough reading time. Never
+                # advance the next phrase or skip its first spoken word. The original
+                # word times still drive highlighting within the visible caption.
+                for cut in range(split, 1, -1):
+                    following = candidate[cut]
+                    count = len(" ".join(w["text"] for w in candidate[:cut]))
+                    boundary = max(following["start_seconds"], display_start + count / max_chars_per_second + .001)
+                    if (boundary - following["start_seconds"] <= 1 / 3
+                            and end - boundary <= max_cue_seconds
+                            and boundary <= following["end_seconds"] - 1 / 30
+                            and boundary - display_start <= max_cue_seconds
+                            and len(_wrap_words(candidate[cut:])) <= max_lines):
+                        split, next_start = cut, boundary
+                        break
+            _flush(candidate[:split], display_start)
+            current_words = candidate[split:]
+            display_start = next_start
         else:
             current_words = candidate
-    _flush(current_words)
+    _flush(current_words, display_start)
     return cues
 
 
