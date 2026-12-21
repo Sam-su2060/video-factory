@@ -2,6 +2,29 @@
 
 ## Current Focus
 
+- **2026-12-21 — Review fixes committed locally (`td-2c0bb2`), not deployed.** Implemented the safe fixes and the adjusted reliability fixes from the validated review (`~/n8n_review/validated-review-2026-12-21.md`). The full suite passed before each commit (last run: 1,802 tests, 13 skipped). Commits:
+  - `5ef7a6a`, `c44888c`: factory auth and rate-limit checks use `request.scope["path"]`, fixing the poisoned-Host bypass (CVE-2026-48710).
+  - `d15a6bc`, `f335279`: Gate 1 meaning review counts every item, damaged spend records fail closed, and each repair retry reserves its own spend.
+  - `8e6faa5`: an unreadable job no longer stops the queue; `/health` reports `queue_scan`.
+  - `3296c2d`: the bridge returns 422 for validation errors; the workflow knows the `verify` stage; Short length bounds in upload QC.
+  - `2f5735f`: CLI downloads check their length and write to a temp file first.
+  - `929d167`: the YouTube export is written atomically.
+  - `907c110`, `5a29528`: test, CI and doc fixes.
+  - `ae6f4fc`: the pruner holds Needs-review jobs and its unit is sandboxed.
+  - `17143f4`: YouTube attachment retries reconcile captions, and uploads check the file bytes first.
+  - `3df4c8d`, `ceb9f72`: deploy health requires `worker_alive`; the release verifier checks the image, dependencies and folder name.
+  - `cd74480`: idle socket timeouts on the bridge, Studio and Kokoro, plus gallery headers.
+  - `dda12f4`: Studio topic starts are reserved in `topics.sqlite` and reconciled by a `studio:*` request key.
+  - `d322af5`: optional `STUDIO_PROXY_SECRET` gate.
+  - `7370c86`: a "Still Running" notice when n8n stops polling a live job.
+  - **Gates still open:**
+    - Deploy a release with these commits, together with the updated `video-factory-prune.service` unit.
+    - Import the updated Production workflow (it adds the request key and the still-running message).
+    - Optionally set up the Caddy `header_up X-Studio-Proxy-Secret` and the Studio env secret, in the order given in `docs/operations/video-factory-studio.md`.
+    - Push.
+    - Timer, YouTube OAuth reconnect, Starlette and Remotion upgrades, and the OpeningPicture timing decision.
+  - **Retention convention:** a `needs_review` job is pruned only after an operator creates `<job>/.review-released`.
+
 - **2026-12-21 — Validated the two project reviews (read-only, no code or live changes).** Report: `~/n8n_review/validated-review-2026-12-21.md`. All 23 findings exist in the code; several are narrower than rated. New High finding: pinned `starlette==0.36.3` (CVE-2026-48710) lets a poisoned `Host` header make `request.url.path == "/health"`, which bypasses the factory `AuthMiddleware` token check. Reproduced in-process only. Next: change both `/health` checks in `server.py` to `request.scope["path"]` and add a test, then the planned Starlette upgrade. 13 proposed fixes are flagged because they would cut reliability as written; examples are pruner `ProtectHome` without `ReadWritePaths`, Studio header-only auth, 503 thread caps and reusing the readiness check during drained deploys.
 
 - **2026-12-20 — Live `b5123cb5e20b447327a20ef9` from `e53f614` (`td-e013fd`).** Operator approved it. Takes settle at 156 words/min or faster, the per-section fast check uses syllables, and numbers from the topic stay in the video title. Previous release `2ff15b832a33fcdaac6499cf`; snapshot `/var/lib/video-factory/backups/20261220-214821-255107`. See [results](VIDEO_FACTORY_HANDOFF.md). No push or upload.
@@ -210,13 +233,14 @@
 - **Expired YouTube OAuth credential (`uM1kJq7q9N4HB3yG`):** Needs manual browser reconnect in n8n (and optionally publishing the Google Cloud OAuth app beyond 7-day Testing token expiry) before uploading videos such as `job_fd743b9e`.
 - **Automated upload QC & retention:** `QUALIFIED_PROFILES = {}` in `upload_qc.py` intentionally blocks unattended workflow uploads; `video-factory-prune.timer` remains disabled until retention rules are reviewed.
 - **Remaining monolith size & host Node skew:** `server.py` is now `6,731` LOC (pipeline orchestration + FastAPI routes remain) and `AgentSkillsVideo.tsx` is `2,151` LOC; host default `node` is `v22.22.3` vs pinned `.node-version` `24.22.2` (fnm `v24.13.0` available, not activated).
-- **Studio Tailnet identity gating:** Studio `:50494` relies on Tailscale ACLs + CSRF header/origin checks + strict SHA-256 CSP; optional Tailscale identity header or token auth on UI routes remains a future hardening option if multi-user Tailnet access expands.
+- **Studio API gating:** Studio `:50494` relies on Tailscale ACLs, the CSRF header and origin checks, and a strict SHA-256 CSP. Until `STUDIO_PROXY_SECRET` and the Caddy `header_up` are configured, any local process on this host can call the Studio API (startup logs a warning).
 
 ## Next Actions
 
 1. **Dependabot triage:** Review the 40 GitHub-reported dependency alerts (1 critical, 24 high) on `Sam-su2060/video-factory` and plan pinned upgrades.
 2. **Optional host Node 24 alignment (approval gate):** Point host `node` at fnm Node 24 (or install `24.22.2` to match `.node-version`) without touching `~/.hermes/node`.
-3. **Manual operator actions:** Reconnect YouTube OAuth (`uM1kJq7q9N4HB3yG`) in n8n; review `QUALIFIED_PROFILES` and `video-factory-prune.timer`.
+3. **Review-fix rollout (approval gates):** Stage and deploy a release with commits `5ef7a6a`..`7370c86` plus the prune unit. Then import the Production workflow and, optionally, enable the Studio proxy secret. See the 2026-12-21 entry.
+4. **Manual operator actions:** Reconnect YouTube OAuth (`uM1kJq7q9N4HB3yG`) in n8n; review `QUALIFIED_PROFILES` and `video-factory-prune.timer`.
 
 ## Verification Shortcuts
 
