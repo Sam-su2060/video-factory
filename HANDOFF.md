@@ -2,6 +2,18 @@
 
 ## Current Focus
 
+- **2026-12-21 — Live `ed9b7dc7dc24c3bfbaad0292` from `879bb4e` on new image `sha256:1568ef0b4f57…` (`td-2c0bb2`).** Operator approved.
+  - **Dependency upgrade:** Python FastAPI 0.168.4, Starlette 1.11.2, OpenAI SDK 3.74.1 and pydantic 2.14.4 (OSV 14 → 0). Remotion 4.0.550 with Chrome 158 and React 19.3.1 (npm audit 22 → 0).
+  - **Behaviour changes:** the opening picture is now 0.8 to 1.2 s.
+  - **Retention:** the daily prune timer is enabled, keeping 30 days and pruning Needs-review jobs too. The first manual run deleted 0 files; three jobs awaiting YouTube publication review stay held.
+  - **Qualification:**
+    - Candidate container check: SSIM 1.0.
+    - Same render as the old image: 491 frames, minimum SSIM 0.9971.
+    - Three real thumbnails identical; evidence capture passes; TLS to OpenRouter and OpenAI works from the image.
+    - Real-ASGI and SDK tests on Python 3.13 pass, and so does the full suite.
+  - Previous release `e42bb5476439cad98d80941e` (old image `sha256:81c76dd…`, kept in the service store); snapshot `/var/lib/video-factory/backups/20261221-172756-560924`. Rollback: `sudo env ROLLBACK=1 bash scripts/deploy_video_factory_overrides.sh`; disable the timer with `systemctl disable --now video-factory-prune.timer`.
+  - No paid render, push or upload. The lucide-react, three, Shiki 4 and TypeScript 7 majors were left on their current versions, because they have no advisories and would change icons or rendering.
+
 - **2026-12-21 — Live `e42bb5476439cad98d80941e` from `504bed1` (`td-2c0bb2`).** Operator approved. It holds all the review fixes below and uses the same image. Previous release `b5123cb5e20b447327a20ef9`; snapshot `/var/lib/video-factory/backups/20261221-163717-473610`. That snapshot also holds the old prune unit and a root-only copy of the previous n8n Production workflow (`n8n-production-workflow.pre-review.json`, contains the token).
   - Readiness check: `release_match=true`, `active_jobs=0`; all six services active; `queue_scan` reported in `/health`. A poisoned Host on `/generate` now returns 401.
   - Updated `video-factory-prune.service` installed; the prune timer is not installed.
@@ -215,7 +227,7 @@
 
 ## Current Status
 
-- **Live release** `/var/lib/video-factory/current` points to `e42bb5476439cad98d80941e` (from `504bed1`). The previous release is `b5123cb5e20b447327a20ef9`. Check the pointers with `readlink -f` before any rollback; the newest **Current Focus** entry is authoritative.
+- **Live release** `/var/lib/video-factory/current` points to `ed9b7dc7dc24c3bfbaad0292` (from `879bb4e`, image `sha256:1568ef0b4f57…`). The previous release is `e42bb5476439cad98d80941e`. Check the pointers with `readlink -f` before any rollback; the newest **Current Focus** entry is authoritative.
 - **Systemd services** verified active
   - `video-factory.service` (`openclawsvc`, Podman `:50090`)
   - `n8n-bridge.service` (`openclawsvc`, `:50092`)
@@ -223,7 +235,7 @@
   - `kokoro-tts.service` (`openclawsvc`, `:50093`, Tailnet Caddy `:50493`)
   - `n8n.service` (`user3`, Podman `n8nio/n8n:2.11.2`, `:5678`, Tailnet Caddy `:51443`)
   - `caddy.service` + `video-factory-secrets.service` (oneshot BWS loader into `/run/video-factory/*.env`)
-- **Git and remote** · Branch `professional-youtube-video-pipeline`; the live release was built from `504bed1`. Local commits are ahead of `origin` and unpushed; pushing needs operator approval.
+- **Git and remote** · Branch `professional-youtube-video-pipeline`; the live release was built from `879bb4e`. Local commits are ahead of `origin` and unpushed; pushing needs operator approval.
 - **Host capacity** · Root had 25 GiB free at rollout.
 
 ## Active Files
@@ -239,16 +251,17 @@
 ## Open Risks
 
 - **Expired YouTube OAuth credential (`uM1kJq7q9N4HB3yG`):** Needs manual browser reconnect in n8n (and optionally publishing the Google Cloud OAuth app beyond 7-day Testing token expiry) before uploading videos such as `job_fd743b9e`.
-- **Automated upload QC & retention:** `QUALIFIED_PROFILES = {}` in `upload_qc.py` intentionally blocks unattended workflow uploads; `video-factory-prune.timer` remains disabled until retention rules are reviewed.
+- **Automated upload QC:** `QUALIFIED_PROFILES = {}` in `upload_qc.py` intentionally blocks unattended workflow uploads. Retention is live: 30 days, daily timer.
 - **Remaining monolith size & host Node skew:** `server.py` is now `6,731` LOC (pipeline orchestration + FastAPI routes remain) and `AgentSkillsVideo.tsx` is `2,151` LOC; host default `node` is `v22.22.3` vs pinned `.node-version` `24.22.2` (fnm `v24.13.0` available, not activated).
 - **Studio API gating:** Studio `:50494` relies on Tailscale ACLs, the CSRF header and origin checks, and a strict SHA-256 CSP. Until `STUDIO_PROXY_SECRET` and the Caddy `header_up` are configured, any local process on this host can call the Studio API (startup logs a warning).
 
 ## Next Actions
 
-1. **Dependabot triage:** Review the 40 GitHub-reported dependency alerts (1 critical, 24 high) on `Sam-su2060/video-factory` and plan pinned upgrades.
-2. **Optional host Node 24 alignment (approval gate):** Point host `node` at fnm Node 24 (or install `24.22.2` to match `.node-version`) without touching `~/.hermes/node`.
-3. **Optional Studio proxy secret:** Add the Caddy `header_up` line, then set `STUDIO_PROXY_SECRET` for Studio (see `docs/operations/video-factory-studio.md`).
-4. **Manual operator actions:** Reconnect YouTube OAuth (`uM1kJq7q9N4HB3yG`) in n8n; review `QUALIFIED_PROFILES` and `video-factory-prune.timer`.
+1. **YouTube OAuth reconnect (operator only):** Reconnect `uM1kJq7q9N4HB3yG` in n8n; uploads fail until then.
+2. **Push:** Local commits up to `879bb4e` are unpushed; GitHub Dependabot alerts clear only after the lockfiles are pushed.
+3. **Live check on the new image:** One approved draft render (small OpenRouter cost); top up OpenRouter credit first (HTTP 402 seen on 2026-12-20).
+4. **Decisions:** `QUALIFIED_PROFILES` for unattended uploads, and the three jobs held in YouTube publication review.
+5. **Optional:** Studio proxy secret (Caddy `header_up` + `STUDIO_PROXY_SECRET`); host Node 24 alignment.
 
 ## Verification Shortcuts
 
