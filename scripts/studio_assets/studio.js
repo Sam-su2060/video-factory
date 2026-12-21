@@ -1513,7 +1513,7 @@ async function generateFromTopic(topicId, btnEl, audiencePresetId = "default", a
     });
     const data = await resp.json();
     if (!resp.ok) {
-      statusEl.textContent = (regenerate ? "Regenerate failed: " : "Generate failed: ") + (data.error || resp.status);
+      statusEl.textContent = (regenerate ? "Regenerate failed: " : "Generate failed: ") + (data.detail || data.error || resp.status);
       if (btnEl) btnEl.disabled = false;
       return;
     }

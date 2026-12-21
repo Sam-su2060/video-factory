@@ -33,6 +33,7 @@ from video_factory.state import (
     atomic_write_json,
     file_lock,
     log_job_event,
+    lookup_submission,
     read_job_events,
     read_json,
     redact_log_text,
@@ -47,9 +48,13 @@ from video_factory.stages.topic_scout import (
     apply_topic_action,
     get_topic,
     list_topics,
+    complete_topic_generation,
     mark_topic_queued,
     mark_topic_short_queued,
     record_manual_job_topic,
+    release_topic_generation,
+    reserve_topic_generation,
+    set_topic_generation_state,
 )
 from video_factory.stages.youtube_style_scout import (
     PATTERN_ID_RE,
@@ -81,6 +86,12 @@ MEDIA_CHUNK_BYTES = 256 * 1024
 DEFAULT_JOB_LIST_LIMIT = 50
 
 JOB_ID_RE = re.compile(r"job_[0-9a-f]{8}")
+# A topic start whose reply is still pending is a concurrent click; past this
+# age the Studio request that held it has ended without recording an outcome.
+TOPIC_START_PENDING_STALE_SECONDS = 120
+# An unconfirmed start whose key the factory never recorded is released after
+# this long: n8n's start node times out at 30 seconds, so it can no longer land.
+TOPIC_START_SETTLE_SECONDS = 300
 VOICE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 CAPTION_LANGUAGE_RE = re.compile(r"[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{2,8})?")
 SRT_TS_RE = re.compile(r"(\d{2}:\d{2}:\d{2}),(\d{3})")
@@ -1527,6 +1538,13 @@ def _post_loopback_webhook(
         if not isinstance(parsed, dict):
             parsed = {}
         return exc.code, parsed
+    except (urllib.error.URLError, OSError) as exc:
+        # A refused connection never reached n8n, so nothing was started; any
+        # other failure (timeout, reset) may have happened after n8n acted.
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        if isinstance(reason, ConnectionRefusedError):
+            return HTTPStatus.BAD_GATEWAY, {"ok": False, "error": "n8n_webhook_refused"}
+        return HTTPStatus.BAD_GATEWAY, {"ok": False, "error": "n8n_webhook_unavailable"}
     except Exception:
         return HTTPStatus.BAD_GATEWAY, {"ok": False, "error": "n8n_webhook_unavailable"}
 
@@ -2836,26 +2854,62 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(exc.status, {"ok": False, "error": exc.reason})
             return
 
-        status_code, resp_payload = _post_loopback_webhook(
-            srv.create_webhook_url,
-            payload,
-            timeout=30.0,
-            webhook_token=srv.webhook_token,
-        )
-        if status_code < 200 or status_code >= 300:
-            err = str(resp_payload.get("error") or resp_payload.get("message") or "n8n_create_failed")
-            self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": err[:200]})
+        expected_job_id = previous_job_id if requested_aspect_ratio == "9:16" else str(topic.get("job_id") or "").strip()
+        slot = self._take_topic_generation_slot(db_path, topic_id, requested_aspect_ratio, topic["status"], expected_job_id)
+        if slot is None:
             return
-        job_id = str(resp_payload.get("job_id") or "").strip()
-        if job_id and JOB_ID_RE.fullmatch(job_id) is None:
-            job_id = ""
+        request_key = slot["request_key"]
+        job_id = str(slot.get("resumed_job_id") or "")
+        resp_status = "queued"
+        if not job_id:
+            status_code, resp_payload = _post_loopback_webhook(
+                srv.create_webhook_url,
+                {**payload, "idempotency_key": request_key},
+                timeout=45.0,
+                webhook_token=srv.webhook_token,
+            )
+            job_id = str(resp_payload.get("job_id") or "").strip() if 200 <= status_code < 300 else ""
+            if JOB_ID_RE.fullmatch(job_id) is None:
+                job_id = ""
+            if not job_id:
+                err = str(resp_payload.get("error") or resp_payload.get("message") or "n8n_create_failed")[:200]
+                # 4xx and refused connections are definite: n8n started nothing.
+                definite = 400 <= status_code < 500 or err == "n8n_webhook_refused"
+                try:
+                    if definite:
+                        release_topic_generation(db_path, topic_id, requested_aspect_ratio, request_key)
+                    else:
+                        set_topic_generation_state(db_path, topic_id, requested_aspect_ratio, request_key, state="uncertain")
+                except (TopicScoutError, OSError, sqlite3.Error) as exc:
+                    print(f"studio: topic {topic_id} start slot update failed: {type(exc).__name__}", file=sys.stderr, flush=True)
+                if definite:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": err})
+                else:
+                    self._send_json(HTTPStatus.GATEWAY_TIMEOUT, {
+                        "ok": False,
+                        "error": "n8n_start_unconfirmed",
+                        "detail": "n8n did not confirm the start. Click Generate again in a minute; Studio will find the job if it was created instead of starting another.",
+                    })
+                return
+            resp_status = str(resp_payload.get("status") or "queued")
+        ledger_updated = True
         try:
-            if requested_aspect_ratio == "9:16":
-                mark_topic_short_queued(db_path, topic_id, short_job_id=job_id)
-            else:
-                mark_topic_queued(db_path, topic_id, job_id=job_id)
-        except (TopicScoutError, OSError, sqlite3.Error):
-            pass
+            complete_topic_generation(db_path, topic_id, requested_aspect_ratio, request_key, job_id=job_id)
+        except (TopicScoutError, OSError, sqlite3.Error) as exc:
+            ledger_updated = False
+            try:
+                set_topic_generation_state(db_path, topic_id, requested_aspect_ratio, request_key, state="uncertain", job_id=job_id)
+            except (TopicScoutError, OSError, sqlite3.Error):
+                pass
+            log_job_event(
+                None,
+                job_id,
+                "studio_topic_ledger_update_failed",
+                level="WARNING",
+                stage="studio",
+                message=f"Job {job_id} started from topic {topic_id} but the topic ledger was not updated: {type(exc).__name__}",
+                service="video-factory-studio",
+            )
         if regenerate:
             log_job_event(
                 None,
@@ -2863,7 +2917,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "studio_topic_regenerate_queued",
                 level="INFO",
                 stage="studio",
-                message=f"Queued fresh {requested_aspect_ratio} regeneration from topic {topic_id} (previous={previous_job_id or 'none'}) -> {job_id or 'pending'}",
+                message=f"Queued fresh {requested_aspect_ratio} regeneration from topic {topic_id} (previous={previous_job_id or 'none'}) -> {job_id}",
                 service="video-factory-studio",
             )
         resp_body: dict[str, Any] = {
@@ -2873,12 +2927,68 @@ class StudioHandler(BaseHTTPRequestHandler):
             "aspect_ratio": requested_aspect_ratio,
             "angle_mode": "public" if use_public_angle else "technical",
             "regenerated": regenerate,
-            "status": str(resp_payload.get("status") or "queued"),
-            "preview_url": f"{srv.public_url}/jobs/{job_id}" if job_id else srv.public_url,
+            "status": resp_status,
+            "preview_url": f"{srv.public_url}/jobs/{job_id}",
         }
+        if slot.get("resumed_job_id"):
+            resp_body["resumed"] = True
+        if not ledger_updated:
+            resp_body["ledger_updated"] = False
         if regenerate and previous_job_id:
             resp_body["previous_job_id"] = previous_job_id
         self._send_json(HTTPStatus.OK, resp_body)
+
+    def _take_topic_generation_slot(
+        self, db_path: Path, topic_id: str, aspect_ratio: str, expected_status: str, expected_job_id: str
+    ) -> dict[str, Any] | None:
+        """Return the start slot for this topic/format, or send the reason it is busy and return None.
+
+        A slot left by an earlier unconfirmed start is resolved by its request
+        key: if the factory recorded a job for that key, the job is adopted;
+        if nothing was recorded long after the attempt, the slot is released.
+        """
+        srv: StudioHTTPServer = self.server  # type: ignore[assignment]
+        for _ in range(2):
+            try:
+                reserved, row = reserve_topic_generation(
+                    db_path, topic_id, aspect_ratio, expected_status=expected_status, expected_job_id=expected_job_id
+                )
+            except TopicScoutError as exc:
+                code = HTTPStatus.CONFLICT if str(exc) == "topic_changed" else HTTPStatus.BAD_REQUEST
+                self._send_json(code, {"ok": False, "error": str(exc)})
+                return None
+            except (OSError, sqlite3.Error):
+                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "topic_store_unavailable"})
+                return None
+            if reserved:
+                return row
+            if row["state"] == "pending" and row["age_seconds"] < TOPIC_START_PENDING_STALE_SECONDS:
+                self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "topic_job_in_progress"})
+                return None
+            job_id = str(row.get("job_id") or "")
+            if not job_id:
+                try:
+                    record = lookup_submission(srv.job_reader.data_root, row["request_key"])
+                except (StateError, OSError, ValueError):
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "job_store_unavailable"})
+                    return None
+                job_id = str((record or {}).get("job_id") or "")
+            if JOB_ID_RE.fullmatch(job_id):
+                return {**row, "resumed_job_id": job_id}
+            if row["age_seconds"] < TOPIC_START_SETTLE_SECONDS:
+                self._send_json(HTTPStatus.CONFLICT, {
+                    "ok": False,
+                    "error": "topic_start_unconfirmed",
+                    "detail": "The last start for this topic is still unconfirmed. Try again in a few minutes.",
+                })
+                return None
+            try:
+                release_topic_generation(db_path, topic_id, aspect_ratio, row["request_key"])
+            except (TopicScoutError, OSError, sqlite3.Error):
+                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "topic_store_unavailable"})
+                return None
+        self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "topic_job_in_progress"})
+        return None
 
     def _handle_topic_action(self, topic_id: str, body: dict[str, Any]) -> None:
         srv: StudioHTTPServer = self.server  # type: ignore[assignment]

@@ -24,6 +24,7 @@ from typing import Any, Callable, Iterable, Optional
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 import urllib.error
 import urllib.request
+import uuid
 import xml.etree.ElementTree as ET
 
 from .intake import classify_video_request, extract_clean_subject
@@ -402,6 +403,7 @@ def init_topic_store(db_path: Path | str) -> Path:
                 WHERE external_id <> ''
                 """
             )
+            _ensure_generation_table(conn)
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS scout_runs (
@@ -1631,6 +1633,48 @@ def apply_topic_action(
     return _row_to_topic_dict(updated)
 
 
+def _apply_topic_queued(conn: sqlite3.Connection, tid: str, aspect_ratio: str, job_id: str, now_dt: datetime) -> None:
+    now_iso = _format_utc(now_dt)
+    if aspect_ratio == "9:16":
+        conn.execute(
+            "UPDATE topics SET short_job_id = ?, updated_at = ? WHERE topic_id = ?",
+            (job_id, now_iso, tid),
+        )
+        return
+    conn.execute(
+        """
+        UPDATE topics
+        SET status = 'queued', job_id = ?, covered_at = ?, cooldown_until = ?, updated_at = ?
+        WHERE topic_id = ?
+        """,
+        (job_id, now_iso, _add_days(now_dt, DEFAULT_COVERED_COOLDOWN_DAYS), now_iso, tid),
+    )
+
+
+def _clean_queue_args(topic_id: str, job_id: str) -> tuple[str, str]:
+    tid = str(topic_id or "").strip()
+    if TOPIC_ID_RE.fullmatch(tid) is None:
+        raise TopicScoutError("invalid_topic_id")
+    clean_job = str(job_id or "").strip()
+    if clean_job and JOB_ID_RE.fullmatch(clean_job) is None:
+        raise TopicScoutError("invalid_job_id")
+    return tid, clean_job
+
+
+def _mark_queued(db_path: Path | str, topic_id: str, aspect_ratio: str, job_id: str, now_utc: Optional[datetime]) -> dict[str, Any]:
+    tid, clean_job = _clean_queue_args(topic_id, job_id)
+    now_dt = _utc_now(now_utc)
+    path = init_topic_store(db_path)
+    with closing(_open_db(path)) as conn:
+        with conn:
+            if conn.execute("SELECT 1 FROM topics WHERE topic_id = ?", (tid,)).fetchone() is None:
+                raise TopicScoutError("topic_not_found")
+            _apply_topic_queued(conn, tid, aspect_ratio, clean_job, now_dt)
+            updated = conn.execute("SELECT * FROM topics WHERE topic_id = ?", (tid,)).fetchone()
+    assert updated is not None
+    return _row_to_topic_dict(updated)
+
+
 def mark_topic_queued(
     db_path: Path | str,
     topic_id: str,
@@ -1639,33 +1683,7 @@ def mark_topic_queued(
     now_utc: Optional[datetime] = None,
 ) -> dict[str, Any]:
     """Mark a candidate topic as queued for generation with a 45-day coverage cooldown."""
-    tid = str(topic_id or "").strip()
-    if TOPIC_ID_RE.fullmatch(tid) is None:
-        raise TopicScoutError("invalid_topic_id")
-    clean_job = str(job_id or "").strip()
-    if clean_job and JOB_ID_RE.fullmatch(clean_job) is None:
-        raise TopicScoutError("invalid_job_id")
-    now_dt = _utc_now(now_utc)
-    now_iso = _format_utc(now_dt)
-    cooldown = _add_days(now_dt, DEFAULT_COVERED_COOLDOWN_DAYS)
-
-    path = init_topic_store(db_path)
-    with closing(_open_db(path)) as conn:
-        with conn:
-            row = conn.execute("SELECT * FROM topics WHERE topic_id = ?", (tid,)).fetchone()
-            if row is None:
-                raise TopicScoutError("topic_not_found")
-            conn.execute(
-                """
-                UPDATE topics
-                SET status = 'queued', job_id = ?, covered_at = ?, cooldown_until = ?, updated_at = ?
-                WHERE topic_id = ?
-                """,
-                (clean_job, now_iso, cooldown, now_iso, tid),
-            )
-            updated = conn.execute("SELECT * FROM topics WHERE topic_id = ?", (tid,)).fetchone()
-    assert updated is not None
-    return _row_to_topic_dict(updated)
+    return _mark_queued(db_path, topic_id, "16:9", job_id, now_utc)
 
 
 def mark_topic_short_queued(
@@ -1676,28 +1694,175 @@ def mark_topic_short_queued(
     now_utc: Optional[datetime] = None,
 ) -> dict[str, Any]:
     """Attach a 9:16 Short job_id to a topic without clobbering its long-form status/job_id."""
+    return _mark_queued(db_path, topic_id, "9:16", short_job_id, now_utc)
+
+
+# One Studio start request may be in flight per topic and format. The row is
+# taken before n8n is called and holds the idempotency key sent to the factory,
+# so a lost reply can be matched to its job instead of starting a second one.
+GENERATION_ASPECTS = frozenset({"16:9", "9:16"})
+GENERATION_STATES = frozenset({"pending", "uncertain"})
+
+
+def _ensure_generation_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS topic_generation_requests (
+            topic_id TEXT NOT NULL,
+            aspect_ratio TEXT NOT NULL,
+            request_key TEXT NOT NULL UNIQUE,
+            state TEXT NOT NULL,
+            job_id TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (topic_id, aspect_ratio)
+        )
+        """
+    )
+
+
+def _generation_args(topic_id: str, aspect_ratio: str) -> tuple[str, str]:
     tid = str(topic_id or "").strip()
     if TOPIC_ID_RE.fullmatch(tid) is None:
         raise TopicScoutError("invalid_topic_id")
-    clean_job = str(short_job_id or "").strip()
-    if clean_job and JOB_ID_RE.fullmatch(clean_job) is None:
-        raise TopicScoutError("invalid_job_id")
-    now_iso = _format_utc(_utc_now(now_utc))
+    if aspect_ratio not in GENERATION_ASPECTS:
+        raise TopicScoutError("invalid_aspect_ratio")
+    return tid, aspect_ratio
 
+
+def _generation_row(row: sqlite3.Row, now_dt: datetime) -> dict[str, Any]:
+    out = {k: row[k] for k in row.keys()}
+    updated = _parse_utc(out.get("updated_at"))
+    out["age_seconds"] = max(0.0, (now_dt - updated).total_seconds()) if updated else float("inf")
+    return out
+
+
+def reserve_topic_generation(
+    db_path: Path | str,
+    topic_id: str,
+    aspect_ratio: str,
+    *,
+    expected_status: str,
+    expected_job_id: str,
+    now_utc: Optional[datetime] = None,
+) -> tuple[bool, dict[str, Any]]:
+    """Atomically take the start slot for a topic/format, or return the request already holding it.
+
+    The topic must still match what the caller checked, so a click that read the
+    topic before another click finished cannot start a second job.
+    """
+    tid, aspect = _generation_args(topic_id, aspect_ratio)
+    now_dt = _utc_now(now_utc)
+    path = init_topic_store(db_path)
+    with closing(_open_db(path)) as conn:
+        conn.isolation_level = None
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            held = conn.execute(
+                "SELECT * FROM topic_generation_requests WHERE topic_id = ? AND aspect_ratio = ?", (tid, aspect)
+            ).fetchone()
+            if held is not None:
+                conn.execute("COMMIT")
+                return False, _generation_row(held, now_dt)
+            topic = conn.execute("SELECT * FROM topics WHERE topic_id = ?", (tid,)).fetchone()
+            if topic is None:
+                raise TopicScoutError("topic_not_found")
+            current = (
+                ("", str(topic["short_job_id"] or "").strip())
+                if aspect == "9:16"
+                else (str(topic["status"] or "").strip(), str(topic["job_id"] or "").strip())
+            )
+            expected = ("" if aspect == "9:16" else str(expected_status or "").strip(), str(expected_job_id or "").strip())
+            if current != expected:
+                raise TopicScoutError("topic_changed")
+            now_iso = _format_utc(now_dt)
+            key = f"studio:{tid}:{aspect.replace(':', 'x')}:{uuid.uuid4().hex}"
+            conn.execute(
+                """
+                INSERT INTO topic_generation_requests
+                    (topic_id, aspect_ratio, request_key, state, job_id, created_at, updated_at)
+                VALUES (?, ?, ?, 'pending', '', ?, ?)
+                """,
+                (tid, aspect, key, now_iso, now_iso),
+            )
+            row = conn.execute("SELECT * FROM topic_generation_requests WHERE request_key = ?", (key,)).fetchone()
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+    return True, _generation_row(row, now_dt)
+
+
+def set_topic_generation_state(
+    db_path: Path | str,
+    topic_id: str,
+    aspect_ratio: str,
+    request_key: str,
+    *,
+    state: str,
+    job_id: str = "",
+    now_utc: Optional[datetime] = None,
+) -> bool:
+    """Record what is known about a start request; only the key's own row changes."""
+    tid, aspect = _generation_args(topic_id, aspect_ratio)
+    if state not in GENERATION_STATES:
+        raise TopicScoutError("invalid_generation_state")
+    _, clean_job = _clean_queue_args(tid, job_id)
     path = init_topic_store(db_path)
     with closing(_open_db(path)) as conn:
         with conn:
-            row = conn.execute("SELECT * FROM topics WHERE topic_id = ?", (tid,)).fetchone()
-            if row is None:
-                raise TopicScoutError("topic_not_found")
-            conn.execute(
+            cur = conn.execute(
                 """
-                UPDATE topics
-                SET short_job_id = ?, updated_at = ?
-                WHERE topic_id = ?
+                UPDATE topic_generation_requests SET state = ?, job_id = ?, updated_at = ?
+                WHERE topic_id = ? AND aspect_ratio = ? AND request_key = ?
                 """,
-                (clean_job, now_iso, tid),
+                (state, clean_job, _format_utc(_utc_now(now_utc)), tid, aspect, request_key),
             )
+    return cur.rowcount == 1
+
+
+def release_topic_generation(db_path: Path | str, topic_id: str, aspect_ratio: str, request_key: str) -> bool:
+    """Drop a start request that definitely created no job."""
+    tid, aspect = _generation_args(topic_id, aspect_ratio)
+    path = init_topic_store(db_path)
+    with closing(_open_db(path)) as conn:
+        with conn:
+            cur = conn.execute(
+                "DELETE FROM topic_generation_requests WHERE topic_id = ? AND aspect_ratio = ? AND request_key = ?",
+                (tid, aspect, request_key),
+            )
+    return cur.rowcount == 1
+
+
+def complete_topic_generation(
+    db_path: Path | str,
+    topic_id: str,
+    aspect_ratio: str,
+    request_key: str,
+    *,
+    job_id: str,
+    now_utc: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """Record the started job on the topic and free the slot in one transaction."""
+    tid, aspect = _generation_args(topic_id, aspect_ratio)
+    _, clean_job = _clean_queue_args(tid, job_id)
+    if not clean_job:
+        raise TopicScoutError("invalid_job_id")
+    now_dt = _utc_now(now_utc)
+    path = init_topic_store(db_path)
+    with closing(_open_db(path)) as conn:
+        with conn:
+            if conn.execute("SELECT 1 FROM topics WHERE topic_id = ?", (tid,)).fetchone() is None:
+                raise TopicScoutError("topic_not_found")
+            held = conn.execute(
+                "SELECT request_key FROM topic_generation_requests WHERE topic_id = ? AND aspect_ratio = ?",
+                (tid, aspect),
+            ).fetchone()
+            if held is None or held["request_key"] != request_key:
+                raise TopicScoutError("generation_request_superseded")
+            _apply_topic_queued(conn, tid, aspect, clean_job, now_dt)
+            conn.execute("DELETE FROM topic_generation_requests WHERE request_key = ?", (request_key,))
             updated = conn.execute("SELECT * FROM topics WHERE topic_id = ?", (tid,)).fetchone()
     assert updated is not None
     return _row_to_topic_dict(updated)

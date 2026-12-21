@@ -216,6 +216,12 @@ def _build_inputs_assignments(node_name: str, capture_node_name: str) -> list[di
         _assignment(node_name, "frame_color", "string", _coalesce_token_expr("frame_color", capture_node_name=capture_node_name)),
         _assignment(node_name, "aspect_ratio", "string", _coalesce_token_expr("aspect_ratio", auto_words=("auto", "default"), capture_node_name=capture_node_name)),
         _assignment(node_name, "source_job_id", "string", _coalesce_string_expr("source_job_id", capture_node_name=capture_node_name)),
+        _assignment(
+            node_name,
+            "idempotency_key",
+            "string",
+            f"={{{{ (() => {{ const inp = {_inp_js(capture_node_name)}; const k = String(inp.idempotency_key ?? '').trim(); return /^studio:[A-Za-z0-9_:x-]{{1,200}}$/.test(k) ? k : ''; }})() }}}}",
+        ),
         _assignment(node_name, "script_model", "string", _coalesce_token_expr("script_model", lowercase=False, capture_node_name=capture_node_name)),
         _assignment(node_name, "reasoning_effort", "string", _coalesce_token_expr("reasoning_effort", capture_node_name=capture_node_name)),
         _assignment(
@@ -687,6 +693,7 @@ def build_workflow() -> dict:
     ...($json.thumbnail_mode && String($json.thumbnail_mode).trim() && !['auto', 'default'].includes(String($json.thumbnail_mode).trim().toLowerCase()) ? { thumbnail_mode: String($json.thumbnail_mode).trim().toLowerCase() } : {}),
     ...($json.aspect_ratio && String($json.aspect_ratio).trim().toLowerCase() === '9:16' ? { aspect_ratio: '9:16' } : {}),
     ...($json.source_job_id && String($json.source_job_id).trim() ? { source_job_id: String($json.source_job_id).trim() } : {}),
+    ...($json.idempotency_key && /^studio:[A-Za-z0-9_:x-]{1,200}$/.test(String($json.idempotency_key)) ? { idempotency_key: String($json.idempotency_key) } : {}),
     seed_sources: $json.seed_sources,
     draft: $json.draft === true,
     background_music: $json.background_music === true,
@@ -997,7 +1004,7 @@ def build_workflow() -> dict:
         {
             "parameters": {
                 "respondWith": "json",
-                "responseBody": '={{ JSON.stringify({ ok: true, job_id: $node["Start Studio Job"].json.job_id || "", status: $node["Start Studio Job"].json.status || "queued", preview_url: "https://clawsrv.tail6629b1.ts.net:50494/jobs/" + ($node["Start Studio Job"].json.job_id || "") }) }}',
+                "responseBody": '={{ JSON.stringify({ ok: /^job_[0-9a-f]{8}$/.test(String($node["Start Studio Job"].json.job_id || "")), job_id: $node["Start Studio Job"].json.job_id || "", status: $node["Start Studio Job"].json.status || "queued", preview_url: "https://clawsrv.tail6629b1.ts.net:50494/jobs/" + ($node["Start Studio Job"].json.job_id || "") }) }}',
                 "options": {"responseCode": 200},
             },
             "id": _uid("Respond to Studio"),
