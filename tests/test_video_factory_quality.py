@@ -631,7 +631,7 @@ class DiagramNodeKindTest(unittest.TestCase):
 class RateLimitTest(unittest.TestCase):
     def _request(self, client_ip, path="/videojob/status/job_123"):
         return SimpleNamespace(
-            url=SimpleNamespace(path=path),
+            scope={"path": path},
             client=SimpleNamespace(host=client_ip),
         )
 
