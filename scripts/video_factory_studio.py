@@ -86,6 +86,8 @@ MEDIA_CHUNK_BYTES = 256 * 1024
 DEFAULT_JOB_LIST_LIMIT = 50
 
 JOB_ID_RE = re.compile(r"job_[0-9a-f]{8}")
+# Set by the tailnet proxy (Caddy header_up) when STUDIO_PROXY_SECRET is configured.
+STUDIO_PROXY_SECRET_HEADER = "X-Studio-Proxy-Secret"
 # A topic start whose reply is still pending is a concurrent click; past this
 # age the Studio request that held it has ended without recording an outcome.
 TOPIC_START_PENDING_STALE_SECONDS = 120
@@ -1657,6 +1659,7 @@ class StudioHTTPServer(ThreadingHTTPServer):
         telegram_bot_token: str = "",
         telegram_chat_id: str = "",
         webhook_token: str = "",
+        proxy_secret: str = "",
     ) -> None:
         super().__init__(server_address, handler_cls)
         self.defaults_store = defaults_store
@@ -1673,6 +1676,11 @@ class StudioHTTPServer(ThreadingHTTPServer):
         self.telegram_bot_token = telegram_bot_token
         self.telegram_chat_id = telegram_chat_id
         self.webhook_token = webhook_token
+        self.proxy_secret = proxy_secret
+
+
+def _secret_matches(provided: str, expected: str) -> bool:
+    return bool(provided and expected) and hmac.compare_digest(provided.encode("utf-8", "replace"), expected.encode("utf-8"))
 
 
 class StudioHandler(BaseHTTPRequestHandler):
@@ -1723,16 +1731,25 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "bridge_token_not_configured"})
             return False
         provided = (self.headers.get("X-N8N-Bridge-Token") or "").strip()
-        if hmac.compare_digest(provided, srv.bridge_token):
+        if _secret_matches(provided, srv.bridge_token):
             return True
         self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
         return False
 
     def _require_ui_or_token(self) -> bool:
         srv: StudioHTTPServer = self.server  # type: ignore[assignment]
-        if srv.ui_enabled:
+        if not srv.ui_enabled:
+            return self._require_bridge_token()
+        if not srv.proxy_secret:
             return True
-        return self._require_bridge_token()
+        # With a proxy secret configured, the UI is reachable only through the
+        # proxy that injects it; local automation keeps using the bridge token.
+        if _secret_matches((self.headers.get(STUDIO_PROXY_SECRET_HEADER) or "").strip(), srv.proxy_secret):
+            return True
+        if _secret_matches((self.headers.get("X-N8N-Bridge-Token") or "").strip(), srv.bridge_token):
+            return True
+        self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "unauthorized"})
+        return False
 
     def _require_csrf(self) -> bool:
         sec_fetch_site = self.headers.get("Sec-Fetch-Site")
@@ -3192,6 +3209,7 @@ def create_server(
     telegram_bot_token: str = "",
     telegram_chat_id: str = "",
     webhook_token: str = "",
+    proxy_secret: str = "",
 ) -> StudioHTTPServer:
     """Create a configured Video Factory Studio HTTP server instance."""
     return StudioHTTPServer(
@@ -3211,6 +3229,7 @@ def create_server(
         telegram_bot_token=telegram_bot_token,
         telegram_chat_id=telegram_chat_id,
         webhook_token=webhook_token,
+        proxy_secret=proxy_secret,
     )
 
 
@@ -3234,6 +3253,14 @@ def main(argv: list[str] | None = None) -> int:
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat_id = (os.environ.get("TELEGRAM_CHAT_ID") or os.environ.get("ZEROCLAW_TELEGRAM_CHAT_ID") or "").strip()
     webhook_token = os.environ.get("STUDIO_WEBHOOK_TOKEN", "").strip()
+    proxy_secret = os.environ.get("STUDIO_PROXY_SECRET", "").strip()
+    if ui_enabled and not proxy_secret:
+        print(
+            "video-factory-studio: warning: STUDIO_UI_ENABLED without STUDIO_PROXY_SECRET; "
+            "any local process can use the Studio API",
+            file=sys.stderr,
+            flush=True,
+        )
 
     store = DefaultsStore(args.defaults_path)
     reader = JobReader(args.data_root, public_url=args.public_url)
@@ -3254,6 +3281,7 @@ def main(argv: list[str] | None = None) -> int:
         telegram_bot_token=tg_token,
         telegram_chat_id=tg_chat_id,
         webhook_token=webhook_token,
+        proxy_secret=proxy_secret,
     )
     print(
         f"video-factory-studio ready on http://{args.host}:{args.port} "
