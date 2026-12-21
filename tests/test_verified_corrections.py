@@ -198,6 +198,25 @@ class RepairLoop(unittest.TestCase):
         self.assertNotIn("unsupported_text", self.codes(artifact))
         self.assertEqual("not_enabled", artifact["meaning_review"]["status"])
 
+    def test_a_later_partial_review_does_not_clear_a_failed_full_review(self):
+        wrong = GOOD + " It speaks in 60 voices."
+        _, artifact = self.run_gate([section("s1", "Live Help", GOOD), section("s2", "Live Help", wrong)], [
+            reply("not json"),
+            reply({"sections": [{"id": "s2", "text": GOOD + " It speaks in 41 voices."}]}),
+            reply({"reviewed": ["s2"], "findings": []}),
+        ])
+        self.assertEqual(["s2"], [s["id"] for s in json.loads(self.calls[2]["messages"][1]["content"])["sections"]])
+        self.assertEqual("invalid_response_json", artifact["meaning_review"]["status"])
+
+    def test_damaged_spend_record_blocks_the_repair_call(self):
+        (self.job / "correction_spend.json").write_text('{"calls": "damaged"}')
+        wrong = GOOD + " It speaks in 60 voices."
+        out, artifact = self.run_gate([section("s1", "Live Help", wrong)], [
+            reply({"sections": [{"id": "s1", "text": GOOD + " It speaks in 41 voices."}]})])
+        self.assertEqual([], self.calls)
+        self.assertIn("60 voices", out[0]["text"])
+        self.assertIn("repair_not_run:invalid_spend_policy_or_record", artifact["repaired_actions"])
+
     def test_title_promise_is_removed_without_any_call(self):
         out, artifact = self.run_gate([section("s1", "Zero-Delay ==Live== Help", GOOD)], [], budget="0",
                                       title="Zero-Delay Acme Live Help", subtitle="Guaranteed answers")

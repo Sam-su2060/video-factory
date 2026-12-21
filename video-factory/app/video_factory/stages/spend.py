@@ -38,6 +38,11 @@ class CorrectionSpend:
         return self.limit > 0
 
     @property
+    def governed(self):
+        """Paid calls need a reservation: a limit is set, or the policy or record is damaged."""
+        return self.enabled or self.denial == "invalid_spend_policy_or_record"
+
+    @property
     def total(self):
         return sum((Decimal(c["usd"]) for c in self.calls), Decimal(0))
 

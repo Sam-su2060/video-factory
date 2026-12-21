@@ -4590,7 +4590,7 @@ def _run_gate1_verification_loop(
     current_sections = list(script_sections)
     evidence_claims = evidence_claims or []
     repaired_actions: list[str] = []
-    meaning: dict[str, Any] = {"status": "", "findings": []}
+    meaning: dict[str, Any] = {"status": "", "findings": [], "items": {}}
     subtitle = str(script_data.get("subtitle") or "")
     if RESEARCH_REMARK.search(subtitle):
         script_data["subtitle"] = " ".join(RESEARCH_REMARK.sub(" ", subtitle).split())
@@ -4618,7 +4618,11 @@ def _run_gate1_verification_loop(
             _ground_video_title(script_data, topic, claim_evidence(evidence_claims),
                                 [f for f in found if f["section"] == "video_title"], repaired_actions)
             found = [f for f in found if f["section"] != "video_title"]
-        meaning["status"] = status
+        # A later review of some sections never vouches for the title or sections it did not see.
+        meaning["items"].update({str(p.get("id")): status for p in packet})
+        required = ["video_title", *(str(s.get("id")) for s in current_sections)]
+        meaning["status"] = next((meaning["items"].get(i, "not_reviewed") for i in required
+                                  if meaning["items"].get(i) != "reviewed"), "reviewed")
         meaning["findings"] = [f for f in meaning["findings"] if f["section"] not in changed or status != "reviewed"] + found
 
     def _text_findings(secs):
@@ -4742,7 +4746,7 @@ def _run_gate1_verification_loop(
                     candidates = []
                 for repair_client, repair_model, repair_provider in candidates:
                     call = None
-                    if spend is not None and spend.enabled:
+                    if spend is not None and spend.governed:
                         call = spend.reserve("script_repair", repair_model, repair_prompt, MAX_REPAIR_OUTPUT_TOKENS)
                         if call is None:
                             repaired_actions.append(f"repair_not_run:{spend.denial}")
