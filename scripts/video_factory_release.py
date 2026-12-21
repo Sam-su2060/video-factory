@@ -79,6 +79,13 @@ def verify_release(release):
             raise ValueError(f"Release hash mismatch: {relative}")
     if digest(files) != manifest.get("source_hash"):
         raise ValueError("Invalid release source hash")
+    # The unit starts the image named in runtime.env; deploy checks the manifest's image.
+    if "runtime.env" in files and (release / "runtime.env").read_text() != f"VIDEO_FACTORY_IMAGE={manifest.get('image')}\n":
+        raise ValueError("Release runtime image differs from its manifest")
+    dependencies = manifest.get("dependency_hashes")
+    if dependencies is not None and (not isinstance(dependencies, dict)
+                                     or any(files.get(name) != value for name, value in dependencies.items())):
+        raise ValueError("Release dependency summary differs from its files")
     return manifest
 
 
@@ -129,7 +136,8 @@ def select_release(root, release):
     root, release = Path(root).resolve(), Path(release).resolve()
     if release.parent != root / "releases":
         raise ValueError("Release must be a direct child of the managed releases directory")
-    verify_release(release)
+    if release.name != verify_release(release)["source_hash"][:24]:
+        raise ValueError("Release directory name differs from its source hash")
     with file_lock(root / ".selection.lock"):
         current = root / "current"
         for pointer in (current, root / "previous"):

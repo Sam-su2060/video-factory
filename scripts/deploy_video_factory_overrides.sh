@@ -68,7 +68,8 @@ if [[ -n "${active}" && "${FORCE}" != "1" ]]; then
   echo "ERROR: deploy aborted — in-flight jobs would be killed: ${active}" >&2
   exit 1
 fi
-if [[ "${SKIP_TYPECHECK}" != "1" && -d "${REPO_ROOT}/video-factory/remotion/node_modules" ]]; then
+# The typecheck reads the working checkout, not the rollback target, so a rollback skips it.
+if [[ "${SKIP_TYPECHECK}" != "1" && "${ROLLBACK:-0}" != "1" && -d "${REPO_ROOT}/video-factory/remotion/node_modules" ]]; then
   remotion_owner="$(stat -c %U "${REPO_ROOT}/video-factory/remotion")"
   runuser -u "${remotion_owner}" -- bash -lc "npm --prefix '${REPO_ROOT}/video-factory/remotion' run typecheck"
 fi
@@ -97,10 +98,14 @@ if { [[ -f /etc/systemd/system/kokoro-tts.service ]] || systemctl is-active --qu
   restart_units+=("kokoro-tts.service")
   check_kokoro=1
 fi
+factory_worker_alive() {
+  # HTTP 200 alone can hide a dead worker. Admission is still drained here, so only the worker is checked.
+  curl --max-time 5 -fsS "${HEALTH_URL}" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("worker_alive") is True else 1)'
+}
 healthy() {
   local attempt
   for attempt in $(seq 1 30); do
-    if curl --max-time 5 -fsS "${HEALTH_URL}" >/dev/null \
+    if factory_worker_alive \
         && curl --max-time 5 -fsS "${BRIDGE_HEALTH}" >/dev/null \
         && { [[ "${check_studio}" != "1" ]] || curl --max-time 5 -fsS "${STUDIO_HEALTH}" >/dev/null; } \
         && { [[ "${check_kokoro}" != "1" ]] || curl --max-time 5 -fsS "${KOKORO_HEALTH}" >/dev/null; }; then

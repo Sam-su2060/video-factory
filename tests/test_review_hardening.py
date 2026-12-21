@@ -238,7 +238,7 @@ class DeployScriptGuardTest(unittest.TestCase):
         self.assertIn("KOKORO_HEALTH", source)
         self.assertIn('"${restart_units[@]}"', source)
 
-    def _prepare_isolated_env(self, root: Path, *, studio_fail_when_current_is: str = ""):
+    def _prepare_isolated_env(self, root: Path, *, studio_fail_when_current_is: str = "", factory_dead_when_current_is: str = ""):
         data = root / "data"
         data.mkdir()
         systemd_dir = root / "systemd"
@@ -271,7 +271,12 @@ url=""
 for arg in "$@"; do url="$arg"; done
 printf 'curl %s\\n' "$url" >> "{calls_log}"
 if [ "$url" = "http://127.0.0.1:50090/health" ]; then
-  printf '%s\\n' '{{"status":"ok","drain_supported":true}}'
+  cur="$(readlink -f "{root}/current" || true)"
+  if [ -n "{factory_dead_when_current_is}" ] && [ "$cur" = "{factory_dead_when_current_is}" ]; then
+    printf '%s\\n' '{{"status":"ok","worker_alive":false,"drain_supported":true,"draining":true}}'
+    exit 0
+  fi
+  printf '%s\\n' '{{"status":"ok","worker_alive":true,"drain_supported":true}}'
   exit 0
 fi
 if [ -n "{studio_fail_when_current_is}" ] && [ "$url" = "http://127.0.0.1:50094/health" ]; then
@@ -402,6 +407,26 @@ exit 0
                     )
                 self.assertIn("curl http://127.0.0.1:50093/health", calls)
                 self.assertIn("curl http://127.0.0.1:50094/health", calls)
+            finally:
+                self._chmod_writable_tree(root / "releases")
+
+    def test_isolated_activation_rolls_back_when_the_worker_is_dead(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from video_factory_release import select_release, stage_release
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            try:
+                rel_a = stage_release(ROOT, root / "releases", "sha256:" + "a" * 64)
+                rel_b = stage_release(ROOT, root / "releases", "sha256:" + "b" * 64)
+                select_release(root, rel_a)
+                deploy_copy, data, _ = self._prepare_isolated_env(root, factory_dead_when_current_is=str(rel_b.resolve()))
+                env = {**os.environ, "PATH": str(root / "bin") + ":" + os.environ["PATH"], "RELEASE": str(rel_b),
+                       "RELEASE_ROOT": str(root), "ROLLBACK": "0", "SKIP_TYPECHECK": "1", "FORCE": "0", "BOOTSTRAP_DRAIN": "0"}
+                result = subprocess.run(["bash", str(deploy_copy)], capture_output=True, text=True, env=env, timeout=20)
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual(rel_a.resolve(), (root / "current").resolve())
+                self.assertFalse((data / ".draining").exists())
             finally:
                 self._chmod_writable_tree(root / "releases")
 

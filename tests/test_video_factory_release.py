@@ -136,6 +136,23 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "file set"):
             verify_release(release)
 
+    def test_runtime_image_dependency_summary_and_directory_name_must_agree(self):
+        release = self.stage()
+        manifest_path = release / "manifest.json"
+        original = manifest_path.read_text()
+        release.chmod(0o755)
+        manifest_path.chmod(0o644)
+        for change, message in (({"image": "sha256:" + "c" * 64}, "runtime image"),
+                                ({"dependency_hashes": {"requirements.lock": "0" * 64}}, "dependency summary")):
+            manifest_path.write_text(json.dumps({**json.loads(original), **change}))
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
+                verify_release(release)
+        manifest_path.write_text(original)
+        renamed = release.with_name("0" * 24)
+        release.rename(renamed)
+        with self.assertRaisesRegex(ValueError, "directory name"):
+            select_release(self.root, renamed)
+
     def test_nested_credentials_generated_media_and_dependencies_are_excluded(self):
         repo = self.root / "fixture-repo"
         for path in release_sources(ROOT).values():
