@@ -3,6 +3,7 @@ import importlib.util
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -191,6 +192,53 @@ class VideoJobWaitLimitsTest(unittest.TestCase):
         self.assertEqual(3, rc)
         self.assertEqual({"ok": False, "error": "start timed out"}, captured["payload"])
 
+
+    def test_run_never_reports_a_finished_job_for_a_new_request_that_timed_out(self):
+        videojob = load_videojob_module()
+        captured = {}
+
+        def fake_emit(payload, code=0):
+            captured["payload"] = payload
+            return code
+
+        args = videojob.build_parser().parse_args(["run", "--topic", "Fresh Topic"])
+        with patch.object(videojob, "_load_state", return_value={"job_id": "job_0ld00000"}), \
+             patch.object(videojob, "_same_reuse_scope", return_value=True), \
+             patch.object(videojob, "status_job", return_value={"status": "completed"}), \
+             patch.object(videojob, "start_job_with_retries", side_effect=TimeoutError("start timed out")), \
+             patch.object(videojob, "wait_for_job") as wait, \
+             patch.object(videojob, "emit", side_effect=fake_emit):
+            rc = args.func(args)
+        self.assertEqual(3, rc)
+        wait.assert_not_called()
+        self.assertEqual({"ok": False, "error": "start timed out"}, captured["payload"])
+
+    def test_short_download_keeps_the_previous_file(self):
+        import http.server
+        import threading
+
+        class Short(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                self.wfile.write(b"ABCD")
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Short)
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        self.addCleanup(server.server_close)
+        videojob = load_videojob_module()
+        videojob.BASE_URL = f"http://127.0.0.1:{server.server_address[1]}"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "job.mp4"
+            out.write_bytes(b"good video")
+            with self.assertRaisesRegex(OSError, "incomplete download"):
+                videojob.download_job("job_abc12345", str(out))
+            self.assertEqual(b"good video", out.read_bytes())
+            self.assertEqual(["job.mp4"], [p.name for p in Path(tmp).iterdir()])
 
 if __name__ == "__main__":
     unittest.main()

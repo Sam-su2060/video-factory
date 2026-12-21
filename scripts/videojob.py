@@ -412,12 +412,24 @@ def status_job(job_id: str, retries: int = 3, backoff_secs: float = 0.5) -> dict
 def download_job(job_id: str, out_path: str) -> str:
     headers = _build_request_headers()
     req = urllib.request.Request(f"{BASE_URL}/download/{job_id}", method="GET", headers=headers)
-    # Stream to a temp name and atomic-rename so a partial download is never
-    # left behind at the final path.
-    tmp_path = f"{out_path}.part"
-    with urllib.request.urlopen(req, timeout=120) as resp, open(tmp_path, "wb") as f:
-        shutil.copyfileobj(resp, f, length=1024 * 1024)
-    os.replace(tmp_path, out_path)
+    # Stream to a private temp file beside the target and rename only a complete
+    # copy: urllib returns a short body without error when the server hangs up.
+    target = os.path.abspath(out_path)
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{os.path.basename(target)}.", suffix=".part", dir=os.path.dirname(target))
+    try:
+        with os.fdopen(fd, "wb") as f, urllib.request.urlopen(req, timeout=120) as resp:
+            shutil.copyfileobj(resp, f, length=1024 * 1024)
+            declared = resp.headers.get("Content-Length")
+            received = f.tell()
+        if declared is not None and (not declared.strip().isdigit() or int(declared) != received):
+            raise OSError(f"incomplete download: received {received} of {declared} bytes")
+        os.replace(tmp_path, out_path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except FileNotFoundError:
+            pass
+        raise
     return out_path
 
 
@@ -595,6 +607,9 @@ def cmd_run(args: argparse.Namespace) -> int:
                     if str(st.get("status", "")) not in ("completed", "failed"):
                         job_id = candidate
                         reuse_checked = True
+                    else:
+                        # A finished job is never the answer to a new request, even if the new start times out.
+                        candidate = ""
                 except Exception as e:  # noqa: BLE001
                     # Under load, status endpoint may briefly fail; keep waiting on known job.
                     job_id = candidate
