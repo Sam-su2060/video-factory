@@ -151,7 +151,10 @@ class RepairLoop(unittest.TestCase):
 
         def complete(_client, **kwargs):
             self.calls.append(kwargs)
-            return replies.pop(0)
+            answer = replies.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
 
         server = self.server
         spend = CorrectionSpend(self.job, budget, PRICES)
@@ -216,6 +219,25 @@ class RepairLoop(unittest.TestCase):
         self.assertEqual([], self.calls)
         self.assertIn("60 voices", out[0]["text"])
         self.assertIn("repair_not_run:invalid_spend_policy_or_record", artifact["repaired_actions"])
+
+    def test_a_timed_out_repair_is_retried_once_and_both_attempts_are_reserved(self):
+        wrong = GOOD + " It speaks in 60 voices."
+        out, _ = self.run_gate([section("s1", "Live Help", wrong)], [
+            reply("not json"),
+            TimeoutError("provider timed out"),
+            reply({"sections": [{"id": "s1", "text": GOOD + " It speaks in 41 voices."}]}),
+            reply({"reviewed": ["s1"], "findings": []}),
+        ])
+        self.assertIn("41 voices", out[0]["text"])
+        purposes = [c["purpose"] for c in json.loads((self.job / "correction_spend.json").read_text())["calls"]]
+        self.assertEqual(["meaning_review", "script_repair", "script_repair", "meaning_review"], purposes)
+
+    def test_a_rejected_repair_request_is_not_retried(self):
+        wrong = GOOD + " It speaks in 60 voices."
+        rejected = ValueError("bad request")
+        out, _ = self.run_gate([section("s1", "Live Help", wrong)], [reply("not json"), rejected])
+        self.assertIn("60 voices", out[0]["text"])
+        self.assertEqual(2, len(self.calls))
 
     def test_title_promise_is_removed_without_any_call(self):
         out, artifact = self.run_gate([section("s1", "Zero-Delay ==Live== Help", GOOD)], [], budget="0",

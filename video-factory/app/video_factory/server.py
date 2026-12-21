@@ -4330,6 +4330,16 @@ def _correction_spend(job_dir: Path) -> CorrectionSpend:
                            os.environ.get("VIDEO_FACTORY_REWRITE_MODEL_PRICES", "{}"))
 
 
+REPAIR_ATTEMPTS = 2  # Budgeted repair calls: one retry for a transient provider failure.
+
+
+def _is_transient_provider_error(exc: Exception) -> bool:
+    """Timeouts, dropped connections, rate limits and provider 5xx (OpenAI SDK or stdlib)."""
+    if isinstance(exc, (TimeoutError, ConnectionError)) or type(exc).__name__ in {"APITimeoutError", "APIConnectionError"}:
+        return True
+    return getattr(exc, "status_code", None) in {408, 429, 500, 502, 503, 504}
+
+
 def _review_meaning(sections, claims, spend, api_key, *, stage) -> tuple[str, list[dict[str, str]]]:
     """One paid review of script meaning. Returns (status, findings) and never blocks a job."""
     if spend is None or not spend.enabled or not api_key:
@@ -4779,23 +4789,36 @@ def _run_gate1_verification_loop(
                 except Exception:
                     candidates = []
                 for repair_client, repair_model, repair_provider in candidates:
-                    call = None
-                    if spend is not None and spend.governed:
-                        call = spend.reserve("script_repair", repair_model, repair_prompt, MAX_REPAIR_OUTPUT_TOKENS)
-                        if call is None:
+                    governed = spend is not None and spend.governed
+                    if governed:
+                        # The SDK's own retries would be billed without a record, so each attempt is reserved here.
+                        repair_client = repair_client.with_options(max_retries=0)
+                    try:
+                        resp = call = None
+                        for _attempt in range(REPAIR_ATTEMPTS if governed else 1):
+                            if governed:
+                                call = spend.reserve("script_repair", repair_model, repair_prompt, MAX_REPAIR_OUTPUT_TOKENS)
+                                if call is None:
+                                    break
+                            try:
+                                resp = _create_openrouter_completion(
+                                    repair_client,
+                                    model=repair_model,
+                                    response_format={"type": "json_object"},
+                                    messages=[{"role": "user", "content": repair_prompt}],
+                                    max_tokens=MAX_REPAIR_OUTPUT_TOKENS,
+                                    timeout=REWRITE_TIMEOUT_SECONDS,
+                                    # Reasoning shares the output limit, so keep it low. Not every writer accepts "minimal".
+                                    reasoning_effort="low",
+                                )
+                                break
+                            except Exception as exc:
+                                # An unanswered attempt keeps its full reservation.
+                                if not _is_transient_provider_error(exc) or _attempt + 1 >= REPAIR_ATTEMPTS:
+                                    raise
+                        if resp is None:
                             repaired_actions.append(f"repair_not_run:{spend.denial}")
                             break
-                    try:
-                        resp = _create_openrouter_completion(
-                            repair_client,
-                            model=repair_model,
-                            response_format={"type": "json_object"},
-                            messages=[{"role": "user", "content": repair_prompt}],
-                            max_tokens=MAX_REPAIR_OUTPUT_TOKENS,
-                            timeout=REWRITE_TIMEOUT_SECONDS,
-                            # Reasoning shares the output limit, so keep it low. Not every writer accepts "minimal".
-                            reasoning_effort="low",
-                        )
                         if call is not None:
                             spend.settle(call, resp)
                         _record_active_llm_call(
