@@ -68,6 +68,15 @@ def _prune_candidates(job, max_age_days, safety_seconds):
         return [], "unknown_review"
     if any(value in ("awaiting_review", "approved", "scheduled") for value in review_states):
         return [], "review_pending"
+    # Studio's recommendation. Jobs from before it existed keep the rules above.
+    if "delivery_review" in status:
+        review = status["delivery_review"]
+        state = review.get("state") if isinstance(review, dict) else None
+        if state not in ("ready", "needs_review"):
+            return [], "unknown_review"
+        released = (job / ".review-released").is_file() and not (job / ".review-released").is_symlink()
+        if state == "needs_review" and not released:
+            return [], "review_pending"
     latest = (job / "status.json").stat().st_mtime
     if (job / "delivery.json").exists():
         latest = max(latest, (job / "delivery.json").stat().st_mtime)

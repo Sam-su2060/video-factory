@@ -72,6 +72,32 @@ class PruneJobArtifactsTest(unittest.TestCase):
         _age_directory(job_dir, age_days)
         return job_dir
 
+    def _set_review(self, job, review):
+        status = json.loads((job / "status.json").read_text())
+        _touch(job / "status.json", json.dumps({**status, "delivery_review": review}))
+        _age_directory(job, 30)
+
+    def test_unresolved_review_is_held_until_an_operator_releases_it(self):
+        job = self._make_job("job_abc12345", age_days=30)
+        self._set_review(job, {"version": 1, "state": "needs_review", "reasons": []})
+        for dry_run in (True, False):
+            result = self.mod.prune_jobs(self.data_dir, max_age_days=14, dry_run=dry_run)
+            self.assertEqual([{"job_id": job.name, "reason": "review_pending"}], result["skipped"])
+        self.assertTrue((job / "output.mp4").exists())
+        _touch(job / ".review-released")
+        _age_directory(job, 30)
+        self.assertEqual(1, self.mod.prune_jobs(self.data_dir, max_age_days=14, dry_run=True)["jobs_pruned"])
+        self.mod.prune_jobs(self.data_dir, max_age_days=14, dry_run=False)
+        self.assertFalse((job / "output.mp4").exists())
+
+    def test_ready_and_legacy_jobs_follow_age_and_malformed_reviews_are_held(self):
+        ready, legacy, odd = (self._make_job(name) for name in ("job_aaaa0001", "job_aaaa0002", "job_aaaa0003"))
+        self._set_review(ready, {"version": 1, "state": "ready"})
+        self._set_review(odd, "needs_review")
+        result = self.mod.prune_jobs(self.data_dir, max_age_days=14, dry_run=True)
+        self.assertEqual(2, result["jobs_pruned"])
+        self.assertEqual([{"job_id": odd.name, "reason": "unknown_review"}], result["skipped"])
+
     def test_dry_run_does_not_delete_anything(self):
         job = self._make_job("job_abc12345", age_days=30)
         result = self.mod.prune_jobs(self.data_dir, max_age_days=14, dry_run=True)

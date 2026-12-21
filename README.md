@@ -1255,7 +1255,7 @@ Use one stable `idempotency_key` per intended generation. Identical retries retu
 
 Uploads now persist a private, versioned `delivery.json`, serialize per job and resume interrupted sessions rather than creating a fresh upload. Existing recorded IDs are returned without uploading again. **Historical factory jobs without a reliable upload ledger require reconciliation**—a null old ID does not prove they were never uploaded. Uncertain outcomes never auto-reinsert; CLI `--force` is an explicit duplicate-risk override.
 
-Retention remains dry-run by default. Active/pinned/review-pending/upload-pending jobs are protected, byte totals are reported, expired downloads return 410, and new generation checks a configurable 5 GiB free-space floor. No prune timer is enabled by editing repository files.
+Retention remains dry-run by default. Active/pinned/review-pending/upload-pending jobs are protected; a job Studio marked **Needs review** (`delivery_review.state`) is also held until an operator creates `.review-released` in its folder, and an unreadable review record holds the job too. Jobs from before that record follow the older rules, byte totals are reported, expired downloads return 410, and new generation checks a configurable 5 GiB free-space floor. No prune timer is enabled by editing repository files.
 
 The shared state package and service mounts must ship with the helpers/API. See the [canonical B1/B2 release guide](docs/operations/video-factory-b1-b2-rollout.md) before any deployment; the first old-layout transition needs a separately approved quiet window and legacy restore rehearsal. Offline ASGI/container qualification does not establish live OAuth grants or production ownership/rollback readiness.
 

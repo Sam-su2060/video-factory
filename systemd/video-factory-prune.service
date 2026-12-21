@@ -8,3 +8,10 @@ User=openclawsvc
 Group=openclawsvc
 UMask=0077
 ExecStart=/usr/bin/python3 /var/lib/video-factory/current/helpers/prune_video_factory_jobs.py --data-dir /home/user3/n8n_srv/video-factory/data --execute --max-age-days 14
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+# The job data, including its .locks folder, lives under /home and must stay writable.
+ReadWritePaths=/home/user3/n8n_srv/video-factory/data
+PrivateTmp=yes
+SystemCallFilter=@system-service
