@@ -7,7 +7,7 @@
 - Python: `video-factory/app/video_factory/`. `server.py` retains pipeline behavior; `state.py` is the stdlib lock/artifact protocol and `timing.py` is the extracted frame-layout seam. Importing the package, state or timing never loads provider SDKs. `app/server.py` is a temporary `server:app` entry-point shim, not another implementation.
 - Remotion: `video-factory/remotion/`. Legacy repo build/override server and TSX copies are retired. Local `node_modules` left under the old build directory is ignored development state, not source; it was not deleted during migration.
 - Build context is **`video-factory/`**, not `video-factory/build/`. The allowlist `.dockerignore` excludes jobs, credentials, caches, installed dependencies and generated media. The Dockerfile copies canonical app/Remotion trees directly.
-- Base: Node 24.22.2 on Bookworm, pinned by the Dockerfile's image digest. All Remotion packages stay at 4.0.424. Only `npm ci` installs Node dependencies; there is no post-install version mutation.
+- Base: `node:24-trixie` (Debian Trixie), pinned by the Dockerfile's image digest; the image reports its own Node patch version (24.22.3 in the live image), while `.node-version` pins 24.22.2 for host development. All Remotion packages stay at 4.0.424. Only `npm ci` installs Node dependencies; there is no post-install version mutation.
 - Python inputs are `requirements.in`; `requirements.lock` pins/hashes all transitive dependencies for Linux x86-64 / Python 3.11. Regenerate intentionally with `uv pip compile video-factory/requirements.in --python-version 3.11 --python-platform x86_64-unknown-linux-gnu --generate-hashes --output-file video-factory/requirements.lock`. SDK/model/provider behavior is not qualified by successful dependency resolution.
 - Remotion's pinned Chrome Headless Shell is 144.0.7559.20. `build/ensure-browser.cjs` rejects a different package-selected version, acquires it during build and records version/path/binary hash in `remotion/browser.json`. Rendering needs no browser download.
 - DM Sans and JetBrains Mono Latin variable fonts are bundled under `remotion/src/fonts/`, with source URLs, hashes and original OFL licenses. They are the same files formerly fetched by the Google Fonts loader. Browser layout waits for them; a load failure aborts rendering.
@@ -25,9 +25,10 @@ npm ci --prefix video-factory/remotion
 npm run typecheck --prefix video-factory/remotion
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover tests
 VIDEO_FACTORY_REAL_ASGI_TESTS=1 PYTHONDONTWRITEBYTECODE=1 /tmp/opencode/video-factory-venv/bin/python -m unittest discover -s tests -p test_video_factory_asgi.py
+VIDEO_FACTORY_REAL_ASGI_TESTS=1 PYTHONDONTWRITEBYTECODE=1 /tmp/opencode/video-factory-venv/bin/python -m unittest discover -s tests -p test_semantic_critic.py
 ```
 
-The default suite deliberately skips two opt-in real-ASGI tests. Run those separately against the locked stack; they use real auth/Pydantic/HTTP routing and temporary data, with credentials/worker starts mocked. They never request generation from a provider.
+The default suite skips 13 opt-in tests. Ten real-ASGI tests (`test_video_factory_asgi.py`) and one locked-SDK test (`test_semantic_critic.py`) run against the locked stack as above; they use real auth/Pydantic/HTTP routing and temporary data, with credentials/worker starts mocked, and never request generation from a provider. The two feature-preview tests (`VIDEO_FACTORY_FEATURE_PREVIEW_TESTS=1`) need the candidate image with `--network=none`.
 
 Candidate build/qualification, from repo root:
 

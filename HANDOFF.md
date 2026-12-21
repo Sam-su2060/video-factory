@@ -184,7 +184,7 @@
 
 ## Current Status
 
-- **Live release** `/var/lib/video-factory/current` points to `f84cf6a2f62f403cd8af90a2`. The previous release is `dffc4d2e5eccd75a83c740a0`. The matching n8n workflows needed no changes.
+- **Live release** `/var/lib/video-factory/current` points to `b5123cb5e20b447327a20ef9` (from `e53f614`). The previous release is `2ff15b832a33fcdaac6499cf`. Check the pointers with `readlink -f` before any rollback; the newest **Current Focus** entry is authoritative.
 - **Systemd services** verified active
   - `video-factory.service` (`openclawsvc`, Podman `:50090`)
   - `n8n-bridge.service` (`openclawsvc`, `:50092`)
@@ -192,7 +192,7 @@
   - `kokoro-tts.service` (`openclawsvc`, `:50093`, Tailnet Caddy `:50493`)
   - `n8n.service` (`user3`, Podman `n8nio/n8n:2.11.2`, `:5678`, Tailnet Caddy `:51443`)
   - `caddy.service` + `video-factory-secrets.service` (oneshot BWS loader into `/run/video-factory/*.env`)
-- **Git and remote** · Branch `professional-youtube-video-pipeline` was deployed from local `f610b0f`. The local origin tracking ref was `ad88c03`. No push was requested.
+- **Git and remote** · Branch `professional-youtube-video-pipeline`; the live release was built from `e53f614`. Local commits are ahead of `origin` and unpushed; pushing needs operator approval.
 - **Host capacity** · Root had 25 GiB free at rollout.
 
 ## Active Files
