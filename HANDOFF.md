@@ -2,6 +2,14 @@
 
 ## Current Focus
 
+- **2026-12-21 — Live `e42bb5476439cad98d80941e` from `504bed1` (`td-2c0bb2`).** Operator approved. It holds all the review fixes below and uses the same image. Previous release `b5123cb5e20b447327a20ef9`; snapshot `/var/lib/video-factory/backups/20261221-163717-473610`. That snapshot also holds the old prune unit and a root-only copy of the previous n8n Production workflow (`n8n-production-workflow.pre-review.json`, contains the token).
+  - Readiness check: `release_match=true`, `active_jobs=0`; all six services active; `queue_scan` reported in `/health`. A poisoned Host on `/generate` now returns 401.
+  - Updated `video-factory-prune.service` installed; the prune timer is not installed.
+  - Production workflow `zE0sWycroyhXqhzh` updated and active (request key, still-running message, `verify` stage); the form answers 200.
+  - Studio logs the open-API warning until `STUDIO_PROXY_SECRET` is set.
+  - Rollback: `sudo env ROLLBACK=1 bash scripts/deploy_video_factory_overrides.sh`, then PUT the saved workflow back.
+  - No push, render or upload.
+
 - **2026-12-21 — Review fixes committed locally (`td-2c0bb2`), not deployed.** Implemented the safe fixes and the adjusted reliability fixes from the validated review (`~/n8n_review/validated-review-2026-12-21.md`). The full suite passed before each commit (last run: 1,802 tests, 13 skipped). Commits:
   - `5ef7a6a`, `c44888c`: factory auth and rate-limit checks use `request.scope["path"]`, fixing the poisoned-Host bypass (CVE-2026-48710).
   - `d15a6bc`, `f335279`: Gate 1 meaning review counts every item, damaged spend records fail closed, and each repair retry reserves its own spend.
@@ -207,7 +215,7 @@
 
 ## Current Status
 
-- **Live release** `/var/lib/video-factory/current` points to `b5123cb5e20b447327a20ef9` (from `e53f614`). The previous release is `2ff15b832a33fcdaac6499cf`. Check the pointers with `readlink -f` before any rollback; the newest **Current Focus** entry is authoritative.
+- **Live release** `/var/lib/video-factory/current` points to `e42bb5476439cad98d80941e` (from `504bed1`). The previous release is `b5123cb5e20b447327a20ef9`. Check the pointers with `readlink -f` before any rollback; the newest **Current Focus** entry is authoritative.
 - **Systemd services** verified active
   - `video-factory.service` (`openclawsvc`, Podman `:50090`)
   - `n8n-bridge.service` (`openclawsvc`, `:50092`)
@@ -215,7 +223,7 @@
   - `kokoro-tts.service` (`openclawsvc`, `:50093`, Tailnet Caddy `:50493`)
   - `n8n.service` (`user3`, Podman `n8nio/n8n:2.11.2`, `:5678`, Tailnet Caddy `:51443`)
   - `caddy.service` + `video-factory-secrets.service` (oneshot BWS loader into `/run/video-factory/*.env`)
-- **Git and remote** · Branch `professional-youtube-video-pipeline`; the live release was built from `e53f614`. Local commits are ahead of `origin` and unpushed; pushing needs operator approval.
+- **Git and remote** · Branch `professional-youtube-video-pipeline`; the live release was built from `504bed1`. Local commits are ahead of `origin` and unpushed; pushing needs operator approval.
 - **Host capacity** · Root had 25 GiB free at rollout.
 
 ## Active Files
@@ -239,7 +247,7 @@
 
 1. **Dependabot triage:** Review the 40 GitHub-reported dependency alerts (1 critical, 24 high) on `Sam-su2060/video-factory` and plan pinned upgrades.
 2. **Optional host Node 24 alignment (approval gate):** Point host `node` at fnm Node 24 (or install `24.22.2` to match `.node-version`) without touching `~/.hermes/node`.
-3. **Review-fix rollout (approval gates):** Stage and deploy a release with commits `5ef7a6a`..`7370c86` plus the prune unit. Then import the Production workflow and, optionally, enable the Studio proxy secret. See the 2026-12-21 entry.
+3. **Optional Studio proxy secret:** Add the Caddy `header_up` line, then set `STUDIO_PROXY_SECRET` for Studio (see `docs/operations/video-factory-studio.md`).
 4. **Manual operator actions:** Reconnect YouTube OAuth (`uM1kJq7q9N4HB3yG`) in n8n; review `QUALIFIED_PROFILES` and `video-factory-prune.timer`.
 
 ## Verification Shortcuts

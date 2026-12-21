@@ -100,7 +100,14 @@ if { [[ -f /etc/systemd/system/kokoro-tts.service ]] || systemctl is-active --qu
 fi
 factory_worker_alive() {
   # HTTP 200 alone can hide a dead worker. Admission is still drained here, so only the worker is checked.
-  curl --max-time 5 -fsS "${HEALTH_URL}" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("worker_alive") is True else 1)'
+  # While the service restarts curl returns nothing; treat that as "not yet" without a traceback.
+  curl --max-time 5 -fsS "${HEALTH_URL}" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    alive = json.load(sys.stdin).get("worker_alive") is True
+except ValueError:
+    alive = False
+sys.exit(0 if alive else 1)'
 }
 healthy() {
   local attempt
