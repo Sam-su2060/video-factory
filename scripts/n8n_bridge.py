@@ -129,7 +129,7 @@ def _run_json_command(cmd: list[str], extra_env: dict[str, str] | None = None, *
 def _command_http_status(path: str, exit_code: int, payload: dict[str, Any]) -> HTTPStatus:
     if exit_code == 0:
         return HTTPStatus.OK
-    if payload.get("status_code") in {400, 401, 403, 404, 409, 410, 429, 503, 504, 507}:
+    if payload.get("status_code") in {400, 401, 403, 404, 409, 410, 422, 429, 503, 504, 507}:
         return HTTPStatus(payload["status_code"])
     return HTTPStatus.BAD_GATEWAY
 

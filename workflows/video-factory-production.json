@@ -1950,7 +1950,7 @@
               "id": "13138231-59c6-58d8-8b4e-104add21d807",
               "name": "stage",
               "type": "string",
-              "value": "={{ ['queue','decision','research','architect','script','polish','text_checks','audio','diagram','render','compress','enhance','mix_diagnostics','visual_qc','finalize'].includes($json.stage) ? $json.stage : 'unknown' }}"
+              "value": "={{ ['queue','decision','research','architect','script','polish','verify','text_checks','audio','diagram','render','compress','enhance','mix_diagnostics','visual_qc','finalize'].includes($json.stage) ? $json.stage : 'unknown' }}"
             },
             {
               "id": "82db5452-6afc-52e2-b11a-c876d24ebb29",
@@ -2127,7 +2127,7 @@
               "id": "4e8422ee-f34e-5110-a7c5-0658e2190ba3",
               "name": "stage",
               "type": "string",
-              "value": "={{ ['queue','decision','research','architect','script','polish','text_checks','audio','diagram','render','compress','enhance','mix_diagnostics','visual_qc','finalize'].includes($node[\"Check Status\"].json.stage) ? $node[\"Check Status\"].json.stage : 'unknown' }}"
+              "value": "={{ ['queue','decision','research','architect','script','polish','verify','text_checks','audio','diagram','render','compress','enhance','mix_diagnostics','visual_qc','finalize'].includes($node[\"Check Status\"].json.stage) ? $node[\"Check Status\"].json.stage : 'unknown' }}"
             },
             {
               "id": "081f73c6-7aa8-524a-bb8c-0a62422cdda0",

@@ -67,5 +67,10 @@ class N8nBridgeYoutubeUploadTest(unittest.TestCase):
         self.assertEqual(module.HTTPStatus.UNAUTHORIZED, status)
 
 
+    def test_factory_validation_errors_stay_422(self):
+        module = load_bridge_module_without_drawio_env()
+        status = module._command_http_status("/videojob/start", 3, {"ok": False, "status_code": 422})
+        self.assertEqual(module.HTTPStatus.UNPROCESSABLE_ENTITY, status)
+
 if __name__ == "__main__":
     unittest.main()

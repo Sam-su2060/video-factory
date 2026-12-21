@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 NAMESPACE = uuid5(NAMESPACE_URL, "video-factory/production/v1")
 STAGES_JS = (
-    "['queue','decision','research','architect','script','polish','text_checks','audio',"
+    "['queue','decision','research','architect','script','polish','verify','text_checks','audio',"
     "'diagram','render','compress','enhance','mix_diagnostics','visual_qc','finalize']"
 )
 JOB_ID_JS = (

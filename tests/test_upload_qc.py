@@ -252,6 +252,15 @@ class UploadQCGateTest(UploadQCFixture):
                 self.assertEqual("blocked", self.write()["status"])
             (self.job / "request.json").write_bytes(original)
 
+    def test_short_length_bounds_follow_the_factory(self):
+        original = (self.job / "request.json").read_bytes()
+        for aspect, bound in (("9:16", True), ("16:9", False)):
+            self.edit("request.json", lambda data: data.update(
+                aspect_ratio=aspect, target_duration_seconds=45, duration_minutes=0.75))
+            with self.subTest(aspect=aspect):
+                self.assertEqual(not bound, self.write()["reason"] == "duration_target_not_bound")
+            (self.job / "request.json").write_bytes(original)
+
     def test_media_grader_must_bind_current_render_and_audio_inputs(self):
         self.edit("media_qc.json", lambda data: data.update(props_sha256="0" * 64))
         self.assertEqual("render_inputs_not_bound_to_media_qc", self.write()["reason"])

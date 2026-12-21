@@ -152,7 +152,9 @@ def _assess(root, record, metadata, video_path=None):
     request = data["request.json"]
     seconds = request.get("target_duration_seconds")
     minutes = request.get("duration_minutes")
-    if (type(seconds) is not int or not 60 <= seconds <= 600 or type(minutes) not in {int, float} or
+    # The same bounds the factory accepts: Shorts run 45-90 seconds.
+    low, high = (45, 90) if request.get("aspect_ratio") == "9:16" else (60, 600)
+    if (type(seconds) is not int or not low <= seconds <= high or type(minutes) not in {int, float} or
             not math.isfinite(minutes) or abs(minutes * 60 - seconds) > .000001):
         raise UploadQCError("duration_target_not_bound")
     if request.get("draft") is not None and request["draft"] is not False:
