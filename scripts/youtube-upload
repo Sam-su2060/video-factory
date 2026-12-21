@@ -30,6 +30,7 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 UPLOAD_INIT_URL = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status"
 THUMBNAIL_UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId={video_id}&uploadType=media"
 CAPTION_UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/captions?part=snippet&uploadType=multipart"
+CAPTION_LIST_URL = "https://www.googleapis.com/youtube/v3/captions?part=snippet&videoId={video_id}"
 MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024
 MAX_CAPTION_BYTES = 10 * 1024 * 1024
 THUMBNAIL_MIME_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
@@ -264,6 +265,23 @@ def _validate_caption_params(language, name):
     return lang, clean_name
 
 
+class _CaptionAlreadyStored(Exception):
+    def __init__(self, caption_id):
+        super().__init__("caption track already stored")
+        self.caption_id = caption_id
+
+
+def _find_caption_track(video_id, language, name, token, timeout_secs):
+    """Return the ID of the video's caption track with this language and name, or ''."""
+    _, payload, _ = youtube_request(CAPTION_LIST_URL.format(video_id=urllib.parse.quote(video_id, safe="")),
+                                    method="GET", token=token, timeout_secs=timeout_secs)
+    for item in (payload.get("items") or []) if isinstance(payload, dict) else []:
+        snippet = item.get("snippet") if isinstance(item, dict) else None
+        if isinstance(snippet, dict) and snippet.get("language") == language and snippet.get("name") == name and item.get("id"):
+            return str(item["id"])
+    return ""
+
+
 def _sync_live_attachments_locked(
     delivery, youtube, save, *, video_id,
     thumbnail_info=None, captions_info=None,
@@ -297,6 +315,8 @@ def _sync_live_attachments_locked(
             save()
             try:
                 thumb_bytes = thumb_path.read_bytes()
+                if hashlib.sha256(thumb_bytes).hexdigest() != thumb_sha:
+                    raise StateConflict("Thumbnail changed after it was checked; retry to send the current file")
                 mime = THUMBNAIL_MIME_TYPES[thumb_path.suffix.lower()]
                 youtube_request(
                     THUMBNAIL_UPLOAD_URL.format(video_id=urllib.parse.quote(video_id, safe="")),
@@ -334,17 +354,31 @@ def _sync_live_attachments_locked(
                 and prev.get("language") == caption_language and prev.get("name") == caption_name):
             summary["captions"] = {"status": "uploaded", "sha256": cap_sha, "language": caption_language, "reused": True}
         else:
+            # An earlier attempt with these same captions may have reached YouTube without an answer.
+            uncertain = (prev.get("status") in ("uploading", "failed", "needs_reconciliation") and prev.get("video_id") == video_id
+                         and prev.get("sha256") == cap_sha and prev.get("language") == caption_language
+                         and prev.get("name") == caption_name)
+            existing_id = ""
+            if uncertain:
+                try:
+                    existing_id = _find_caption_track(video_id, caption_language, caption_name, get_token(), timeout_secs)
+                except Exception:
+                    existing_id = ""  # Listing failed; the insert below may then report the track exists.
             live["captions"] = {
                 "status": "uploading", "sha256": cap_sha, "video_id": video_id,
                 "language": caption_language, "name": caption_name, "updated_at": utc_now(),
             }
             save()
             try:
+                if existing_id:
+                    raise _CaptionAlreadyStored(existing_id)
                 boundary = f"vf-caption-{uuid.uuid4().hex}"
                 snippet_bytes = json.dumps({
                     "snippet": {"videoId": video_id, "language": caption_language, "name": caption_name, "isDraft": False}
                 }, ensure_ascii=True).encode("utf-8")
                 cap_bytes = cap_path.read_bytes()
+                if hashlib.sha256(cap_bytes).hexdigest() != cap_sha:
+                    raise StateConflict("Captions changed after they were checked; retry to send the current file")
                 body = (
                     f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode("utf-8")
                     + snippet_bytes
@@ -360,6 +394,13 @@ def _sync_live_attachments_locked(
                     headers={"Content-Type": f"multipart/related; boundary={boundary}", "Content-Length": str(len(body))},
                     timeout_secs=timeout_secs,
                 )
+            except _CaptionAlreadyStored as found:
+                live["captions"] = {
+                    "status": "uploaded", "sha256": cap_sha, "video_id": video_id, "caption_id": found.caption_id,
+                    "language": caption_language, "name": caption_name, "uploaded_at": utc_now(), "reconciled": True,
+                }
+                save()
+                summary["captions"] = {"status": "uploaded", "sha256": cap_sha, "language": caption_language, "reused": True}
             except Exception as exc:
                 err_code, err_reason, err_hint = _classify_youtube_attachment_error(exc, kind="captions")
                 err_msg = f"Caption upload failed: {err_hint}"
@@ -379,15 +420,17 @@ def _sync_live_attachments_locked(
                 failures.append(("Caption", err_code, err_hint))
             else:
                 caption_id = str(cap_payload.get("id") or "").strip() if isinstance(cap_payload, dict) else ""
+                # Without a track ID the outcome is unconfirmed; the next attempt lists tracks before sending again.
+                state = "uploaded" if caption_id else "needs_reconciliation"
                 record = {
-                    "status": "uploaded", "sha256": cap_sha, "video_id": video_id,
+                    "status": state, "sha256": cap_sha, "video_id": video_id,
                     "language": caption_language, "name": caption_name, "uploaded_at": utc_now(),
                 }
                 if caption_id:
                     record["caption_id"] = caption_id
                 live["captions"] = record
                 save()
-                summary["captions"] = {"status": "uploaded", "sha256": cap_sha, "language": caption_language, "reused": False}
+                summary["captions"] = {"status": state, "sha256": cap_sha, "language": caption_language, "reused": False}
 
     if failures:
         if len(failures) == 1:
@@ -464,6 +507,14 @@ def upload_video(job_dir, video_path, metadata, token_factory, *, timeout_secs=1
                 raise StateConflict("Media changed after upload; use a new revision or explicit operator force")
             attachments = None
             if thumbnail_info is not None or captions_info is not None:
+                # Unlike the ID lookup, this writes to YouTube: the job must still be current and admission open.
+                current = read_json(job_dir / "status.json")
+                if current.get("artifacts_expired"):
+                    raise UploadError("Job artifacts have expired; attachments were not changed", 410, "failed")
+                if (current or job_dir.name.startswith("job_")) and current.get("status") != "completed":
+                    raise UploadError("Job is not completed; attachments were not changed", 409, "pending")
+                if (job_dir.parent / ".draining").exists():
+                    raise UploadError("Upload admission is drained; attachments were not changed", 503, "pending")
                 attachments = _sync_live_attachments_locked(
                     delivery, youtube, save, video_id=youtube["video_id"],
                     thumbnail_info=thumbnail_info, captions_info=captions_info,

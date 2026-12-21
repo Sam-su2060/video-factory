@@ -305,6 +305,75 @@ class YoutubeDeliveryTest(unittest.TestCase):
         self.assertEqual("video-test", state["youtube"]["video_id"])
         self.assertEqual("failed", state["youtube"]["live_attachments"]["captions"]["status"])
 
+    def _uploaded_with_attachments(self):
+        thumb = self.job / "thumbnail.png"
+        thumb.write_bytes(b"\x89PNG\r\n\x1a\n" + b"g" * 32)
+        srt = self.job / "subtitles.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:02,000\nGate check.\n", encoding="utf-8")
+        with patch.object(self.uploader, "youtube_request", side_effect=self.request):
+            self.upload()
+        return thumb, srt
+
+    def test_attachment_writes_on_an_existing_video_need_a_current_job_and_open_admission(self):
+        thumb, srt = self._uploaded_with_attachments()
+        cases = (
+            ('{"status":"completed","artifacts_expired":true}', False, 410),
+            ('{"status":"failed"}', False, 409),
+            ('{"status":"completed"}', True, 503),
+        )
+        for status, drained, code in cases:
+            with self.subTest(status=status, drained=drained):
+                (self.job / "status.json").write_text(status)
+                drain = self.job.parent / ".draining"
+                if drained:
+                    drain.write_text("{}")
+                self.token.reset_mock()
+                with patch.object(self.uploader, "youtube_request", side_effect=AssertionError("network forbidden")), \
+                        self.assertRaises(self.uploader.UploadError) as err:
+                    self.upload(thumbnail_path=thumb, captions_path=srt)
+                self.assertEqual(code, err.exception.status_code)
+                self.token.assert_not_called()
+                drain.unlink(missing_ok=True)
+        # A plain ID lookup still works for an expired job.
+        (self.job / "status.json").write_text('{"status":"completed","artifacts_expired":true}')
+        with patch.object(self.uploader, "youtube_request", side_effect=AssertionError("network forbidden")):
+            self.assertTrue(self.upload()["reused"])
+
+    def test_caption_retry_adopts_a_track_stored_before_the_reply_was_lost(self):
+        _, srt = self._uploaded_with_attachments()
+        sent = []
+
+        def lost_reply(url, *, method, token, data=None, headers=None, timeout_secs=120):
+            sent.append(method)
+            raise TimeoutError("reply lost")
+
+        with patch.object(self.uploader, "youtube_request", side_effect=lost_reply), \
+                self.assertRaises(self.uploader.UploadError):
+            self.upload(captions_path=srt)
+        self.assertEqual(["POST"], sent)
+
+        def listing(url, *, method, token, data=None, headers=None, timeout_secs=120):
+            self.assertEqual("GET", method, "the retry must not insert the captions again")
+            return 200, {"items": [{"id": "cap-stored", "snippet": {"language": "en", "name": "English"}}]}, {}
+
+        with patch.object(self.uploader, "youtube_request", side_effect=listing):
+            result = self.upload(captions_path=srt)
+        self.assertEqual("uploaded", result["attachments"]["captions"]["status"])
+        captions = json.loads((self.job / "delivery.json").read_text())["youtube"]["live_attachments"]["captions"]
+        self.assertEqual(("cap-stored", True), (captions["caption_id"], captions["reconciled"]))
+
+    def test_attachment_bytes_must_match_the_checked_file(self):
+        thumb = self.job / "thumbnail.png"
+        thumb.write_bytes(b"\x89PNG\r\n\x1a\n" + b"n" * 32)
+        delivery, youtube = {}, {}
+        with patch.object(self.uploader, "youtube_request", return_value=(200, {}, {})) as request, \
+                self.assertRaises(self.uploader.UploadError):
+            self.uploader._sync_live_attachments_locked(
+                delivery, youtube, lambda: None, video_id="video-test",
+                thumbnail_info=(thumb, thumb.stat().st_size, "0" * 64), token_factory=self.token)
+        request.assert_not_called()
+        self.assertEqual("failed", youtube["live_attachments"]["thumbnail"]["status"])
+
     def test_thumbnail_403_does_not_block_captions_and_surfaces_safe_hint_and_video_id(self):
         thumb = self.job / "thumbnail.png"
         thumb.write_bytes(b"\x89PNG\r\n\x1a\n" + b"t" * 32)

@@ -792,8 +792,9 @@ def _build_youtube_upload(body: dict[str, Any], *, access_token: str = "") -> tu
         cmd.append("--dry-run")
 
     if not bool(body.get("dry_run", False)) and not operator_approved:
-        # Existing-ID discovery performs no remote work; the uploader retains
-        # the final authority under its job lease and rechecks before requests.
+        # An existing ID skips this QC: its lookup makes no network call, and an
+        # attachment write on it is rechecked by the uploader under the job lease
+        # (completed, unexpired job; open admission; checked bytes).
         qc_job = _job_dir_for(job_id) if job_id else Path(file_path).parent
         existing = read_state_json(qc_job / "delivery.json").get("youtube", {}) if job_id else {}
         if not (isinstance(existing, dict) and existing.get("video_id")):
