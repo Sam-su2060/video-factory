@@ -51,7 +51,7 @@ def receipt_fixture(root):
     record = {"schema_version": 1, "capture_version": evidence.CAPTURE_VERSION, "evidence_id": identifier,
               "request_digest": request["request_digest"], "mode": "offline_fixture", "source": request["source"],
               "captured_at": "2026-11-07T00:00:00+00:00", "image_id": "sha256:" + "a" * 64,
-              "browser": {"remotion": "4.0.424", "version": "144.0.7559.20", "binarySha256": "b" * 64},
+              "browser": {"remotion": "4.0.550", "version": "158.0.8127.2", "binarySha256": "b" * 64},
               "viewport": evidence.VIEWPORT, "image": {"sha256": hashlib.sha256(png).hexdigest(), "width": 400, "height": 100, "size_bytes": len(png)},
               "layout": {"match_sha256": evidence.text_hash(evidence.normalize_excerpt(EXCERPT)), "match_count": 1,
                          "crop_css": {"x": 0, "y": 0, "width": 200, "height": 50},

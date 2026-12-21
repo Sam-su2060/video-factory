@@ -25,7 +25,7 @@ RSS_SCOPE = "linux_wait4_node_child_largest_accounted_individual_not_aggregate_t
 PROTOCOL = "render-benchmark-v3"
 ENCODER_DIR = "/app/remotion/node_modules/@remotion/compositor-linux-x64-gnu"
 DIAGNOSTIC_DECODER = "/usr/bin/ffmpeg"
-COMPONENTS = {name: "4.0.424" for name in ("remotion", "renderer", "bundler", "compositor")}
+COMPONENTS = {name: "4.0.550" for name in ("remotion", "renderer", "bundler", "compositor")}
 LIBRARIES = ("libavcodec.so", "libavdevice.so", "libavfilter.so", "libavformat.so", "libavutil.so",
              "libswresample.so", "libswscale.so")
 COLOR_FILTER = "scale=in_range=full:out_range=tv:in_color_matrix=bt601:out_color_matrix=bt709,format=yuv420p"
@@ -482,7 +482,7 @@ def main():
     os.makedirs("/tmp/benchmark-home", exist_ok=True)
     try:
         result = bounded_run(["node", str(handoff / "helpers/render_benchmark.cjs")], 115,
-            # Remotion 4.0.424 uses nproc, which honors OpenMP thread variables.
+            # Remotion 4.0.550 uses nproc, which honors OpenMP thread variables.
             # Do not constrain its detected CPU count; cgroups cap actual CPUs.
             env={"PATH": os.environ["PATH"], "HOME": "/tmp/benchmark-home", "LANG": "C.UTF-8"})
     except BenchmarkError as error:

@@ -58,7 +58,7 @@ def runner(command, timeout):
 
 
 def fake_renderer(*_):
-    return png_fixture(), {"remotion": "4.0.424", "version": "144.0.7559.20", "binarySha256": "b" * 64,
+    return png_fixture(), {"remotion": "4.0.550", "version": "158.0.8127.2", "binarySha256": "b" * 64,
                            "path": "/app/remotion/node_modules/.remotion/synthetic-browser"}
 
 

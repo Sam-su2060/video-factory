@@ -92,7 +92,7 @@ def validate_thumbnail_props(props):
 def _validate_renderer_identity(image, browser):
     if (not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image) or
             not isinstance(browser, dict) or set(browser) != {"remotion", "version", "path", "binarySha256"} or
-            browser.get("remotion") != "4.0.424" or browser.get("version") != "144.0.7559.20" or
+            browser.get("remotion") != "4.0.550" or browser.get("version") != "158.0.8127.2" or
             not isinstance(browser.get("binarySha256"), str) or
             not re.fullmatch(r"[0-9a-f]{64}", browser["binarySha256"]) or
             not isinstance(browser.get("path"), str) or

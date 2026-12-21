@@ -44,10 +44,10 @@ def packet():
             "interfaces": ["lo"], "uid_map": "0 1000 1\n1 100000 65536"},
         "measurement": {"returncode": 0, "wall_seconds": 3, "max_rss_kib": 12345, "rss_scope": RSS_SCOPE},
         "memory": memory_packet(),
-        "node": {"browser": {"remotion": "4.0.424", "version": "144.0.7559.20",
+        "node": {"browser": {"remotion": "4.0.550", "version": "158.0.8127.2",
             "path": "/app/remotion/node_modules/.remotion/synthetic-chrome", "binarySha256": "b" * 64},
             "options": p.expected_options(), "start": {"frameCount": 180, "resolvedConcurrency": 2, "parallelEncoding": False},
-            "captureSeconds": 2, "node": "v24.22.2", "remotion": "4.0.424", "components": COMPONENTS,
+            "captureSeconds": 2, "node": "v24.22.2", "remotion": "4.0.550", "components": COMPONENTS,
             "encoderDirectory": p.expected_options()["binariesDirectory"], "bundleCacheEnabled": False,
             "platform": {"os": "linux", "arch": "x64", "glibc": "2.36"}, "sections": deepcopy(p.SECTIONS),
             "records": records, "total_spool_bytes": len(png) * 180,
@@ -214,11 +214,13 @@ class ProfileContracts(unittest.TestCase):
         implementation = paths["api-evidence/render-frame-with-option-to-reject.js"].read_text()
         self.assertIn("const startTime = performance.now();", implementation)
         self.assertIn("onFrameUpdate(framesRenderedObj.count, frame, performance.now() - startTime);", implementation)
-        self.assertLess(implementation.index("onFrameBuffer(buffer, frame);"), implementation.index("framesRenderedObj.count++;"))
-        self.assertNotIn("await onFrameBuffer", implementation)
+        # The buffer callback still runs before the frame is counted. Remotion 4.0.550 awaits it, which is
+        # harmless here: render_profile.cjs writes to outputDir and never passes a buffer callback.
+        self.assertLess(implementation.index("onFrameBuffer(buffer, frame)"), implementation.index("framesRenderedObj.count++;"))
         self.assertIn("parallelEncodingEnabled: false,", paths["api-evidence/render-frames.js"].read_text())
-        self.assertIn("const countType = everyNthFrame === 1 ? 'actual-frames' : 'from-zero';",
-                      paths["api-evidence/render-frames.js"].read_text())
+        # 4.0.550 adds a multi-range branch (unused: the profile passes one frameRange); single ranges keep actual frames.
+        frames_js = " ".join(paths["api-evidence/render-frames.js"].read_text().split())
+        self.assertIn("const countType = outputFramesInSequence ? 'from-zero' : everyNthFrame === 1 ? 'actual-frames' : 'from-zero';", frames_js)
         self.assertIn("retriesLeft: retriesLeft - 1,", paths["api-evidence/render-frame-and-retry-target-close.js"].read_text())
         names = paths["api-evidence/get-frame-padded-index.js"].read_text()
         self.assertIn("String(frame).padStart(filePadLength, '0')", names)
@@ -711,7 +713,7 @@ async function test(fault){
  let clock=0n,capturing=false,post=false,closed=false,stdout='',rendered=false,downloads;
  const root=fs.mkdtempSync('/tmp/opencode/profile-main-stub-'),spool=root+'/capture';
  const browser={close:async()=>{assert.equal(post,false);closed=true;clock+=9000000000n;}};
- const info={remotion:'4.0.424',version:'144.0.7559.20',path:'/app/remotion/node_modules/.remotion/chrome',binarySha256:hash('browser')};
+ const info={remotion:'4.0.550',version:'158.0.8127.2',path:'/app/remotion/node_modules/.remotion/chrome',binarySha256:hash('browser')};
  const fakefs=Object.create(fs);
  const map=path=>typeof path==='string'?path.replace('/tmp/profile-capture',spool):path;
  for(const method of ['mkdirSync','lstatSync','opendirSync','openSync'])fakefs[method]=(...args)=>fs[method](map(args[0]),...args.slice(1));
@@ -742,7 +744,7 @@ async function test(fault){
  };
  const req=name=>{
   if(name==='typescript')return ts;
-  if(name.endsWith('/package.json'))return {version:'4.0.424'};
+  if(name.endsWith('/package.json'))return {version:'4.0.550'};
   if(name==='@remotion/compositor-linux-x64-gnu')return {dir:'/app/remotion/node_modules/@remotion/compositor-linux-x64-gnu'};
   if(name==='@remotion/renderer')return renderer;
   if(name==='@remotion/bundler')return {bundle:async opts=>{assert.equal(opts.enableCaching,false);assert.equal(opts.publicDir,null);return 'local-bundle';}};

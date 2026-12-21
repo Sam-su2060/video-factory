@@ -239,7 +239,9 @@ Module._load = function(request, parent, isMain) {
       const t = Math.max(0, Math.min(1, (v - inp[0]) / Math.max(1e-6, inp[1] - inp[0])));
       return out[0] + t * (out[1] - out[0]);
     };
+    // Stub only what the test controls; newer packages (e.g. @remotion/three) may need other real exports.
     return {
+      ...origLoad.apply(this, arguments),
       AbsoluteFill: ({children, style}) => require('react').createElement('div', {style}, children),
       Audio: () => null,
       Sequence: ({children}) => require('react').createElement('div', null, children),

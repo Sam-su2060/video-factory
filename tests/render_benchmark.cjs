@@ -83,7 +83,7 @@ async function main() {
   for (const [label, name] of [['remotion','remotion'], ['renderer','@remotion/renderer'],
       ['bundler','@remotion/bundler'], ['compositor','@remotion/compositor-linux-x64-gnu']]) {
     components[label] = req(`${name}/package.json`).version;
-    if (components[label] !== '4.0.424') throw new Error('Pinned renderer changed');
+    if (components[label] !== '4.0.550') throw new Error('Pinned renderer changed');
   }
   const glibc = process.report.getReport().header.glibcVersionRuntime;
   if (process.platform !== 'linux' || process.arch !== 'x64' || typeof glibc !== 'string' ||
@@ -91,7 +91,7 @@ async function main() {
     throw new Error('Pinned linux x64 glibc compositor required');
   }
   const info = JSON.parse(fs.readFileSync('/app/remotion/browser.json','utf8'));
-  if (info.remotion !== '4.0.424' || info.version !== '144.0.7559.20' ||
+  if (info.remotion !== '4.0.550' || info.version !== '158.0.8127.2' ||
       typeof info.path !== 'string' || !info.path.startsWith('/app/remotion/node_modules/.remotion/') ||
       info.path.split('/').includes('..') || !/^[a-f0-9]{64}$/.test(info.binarySha256) ||
       hash(fs.readFileSync(info.path)) !== info.binarySha256) throw new Error('Pinned browser changed');
@@ -124,7 +124,7 @@ async function main() {
     const encoderArgs = override.finish();
     if (!start) throw new Error('Missing onStart');
     fs.writeFileSync('/tmp/benchmark-node.json', JSON.stringify({browser:info, options, start, renderMediaSeconds,
-      node:process.version, remotion:'4.0.424', components, encoderDirectory:ENCODER_DIR, bundleCacheEnabled:false, encoderArgs,
+      node:process.version, remotion:'4.0.550', components, encoderDirectory:ENCODER_DIR, bundleCacheEnabled:false, encoderArgs,
       platform:{os:process.platform, arch:process.arch, glibc}}));
   } finally { await browser.close({silent:true}); }
   process.stdout.write(fs.readFileSync('/tmp/benchmark-node.json'));

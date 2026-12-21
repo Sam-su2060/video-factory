@@ -38,7 +38,7 @@ def packet():
                "source_inventory": {"base": source, "comment": comment}}
     identity = {"image": request["image"], "node": "v24.22.2", "components": COMPONENTS,
         "platform": {"os": "linux", "arch": "x64", "glibc": "2.36"},
-        "browser": {"remotion": "4.0.424", "version": "144.0.7559.20", "binarySha256": "b" * 64,
+        "browser": {"remotion": "4.0.550", "version": "158.0.8127.2", "binarySha256": "b" * 64,
                     "path": "/app/remotion/node_modules/.remotion/synthetic-chrome"},
         "packageSha256": sources["remotion/package.json"], "lockSha256": sources["remotion/package-lock.json"]}
     cases, entries, pngs = [], {}, {}
@@ -215,7 +215,7 @@ class CacheContracts(unittest.TestCase):
         bundle = paths["bundler-evidence/bundle.js"].read_text()
         self.assertIn("node_path_1.default.join(resolvedRemotionRoot, 'public')", bundle)
         self.assertIn("options.publicDir)", bundle)
-        self.assertIn("promises.symlink(realpath, destPath)", paths["bundler-evidence/copy-dir.js"].read_text())
+        self.assertIn("promises.symlink(realpath, destPath", paths["bundler-evidence/copy-dir.js"].read_text())  # 4.0.550 adds a Windows-only type argument
         (self.root / "frozen/bundler-evidence/bundle.js").write_bytes(b"tamper")
         with self.assertRaisesRegex(BenchmarkError, "source_changed"):
             W.verify_sources(self.root / "frozen", sources)
@@ -954,7 +954,7 @@ assert.throws(()=>c.workspaceGuard(d.workspace,[],end),/workspace_bytes/);
  for(const name of c.RENDERER_EVIDENCE) {
    c.write(path.join(installed,'node_modules/@remotion/renderer/dist',name),name);sources['renderer-evidence/'+name]=c.hash(name);
  }
- const browser={remotion:'4.0.424',version:'144.0.7559.20',path:'/app/remotion/node_modules/.remotion/chrome',binarySha256:c.hash('browser')};
+ const browser={remotion:'4.0.550',version:'158.0.8127.2',path:'/app/remotion/node_modules/.remotion/chrome',binarySha256:c.hash('browser')};
  c.write(path.join(installed,'browser.json'),JSON.stringify(browser));c.write(path.join(installed,'node_modules/.remotion/chrome'),'browser');
  const baseline=fs.readFileSync('tests/fixtures/video_factory/baseline_script.json');
  c.write(path.join(handoff,'baseline_script.json'),baseline);
@@ -990,7 +990,7 @@ assert.throws(()=>c.workspaceGuard(d.workspace,[],end),/workspace_bytes/);
    selectComposition:async o=>{browserIds.push(o.puppeteerInstance.id);return {width:1920,height:1080,fps:30,durationInFrames:500};},
    renderStill:async o=>{stills++;c.write(o.output,`synthetic PNG ${o.frame} ${o.inputProps.sections[1].diagram_asset_path||'baseline'}`);}};
  const fakeRequire=name=>name==='@remotion/bundler'?{bundle}:name==='@remotion/renderer'?renderer:
-   name.endsWith('/package.json')?{version:'4.0.424'}:assert.fail('unexpected dependency');
+   name.endsWith('/package.json')?{version:'4.0.550'}:assert.fail('unexpected dependency');
  const proc=Object.create(process);Object.defineProperty(proc,'version',{value:'v24.22.2'});
  Object.defineProperty(proc,'report',{value:{getReport:()=>({header:{glibcVersionRuntime:'2.36'}})}});
  const mod={exports:{}};

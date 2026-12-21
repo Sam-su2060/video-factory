@@ -369,10 +369,10 @@ async function main() {
   const components={};
   for (const [label,name] of [['remotion','remotion'],['renderer','@remotion/renderer'],['bundler','@remotion/bundler'],
     ['compositor','@remotion/compositor-linux-x64-gnu']]) {
-    components[label]=req(name+'/package.json').version; check(components[label] === '4.0.424','installed_component');
+    components[label]=req(name+'/package.json').version; check(components[label] === '4.0.550','installed_component');
   }
   const browser=JSON.parse(read('/app/remotion/browser.json',end,4096,false));
-  check(browser.remotion === '4.0.424' && browser.version === '144.0.7559.20' &&
+  check(browser.remotion === '4.0.550' && browser.version === '158.0.8127.2' &&
     browser.path.startsWith('/app/remotion/node_modules/.remotion/') && !browser.path.split('/').includes('..') &&
     browserBinding(browser.path,Math.min(end,performance.now()+BROWSER_HASH_SECONDS*1000)).sha256 === browser.binarySha256,'installed_browser');
   const identity={image:request.image,node:process.version,platform:{os:process.platform,arch:process.arch,

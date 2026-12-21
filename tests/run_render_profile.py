@@ -130,14 +130,14 @@ def parse_response(raw, request_raw, request):
         raise BenchmarkError("profile_node_protocol")
     browser = node["browser"]
     if (not isinstance(browser, dict) or set(browser) != {"remotion", "version", "path", "binarySha256"} or
-            browser["remotion"] != "4.0.424" or browser["version"] != "144.0.7559.20" or
+            browser["remotion"] != "4.0.550" or browser["version"] != "158.0.8127.2" or
             not isinstance(browser["path"], str) or not browser["path"].startswith("/app/remotion/node_modules/.remotion/") or
             ".." in Path(browser["path"]).parts or not digest(browser["binarySha256"]) or
             node["options"] != expected_options() or node["start"] != {
                 "frameCount": 180, "resolvedConcurrency": 2, "parallelEncoding": False} or
             node["start"]["parallelEncoding"] is not False or node["bundleCacheEnabled"] is not False or
             node["sections"] != SECTIONS or not isinstance(node["node"], str) or
-            not re.fullmatch(r"v24\.\d+\.\d+", node["node"]) or node["remotion"] != "4.0.424" or
+            not re.fullmatch(r"v24\.\d+\.\d+", node["node"]) or node["remotion"] != "4.0.550" or
             node["components"] != COMPONENTS or node["encoderDirectory"] != expected_options()["binariesDirectory"] or
             not isinstance(node["platform"], dict) or set(node["platform"]) != {"os", "arch", "glibc"} or
             node["platform"]["os"] != "linux" or node["platform"]["arch"] != "x64" or

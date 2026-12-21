@@ -14,12 +14,12 @@ async function main() {
     }
   }
   for (const name of ['remotion', '@remotion/renderer', '@remotion/bundler']) {
-    if (req(`${name}/package.json`).version !== '4.0.424') throw new Error('Pinned renderer version changed');
+    if (req(`${name}/package.json`).version !== '4.0.550') throw new Error('Pinned renderer version changed');
   }
   const requestBytes = fs.readFileSync('/thumbnail-handoff/request.json');
   const inputProps = JSON.parse(requestBytes).props;
   const info = JSON.parse(fs.readFileSync('/app/remotion/browser.json', 'utf8'));
-  if (info.remotion !== '4.0.424' || info.version !== '144.0.7559.20' ||
+  if (info.remotion !== '4.0.550' || info.version !== '158.0.8127.2' ||
       !fs.existsSync(info.path) || hash(fs.readFileSync(info.path)) !== info.binarySha256) {
     throw new Error('Pinned local browser missing or changed; downloads forbidden');
   }

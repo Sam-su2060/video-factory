@@ -10,7 +10,9 @@ const {renderToStaticMarkup} = req('react-dom/server');
 const remotion = req('remotion');
 const load = Module._load;
 Module._load = function(id, parent, main) {
-  return id === 'remotion' ? {...remotion, AbsoluteFill:({children, ...props}) => React.createElement('div', props, children)} : load.call(this,id,parent,main);
+  // Remotion's <Img> reads the composition config (4.0.550+); outside a composition render it as a plain <img>, as remotion_d1b_contract.cjs does.
+  return id === 'remotion' ? {...remotion, AbsoluteFill:({children, ...props}) => React.createElement('div', props, children),
+    Img: props => React.createElement('img', props)} : load.call(this,id,parent,main);
 };
 for (const ext of ['.ts','.tsx']) Module._extensions[ext] = (m, file) => m._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),
   {compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React,esModuleInterop:true}}).outputText,file);

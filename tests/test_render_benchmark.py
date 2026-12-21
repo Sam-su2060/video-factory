@@ -33,10 +33,10 @@ def packet(variant="P2"):
     media = b"synthetic media: not an MP4"
     response = {"protocol": w.PROTOCOL, "request_sha256": b.sha(request_raw),
         "sources": request["sources"], "isolation": isolated(),
-        "node": {"browser": {"remotion": "4.0.424", "version": "144.0.7559.20",
+        "node": {"browser": {"remotion": "4.0.550", "version": "158.0.8127.2",
             "path": "/app/remotion/node_modules/.remotion/synthetic-chrome", "binarySha256": "b" * 64},
             "options": b.expected_options(variant), "start": {"frameCount": 180, "resolvedConcurrency": int(variant[1])},
-            "renderMediaSeconds": 2, "node": "v24.22.2", "remotion": "4.0.424", "bundleCacheEnabled": False,
+            "renderMediaSeconds": 2, "node": "v24.22.2", "remotion": "4.0.550", "bundleCacheEnabled": False,
              "components": w.COMPONENTS, "encoderDirectory": w.ENCODER_DIR,
              "encoderArgs": encoder_args(variant),
             "platform": {"os": "linux", "arch": "x64", "glibc": "2.36"}},
@@ -1040,7 +1040,7 @@ async function run(variant, fault) {
     files.set('/benchmark-handoff/remotion/' + name, Buffer.from('manifest'));
     files.set('/app/remotion/' + name, Buffer.from(fault === 'manifest' ? 'changed' : 'manifest'));
   }
-  const browser = {remotion:'4.0.424', version:'144.0.7559.20',
+  const browser = {remotion:'4.0.550', version:'158.0.8127.2',
     path:'/app/remotion/node_modules/.remotion/chrome', binarySha256:hash('browser')};
   files.set(browser.path, Buffer.from(fault === 'browser' ? 'changed' : 'browser'));
   files.set('/app/remotion/browser.json', Buffer.from(JSON.stringify(browser)));
@@ -1083,7 +1083,7 @@ async function run(variant, fault) {
     }
   };
   const req = name => {
-    if (name.endsWith('/package.json')) return {version:fault === 'pin' ? 'wrong' : '4.0.424'};
+    if (name.endsWith('/package.json')) return {version:fault === 'pin' ? 'wrong' : '4.0.550'};
     if (name === '@remotion/compositor-linux-x64-gnu') return {dir:'/app/remotion/node_modules/@remotion/compositor-linux-x64-gnu'};
     if (name === '@remotion/renderer') return renderer;
     if (name === '@remotion/bundler') return {bundle:async opts => {
@@ -1116,7 +1116,7 @@ async function run(variant, fault) {
     const result = JSON.parse(output);
     assert.equal(result.start.frameCount,180); assert.equal(result.start.resolvedConcurrency,Number(variant[1]));
     assert.equal(result.options.binariesDirectory,'/app/remotion/node_modules/@remotion/compositor-linux-x64-gnu');
-    assert.equal(result.components.compositor,'4.0.424'); assert.equal(result.platform.glibc,'2.36');
+    assert.equal(result.components.compositor,'4.0.550'); assert.equal(result.platform.glibc,'2.36');
     assert.equal(result.renderMediaSeconds,1); assert.equal(result.bundleCacheEnabled,false);
     assert.equal(result.encoderArgs.length,2); assert.equal(result.encoderArgs[1].type,'stitcher');
     assert.equal(closed,1); assert.equal(bundled,1); assert.equal(rendered,1);

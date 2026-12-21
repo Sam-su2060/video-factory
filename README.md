@@ -1264,7 +1264,7 @@ The shared state package and service mounts must ship with the helpers/API. See 
 - Python source: `video-factory/app/video_factory/` (`state`/`timing` imports require no provider SDKs).
 - Remotion source: `video-factory/remotion/`, with exact dependencies and licensed local fonts.
 - Build context: `video-factory/`; Dockerfile: `video-factory/build/Dockerfile`. Legacy duplicate source trees are retired.
-- Runtime: digest-pinned Node 24/Bookworm, hash-locked Python 3.11, Remotion 4.0.424 and pinned build-time Chrome acquisition.
+- Runtime: digest-pinned Node 24/Trixie, hash-locked Python 3.13 (FastAPI 0.168, Starlette 1.11, OpenAI SDK 3.x), Remotion 4.0.550 and pinned build-time Chrome 158 acquisition.
 
 ```bash
 npm ci --prefix video-factory/remotion

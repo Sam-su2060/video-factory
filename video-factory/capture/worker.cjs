@@ -1,4 +1,4 @@
-// Pinned Remotion 4.0.424 CDP adapter, running only inside a disposable worker.
+// Pinned Remotion 4.0.550 CDP adapter, running only inside a disposable worker.
 const fs=require('node:fs');
 const crypto=require('node:crypto');
 const {createRequire}=require('node:module');
@@ -74,7 +74,7 @@ async function main() {
   const observed=observeIsolation();
   fs.mkdirSync('/tmp/capture-home',{recursive:true});
   const browserInfo=JSON.parse(fs.readFileSync('/app/remotion/browser.json','utf8'));
-  if(browserInfo.remotion!=='4.0.424' || !fs.existsSync(browserInfo.path)) return fail('unsupported_local_browser');
+  if(browserInfo.remotion!=='4.0.550' || !fs.existsSync(browserInfo.path)) return fail('unsupported_local_browser');
   at('browser');
   const browser=await openBrowser('chrome',{browserExecutable:browserInfo.path,logLevel:'error',
     chromiumOptions:{gl:'swiftshader'},onBrowserDownload:()=>{throw new Error('browser_download_forbidden');}});

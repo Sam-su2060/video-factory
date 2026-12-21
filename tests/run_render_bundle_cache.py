@@ -117,7 +117,7 @@ def validate_identity(value, request):
     require(value["image"] == request["image"] and isinstance(value["node"], str) and re.fullmatch(r"v24\.\d+\.\d+", value["node"]) and
         value["components"] == COMPONENTS and value["platform"]["os"] == "linux" and value["platform"]["arch"] == "x64" and
         isinstance(value["platform"]["glibc"], str) and re.fullmatch(r"\d+\.\d+(?:\.\d+)?", value["platform"]["glibc"]) and
-        browser["remotion"] == "4.0.424" and browser["version"] == "144.0.7559.20" and
+        browser["remotion"] == "4.0.550" and browser["version"] == "158.0.8127.2" and
         isinstance(browser["path"], str) and browser["path"].startswith("/app/remotion/node_modules/.remotion/") and
         ".." not in Path(browser["path"]).parts and P.digest(browser["binarySha256"]) and
         value["packageSha256"] == request["sources"].get("remotion/package.json") and

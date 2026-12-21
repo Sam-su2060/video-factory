@@ -11,7 +11,7 @@ python3 scripts/prepare_video_attachments.py --job-dir /path/to/offline-job-copy
 Optional `--media output_youtube.mp4` and `--props thumbnail_props.json` accept
 only job-local basenames. No existing image is built, installed, pulled or tagged.
 The helper needs local FFmpeg/ffprobe, rootless Podman and the image's pinned
-Remotion 4.0.424 / Chrome 144.0.7559.20 browser. A missing or changed local browser
+Remotion 4.0.550 / Chrome 158.0.8127.2 browser. A missing or changed local browser
 refuses rendering; there is no download or FFmpeg thumbnail fallback.
 
 ## Inputs and limits

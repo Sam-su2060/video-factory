@@ -278,7 +278,7 @@ def validate_receipt(record, source, png_path):
     browser = record.get("browser", {})
     if (not isinstance(record.get("image_id"), str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", record["image_id"]) or
             not isinstance(captured_at, str) or datetime.fromisoformat(captured_at).utcoffset() is None or
-            browser.get("remotion") != "4.0.424" or browser.get("version") != "144.0.7559.20" or
+            browser.get("remotion") != "4.0.550" or browser.get("version") != "158.0.8127.2" or
             not isinstance(browser.get("binarySha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", browser["binarySha256"])):
         raise CaptureError("receipt_runtime_provenance_missing")
     path = Path(png_path)

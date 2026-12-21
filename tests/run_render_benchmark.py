@@ -272,8 +272,8 @@ def parse_response(raw, request_raw, request):
     if (node.get("bundleCacheEnabled") is not False or node["options"] != expected_options(request["variant"]) or node["start"] != {
             "frameCount": 180, "resolvedConcurrency": int(request["variant"][1])} or
             not positive(node["renderMediaSeconds"]) or not re.fullmatch(r"v24\.\d+\.\d+", node["node"]) or
-            node["remotion"] != "4.0.424" or browser["remotion"] != "4.0.424" or
-            browser["version"] != "144.0.7559.20" or
+            node["remotion"] != "4.0.550" or browser["remotion"] != "4.0.550" or
+            browser["version"] != "158.0.8127.2" or
             not re.fullmatch(r"[a-f0-9]{64}", browser["binarySha256"]) or
             not browser["path"].startswith("/app/remotion/node_modules/.remotion/") or
             ".." in Path(browser["path"]).parts or
