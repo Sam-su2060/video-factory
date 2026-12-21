@@ -544,6 +544,8 @@ class CacheContracts(unittest.TestCase):
                 stack.enter_context(patch.object(sys, "argv", ["cache", "--image", packet()[0]["image"]]))
                 stack.enter_context(patch.object(C.os, "getuid", return_value=1000))
                 stack.enter_context(patch.object(C.tempfile, "mkdtemp", return_value=str(output)))
+                # The real capacity floor is for benchmark runs; unit tests must not depend on host disk.
+                stack.enter_context(patch.object(C.shutil, "disk_usage", return_value=Mock(free=C.LIMITS["initial_free_bytes"])))
                 stack.enter_context(patch.object(C, "source_paths", return_value=paths))
                 stack.enter_context(patch.object(B, "BASELINE_SHA256", B.sha(b"fixture")))
                 stack.enter_context(patch.object(B, "local", return_value={"stdout": b"synthetic version\n"}))

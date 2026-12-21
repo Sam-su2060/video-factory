@@ -499,6 +499,8 @@ class ProfileContracts(unittest.TestCase):
                 stack.enter_context(patch.object(sys, "argv", ["profile", "--image", "sha256:"+"a"*64]))
                 stack.enter_context(patch.object(p.os, "getuid", return_value=1000))
                 stack.enter_context(patch.object(p.tempfile, "mkdtemp", return_value=str(output)))
+                # The real capacity floor is for benchmark runs; unit tests must not depend on host disk.
+                stack.enter_context(patch.object(p.shutil, "disk_usage", return_value=Mock(free=p.LIMITS["initial_free_bytes"])))
                 stack.enter_context(patch.object(p, "source_paths", return_value=paths))
                 stack.enter_context(patch.object(b, "BASELINE_SHA256", b.sha(b"fixture")))
                 stack.enter_context(patch.object(b, "local", return_value={"stdout": b"synthetic version\n"}))
