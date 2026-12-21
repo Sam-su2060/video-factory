@@ -134,6 +134,8 @@ class KokoroHTTPServiceTest(unittest.TestCase):
         self.assertEqual(200, code)
         self.assertIn("text/html", hdrs.get("Content-Type", ""))
         self.assertIn("Kokoro-82M Voice Gallery", body.decode("utf-8"))
+        self.assertEqual(("nosniff", "DENY", "no-referrer"), (hdrs.get("X-Content-Type-Options"),
+                         hdrs.get("X-Frame-Options"), hdrs.get("Referrer-Policy")))
 
         api_code, _, api_body = _http_request(f"{base}/api/gallery")
         self.assertEqual(200, api_code)

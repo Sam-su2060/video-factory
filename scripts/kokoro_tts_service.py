@@ -566,6 +566,8 @@ class KokoroHandler(BaseHTTPRequestHandler):
     """HTTP endpoints for health, voice listing, and MP3 speech synthesis."""
 
     protocol_version = "HTTP/1.1"
+    # Longer than Caddy's two-minute idle keep-alive (see StudioHandler); frees stalled clients.
+    timeout = 300
 
     def log_message(self, format: str, *args: Any) -> None:
         return
@@ -605,6 +607,10 @@ class KokoroHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        # The gallery is opened as a link, never embedded.
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(body)
 

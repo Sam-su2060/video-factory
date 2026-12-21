@@ -1660,6 +1660,10 @@ class StudioHTTPServer(ThreadingHTTPServer):
 class StudioHandler(BaseHTTPRequestHandler):
     """HTTP handler for Video Factory Studio UI, APIs, media Range streaming, and Telegram notify."""
 
+    # Longer than Caddy's two-minute idle keep-alive, so Caddy always closes idle
+    # connections first; still frees threads held by stalled clients.
+    timeout = 300
+
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: Any) -> None:

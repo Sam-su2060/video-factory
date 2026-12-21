@@ -431,6 +431,27 @@ exit 0
                 self._chmod_writable_tree(root / "releases")
 
 
+class HostServerTimeoutTest(unittest.TestCase):
+    def test_a_client_that_never_sends_headers_is_dropped(self):
+        import importlib.util
+        import socket
+        from http.server import ThreadingHTTPServer
+
+        spec = importlib.util.spec_from_file_location("bridge_timeout_probe", ROOT / "scripts" / "n8n_bridge.py")
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        self.assertEqual(30, bridge.Handler.timeout)
+        handler = type("FastTimeout", (bridge.Handler,), {"timeout": 0.3})
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        threading_ = __import__("threading")
+        threading_.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        with socket.create_connection(server.server_address, timeout=5) as client:
+            client.sendall(b"GET /health HTTP/1.1\r\n")  # Headers never finish.
+            self.assertEqual(b"", client.recv(1024))  # The server hung up instead of waiting forever.
+
+
 class SystemdOrderingTest(unittest.TestCase):
     def test_video_factory_requires_secrets_and_network_online(self):
         unit = (ROOT / "systemd" / "video-factory.service").read_text(encoding="utf-8")

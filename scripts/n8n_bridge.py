@@ -855,6 +855,9 @@ def _build_diagram_render(body: dict[str, Any]) -> list[str]:
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "n8n-bridge/1.0"
+    # Per socket read/write, so a stalled client cannot hold a thread forever. A
+    # long helper run does no socket I/O, and HTTP/1.0 keeps no idle connections.
+    timeout = 30
 
     def log_message(self, format: str, *args: Any) -> None:
         sys.stderr.write("%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), format % args))
