@@ -28,14 +28,16 @@ class PreviewReadinessTest(unittest.TestCase):
         (self.root / "current").symlink_to(self.release)
         self.health = self.enterContext(patch.object(cli, "check_health", return_value="healthy"))
 
-    def make_release(self, content):
+    def make_release(self, name):
+        image = "sha256:" + hashlib.sha256(name.encode()).hexdigest()
+        content = f"VIDEO_FACTORY_IMAGE={image}\n"
         files = {"runtime.env": hashlib.sha256(content.encode()).hexdigest()}
         source_hash = digest(files)
         release = self.root / "releases" / source_hash[:24]
         release.mkdir(parents=True)
         (release / "runtime.env").write_text(content)
         (release / "manifest.json").write_text(json.dumps(
-            {"schema_version": 1, "files": files, "source_hash": source_hash}))
+            {"schema_version": 1, "files": files, "source_hash": source_hash, "image": image}))
         return release
 
     def job(self, name="job_00000001", status="completed", **extra):
