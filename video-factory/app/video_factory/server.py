@@ -359,7 +359,7 @@ def _prune_rate_limit_store(window_start: float) -> None:
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        if request.url.path == "/health":
+        if request.scope.get("path") == "/health":
             return await call_next(request)
         client_ip = request.client.host if request.client else "unknown"
         now = time.time()
@@ -392,7 +392,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
     def _is_exempt(self, request: Request) -> bool:
-        return request.url.path == "/health"
+        # The routed path, never request.url: Starlette < 1.0.1 rebuilds the URL from an
+        # unchecked Host header, so "Host: x/health?" would fake the path (CVE-2026-48710).
+        return request.scope.get("path") == "/health"
 
     def _check_auth(self, request: Request) -> bool:
         if not N8N_BRIDGE_TOKEN:

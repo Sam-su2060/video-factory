@@ -20,8 +20,7 @@ class VideoFactoryAuthMiddlewareTest(unittest.TestCase):
         server.N8N_BRIDGE_TOKEN = "test-secret-token"
 
         class FakeRequest:
-            class url:
-                path = "/health"
+            scope = {"path": "/health"}
             class client:
                 host = "127.0.0.1"
             headers = {}
@@ -29,13 +28,24 @@ class VideoFactoryAuthMiddlewareTest(unittest.TestCase):
         middleware = server.AuthMiddleware(app=None)
         self.assertTrue(middleware._is_exempt(FakeRequest()))
 
+    def test_poisoned_host_cannot_fake_the_health_path(self):
+        server = load_server_module()
+
+        class FakeRequest:
+            # Starlette < 1.0.1 builds request.url from "Host: x/health?" plus the routed path.
+            scope = {"path": "/generate", "headers": [(b"host", b"127.0.0.1:50090/health?")]}
+            class url:
+                path = "/health"
+            headers = {}
+
+        self.assertFalse(server.AuthMiddleware(app=None)._is_exempt(FakeRequest()))
+
     def test_generate_endpoint_requires_auth(self):
         server = load_server_module()
         server.N8N_BRIDGE_TOKEN = "test-secret-token"
 
         class FakeRequest:
-            class url:
-                path = "/generate"
+            scope = {"path": "/generate"}
             class client:
                 host = "127.0.0.1"
             headers = {}

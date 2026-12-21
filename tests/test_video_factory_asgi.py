@@ -42,6 +42,9 @@ class RealAsgiTest(unittest.TestCase):
     def test_real_auth_and_validation(self):
         self.assertEqual(200, self.client.get("/health").status_code)
         self.assertEqual(401, self.client.post("/generate", json={"topic": "No auth"}).status_code)
+        # A Host header ending in "/health?" must not fake the exempt path (CVE-2026-48710).
+        self.assertEqual(401, self.client.post("/generate", json={"topic": "No auth"},
+                                               headers={"Host": "testserver/health?"}).status_code)
         self.assertEqual(422, self.post(duration_minutes="not a number").status_code)
         self.assertEqual(400, self.post(idempotency_key="x" * 241).status_code)
 
