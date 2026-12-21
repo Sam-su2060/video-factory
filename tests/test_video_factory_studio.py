@@ -443,6 +443,15 @@ class VideoFactoryStudioTest(unittest.TestCase):
         self.assertEqual(200, c_yt)
         self.assertEqual(b"YOUTUBE-0123456789ABCDEF", b_yt)
 
+        # A failed export is not offered even when bytes were left behind.
+        status_path = self.data_root / "job_1122aabb" / "status.json"
+        saved = json.loads(status_path.read_text())
+        _write_json(status_path, {**saved, "youtube_exported": False})
+        self.assertEqual(404, _http_request(f"{self.base_url}/media/job_1122aabb/video.mp4?variant=youtube")[0])
+        failed_detail = json.loads(_http_request(f"{self.base_url}/api/jobs/job_1122aabb")[2])["job"]
+        self.assertFalse(failed_detail["artifacts"]["youtube_video_ready"])
+        _write_json(status_path, saved)
+
         c_head, h_head, b_head = _http_request(f"{self.base_url}/media/job_1122aabb/video.mp4", method="HEAD")
         self.assertEqual(200, c_head)
         self.assertEqual("16", h_head["Content-Length"])

@@ -2116,19 +2116,29 @@ def export_youtube_version(
     copy_audio: bool = False,
     aspect_ratio: str = "16:9",
 ) -> bool:
+    # FFmpeg writes a temporary name; only a finished export takes the real name, and a
+    # failed one also removes any copy left by an earlier attempt of this job.
+    part_path = output_path.with_name(f"{output_path.stem}.part{output_path.suffix}")
     if audio_filter is not None or metadata is not None or copy_audio or str(aspect_ratio or "").strip() == "9:16":
         cmd = build_youtube_export_command(
             input_path,
-            output_path,
+            part_path,
             audio_filter=audio_filter,
             metadata=metadata,
             copy_audio=copy_audio,
             aspect_ratio=aspect_ratio,
         )
     else:
-        cmd = build_youtube_export_command(input_path, output_path)
-    result = run_subprocess(cmd, FFMPEG_TIMEOUT_SECONDS)
-    return result.returncode == 0 and output_path.exists()
+        cmd = build_youtube_export_command(input_path, part_path)
+    try:
+        result = run_subprocess(cmd, FFMPEG_TIMEOUT_SECONDS)
+        if result.returncode == 0 and part_path.is_file() and part_path.stat().st_size > 0:
+            os.replace(part_path, output_path)
+            return True
+        output_path.unlink(missing_ok=True)
+        return False
+    finally:
+        part_path.unlink(missing_ok=True)
 
 
 def select_youtube_source(original_output: Path, _selected_output: Path) -> Path:
@@ -6947,9 +6957,10 @@ async def download_video(job_id: str):
 async def download_youtube_version(job_id: str):
     validate_job_id(job_id)
     job_dir = DATA_DIR / job_id
-    _require_completed_status(job_dir, job_id)
+    status = _require_completed_status(job_dir, job_id)
     youtube_path = job_dir / "output_youtube.mp4"
-    if youtube_path.exists():
+    # Jobs from before the flag existed fall back to the file check.
+    if status.get("youtube_exported") is not False and youtube_path.exists():
         return FileResponse(path=youtube_path, media_type="video/mp4", filename=f"{job_id}_youtube.mp4")
     raise HTTPException(status_code=404, detail="YouTube version not found")
 

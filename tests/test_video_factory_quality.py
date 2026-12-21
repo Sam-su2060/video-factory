@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_video_style_server import load_server_module, server_dependency_stubs  # noqa: E402
@@ -209,6 +210,26 @@ class YoutubeSourceTest(unittest.TestCase):
 
         self.assertTrue(exported)
         self.assertEqual([(premix, youtube_output)], calls)
+
+    def test_youtube_export_publishes_only_a_finished_file(self):
+        server = load_server_module()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            job_dir = Path(temp_dir)
+            output = job_dir / "output_youtube.mp4"
+
+            def ffmpeg(code):
+                def run(cmd, _timeout):
+                    Path(cmd[-1]).write_bytes(b"partial")
+                    return SimpleNamespace(returncode=code)
+                return run
+
+            output.write_bytes(b"stale from an earlier attempt")
+            with patch.object(server, "run_subprocess", side_effect=ffmpeg(124)):
+                self.assertFalse(server.export_youtube_version(job_dir / "in.mp4", output))
+            self.assertEqual([], list(job_dir.iterdir()))
+            with patch.object(server, "run_subprocess", side_effect=ffmpeg(0)):
+                self.assertTrue(server.export_youtube_version(job_dir / "in.mp4", output))
+            self.assertEqual([output], list(job_dir.iterdir()))
 
     def test_youtube_export_cleans_premix_after_failed_export(self):
         server = load_server_module()

@@ -943,7 +943,9 @@ class JobReader:
         }
 
         video_file = self._resolve_master_video(job_dir, status_data) if status_val == "completed" and not expired else None
-        yt_file = self.safe_job_file(job_dir, "output_youtube.mp4") if status_val == "completed" and not expired else None
+        # A failed export (flag false) is never offered; jobs from before the flag keep the file check.
+        yt_ok = status_val == "completed" and not expired and status_data.get("youtube_exported") is not False
+        yt_file = self.safe_job_file(job_dir, "output_youtube.mp4") if yt_ok else None
         thumb_file = self.safe_job_file(job_dir, "thumbnail.png") if status_val == "completed" and not expired else None
         srt_file = self.safe_job_file(job_dir, "subtitles.srt") if status_val == "completed" and not expired else None
 
@@ -1202,7 +1204,8 @@ class JobReader:
 
         if media_name == "video.mp4":
             if variant == "youtube":
-                target = self.safe_job_file(job_dir, "output_youtube.mp4")
+                exported = status_data.get("youtube_exported") is not False
+                target = self.safe_job_file(job_dir, "output_youtube.mp4") if exported else None
             elif variant == "":
                 target = self._resolve_master_video(job_dir, status_data)
             else:
