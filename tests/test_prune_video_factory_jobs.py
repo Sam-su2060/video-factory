@@ -77,18 +77,24 @@ class PruneJobArtifactsTest(unittest.TestCase):
         _touch(job / "status.json", json.dumps({**status, "delivery_review": review}))
         _age_directory(job, 30)
 
-    def test_unresolved_review_is_held_until_an_operator_releases_it(self):
-        job = self._make_job("job_abc12345", age_days=30)
-        self._set_review(job, {"version": 1, "state": "needs_review", "reasons": []})
-        for dry_run in (True, False):
-            result = self.mod.prune_jobs(self.data_dir, max_age_days=14, dry_run=dry_run)
-            self.assertEqual([{"job_id": job.name, "reason": "review_pending"}], result["skipped"])
-        self.assertTrue((job / "output.mp4").exists())
-        _touch(job / ".review-released")
-        _age_directory(job, 30)
-        self.assertEqual(1, self.mod.prune_jobs(self.data_dir, max_age_days=14, dry_run=True)["jobs_pruned"])
-        self.mod.prune_jobs(self.data_dir, max_age_days=14, dry_run=False)
-        self.assertFalse((job / "output.mp4").exists())
+    def test_needs_review_jobs_age_out_like_ready_ones(self):
+        old = self._make_job("job_abc12345")
+        young = self._make_job("job_abc12346")
+        self._set_review(old, {"version": 1, "state": "needs_review", "reasons": []})
+        self._set_review(young, {"version": 1, "state": "needs_review", "reasons": []})
+        _age_directory(old, 31)
+        _age_directory(young, 29)
+        result = self.mod.prune_jobs(self.data_dir, max_age_days=30, dry_run=False)
+        self.assertEqual(1, result["jobs_pruned"])
+        self.assertEqual([{"job_id": young.name, "reason": "recent"}], result["skipped"])
+        self.assertFalse((old / "output.mp4").exists())
+        self.assertTrue((young / "output.mp4").exists())
+
+    def test_default_retention_is_thirty_days(self):
+        self._make_job("job_abc12345", age_days=29)
+        self.assertEqual(0, self.mod.prune_jobs(self.data_dir, dry_run=True)["jobs_pruned"])
+        self._make_job("job_abc12346", age_days=31)
+        self.assertEqual(1, self.mod.prune_jobs(self.data_dir, dry_run=True)["jobs_pruned"])
 
     def test_ready_and_legacy_jobs_follow_age_and_malformed_reviews_are_held(self):
         ready, legacy, odd = (self._make_job(name) for name in ("job_aaaa0001", "job_aaaa0002", "job_aaaa0003"))

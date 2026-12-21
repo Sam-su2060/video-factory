@@ -68,15 +68,13 @@ def _prune_candidates(job, max_age_days, safety_seconds):
         return [], "unknown_review"
     if any(value in ("awaiting_review", "approved", "scheduled") for value in review_states):
         return [], "review_pending"
-    # Studio's recommendation. Jobs from before it existed keep the rules above.
+    # Studio's recommendation. Needs-review jobs age out like ready ones (operator
+    # decision 2026-12-21); only a malformed recommendation holds the job.
     if "delivery_review" in status:
         review = status["delivery_review"]
         state = review.get("state") if isinstance(review, dict) else None
         if state not in ("ready", "needs_review"):
             return [], "unknown_review"
-        released = (job / ".review-released").is_file() and not (job / ".review-released").is_symlink()
-        if state == "needs_review" and not released:
-            return [], "review_pending"
     latest = (job / "status.json").stat().st_mtime
     if (job / "delivery.json").exists():
         latest = max(latest, (job / "delivery.json").stat().st_mtime)
@@ -93,7 +91,7 @@ def _prune_candidates(job, max_age_days, safety_seconds):
     return [p for p in paths if p.is_file() and _is_prunable_file(p)], None
 
 
-def prune_jobs(data_dir: Path, max_age_days: int = 14, dry_run: bool = True, safety_seconds: int = 3600) -> dict:
+def prune_jobs(data_dir: Path, max_age_days: int = 30, dry_run: bool = True, safety_seconds: int = 3600) -> dict:
     if max_age_days < 0 or safety_seconds < 0:
         raise ValueError("Retention age and safety window must be nonnegative")
     data_dir = Path(data_dir).resolve()
@@ -154,8 +152,8 @@ def main():
     parser.add_argument(
         "--max-age-days",
         type=int,
-        default=14,
-        help="Delete artifacts from jobs older than this many days (default: 14).",
+        default=30,
+        help="Delete artifacts from jobs older than this many days (default: 30).",
     )
     parser.add_argument(
         "--execute",

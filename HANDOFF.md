@@ -31,7 +31,7 @@
     - Optionally set up the Caddy `header_up X-Studio-Proxy-Secret` and the Studio env secret, in the order given in `docs/operations/video-factory-studio.md`.
     - Push.
     - Timer, YouTube OAuth reconnect, Starlette and Remotion upgrades, and the OpeningPicture timing decision.
-  - **Retention convention:** a `needs_review` job is pruned only after an operator creates `<job>/.review-released`.
+  - **Retention (superseded the same day):** jobs older than 30 days are pruned daily, Needs-review jobs included; `.keep` pins a job.
 
 - **2026-12-21 — Validated the two project reviews (read-only, no code or live changes).** Report: `~/n8n_review/validated-review-2026-12-21.md`. All 23 findings exist in the code; several are narrower than rated. New High finding: pinned `starlette==0.36.3` (CVE-2026-48710) lets a poisoned `Host` header make `request.url.path == "/health"`, which bypasses the factory `AuthMiddleware` token check. Reproduced in-process only. Next: change both `/health` checks in `server.py` to `request.scope["path"]` and add a test, then the planned Starlette upgrade. 13 proposed fixes are flagged because they would cut reliability as written; examples are pruner `ProtectHome` without `ReadWritePaths`, Studio header-only auth, 503 thread caps and reusing the readiness check during drained deploys.
 

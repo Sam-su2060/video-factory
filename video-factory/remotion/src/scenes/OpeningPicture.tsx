@@ -1,11 +1,13 @@
 import React from "react";
 import { AbsoluteFill, Img, interpolate, staticFile, useCurrentFrame } from "remotion";
 
-const LONGEST = 84;
-const SHORTEST = 60;
-const FADE = 14;
+// The picture is an attention grab, not a scene: it flashes for about a second so
+// it does not sit over the first narration (operator decision 2026-12-21).
+const LONGEST = 36;
+const SHORTEST = 24;
+const FADE = 8;
 
-/** Frames the picture stays: until just before the first on-screen entry is named, at most 2.8 seconds. */
+/** Frames the picture stays: until just before the first on-screen entry is named, 0.8 to 1.2 seconds at 30 fps. */
 export const openingFrames = (firstCueFrame?: number) =>
   Math.max(SHORTEST, Math.min(LONGEST, (firstCueFrame ?? LONGEST + 6) - 6));
 
