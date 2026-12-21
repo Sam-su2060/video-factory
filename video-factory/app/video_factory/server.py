@@ -1354,7 +1354,14 @@ def iter_job_dirs() -> list[Path]:
     if not DATA_DIR.exists():
         return []
     jobs = [p for p in DATA_DIR.iterdir() if p.is_dir() and not p.is_symlink() and JOB_ID_RE.match(p.name)]
-    jobs.sort(key=lambda p: p.stat().st_mtime)
+
+    def mtime(p: Path) -> float:
+        try:
+            return p.stat().st_mtime
+        except OSError:  # Removed during the scan.
+            return float("inf")
+
+    jobs.sort(key=mtime)
     return jobs
 
 
@@ -1425,12 +1432,25 @@ def resolve_worker_api_key(job_id: str) -> str:
         return JOB_API_KEYS.get(job_id, "")
 
 
+# Queue scan health for /health: a scan that keeps failing must not look like an idle queue.
+QUEUE_SCAN: dict[str, Any] = {"last_ok_at": None, "unreadable_jobs": 0, "last_error": ""}
+
+
 def next_queued_job() -> Optional[Path]:
+    unreadable = 0
+    found = None
     for job_dir in iter_job_dirs():
-        status = _read_json(job_dir / "status.json", default={})
+        try:
+            status = _read_json(job_dir / "status.json", default={})
+        except (OSError, UnicodeDecodeError):
+            # Leave the files for an operator; skipping keeps newer queued jobs moving.
+            unreadable += 1
+            continue
         if str(status.get("status", "")).strip().lower() == "queued":
-            return job_dir
-    return None
+            found = job_dir
+            break
+    QUEUE_SCAN.update(last_ok_at=time.time(), unreadable_jobs=unreadable, last_error="")
+    return found
 
 
 def load_queued_job_request(job_dir: Path) -> tuple[str, Optional[float]]:
@@ -2478,7 +2498,11 @@ def worker_loop() -> None:
                 update_status(job_dir, status="failed", stage=stage, error=str(exc))
             finally:
                 forget_job_api_key(job_id)
-        except Exception:
+        except Exception as exc:
+            error = type(exc).__name__
+            if QUEUE_SCAN["last_error"] != error:  # Log each new failure once, not every two seconds.
+                print(f"video-factory worker loop error: {error}", file=sys.stderr, flush=True)
+            QUEUE_SCAN["last_error"] = error
             time.sleep(2.0)
 
 
@@ -7324,8 +7348,12 @@ async def download_subtitles(job_id: str):
 @app.get("/health")
 async def health() -> dict[str, Any]:
     worker_alive = WORKER_THREAD is not None and WORKER_THREAD.is_alive()
+    last_ok = QUEUE_SCAN["last_ok_at"]
+    # Reported, never turned into a failing status: deploy and readiness checks rely on HTTP 200.
+    queue_scan = {"last_ok_age_seconds": None if last_ok is None else round(time.time() - last_ok, 1),
+                  "unreadable_jobs": QUEUE_SCAN["unreadable_jobs"], "last_error": QUEUE_SCAN["last_error"]}
     return {"status": "ok", "worker_alive": worker_alive, "drain_supported": True,
-            "draining": (DATA_DIR / ".draining").exists()}
+            "draining": (DATA_DIR / ".draining").exists(), "queue_scan": queue_scan}
 
 
 async def reconcile_jobs_on_startup() -> None:

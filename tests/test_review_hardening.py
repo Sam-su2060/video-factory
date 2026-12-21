@@ -163,6 +163,24 @@ class WorkerHealthTest(unittest.TestCase):
         self.assertEqual("ok", payload["status"])
         self.assertIn("worker_alive", payload)
 
+    def test_unreadable_older_job_does_not_stall_the_queue(self):
+        import asyncio
+
+        server = load_server_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            server.DATA_DIR = Path(tmp)
+            bad, queued = Path(tmp) / "job_0000000a", Path(tmp) / "job_0000000b"
+            bad.mkdir()
+            queued.mkdir()
+            (bad / "status.json").write_bytes(b'{"status": "\xff\xfe"}')
+            (queued / "status.json").write_text('{"status": "queued"}')
+            os.utime(bad, (1, 1))
+            self.assertEqual(queued, server.next_queued_job())
+            self.assertEqual(b'{"status": "\xff\xfe"}', (bad / "status.json").read_bytes())
+            scan = asyncio.run(server.health())["queue_scan"]
+            self.assertEqual(1, scan["unreadable_jobs"])
+            self.assertIsNotNone(scan["last_ok_age_seconds"])
+
 
 class ImportHelperSanitizationTest(unittest.TestCase):
     HELPER = ROOT / "scripts" / "import_video_factory_workflow.py"
