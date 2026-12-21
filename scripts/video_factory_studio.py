@@ -1343,6 +1343,18 @@ def _build_telegram_caption(
     if event == "failed":
         stage = str(payload.get("stage") or "unknown").strip() or "unknown"
         outcome = str(payload.get("outcome") or "failed").strip() or "failed"
+        live = outcome == "in_progress" or str(payload.get("status") or "").strip().lower() in {"queued", "processing", "running"}
+        if live:
+            # n8n stopped polling at its limit; the render itself is still going.
+            lines = ["<b>Video Factory: Still Running</b>"]
+            if title:
+                lines.append(f"<b>Topic:</b> {html.escape(title[:180])}")
+            if job_id:
+                lines.append(f"<b>Job:</b> <code>{html.escape(job_id)}</code>")
+            lines.append(f"<b>Stage:</b> {html.escape(stage[:60])}")
+            lines.append("n8n stopped waiting, so this run will not upload or notify again. The job keeps rendering; check it in Studio and upload from there when it finishes.")
+            lines.append(f'<a href="{html.escape(preview_url, quote=True)}">Open Tailnet Studio</a>')
+            return "\n".join(lines)[:900], preview_url
         lines = ["<b>Video Factory: Job Failed</b>"]
         if title:
             lines.append(f"<b>Topic:</b> {html.escape(title[:180])}")

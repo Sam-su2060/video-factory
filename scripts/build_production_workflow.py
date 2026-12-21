@@ -739,7 +739,8 @@ def build_workflow() -> dict:
     event: "failed",
     job_id: $json.job_id,
     stage: $json.stage,
-    outcome: $json.outcome
+    outcome: $json.outcome,
+    status: $json.render_status
   }) }}"""
 
     summary_assignments = [
@@ -1174,7 +1175,7 @@ def build_workflow() -> dict:
         },
         {
             "parameters": {
-                "errorMessage": "Video Factory production job did not complete. Check job_id, stage, and outcome in Job Failed.",
+                "errorMessage": "={{ ['queued','processing','running'].includes($node[\"Job Failed\"].json.render_status) ? 'Video Factory job ' + $node[\"Job Failed\"].json.job_id + ' is still ' + $node[\"Job Failed\"].json.render_status + ' after the poll limit; it was not uploaded by this run. Check it in Studio.' : 'Video Factory production job did not complete. Check job_id, stage, and outcome in Job Failed.' }}",
             },
             "id": _uid("Stop Failed Production"),
             "name": "Stop Failed Production",

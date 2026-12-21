@@ -2009,7 +2009,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({\n    event: \"failed\",\n    job_id: $json.job_id,\n    stage: $json.stage,\n    outcome: $json.outcome\n  }) }}",
+        "jsonBody": "={{ JSON.stringify({\n    event: \"failed\",\n    job_id: $json.job_id,\n    stage: $json.stage,\n    outcome: $json.outcome,\n    status: $json.render_status\n  }) }}",
         "options": {
           "timeout": 15000,
           "allowUnauthorizedCerts": false,
@@ -2038,7 +2038,7 @@
     },
     {
       "parameters": {
-        "errorMessage": "Video Factory production job did not complete. Check job_id, stage, and outcome in Job Failed."
+        "errorMessage": "={{ ['queued','processing','running'].includes($node[\"Job Failed\"].json.render_status) ? 'Video Factory job ' + $node[\"Job Failed\"].json.job_id + ' is still ' + $node[\"Job Failed\"].json.render_status + ' after the poll limit; it was not uploaded by this run. Check it in Studio.' : 'Video Factory production job did not complete. Check job_id, stage, and outcome in Job Failed.' }}"
       },
       "id": "94159f3e-0254-5c7c-bd11-1032f0f09be8",
       "name": "Stop Failed Production",
